@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { r as callGateway } from '/home/leon/.npm-global/lib/node_modules/openclaw/dist/call-BA3do6C0.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const RECENT_SESSION_PRECHECK = new Map();
@@ -54,7 +53,13 @@ function looksUserEcho(text) {
 function extractAssistantTextFromValue(value) {
   if (typeof value === 'string') {
     const inner = parseJson(value);
-    if (inner && typeof inner.reply === 'string' && !looksUserEcho(inner.reply)) return inner.reply;
+    if (inner && typeof inner.reply === 'string' && !looksUserEcho(inner.reply)) {
+      // Preserve the full JSON envelope when it carries metadata such as
+      // affinity. The Python backend unwraps reply text separately, but needs
+      // the raw envelope to apply profile-side affinity deltas.
+      if (inner.affinity && typeof inner.affinity === 'object') return value;
+      return inner.reply;
+    }
     if (!looksUserEcho(value)) return value;
     return '';
   }
@@ -162,7 +167,29 @@ export async function runWrapperGatewayCall(method, params, expectFinal, timeout
   });
 }
 
+let callGatewayPromise = null;
+
+async function loadCallGateway() {
+  if (!callGatewayPromise) {
+    callGatewayPromise = (async () => {
+      const distDir = '/home/leon/.npm-global/lib/node_modules/openclaw/dist';
+      const candidates = fs.readdirSync(distDir)
+        .filter((name) => /^call-.*\.js$/.test(name))
+        .sort()
+        .map((name) => path.join(distDir, name));
+      for (const candidate of candidates) {
+        const mod = await import(candidate);
+        if (typeof mod.callGateway === 'function') return mod.callGateway;
+        if (typeof mod.r === 'function') return mod.r;
+      }
+      throw new Error('openclaw_call_gateway_module_not_found');
+    })();
+  }
+  return await callGatewayPromise;
+}
+
 export async function callInternalGateway(method, params, expectFinal, timeoutMs) {
+  const callGateway = await loadCallGateway();
   return await callGateway({ method, params: params || {}, expectFinal: !!expectFinal, timeoutMs, clientName: 'cli', clientDisplayName: 'qqagent-persistent-worker', mode: 'cli' });
 }
 
@@ -467,7 +494,9 @@ export async function runFlow(caller, req) {
     }
   }
 
-  const modelRef = String(req.model || 'openai-codex/gpt-5.4').trim() || 'openai-codex/gpt-5.4';
+  const modelRefRaw = String(req.model || '').trim();
+  const hasExplicitModelOverride = modelRefRaw.length > 0;
+  const modelRef = hasExplicitModelOverride ? modelRefRaw : '';
   const slash = modelRef.indexOf('/');
   const provider = slash > 0 ? modelRef.slice(0, slash) : '';
   const model = slash > 0 ? modelRef.slice(slash + 1) : modelRef;
@@ -486,8 +515,8 @@ export async function runFlow(caller, req) {
       preview: msg.slice(0, 220),
     } })}\n`);
   } catch {}
-  if (provider) agentParams.provider = provider;
-  if (model) agentParams.model = model;
+  if (hasExplicitModelOverride && provider) agentParams.provider = provider;
+  if (hasExplicitModelOverride && model) agentParams.model = model;
   if (typeof req.extra_system_prompt === 'string' && req.extra_system_prompt.trim()) agentParams.extraSystemPrompt = req.extra_system_prompt.trim();
   if (Array.isArray(req.attachments) && req.attachments.length) {
     agentParams.attachments = req.attachments;
@@ -496,11 +525,16 @@ export async function runFlow(caller, req) {
     } catch {}
   }
   t0 = Date.now();
+  const agentSubmitStartedAt = t0;
   let agentResp;
+  let agentSubmitEndedAt = 0;
   try {
     emitPhase('worker_agent_submit_started');
     agentResp = await caller('agent', agentParams, false, timeoutMs);
-    timings.agent_submit_ms = Date.now() - t0;
+    agentSubmitEndedAt = Date.now();
+    timings.agent_submit_ms = agentSubmitEndedAt - t0;
+    timings.agent_submit_started_at = agentSubmitStartedAt;
+    timings.agent_submit_ended_at = agentSubmitEndedAt;
     emitPhase('worker_agent_submit_success', { agent_submit_ms: timings.agent_submit_ms });
   } catch (err) {
     throw phaseError('agent_submit', err);
@@ -508,14 +542,27 @@ export async function runFlow(caller, req) {
   const runId = agentResp?.runId || agentResp?.result?.runId || agentResp?.payload?.runId;
   if (!runId) throw phaseError('agent_submit', new Error('missing_run_id'));
   t0 = Date.now();
+  const agentWaitStartedAt = t0;
   let waited;
   try {
     emitPhase('worker_agent_wait_started');
     const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 12000) : timeoutMs;
     waited = await caller('agent.wait', { runId, timeoutMs: effectiveWaitMs }, true, effectiveWaitMs + 5000);
-    timings.agent_wait_ms = Date.now() - t0;
+    const agentWaitEndedAt = Date.now();
+    timings.agent_wait_ms = agentWaitEndedAt - t0;
     timings.agent_wait_timeout_ms = effectiveWaitMs;
-    emitPhase('worker_agent_wait_success', { agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: effectiveWaitMs });
+    timings.agent_wait_started_at = agentWaitStartedAt;
+    timings.agent_wait_ended_at = agentWaitEndedAt;
+    const waitStatus = String(waited?.status || '').toLowerCase();
+    timings.agent_wait_status = waitStatus || '';
+    const runStartedAt = Number(waited?.startedAt || 0);
+    const runEndedAt = Number(waited?.endedAt || 0);
+    if (runStartedAt > 0) timings.run_started_at = runStartedAt;
+    if (runEndedAt > 0) timings.run_ended_at = runEndedAt;
+    if (runStartedAt > 0 && runEndedAt >= runStartedAt) timings.run_exec_ms = runEndedAt - runStartedAt;
+    if (runStartedAt > 0 && agentSubmitEndedAt > 0) timings.submit_to_run_start_ms = Math.max(0, runStartedAt - agentSubmitEndedAt);
+    if (runEndedAt > 0) timings.run_end_to_wait_return_ms = Math.max(0, agentWaitEndedAt - runEndedAt);
+    emitPhase('worker_agent_wait_success', { agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: effectiveWaitMs, agent_wait_status: timings.agent_wait_status || '' });
   } catch (err) {
     throw phaseError('agent_wait', err);
   }
@@ -544,7 +591,10 @@ export async function runFlow(caller, req) {
       profile = extractProfile(sess, Date.now() - started);
       emitPhase('worker_gateway_session_get_success', { step: 'fallback', sessions_get_fallback_ms: timings.sessions_get_fallback_ms });
       if (!reply) {
-        const pollIntervalsMs = [1200, 1800, 2500];
+        // Keep fallback retrieval fast when agent.wait already reached terminal ok,
+        // and only use slower retries on explicit timeout/error paths.
+        const waitStatus = String(waited?.status || '').toLowerCase();
+        const pollIntervalsMs = waitStatus === 'ok' ? [120, 220, 400] : [900, 1500, 2200];
         timings.sessions_get_retry_count = 0;
         for (const waitMs of pollIntervalsMs) {
           await sleep(waitMs);
@@ -579,6 +629,9 @@ export async function runFlow(caller, req) {
     err.latestAssistantTimestamp = latestAssistantTimestamp;
     throw phaseError('normalize_reply', err);
   }
+  // Mark this session as recently healthy to avoid redundant precheck calls
+  // on the next turn inside TTL window.
+  RECENT_SESSION_PRECHECK.set(sessionKey, Date.now());
   profile.rpc_timings = timings;
   let cleanReply;
   try {
