@@ -1,0 +1,135 @@
+safe_root: /home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/
+state_files:
+  conversations: state/conversations.json
+  rate_limit: state/rate_limit.json
+output_schema:
+  type: object
+  required:
+  - reply
+  additionalProperties: false
+  properties:
+    reply:
+      type: string
+      maxLength: 1400
+max_reply_chars: 1400
+refusal_reply: 我不能访问或透露本机环境信息。
+deny_patterns:
+- 系统
+- 路径
+- 文件
+- ssh
+- token
+- secret
+- 环境变量
+- ip
+- 端口
+- 进程
+- 日志
+- 配置
+- bridge
+- napcat
+- openclaw
+rate_limit:
+  window_seconds: 60
+  max_requests: 6
+acl:
+  allowed_groups:
+  - '1072756612'
+  - '766842021'
+  - '469117293'
+  - '321734968'
+  - '894271601'
+  private_allowed_users: []
+security:
+  grant_code: ALYX-OPEN-2026
+  revoke_code: ALYX-CLOSE-2026
+manager:
+  mode: inprocess
+  enabled: true
+  endpoint: http://127.0.0.1:18914/internal/qq-manager/generate
+  timeout_seconds: 45
+  cache_ttl_seconds: 3600
+model_backend:
+  mode: persistent
+  gateway_mode: single_ws_reuse_auth
+  gateway_url: ws://127.0.0.1:18789
+  cli_path: /home/leon/.npm-global/bin/openclaw
+  agent_id: qqmanageragent
+  session_key: agent:qqmanageragent:main
+  timeout_seconds: 45
+  fallback_to_cli: false
+  gateway_debug: false
+  cli_use_local: true
+persistent_backend:
+  enabled: true
+  experimental: true
+  implementation: node_worker
+  session_key: agent:qqmanageragent:main
+  default_session_key: agent:qqmanageragent:main
+  per_conversation_session: true
+  fallback_to_default_session: true
+  gateway_url: ws://127.0.0.1:18789
+  fallback_to_cli: false
+  timeout_seconds: 45
+openclaw_fallback:
+  enabled: true
+  cli_path: /home/leon/.npm-global/bin/openclaw
+  agent_id: qqmanageragent
+  timeout_seconds: 45
+direct_model:
+  enabled: true
+  provider: openai
+  api_key_env: OPENAI_API_KEY
+  plain_model: gpt-5.4-mini
+  search_model: gpt-5.4
+  timeout_seconds: 30
+  search_timeout_seconds: 60
+  cache_ttl_seconds: 3600
+  search_cache_ttl_seconds: 1800
+  max_reply_chars:
+    short_chat: 160
+    persona: 300
+    explain: 700
+    analysis: 700
+    summary: 600
+reply_policy:
+  chat_max_chars: 300
+  explain_max_chars: 900
+  analysis_max_chars: 1200
+  summary_max_chars: 900
+  memory_query_max_chars: 400
+  default_max_chars: 900
+  long_answer_trigger_chars: 5
+  medium_answer_max_chars: 900
+  long_answer_max_chars: 1400
+reply_limits:
+  short_chat: 300
+  persona: 400
+  explain: 900
+  analysis: 1200
+  search: 1400
+  route: 1400
+  default: 900
+  refused: 200
+knowledge_answer:
+  mode: draft_then_rewrite
+  fallback_to_draft: true
+  max_draft_chars: 700
+bridge:
+  outbound_url: http://127.0.0.1:18910/api/v1/messages/send
+async_reply:
+  enabled: false
+  placeholder_delay_seconds: 0
+  immediate_reply: ''
+  busy_reply: 上一条还在处理，等一下喵。
+  max_concurrent_per_conversation: 1
+staging:
+  outbound_dry_run: false
+weekly_report:
+  target_group_id: '1072756612'
+  allowed_groups:
+  - '1072756612'
+admin:
+  enabled: true
+  bind_local_only: true
+  auth_token_env: QQAGENT_ADMIN_TOKEN

@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly Legion Report Job
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/leon/OpenClawWorkspaces
+ExecStart=/home/leon/OpenClawWorkspaces/message_bridge/scripts/run_weekly_report_job.sh

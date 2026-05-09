@@ -1,0 +1,1534 @@
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import contextlib
+import socket
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import asyncio
+import httpx
+import yaml
+from zoneinfo import ZoneInfo
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+BASE = Path('/home/leon/OpenClawWorkspaces/QQAgent').resolve()
+QQ_SERVICE_BASE = BASE / 'qq_agent_service'
+if str(QQ_SERVICE_BASE) not in sys.path:
+    sys.path.insert(0, str(QQ_SERVICE_BASE))
+
+from qq_agent_service.app.router import handle_message  # type: ignore
+from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
+from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
+from qq_agent_service.app.output_filter import prepare_reply, extract_clean_reply  # type: ignore
+from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
+from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
+from qq_agent_service.app.user_memory_service import append_user_memory, load_user_memory_file  # type: ignore
+from qq_agent_service.app.outbound_service import send_group_text, send_private_text  # type: ignore
+from qq_agent_service.app.security import ensure_safe_path  # type: ignore
+from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
+from qq_agent_service.skills.wotb_stats import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
+from qq_agent_service.skills import team_match  # type: ignore
+from qq_agent_service.skills import all_members_counter  # type: ignore
+from qq_agent_service.skills import join_request_review, join_card_rename, join_welcome  # type: ignore
+from qq_agent_service.skills.router import route as skill_route  # type: ignore
+from qq_agent_service.skills import weekly_legion_report  # type: ignore
+
+from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
+from bridge.envelope import normalize_napcat_event
+
+CFG = load_runtime_config()
+BRIDGE_CFG = yaml.safe_load((BASE / 'config/bridge.yaml').read_text(encoding='utf-8')) or {}
+NAPCAT_CFG = yaml.safe_load((BASE / 'config/adapters/napcat.yaml').read_text(encoding='utf-8')) or {}
+ensure_safe_path(str(BASE / 'qq_agent_service'))
+
+app = FastAPI(title='QQAgent Unified Runtime')
+napcat_adapter = NapCatAdapter(NAPCAT_CFG)
+
+
+@app.on_event('startup')
+async def _startup_weekly_auto_finalize() -> None:
+    global WEEKLY_AUTO_THREAD
+    if WEEKLY_AUTO_THREAD and WEEKLY_AUTO_THREAD.is_alive():
+        return
+    WEEKLY_AUTO_STOP.clear()
+    WEEKLY_AUTO_THREAD = threading.Thread(target=_weekly_auto_finalize_loop, name='weekly-auto-finalize', daemon=True)
+    WEEKLY_AUTO_THREAD.start()
+    audit('weekly_auto_finalize_started', {'enabled': True})
+    wake_cfg = _startup_notice_cfg()
+    if bool(wake_cfg.get('enabled', False)):
+        delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
+        threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
+
+
+@app.on_event('shutdown')
+async def _shutdown_weekly_auto_finalize() -> None:
+    WEEKLY_AUTO_STOP.set()
+    audit('weekly_auto_finalize_stopped', {})
+WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
+AUDIT_PATH = BASE / 'logs/audit.jsonl'
+QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
+OUTBOUND_DEDUPE_PATH = BASE / 'qq_agent_service/state/outbound_dedupe.json'
+OUTBOUND_DEDUPE_TTL_SECONDS = 180
+WEEKLY_AUTO_THREAD: threading.Thread | None = None
+WEEKLY_AUTO_STOP = threading.Event()
+WEEKLY_AUTO_LAST_RUN: dict[str, float] = {}
+JOIN_REQ_STATE_DIR = (BASE / 'qq_agent_service/state/join_request').resolve()
+JOIN_REQ_PROCESSED_PATH = JOIN_REQ_STATE_DIR / 'processed_requests.json'
+JOIN_REQ_PENDING_CARD_PATH = JOIN_REQ_STATE_DIR / 'pending_card_updates.json'
+JOIN_REQ_HISTORY_PATH = JOIN_REQ_STATE_DIR / 'join_request_history.jsonl'
+STARTUP_WAKE_STATE_PATH = BASE / 'qq_agent_service/state/startup_wake_notice.json'
+STARTUP_WAKE_LOCK_PATH = BASE / 'qq_agent_service/state/startup_wake_notice.lock'
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def staging_outbound_dry_run() -> bool:
+    return bool((CFG.get('staging', {}) or {}).get('outbound_dry_run', False) or (CFG.get('outbound', {}) or {}).get('dry_run', False))
+
+
+def _startup_notice_cfg() -> dict[str, Any]:
+    cfg = CFG.get('startup_wake_notice', {}) if isinstance(CFG, dict) else {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _is_primary_runtime_for_startup_notice() -> bool:
+    if staging_outbound_dry_run():
+        return False
+    staging_cfg = CFG.get('staging', {}) if isinstance(CFG, dict) else {}
+    if isinstance(staging_cfg, dict) and bool(staging_cfg.get('enabled', False)):
+        return False
+    outbound_url = str(((CFG.get('bridge') or {}) if isinstance(CFG, dict) else {}).get('outbound_url', '') or '')
+    if outbound_url and ':18910' not in outbound_url:
+        return False
+    return True
+
+
+def _today_in_tz(tz_name: str) -> str:
+    try:
+        return datetime.now(ZoneInfo(str(tz_name or 'Asia/Shanghai'))).strftime('%Y-%m-%d')
+    except Exception:
+        return datetime.now().strftime('%Y-%m-%d')
+
+
+def _startup_notice_targets(cfg: dict[str, Any]) -> list[str]:
+    raw = list(cfg.get('groups', []) or [])
+    if raw:
+        return [str(x).strip() for x in raw if str(x).strip()]
+    return get_groups_for_feature('startup_wake_notice')
+
+
+def _startup_notice_run() -> None:
+    cfg = _startup_notice_cfg()
+    if not bool(cfg.get('enabled', False)):
+        return
+    if not _is_primary_runtime_for_startup_notice():
+        audit('startup_wake_notice_skipped_not_primary_runtime', {})
+        return
+
+    lock_fd: int | None = None
+    try:
+        STARTUP_WAKE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(STARTUP_WAKE_LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        audit('startup_wake_notice_lock_skip', {})
+        return
+    except Exception as exc:
+        audit('startup_wake_notice_failed', {'error': str(exc)[:200]})
+        return
+
+    try:
+        tz_name = str(cfg.get('timezone', 'Asia/Shanghai') or 'Asia/Shanghai')
+        date_key = _today_in_tz(tz_name)
+        message = str(cfg.get('message', '猫猫睡醒了喵') or '猫猫睡醒了喵').strip() or '猫猫睡醒了喵'
+        targets = _startup_notice_targets(cfg)
+        audit('startup_wake_notice_started', {'date': date_key, 'timezone': tz_name, 'targets': targets})
+        if not targets:
+            audit('startup_wake_notice_no_targets', {'date': date_key, 'timezone': tz_name})
+            return
+
+        state = _read_json(STARTUP_WAKE_STATE_PATH)
+        if not isinstance(state, dict):
+            state = {}
+        last_date = str(state.get('last_sent_date', '') or '')
+        sent_groups = state.get('sent_groups', {}) if isinstance(state.get('sent_groups'), dict) else {}
+        if last_date != date_key:
+            sent_groups = {}
+
+        updated = False
+        for gid in targets:
+            if not is_feature_enabled(gid, 'startup_wake_notice'):
+                audit('startup_wake_notice_skipped_group_disabled', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': False})
+                continue
+            if isinstance(sent_groups.get(gid), dict):
+                audit('startup_wake_notice_skipped_already_sent', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': True})
+                continue
+            audit('startup_wake_notice_send_attempt', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': False})
+            result = send_group_text(gid, message, source='startup_wake_notice', context={'date': date_key, 'timezone': tz_name})
+            success = bool(result.get('success', False))
+            retcode = result.get('retcode')
+            if success:
+                sent_groups[gid] = {'sent_at': now_iso(), 'retcode': retcode if retcode is not None else 0}
+                updated = True
+                audit('startup_wake_notice_sent', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': True, 'retcode': retcode if retcode is not None else 0})
+            else:
+                audit('startup_wake_notice_failed', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': False, 'retcode': retcode if retcode is not None else -1})
+
+        if updated:
+            state = {'last_sent_date': date_key, 'timezone': tz_name, 'sent_groups': sent_groups}
+            _write_json(STARTUP_WAKE_STATE_PATH, state)
+            audit('startup_wake_notice_state_written', {'date': date_key, 'timezone': tz_name, 'sent_group_count': len(sent_groups)})
+    finally:
+        if lock_fd is not None:
+            with contextlib.suppress(Exception):
+                os.close(lock_fd)
+        with contextlib.suppress(Exception):
+            STARTUP_WAKE_LOCK_PATH.unlink(missing_ok=True)
+
+
+def _startup_notice_thread_entry(delay_seconds: int) -> None:
+    try:
+        time.sleep(max(0, int(delay_seconds)))
+        _startup_notice_run()
+    except Exception as exc:
+        audit('startup_wake_notice_failed', {'error': str(exc)[:200]})
+
+
+def _weekly_auto_finalize_loop() -> None:
+    while not WEEKLY_AUTO_STOP.is_set():
+        try:
+            if weekly_legion_report._weekly_auto_finalize_enabled() and weekly_legion_report._deadline_reached():
+                now_ts = time.time()
+                deadline = weekly_legion_report._current_week_deadline()
+                deadline_ts = deadline.timestamp()
+                if now_ts >= deadline_ts and now_ts - deadline_ts <= 900:
+                    week_id = weekly_legion_report.current_week_id()
+                    group_ids = get_groups_for_feature('weekly_report')
+                    for group_id in [str(x).strip() for x in group_ids if str(x).strip()]:
+                        run_key = f'{group_id}:{week_id}'
+                        last_ts = float(WEEKLY_AUTO_LAST_RUN.get(run_key, 0) or 0)
+                        if last_ts and now_ts - last_ts < 3600:
+                            continue
+                        result = weekly_legion_report.run_weekly_report_job(group_id=group_id, dry_run=False, trigger_reason='deadline_auto', trigger_user_id='system')
+                        audit('weekly_auto_finalize_attempt', {'group_id': group_id, 'week_id': week_id, 'already_finalized': bool(result.get('already_finalized', False)), 'collage_generated': bool(result.get('collage_generated', False)), 'image_sent': bool(result.get('image_sent', False)), 'summary_sent': bool(result.get('summary_sent', False))})
+                        if bool(result.get('already_finalized', False)) or bool(result.get('summary_sent', False)):
+                            WEEKLY_AUTO_LAST_RUN[run_key] = now_ts
+        except Exception as exc:
+            audit('weekly_auto_finalize_error', {'error': str(exc)[:200]})
+        WEEKLY_AUTO_STOP.wait(60)
+
+
+def audit(event_type: str, payload: dict[str, Any]) -> None:
+    AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with AUDIT_PATH.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def _load_json(path: Path, default: Any) -> Any:
+    try:
+        if not path.exists():
+            return default
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return default
+
+
+def _save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _append_join_history(payload: dict[str, Any]) -> None:
+    JOIN_REQ_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with JOIN_REQ_HISTORY_PATH.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(payload, ensure_ascii=False) + '\n')
+
+
+def _join_cfg() -> dict[str, Any]:
+    return (CFG.get('join_request') or {}) if isinstance(CFG, dict) else {}
+
+
+def _is_join_feature_enabled(group_id: str) -> bool:
+    cfg = _join_cfg()
+    if not bool(cfg.get('enabled', False)):
+        return False
+    gid = str(group_id or '').strip()
+    return is_feature_enabled(gid, 'join_request_auto_approve')
+
+
+def parse_join_request_comment(text: str) -> dict[str, Any]:
+    raw = str(text or '').strip()
+    compact = raw.replace('｜', ' ').replace('|', ' ').replace('/', ' ').replace('-', ' ').replace('，', ' ').replace(',', ' ').replace('：', ' ')
+    m = re.search(r'(?:^|\s)([A-Z]团|HHC总部|HHC|总部)(?:\s|$)', compact)
+    division = str(m.group(1) if m else '').strip()
+    if division in {'HHC', '总部'}:
+        division = 'HHC总部'
+    cands = extract_game_id_candidates_from_card(raw)
+    gid = ''
+    for c in cands:
+        if len(c) >= 3 and re.fullmatch(r'[A-Za-z0-9_-]{3,32}', c or ''):
+            gid = c
+            break
+    confidence = 'high' if division and gid else ('medium' if (division or gid) else 'low')
+    reason = '' if division and gid else ('未识别到分团' if not division else '未识别到游戏ID')
+    return {'division': division, 'game_id': gid, 'modifier': '', 'confidence': confidence, 'reason': reason}
+
+
+def extract_game_id_candidates_from_join_answer(text: str) -> dict[str, Any]:
+    raw = str(text or '').strip()
+    compact = re.sub(r'[，,。；;：:|｜/\\]+', ' ', raw)
+    compact = re.sub(r'\s+', ' ', compact).strip()
+    hint = ''
+    m_hint = re.search(r'(HHC[-_ ]?[A-Z]|HHV[-_ ]?[A-Z]|[A-Z]团|HHC总部|总部|[A-Z])', compact, flags=re.I)
+    if m_hint:
+        hint = str(m_hint.group(1) or '').strip()
+    tokens = re.findall(r'[A-Za-z0-9_-]{3,32}', raw)
+    stop = {'HHC', 'HHV', 'ASIA', 'EU', 'NA', 'RU', 'LV100', 'GROUP', 'CLAN'}
+    cands: list[str] = []
+    for t in tokens:
+        u = t.upper()
+        if u in stop:
+            continue
+        if re.fullmatch(r'\d{1,3}', t):
+            continue
+        if u.startswith('HHC-') or u.startswith('HHV-'):
+            continue
+        if t not in cands:
+            cands.append(t)
+    return {'division_hint': hint, 'game_id_candidates': cands}
+
+
+def _join_wotb_identity_cfg() -> tuple[set[str], dict[str, str]]:
+    cfg = (CFG.get('wotb_identity') or {}) if isinstance(CFG, dict) else {}
+    managed = {str(x).strip().upper() for x in list(cfg.get('managed_clan_tags', []) or []) if str(x).strip()}
+    mapping: dict[str, str] = {}
+    div_map = cfg.get('division_clan_map', {}) if isinstance(cfg.get('division_clan_map'), dict) else {}
+    for div, clans in div_map.items():
+        for c in list(clans or []):
+            ctag = str(c or '').strip().upper()
+            if ctag:
+                mapping[ctag] = str(div or '').strip()
+    return managed, mapping
+
+
+def _division_from_hint_or_clan(hint: str, clan_tag: str) -> str:
+    h = str(hint or '').strip().upper().replace('_', '-').replace(' ', '')
+    c = str(clan_tag or '').strip().upper()
+    _, map_tag_div = _join_wotb_identity_cfg()
+    if c and c in map_tag_div:
+        return map_tag_div[c]
+    if h in {'V', 'V团', 'HHC-V', 'HHV-V'}:
+        return 'V团'
+    if h in {'B', 'B团', 'HHC-B'}:
+        return 'B团'
+    if h in {'K', 'K团', 'HHC-K'}:
+        return 'K团'
+    if h in {'A', 'A团', 'HHC-A'}:
+        return 'A团'
+    if h in {'C', 'C团', 'HHC-C'}:
+        return 'C团'
+    if h in {'L', 'L团', 'HHC-L'}:
+        return 'L团'
+    if h in {'M', 'M团', 'HHC-M', 'HHC'}:
+        return 'M团'
+    if h in {'总部', 'HHC总部'}:
+        return 'HHC总部'
+    return ''
+
+
+def _napcat_api_call(path: str, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    client = get_napcat_client()
+    res = client.call_api(path, payload, timeout=12)
+    return bool(res.get('ok')), {'status_code': int(res.get('status_code') or 0), 'body': res.get('body') if isinstance(res.get('body'), dict) else {}}
+
+
+def is_napcat_success(response_json: dict[str, Any] | None, http_status: int) -> bool:
+    body = response_json if isinstance(response_json, dict) else {}
+    if int(http_status or 0) < 200 or int(http_status or 0) >= 300:
+        return False
+    if 'error' in body and body.get('error') not in (None, '', {}):
+        return False
+    retcode = body.get('retcode', None)
+    if retcode is not None:
+        try:
+            if int(retcode) == 0:
+                return True
+            return False
+        except Exception:
+            pass
+    status = str(body.get('status', '') or '').strip().lower()
+    if status in {'ok', 'success'}:
+        return True
+    if status in {'failed', 'error'}:
+        return False
+    message = str(body.get('message', '') or '').strip().lower()
+    wording = str(body.get('wording', '') or '').strip().lower()
+    fail_words = ('failed', 'error', '权限', 'forbidden', 'not found', 'invalid', '失败', '拒绝')
+    if any(w in message for w in fail_words) or any(w in wording for w in fail_words):
+        return False
+    if message == '' or wording == '':
+        return True
+    if body.get('data', '__missing__') is None and 'error' not in body:
+        return True
+    return False
+
+
+def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
+    raw = str(content or '').strip()
+    if not raw:
+        return False, 'none', '', ''
+
+    # 1) @Alyx / ＠Alyx
+    m_at = re.match(r'^[\s\u3000]*[@＠]\s*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
+    if m_at:
+        prefix = raw[:m_at.end()].strip()
+        clean = re.sub(r'^[\s\u3000]*[@＠]\s*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
+        return True, 'textual_at', prefix, clean
+
+    # 2) Alyx 开头 + 分隔符
+    m_name = re.match(r'^[\s\u3000]*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
+    if m_name:
+        prefix = raw[:m_name.end()].strip()
+        clean = re.sub(r'^[\s\u3000]*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
+        return True, 'textual_name', prefix, clean
+
+    # 3) Alyx 开头 + 无分隔常见唤醒短句白名单
+    m_head = re.match(r'^[\s\u3000]*(alyx)(.+)$', raw, flags=re.I)
+    if m_head:
+        suffix = str(m_head.group(2) or '').strip()
+        wake_starts = (
+            '在不在', '在吗', '醒醒', '你好', '帮我', '查', '查询', '绑定', 'help', '帮助'
+        )
+        if any(suffix.lower().startswith(x.lower()) for x in wake_starts):
+            return True, 'textual_name', str(m_head.group(1) or 'Alyx'), suffix
+
+    # 4) 尾部 @Alyx
+    m_tail = re.search(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', raw, flags=re.I)
+    if m_tail:
+        clean = re.sub(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，:：')
+        return True, 'textual_at_tail', m_tail.group(0).strip(), clean
+
+    return False, 'none', '', raw
+
+
+def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | None, self_id: str) -> str:
+    result = str(text or '')
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        qq = str(data.get('qq') or '').strip()
+        name = str(data.get('name') or data.get('display') or '').strip()
+        if qq:
+            result = result.replace(f'@{qq}', ' ')
+        if name:
+            result = result.replace(f'@{name}', ' ')
+    result = re.sub(r'@\s*alyx\b', ' ', result, flags=re.I)
+    if self_id:
+        result = result.replace(f'@{self_id}', ' ')
+    return re.sub(r'\s+', ' ', result).strip()
+
+
+def _has_sensitive_for_memory(text: str) -> bool:
+    value = str(text or '').lower()
+    words = ['token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥']
+    if any(w in value for w in words):
+        return True
+    if re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')):
+        return True
+    return False
+
+
+def _non_mention_capture_user_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str) -> None:
+    clean = _strip_all_mentions_for_memory(raw_text, message_segments, self_id)
+    audit('non_mention_user_memory_capture_started', {
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(message_id or ''),
+        'clean_chars': len(clean),
+        'source': 'group_observed_chat',
+        'preview': clean[:80],
+    })
+    if len(clean) <= 4:
+        audit('non_mention_user_memory_capture_skipped_short', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(clean),
+            'source': 'group_observed_chat',
+        })
+        return
+    if _has_sensitive_for_memory(clean):
+        audit('non_mention_user_memory_capture_skipped_sensitive', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(clean),
+            'source': 'group_observed_chat',
+        })
+        return
+    msg_id = str(message_id or '').strip()
+    if msg_id:
+        existing = load_user_memory_file(str(user_id or ''))
+        if f'[message_id: {msg_id}]' in existing:
+            audit('non_mention_user_memory_capture_skipped_duplicate', {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': msg_id,
+                'clean_chars': len(clean),
+                'source': 'group_observed_chat',
+            })
+            return
+    wrote = append_user_memory(str(user_id or ''), clean, group_id=str(group_id or ''), source='group_observed_chat', confidence=0.60, message_id=msg_id)
+    if wrote:
+        audit('non_mention_user_memory_capture_written', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(clean),
+            'source': 'group_observed_chat',
+        })
+
+
+def _cleanup_join_state() -> None:
+    now = time.time()
+    processed = _load_json(JOIN_REQ_PROCESSED_PATH, {})
+    if isinstance(processed, dict):
+        for k, v in list(processed.items()):
+            ts = str((v or {}).get('approved_at') or (v or {}).get('at') or '')
+            try:
+                t = datetime.fromisoformat(ts).timestamp()
+            except Exception:
+                t = now
+            if now - t > 30 * 86400:
+                processed.pop(k, None)
+        _save_json(JOIN_REQ_PROCESSED_PATH, processed)
+    pending = _load_json(JOIN_REQ_PENDING_CARD_PATH, {})
+    if isinstance(pending, dict):
+        for k, v in list(pending.items()):
+            if (v or {}).get('expires_at') is not None:
+                try:
+                    exp = float((v or {}).get('expires_at'))
+                except Exception:
+                    exp = now
+                if now > exp:
+                    pending.pop(k, None)
+                    continue
+            ts = str((v or {}).get('created_at') or '')
+            try:
+                t = datetime.fromisoformat(ts).timestamp()
+            except Exception:
+                t = now
+            if now - t > 86400:
+                pending.pop(k, None)
+        _save_json(JOIN_REQ_PENDING_CARD_PATH, pending)
+
+
+def admin_token() -> str:
+    admin = CFG.get('admin', {}) or {}
+    env_name = str(admin.get('auth_token_env', 'QQAGENT_ADMIN_TOKEN'))
+    return str(os.environ.get(env_name, '') or '')
+
+
+def admin_enabled() -> bool:
+    return bool((CFG.get('admin', {}) or {}).get('enabled', True))
+
+
+def _normalize_ip(value: str) -> str:
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    try:
+        ip = ipaddress.ip_address(raw)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ip)
+    except Exception:
+        return raw.lower()
+
+
+def _detect_admin_local_hosts() -> set[str]:
+    hosts = {'127.0.0.1', '::1', 'localhost'}
+    for name in ['host.docker.internal']:
+        try:
+            hosts.add(_normalize_ip(socket.gethostbyname(name)))
+        except Exception:
+            pass
+    try:
+        proc = subprocess.run(['ip', 'route', 'show', 'default'], capture_output=True, text=True, timeout=2)
+        for line in (proc.stdout or '').splitlines():
+            parts = line.split()
+            if 'via' in parts:
+                idx = parts.index('via')
+                if idx + 1 < len(parts):
+                    hosts.add(_normalize_ip(parts[idx + 1]))
+    except Exception:
+        pass
+    return {x for x in hosts if x}
+
+
+def _admin_host_allowed(client_host: str, allowed_hosts: list[str] | None = None) -> bool:
+    normalized = _normalize_ip(client_host)
+    candidates = _detect_admin_local_hosts()
+    for entry in list(allowed_hosts or []):
+        value = str(entry or '').strip()
+        if value:
+            candidates.add(value)
+    for entry in candidates:
+        value = str(entry or '').strip()
+        if not value:
+            continue
+        if '*' in value or '?' in value:
+            if fnmatch.fnmatch(normalized.lower(), value.lower()):
+                return True
+            continue
+        if '/' in value:
+            try:
+                if ipaddress.ip_address(normalized) in ipaddress.ip_network(value, strict=False):
+                    return True
+            except Exception:
+                continue
+            continue
+        if normalized == _normalize_ip(value):
+            return True
+    return False
+
+
+def ensure_admin_request(request: Request) -> None:
+    client_host = getattr(request.client, 'host', '') or ''
+    admin = CFG.get('admin', {}) or {}
+    local_only = bool(admin.get('local_only', admin.get('bind_local_only', True)))
+    allowed_hosts = list(admin.get('allowed_hosts', []) or [])
+    bearer = request.headers.get('Authorization', '')
+    header_token = request.headers.get('X-QQAgent-Admin-Token', '') or request.headers.get('X-Admin-Token', '')
+    query_token = request.query_params.get('token', '')
+
+    audit('admin_request_received', {
+        'path': str(request.url.path or ''),
+        'method': request.method,
+        'client_host': client_host,
+        'local_only': local_only,
+        'header_token_present': bool(header_token),
+        'bearer_present': bool(bearer),
+        'query_token_present': bool(query_token),
+    })
+
+    if not admin_enabled():
+        audit('admin_request_rejected', {'path': str(request.url.path or ''), 'reason': 'admin_disabled', 'client_host': client_host})
+        raise HTTPException(status_code=404, detail='admin_disabled')
+    if local_only and not _admin_host_allowed(client_host, allowed_hosts):
+        audit('admin_request_rejected', {'path': str(request.url.path or ''), 'reason': 'admin_local_only', 'client_host': client_host})
+        raise HTTPException(status_code=403, detail='admin_local_only')
+    token = admin_token()
+    if not token:
+        audit('admin_request_rejected', {'path': str(request.url.path or ''), 'reason': 'admin_token_missing_server', 'client_host': client_host})
+        raise HTTPException(status_code=503, detail='admin token not configured')
+    provided = header_token or (bearer[7:] if bearer.startswith('Bearer ') else '') or query_token
+    if provided != token:
+        audit('admin_request_rejected', {
+            'path': str(request.url.path or ''),
+            'reason': 'bad_admin_token',
+            'client_host': client_host,
+            'header_token_present': bool(header_token),
+            'bearer_present': bool(bearer),
+            'query_token_present': bool(query_token),
+        })
+        raise HTTPException(status_code=401, detail='bad_admin_token')
+
+    audit('admin_request_authorized', {'path': str(request.url.path or ''), 'client_host': client_host})
+
+
+def _resolve_target_id(body: dict[str, Any], scene: str) -> str:
+    conv = body.get('conversation_ref', {}) if isinstance(body.get('conversation_ref'), dict) else {}
+    conv_id = str(conv.get('id', '') or '').strip()
+    target = body.get('target')
+    target_id = ''
+    if isinstance(target, dict):
+        target_id = str(target.get('id', '') or target.get('target') or '').strip()
+    else:
+        target_id = str(target or '').strip()
+    if scene == 'group':
+        return conv_id or target_id or str(((body.get('media') or {}) if isinstance(body.get('media'), dict) else {}).get('target', '') or '').strip()
+    return conv_id or target_id
+
+
+def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
+    runtime = {
+        'backend_used': None,
+        'fallback_to_cli': False,
+        'fallback_used': False,
+        'cache_hit': None,
+        'cache': 'disabled',
+        'route_type': 'chat',
+        'skill': None,
+        'dry_run': dry_run,
+        'manager_tools': {
+            'memory_search_called': None,
+            'memory_get_called': None,
+            'memory_hit': None,
+            'knowledge_base_search_called': None,
+            'knowledge_base_read_called': None,
+            'knowledge_hit': None,
+            'tool_names': [],
+            'tool_call_count': 0,
+            'knowledge_sources': [],
+            'execution_trace_present': False,
+            'tool_summary_present': False,
+            'system_tools_visible': False,
+        },
+    }
+    for event in audit_events:
+        if not isinstance(event, dict):
+            continue
+        et = event.get('event_type')
+        payload = event.get('payload', {}) if isinstance(event.get('payload'), dict) else {}
+        if et == 'fast_path_hit':
+            runtime['route_type'] = 'fast_path'
+        elif et == 'pdf_context_injected':
+            runtime['route_type'] = 'skill'
+            runtime['skill'] = 'pdf_reader'
+        elif et == 'weekly_report_rate_limit_bypassed':
+            runtime['route_type'] = 'skill'
+            runtime['skill'] = 'weekly_legion_report'
+        elif et == 'defer_decision':
+            runtime['cache_hit'] = None
+            runtime['cache'] = 'disabled'
+            runtime['route_type'] = str(payload.get('defer_task_type', runtime['route_type']) or runtime['route_type'])
+        elif et == 'backend_selected':
+            runtime['backend_used'] = str(payload.get('mode', '') or runtime['backend_used'] or '')
+            runtime['fallback_to_cli'] = bool(payload.get('fallback_to_cli_enabled', False))
+        elif et == 'backend_used':
+            runtime['backend_used'] = str(payload.get('backend_used', '') or runtime['backend_used'] or '')
+            runtime['fallback_used'] = bool(payload.get('fallback_used', False))
+        elif et == 'persistent_success':
+            runtime['backend_used'] = str(payload.get('backend_used', '') or runtime['backend_used'] or 'persistent_session')
+            runtime['fallback_used'] = bool(payload.get('fallback_used', False))
+        elif et == 'manager_tool_observation':
+            runtime['manager_tools'] = {
+                'memory_search_called': payload.get('memory_search_called', None),
+                'memory_get_called': payload.get('memory_get_called', None),
+                'memory_hit': payload.get('memory_hit', None),
+                'knowledge_base_search_called': payload.get('knowledge_base_search_called', None),
+                'knowledge_base_read_called': payload.get('knowledge_base_read_called', None),
+                'knowledge_hit': payload.get('knowledge_hit', None),
+                'tool_names': list(payload.get('tool_names', []) or [])[:10],
+                'tool_call_count': int(payload.get('tool_call_count', 0) or 0),
+                'knowledge_sources': list(payload.get('knowledge_sources', []) or [])[:10],
+                'execution_trace_present': bool(payload.get('execution_trace_present', False)),
+                'tool_summary_present': bool(payload.get('tool_summary_present', False)),
+                'system_tools_visible': bool(payload.get('system_tools_visible', False)),
+            }
+    return runtime
+
+
+def _tail_runtime_from_log() -> dict[str, Any]:
+    runtime = {}
+    if not QQ_LOG_PATH.exists():
+        return runtime
+    for line in reversed(QQ_LOG_PATH.read_text(encoding='utf-8', errors='ignore').splitlines()[-120:]):
+        try:
+            entry = json.loads(line)
+        except Exception:
+            continue
+        et = entry.get('event_type')
+        payload = entry.get('payload', {}) if isinstance(entry.get('payload'), dict) else {}
+        if et == 'persistent_success' and 'backend_used' not in runtime:
+            runtime['backend_used'] = payload.get('backend_used') or 'persistent_session'
+            runtime['fallback_used'] = bool(payload.get('fallback_used', False))
+        elif et == 'backend_selected' and 'fallback_to_cli' not in runtime:
+            runtime['fallback_to_cli'] = bool(payload.get('fallback_to_cli_enabled', False))
+            runtime.setdefault('backend_used', payload.get('mode'))
+        if {'backend_used', 'fallback_to_cli', 'fallback_used'} <= set(runtime.keys()):
+            break
+    return runtime
+
+
+def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float) -> None:
+    metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
+    inbound_message_id = str(envelope.get('message_id', '') or '')
+    audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+    reply, audit_events = handle_message(
+        scene,
+        user_id,
+        group_id,
+        clean_content,
+        inbound_message_id,
+        '',
+        False,
+        False,
+        display_name=display_name,
+        raw_text=raw_text,
+        sender_card=sender_card,
+        nickname=nickname,
+        sender_title=sender_title,
+        media=envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
+        message_segments=message_segments,
+        timestamp=str(envelope.get('timestamp', '') or ''),
+        debug_skip_rate_limit=allow_debug_skip_rate_limit,
+        dry_run=staging_outbound_dry_run(),
+    )
+    audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+    for event in audit_events:
+        if isinstance(event, dict) and 'event_type' in event:
+            audit(event.get('event_type', 'unknown'), event.get('payload', {}))
+    prepared = prepare_reply(reply, task_type=_guess_task_type(clean_content), content=clean_content, scene=scene)
+    no_reply_flag = bool(prepared.get('no_reply', False))
+    if no_reply_flag or str(prepared.get('reply', '') or '').strip() == 'NO_REPLY':
+        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'no_reply': no_reply_flag})
+        return
+    raw_prepared_reply = str(prepared.get('reply', '') or '').strip()
+    if not raw_prepared_reply:
+        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_prepared_reply'})
+        return
+    maybe_json = raw_prepared_reply
+    if str(maybe_json).strip().startswith('{') and any(x in str(maybe_json) for x in ['"reply"', '"safety"', '"reason"']):
+        cleaned, detected, blocked, nested_depth = extract_clean_reply(maybe_json)
+        audit('reply_json_shell_detected', {'request_id': inbound_message_id, 'input_type': 'str', 'nested_depth': nested_depth, 'final_chars': len(cleaned), 'blocked': blocked})
+        if blocked or (str(cleaned).strip().startswith('{') and '"reply"' in str(cleaned)):
+            audit('reply_json_shell_blocked', {'request_id': inbound_message_id, 'input_type': 'str', 'nested_depth': nested_depth, 'final_chars': len(cleaned), 'blocked': True})
+            raw_prepared_reply = '我这边生成回复格式异常喵，请稍后再试。'
+        else:
+            raw_prepared_reply = cleaned
+            audit('reply_json_shell_unwrapped', {'request_id': inbound_message_id, 'input_type': 'str', 'nested_depth': nested_depth, 'final_chars': len(raw_prepared_reply), 'blocked': False})
+    final_reply = _format_group_reply(raw_prepared_reply, user_id, scene, display_name).strip() or '这个我现在不太确定喵。'
+    outbound_target_id = str(group_id or user_id)
+    runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
+    runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
+    segments_to_send = [final_reply]
+    sent = []
+    for idx, segment in enumerate(segments_to_send):
+        quoted_message_id = '' if scene == 'group' else str(envelope.get('quoted_message_id') or (metadata.get('raw_message_id') or ''))
+        allow_send, dedupe_key = _should_send_outbound_once(scene, outbound_target_id, inbound_message_id, quoted_message_id, str(segment or ''))
+        if not allow_send:
+            audit('outbound_dedupe_skipped', {
+                'scene': scene,
+                'target_id': outbound_target_id,
+                'inbound_message_id': inbound_message_id,
+                'quoted_message_id': quoted_message_id,
+                'dedupe_key': dedupe_key,
+                'reply_preview': str(segment or '')[:120],
+            })
+            sent.append({'suppressed': True, 'reason': 'outbound_dedupe', 'dedupe_key': dedupe_key})
+            continue
+        envelope_out = {
+            'message_id': f"reply-{int(time.time())}-{idx+1}",
+            'direction': 'outbound',
+            'channel': 'qq_group_default' if scene == 'group' else 'qq_friend_default',
+            'target': {'system': 'napcat', 'route_key': 'qq_group_default' if scene == 'group' else 'qq_friend_default'},
+            'conversation_ref': {'id': outbound_target_id},
+            'content_type': 'text',
+            'content': {'text': str(segment or '')},
+            'timestamp': envelope.get('timestamp'),
+            'source': {'system': 'openclaw', 'adapter': 'qqagent_unified'},
+            'user_ref': {'id': user_id, 'display_name': display_name},
+            'metadata': ({'quoted_message_id': quoted_message_id} if quoted_message_id else {}),
+        }
+        if staging_outbound_dry_run():
+            would_send_payload = napcat_adapter.to_napcat_payload(envelope_out, {'napcat': {'message_scene': 'group' if scene == 'group' else 'private'}})
+            sent.append({'dry_run': True, 'would_send_payload': would_send_payload})
+            audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
+        else:
+            if scene == 'group':
+                result = send_group_text(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or '')}, mention_sender=True)
+            else:
+                result = send_private_text(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id})
+            audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
+            sent.append(result)
+    audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
+
+
+def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '') -> str:
+    text = str(reply or '').strip()
+    if scene != 'group':
+        return text
+    mention = str(display_name or '').strip() or str(user_id or '').strip()
+    if not mention:
+        return text
+    if text.startswith(f'@{mention} '):
+        return text
+    return f'@{mention} {text}'
+
+
+def _guess_task_type(content: str) -> str:
+    text = str(content or '')
+    if any(x in text for x in ['路线', '怎么走', '公交', '地铁', '火车', '换乘', 'Bühl', 'Karlsruhe']):
+        return 'route'
+    if any(x in text for x in ['最近', '最新', '电影', '新闻', '上映', '查一下', '搜一下', '联网']):
+        return 'search'
+    if any(x in text for x in ['解释', '是什么', '什么意思', '区别', '为什么']):
+        return 'explain'
+    if any(x in text for x in ['分析', '建议', '怎么看']):
+        return 'analysis'
+    if any(x in text for x in ['你是谁', '你叫什么', '你记得我吗', '关系']):
+        return 'persona'
+    return 'chat'
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
+
+
+def _normalize_dedupe_content(reply_text: str) -> str:
+    return ' '.join(str(reply_text or '').split())
+
+
+def _outbound_dedupe_key(scene: str, target_id: str, quoted_message_id: str, reply_text: str) -> str:
+    raw = json.dumps({
+        'scene': scene,
+        'target_id': str(target_id or ''),
+        'quoted_message_id': str(quoted_message_id or ''),
+        'reply_text': _normalize_dedupe_content(reply_text),
+    }, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def _should_send_outbound_once(scene: str, target_id: str, inbound_message_id: str, quoted_message_id: str, reply_text: str, ttl_seconds: int = OUTBOUND_DEDUPE_TTL_SECONDS) -> tuple[bool, str]:
+    key = _outbound_dedupe_key(scene, target_id, quoted_message_id, reply_text)
+    return True, key
+
+
+def safe_log_excerpt(path: Path, limit: int = 100) -> list[str]:
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding='utf-8', errors='ignore').splitlines()[-limit:]
+    redacted = []
+    for line in lines:
+        s = line.replace('/home/leon/OpenClawWorkspaces', '[workspace]')
+        for key in ['token', 'auth-profile', 'private_key', 'Authorization']:
+            if key.lower() in s.lower():
+                s = '[redacted]'
+                break
+        redacted.append(s[:1000])
+    return redacted
+
+
+@app.get('/health')
+async def health():
+    return {'status': 'ok', 'service': 'qqagent-unified'}
+
+
+@app.get('/static/weekly_reports/{file_path:path}')
+async def static_weekly_report(file_path: str):
+    try:
+        candidate = (WEEKLY_REPORTS_DIR / str(file_path or '')).resolve()
+        candidate.relative_to(WEEKLY_REPORTS_DIR)
+        if not candidate.exists() or not candidate.is_file():
+            raise HTTPException(status_code=404, detail='not_found')
+        return FileResponse(candidate)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=403, detail='forbidden')
+
+
+@app.post('/api/v1/messages/send')
+async def send_message(request: Request):
+    body = await request.json()
+    scene = 'group' if str(body.get('channel', '')).endswith('group_default') else 'private'
+    target_id = _resolve_target_id(body, scene)
+    if not target_id:
+        raise HTTPException(status_code=400, detail='missing_target_id')
+    text = ''
+    content = body.get('content')
+    if isinstance(content, dict):
+        text = str(content.get('text', '') or '')
+    elif isinstance(content, str):
+        text = content
+    effective_dry_run = bool(body.get('dry_run', False)) or staging_outbound_dry_run()
+    if effective_dry_run:
+        return {'accepted': True, 'dry_run': True, 'target_id': target_id, 'scene': scene, 'text_preview': str(text or '')[:120]}
+    if scene == 'group':
+        result = send_group_text(target_id, text, source='manual_send', context={'api': '/api/v1/messages/send'})
+    else:
+        result = send_private_text(target_id, text, source='manual_send', context={'api': '/api/v1/messages/send'})
+    if not bool(result.get('success', False)):
+        raise HTTPException(status_code=502, detail=result)
+    return {'accepted': True, 'adapter_response': result}
+
+
+@app.post('/api/v1/webhooks/napcat')
+async def napcat_webhook(request: Request):
+    ingress_started_at = time.time()
+    body = await request.json()
+    header_token = request.headers.get(NAPCAT_CFG['napcat']['auth']['header_name'], '')
+    query_token = request.query_params.get('token', '')
+    expected_token = NAPCAT_CFG['napcat']['auth']['token']
+    if NAPCAT_CFG['napcat']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
+        raise HTTPException(status_code=401, detail='bad_napcat_token')
+
+    _cleanup_join_state()
+    post_type = str(body.get('post_type', '') or '')
+    if post_type == 'request' and str(body.get('request_type', '') or '') == 'group' and str(body.get('sub_type', '') or '') == 'add':
+        audit('join_request_dispatch_started', {'group_id': str(body.get('group_id') or ''), 'user_id': str(body.get('user_id') or '')})
+        result = join_request_review.handle_group_add_request(body, audit=audit)
+        return JSONResponse(result)
+
+    if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase':
+        group_id = str(body.get('group_id') or '')
+        user_id = str(body.get('user_id') or '')
+        audit('join_notice_dispatch_started', {'group_id': group_id, 'user_id': user_id})
+        rename_result = join_card_rename.handle_group_increase(body, audit=audit)
+        welcome_result = join_welcome.handle_group_increase(body, rename_result=rename_result, audit=audit)
+        return JSONResponse({'accepted': True, 'handled': True, 'rename_result': rename_result, 'welcome_result': welcome_result})
+
+    route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
+    envelope = normalize_napcat_event(body, route_key)
+    audit('inbound_napcat_raw', {
+        'post_type': str(body.get('post_type', '') or ''),
+        'message_type': str(body.get('message_type', '') or ''),
+        'group_id': str(body.get('group_id', '') or ''),
+        'user_id': str(body.get('user_id', '') or ''),
+        'message_id': str(body.get('message_id', '') or ''),
+        'message_format': str(body.get('message_format', '') or ''),
+        'raw_message': body.get('raw_message', ''),
+        'message': body.get('message', []),
+    })
+    audit('inbound_napcat_envelope', envelope)
+    if str(body.get('post_type', '') or '') == 'message_sent' or str(body.get('message_sent_type', '') or '') == 'self':
+        audit('inbound_napcat_self_message_ignored', {
+            'message_id': str(body.get('message_id', '') or ''),
+            'post_type': str(body.get('post_type', '') or ''),
+            'message_sent_type': str(body.get('message_sent_type', '') or ''),
+            'group_id': str(body.get('group_id', '') or ''),
+            'user_id': str(body.get('user_id', '') or ''),
+        })
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'self_sent'})
+    scene = envelope.get('channel', {}).get('scene', 'private')
+    raw_text = envelope.get('content', {}).get('text', '')
+    message_segments = envelope.get('message_segments', [])
+    self_id = str(envelope.get('account_ref', {}).get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', ''))
+    qq_at_segment_hit = bool(scene == 'private')
+    textual_bot_mention_hit = False
+    mention_source = 'none'
+    matched_prefix = ''
+    mentioned = scene == 'private'
+    clean_content = raw_text.strip()
+    if scene == 'group':
+        qq_at_segment_hit = any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')) == self_id for seg in message_segments)
+        if qq_at_segment_hit:
+            kept_parts: list[str] = []
+            for seg in message_segments:
+                if not isinstance(seg, dict):
+                    continue
+                seg_type = seg.get('type')
+                data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+                if seg_type == 'text':
+                    kept_parts.append(str(data.get('text', '')))
+                    continue
+                if seg_type == 'at':
+                    qq = str(data.get('qq', '') or '').strip()
+                    if qq and qq != self_id:
+                        name = str(data.get('name') or data.get('display') or qq).strip() or qq
+                        kept_parts.append(f' @{name} ')
+            clean_content = ''.join(kept_parts).strip()
+            mention_source = 'qq_at_segment'
+        else:
+            textual_hit, textual_source, matched_prefix, textual_clean = _extract_textual_bot_mention(raw_text)
+            textual_bot_mention_hit = bool(textual_hit)
+            if textual_bot_mention_hit:
+                clean_content = str(textual_clean or '').strip()
+                mention_source = textual_source
+                audit('textual_bot_mention_detected', {
+                    'raw_content': str(raw_text or '')[:500],
+                    'clean_content': str(clean_content or '')[:500],
+                    'mention_source': mention_source,
+                    'matched_prefix': str(matched_prefix or '')[:80],
+                })
+                audit('bot_mention_normalized', {
+                    'raw_content': str(raw_text or '')[:500],
+                    'clean_content': str(clean_content or '')[:500],
+                    'mention_source': mention_source,
+                    'matched_prefix': str(matched_prefix or '')[:80],
+                })
+            else:
+                if re.search(r'alyx', str(raw_text or ''), flags=re.I):
+                    audit('textual_bot_mention_ignored', {
+                        'raw_content': str(raw_text or '')[:500],
+                        'clean_content': str(raw_text or '')[:500],
+                        'mention_source': 'none',
+                        'matched_prefix': '',
+                    })
+    mentioned = bool(scene == 'private' or qq_at_segment_hit or textual_bot_mention_hit)
+    if scene == 'private':
+        mention_source = 'qq_at_segment'
+
+    if mentioned and not str(clean_content or '').strip():
+        clean_content = 'help'
+    audit('inbound_text_normalized', {
+        'raw_message': str(body.get('raw_message', '') or '')[:500],
+        'raw_content': str(raw_text or '')[:500],
+        'content': str(((envelope.get('content') or {}) if isinstance(envelope.get('content'), dict) else {}).get('text', '') or '')[:500],
+        'clean_content': str(clean_content or '')[:500],
+        'message_text_after_at_removed': str(clean_content or '')[:500],
+        'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
+        'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
+        'message_id': str(envelope.get('message_id', '') or ''),
+        'is_at_bot': bool(mentioned),
+        'qq_at_segment_hit': bool(qq_at_segment_hit),
+        'textual_bot_mention_hit': bool(textual_bot_mention_hit),
+        'has_bot_mention': bool(mentioned),
+        'mention_source': mention_source,
+        'will_enter_main_route': bool(mentioned),
+    })
+    audit('current_text_extracted', {
+        'raw_message': str(raw_text or '')[:300],
+        'current_text': str(clean_content or '')[:300],
+        'current_text_chars': len(str(clean_content or '')),
+    })
+    user_id = envelope.get('user_ref', {}).get('id') or ''
+    group_id = envelope.get('conversation_ref', {}).get('id') if scene == 'group' else ''
+    display_name = ((envelope.get('user_ref') or {}).get('display_name') if isinstance(envelope.get('user_ref'), dict) else '') or user_id
+    metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
+    sender_card = str(metadata.get('sender_card', '') or '').strip()
+    nickname = str(metadata.get('sender_nickname', '') or metadata.get('nickname', '') or '').strip()
+    sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
+    if scene == 'group':
+        tm_ctx = {
+            'scene': scene,
+            'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
+            'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
+            'display_name': str(display_name or ''),
+            'sender_card': str(sender_card or ''),
+            'nickname': str(nickname or ''),
+            'sender_title': str(sender_title or ''),
+            'message_id': str(envelope.get('message_id', '') or ''),
+            'message_segments': message_segments,
+            'media': envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
+            'raw_text': raw_text,
+            'content': clean_content,
+            'dry_run': staging_outbound_dry_run(),
+        }
+    if not mentioned:
+        if scene == 'group':
+            try:
+                amc = all_members_counter.try_handle(clean_content, tm_ctx)
+                if isinstance(amc, dict) and amc.get('handled'):
+                    amc_reply = str(amc.get('reply') or '').strip()
+                    if amc_reply:
+                        final_reply = _format_group_reply(amc_reply, str(user_id or ''), 'group', str(display_name or ''))
+                        send_group_text(str(group_id or ''), final_reply, source='all_members_counter', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or '')}, mention_sender=True)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'all_members_counter'})
+            except Exception as exc:
+                audit('all_members_counter_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+            try:
+                auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(clean_content, tm_ctx)
+                if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
+                    audit('wotb_auto_bind_confirm_non_at_detected', {
+                        'group_id': tm_ctx['group_id'],
+                        'user_id': tm_ctx['user_id'],
+                        'message_id': tm_ctx['message_id'],
+                        'content_preview': str(clean_content or '')[:80],
+                    })
+                    reply_text = str(auto_bind_confirm.get('reply') or '').strip()
+                    if reply_text:
+                        final_reply = _format_group_reply(reply_text, str(user_id or ''), 'group', str(display_name or ''))
+                        send_group_text(str(group_id or ''), final_reply, source='wotb_auto_bind_confirm_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or '')}, mention_sender=True)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_auto_bind_confirm_non_at'})
+            except Exception as exc:
+                audit('wotb_auto_bind_confirm_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+            try:
+                team_match.maybe_process_team_match_due_tasks(tm_ctx)
+            except Exception as exc:
+                audit('team_match_due_task_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+            try:
+                if str(user_id or '') != str(self_id or ''):
+                    _non_mention_capture_user_memory(str(group_id or ''), str(user_id or ''), str(envelope.get('message_id', '') or ''), str(raw_text or ''), message_segments, str(self_id or ''))
+            except Exception as exc:
+                audit('non_mention_user_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
+            try:
+                handled = team_match.observe_non_at_group_message(clean_content, tm_ctx)
+                if isinstance(handled, dict) and handled.get('handled'):
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': str(handled.get('action') or 'team_match')})
+            except Exception as exc:
+                audit('team_match_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'not_mentioned'})
+    body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
+    header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'
+    header_skip_rl = str(request.headers.get('X-QQAgent-Debug-Skip-RateLimit', '') or '').lower() == 'true'
+    source_value = str(body.get('source', '') or '')
+    client_host = getattr(request.client, 'host', '') or ''
+    local_request = client_host in {'127.0.0.1', '::1', 'localhost'}
+    allow_debug_skip_rate_limit = staging_outbound_dry_run() and (source_value == 'test' or local_request) and (body_debug_skip_rate_limit or header_skip_rl or header_debug)
+    if body_debug_skip_rate_limit or header_skip_rl or header_debug:
+        audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
+    threading.Thread(target=_process_napcat_message_async, args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at), daemon=True).start()
+    return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
+
+
+@app.get('/admin', response_class=HTMLResponse)
+async def admin_home():
+    if not admin_enabled():
+        raise HTTPException(status_code=404, detail='admin_disabled')
+    if not admin_token():
+        return HTMLResponse('admin token not configured', status_code=503)
+    return HTMLResponse('''<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>QQAgent 管理后台</title>
+  <style>
+    :root { color-scheme: light; }
+    body { font-family: sans-serif; margin: 24px; color: #111827; background: #f3f4f6; }
+    .card { background: #ffffff; border-radius: 12px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 16px; }
+    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .hidden { display: none; }
+    .status-ok { color: #166534; }
+    .status-error { color: #b91c1c; }
+    .muted { color: #6b7280; }
+    input { min-width: 320px; padding: 8px 10px; }
+    button { padding: 8px 12px; cursor: pointer; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .metric { background: #f9fafb; border-radius: 10px; padding: 12px; }
+    .metric .label { font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+    .metric .value { font-size: 16px; font-weight: 600; word-break: break-word; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #111827; color: #e5e7eb; padding: 12px; border-radius: 10px; min-height: 72px; }
+  </style>
+</head>
+<body>
+  <h1>QQAgent 管理后台</h1>
+  <p class="muted">管理接口使用 <code>X-QQAgent-Admin-Token</code> 请求头进行鉴权。</p>
+
+  <section id="loginPanel" class="card">
+    <h2>登录</h2>
+    <form id="loginForm" class="row">
+      <input id="adminToken" type="password" placeholder="管理口令" autocomplete="off" />
+      <button id="loginButton" type="submit">登录</button>
+    </form>
+    <p id="loginMessage" class="muted">请输入管理口令以进入控制台。</p>
+  </section>
+
+  <section id="dashboardPanel" class="card hidden">
+    <div class="row" style="justify-content: space-between; align-items: flex-start;">
+      <div>
+        <h2 style="margin: 0 0 8px 0;">控制台</h2>
+        <div id="sessionState" class="status-ok">已登录</div>
+      </div>
+      <div class="row">
+        <button type="button" id="reloadStatusButton">刷新状态</button>
+        <button type="button" id="logoutButton">退出登录</button>
+      </div>
+    </div>
+
+    <h3>系统状态</h3>
+    <div id="statusGrid" class="grid">
+      <div class="metric"><div class="label">服务</div><div class="value" id="serviceValue">-</div></div>
+      <div class="metric"><div class="label">后端模式</div><div class="value" id="backendModeValue">-</div></div>
+      <div class="metric"><div class="label">会话模式</div><div class="value" id="conversationModeValue">-</div></div>
+      <div class="metric"><div class="label">异步回复</div><div class="value" id="asyncEnabledValue">-</div></div>
+      <div class="metric"><div class="label">持久后端</div><div class="value" id="persistentBackendValue">-</div></div>
+      <div class="metric"><div class="label">NapCat 状态</div><div class="value" id="napcatHealthValue">-</div></div>
+    </div>
+
+    <h3>快捷操作</h3>
+    <div class="row">
+      <button type="button" id="viewLogsButton">查看日志</button>
+      <button type="button" id="weeklyStatusButton">周报状态</button>
+      <button type="button" id="knowledgeStatusButton">知识库状态</button>
+    </div>
+
+    <h3>原始响应</h3>
+    <pre id="apiOutput">等待操作。</pre>
+  </section>
+
+  <script>
+    const TOKEN_KEY = 'qqagent_admin_token';
+
+    function el(id) {
+      return document.getElementById(id);
+    }
+
+    function setText(id, value) {
+      const node = el(id);
+      if (node) {
+        node.textContent = value;
+      }
+    }
+
+    function getStoredToken() {
+      return sessionStorage.getItem(TOKEN_KEY) || '';
+    }
+
+    function setStoredToken(token) {
+      sessionStorage.setItem(TOKEN_KEY, token);
+    }
+
+    function clearStoredToken() {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+
+    function showLogin(message, isError) {
+      el('loginPanel').classList.remove('hidden');
+      el('dashboardPanel').classList.add('hidden');
+      const node = el('loginMessage');
+      node.textContent = message || '请输入管理口令以进入控制台。';
+      node.className = isError ? 'status-error' : 'muted';
+      setText('apiOutput', '等待操作。');
+    }
+
+    function showDashboard(message) {
+      el('loginPanel').classList.add('hidden');
+      el('dashboardPanel').classList.remove('hidden');
+      setText('sessionState', message || '已登录');
+    }
+
+    function formatValue(value) {
+      if (value === true) return '是';
+      if (value === false) return '否';
+      if (value === 'ok') return '正常';
+      if (value === 'unavailable' || value === 'down') return '不可用';
+      if (value === 'degraded') return '异常';
+      return String(value ?? '-');
+    }
+
+    function renderStatus(data) {
+      setText('serviceValue', formatValue(data.service));
+      setText('backendModeValue', formatValue(data.backend_mode));
+      setText('conversationModeValue', formatValue(data.conversation_mode));
+      setText('asyncEnabledValue', formatValue(data.async_enabled));
+      setText('persistentBackendValue', formatValue(data.persistent_backend_enabled));
+      setText('napcatHealthValue', formatValue(data.napcat_api_health));
+    }
+
+    async function requestWithStoredToken(path) {
+      const token = getStoredToken();
+      return fetch(path, {
+        method: 'GET',
+        headers: { 'X-QQAgent-Admin-Token': token }
+      });
+    }
+
+    async function readResponseText(res) {
+      try {
+        return await res.text();
+      } catch (e) {
+        return '读取响应内容失败: ' + (e && e.message ? e.message : String(e));
+      }
+    }
+
+    async function login(event) {
+      if (event) {
+        event.preventDefault();
+      }
+      const token = (el('adminToken').value || '').trim();
+      if (!token) {
+        showLogin('管理口令无效', true);
+        return;
+      }
+      setText('loginMessage', '正在登录...');
+      try {
+        const res = await fetch('/admin/api/status', {
+          method: 'GET',
+          headers: { 'X-QQAgent-Admin-Token': token }
+        });
+        const text = await readResponseText(res);
+        if (res.status === 200) {
+          setStoredToken(token);
+          let data = {};
+          try {
+            data = JSON.parse(text);
+          } catch (e) {
+            data = { raw: text };
+          }
+          showDashboard('已登录');
+          renderStatus(data);
+          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          el('adminToken').value = '';
+          return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          clearStoredToken();
+          showLogin('管理口令无效', true);
+          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          return;
+        }
+        clearStoredToken();
+        showLogin('登录失败', true);
+        setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+      } catch (e) {
+        clearStoredToken();
+        showLogin('登录请求失败', true);
+        setText('apiOutput', '请求失败: ' + (e && e.message ? e.message : String(e)));
+      }
+    }
+
+    async function reloadStatus() {
+      if (!getStoredToken()) {
+        showLogin('请输入管理口令以进入控制台。', false);
+        return;
+      }
+      setText('sessionState', '已登录，正在刷新状态...');
+      try {
+        const res = await requestWithStoredToken('/admin/api/status');
+        const text = await readResponseText(res);
+        if (res.status === 200) {
+          const data = JSON.parse(text);
+          showDashboard('已登录');
+          renderStatus(data);
+          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          clearStoredToken();
+          showLogin('管理口令无效', true);
+          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          return;
+        }
+        setText('sessionState', '已登录，但刷新状态失败');
+        setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+      } catch (e) {
+        setText('sessionState', '已登录，但请求失败');
+        setText('apiOutput', '请求失败: ' + (e && e.message ? e.message : String(e)));
+      }
+    }
+
+    async function loadJsonIntoOutput(path) {
+      try {
+        const res = await requestWithStoredToken(path);
+        const text = await readResponseText(res);
+        if (res.status === 401 || res.status === 403) {
+          clearStoredToken();
+          showLogin('管理口令无效', true);
+        }
+        setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+      } catch (e) {
+        setText('apiOutput', '请求失败: ' + (e && e.message ? e.message : String(e)));
+      }
+    }
+
+    function logout() {
+      clearStoredToken();
+      el('adminToken').value = '';
+      showLogin('已退出登录。', false);
+    }
+
+    window.addEventListener('error', function (e) {
+      setText('apiOutput', '脚本错误: ' + (e && e.message ? e.message : String(e)));
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', login);
+    document.getElementById('reloadStatusButton').addEventListener('click', reloadStatus);
+    document.getElementById('logoutButton').addEventListener('click', logout);
+    document.getElementById('viewLogsButton').addEventListener('click', function () { loadJsonIntoOutput('/admin/api/logs'); });
+    document.getElementById('weeklyStatusButton').addEventListener('click', function () { loadJsonIntoOutput('/admin/api/weekly-report'); });
+    document.getElementById('knowledgeStatusButton').addEventListener('click', function () { loadJsonIntoOutput('/admin/api/knowledge'); });
+
+    window.addEventListener('load', function () {
+      if (getStoredToken()) {
+        showDashboard('已登录，正在恢复会话...');
+        reloadStatus();
+      } else {
+        showLogin('请输入管理口令以进入控制台。', false);
+      }
+    });
+  </script>
+</body>
+</html>''')
+
+@app.get('/admin/api/status')
+async def admin_status(request: Request):
+    ensure_admin_request(request)
+    napcat_health = 'unknown'
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            r = await client.get(NAPCAT_CFG['napcat']['api_base'])
+            napcat_health = 'ok' if r.status_code < 500 else 'degraded'
+    except Exception:
+        napcat_health = 'down'
+    return {
+        'service': 'qqagent-unified',
+        'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
+        'conversation_mode': 'inprocess',
+        'async_enabled': bool((CFG.get('async_reply', {}) or {}).get('enabled', False)),
+        'persistent_backend_enabled': bool((CFG.get('persistent_backend', {}) or {}).get('enabled', False)),
+        'napcat_api_health': napcat_health,
+    }
+
+
+@app.get('/admin/api/config')
+async def admin_config(request: Request):
+    ensure_admin_request(request)
+    acl = CFG.get('acl', {}) or {}
+    return {
+        'allowed_groups': acl.get('allowed_groups', []),
+        'private_allowed_users': acl.get('private_allowed_users', []),
+        'rate_limit': CFG.get('rate_limit', {}),
+        'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
+        'weekly_report_target_groups': get_groups_for_feature('weekly_report'),
+        'admin_enabled': admin_enabled(),
+    }
+
+
+@app.get('/admin/api/logs')
+async def admin_logs(request: Request):
+    ensure_admin_request(request)
+    return {
+        'audit': safe_log_excerpt(AUDIT_PATH),
+        'qqagent': safe_log_excerpt(QQ_LOG_PATH),
+    }
+
+
+@app.get('/admin/api/weekly-report')
+async def admin_weekly_report(request: Request):
+    ensure_admin_request(request)
+    meta_path = BASE / 'qq_agent_service/state/weekly_reports/2026-W18/metadata.json'
+    data = {}
+    if meta_path.exists():
+        try:
+            data = json.loads(meta_path.read_text(encoding='utf-8'))
+        except Exception:
+            data = {}
+    return {
+        'status': data.get('status'),
+        'pending_download_count': data.get('pending_download_count'),
+        'rejected_invalid_image': data.get('rejected_invalid_image'),
+        'subgroups': data.get('subgroups', []),
+    }
+
+
+@app.get('/admin/api/knowledge')
+async def admin_knowledge(request: Request):
+    ensure_admin_request(request)
+    manifest = BASE / 'QQManagerAgent/knowledge_base/manifest.json'
+    listing = {}
+    if manifest.exists():
+        try:
+            listing = json.loads(manifest.read_text(encoding='utf-8'))
+        except Exception:
+            listing = {}
+    return {'manifest': listing}
+
+
+@app.post('/admin/api/smoke-test')
+async def admin_smoke_test(request: Request):
+    ensure_admin_request(request)
+    body = await request.json()
+    content = str(body.get('content', '') or '')
+    send_to_qq = bool(body.get('send_to_qq', False))
+    reply, events = handle_message('private', '534612161', '', content, message_id='admin-smoke', debug_sync=True, debug_skip_cache=True)
+    runtime = _runtime_from_events(events, 'private', staging_outbound_dry_run())
+    return {'reply': reply, 'send_to_qq': send_to_qq, 'audit_events': events, 'runtime': runtime}

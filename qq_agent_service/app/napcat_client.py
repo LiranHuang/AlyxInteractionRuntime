@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+
+QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
+NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+
+
+class NapCatClientService:
+    def __init__(self) -> None:
+        cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
+        nap = cfg.get('napcat', {}) if isinstance(cfg, dict) else {}
+        self.api_base = str(nap.get('api_base', 'http://127.0.0.1:3001')).rstrip('/')
+        self.auth = nap.get('auth', {}) if isinstance(nap.get('auth'), dict) else {}
+
+    def _headers(self) -> dict[str, str]:
+        headers = {'Content-Type': 'application/json'}
+        if self.auth.get('enabled') and self.auth.get('token'):
+            headers[str(self.auth.get('header_name', 'Authorization'))] = str(self.auth.get('token'))
+        return headers
+
+    def is_success(self, response_json: dict[str, Any] | None, http_status: int) -> bool:
+        body = response_json if isinstance(response_json, dict) else {}
+        if int(http_status or 0) < 200 or int(http_status or 0) >= 300:
+            return False
+        if body.get('error') not in (None, '', {}):
+            return False
+        retcode = body.get('retcode', None)
+        if retcode is not None:
+            try:
+                return int(retcode) == 0
+            except Exception:
+                return False
+        status = str(body.get('status', '') or '').strip().lower()
+        if status in {'ok', 'success'}:
+            return True
+        if status in {'failed', 'error'}:
+            return False
+        msg = f"{body.get('message', '')} {body.get('wording', '')}".lower()
+        if any(x in msg for x in ['failed', 'error', 'not found', 'invalid', 'forbidden', '失败', '拒绝']):
+            return False
+        return True
+
+    def call_api(self, action: str, payload: dict[str, Any], timeout: int = 12) -> dict[str, Any]:
+        path = f"/{str(action).lstrip('/')}"
+        url = f'{self.api_base}{path}'
+        try:
+            r = httpx.post(url, json=payload, headers=self._headers(), timeout=timeout)
+            body = r.json() if r.text else {}
+            if not isinstance(body, dict):
+                body = {'raw': preview_text(r.text, 300)}
+            ok = self.is_success(body, r.status_code)
+            res = {'ok': ok, 'status_code': r.status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed'}
+            audit('napcat_api_call', action=path, ok=ok, status_code=r.status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120))
+            return res
+        except Exception as exc:
+            audit('napcat_api_call_failed', action=path, error=preview_text(str(exc), 300))
+            return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception'}
+
+    def send_group_msg(self, group_id: str | int, message: str) -> dict[str, Any]:
+        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': str(message or '')})
+
+    def send_private_msg(self, user_id: str | int, message: str) -> dict[str, Any]:
+        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': str(message or '')})
+
+    def send_group_segments(self, group_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
+        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': list(segments or [])})
+
+    def set_group_card(self, group_id: str | int, user_id: str | int, card: str) -> dict[str, Any]:
+        audit('napcat_set_group_card_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), card=preview_text(card, 80))
+        return self.call_api('set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card or '')})
+
+    def get_group_member_info(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
+        return self.call_api('get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': bool(no_cache)})
+
+    def get_group_member_list(self, group_id: str | int) -> dict[str, Any]:
+        return self.call_api('get_group_member_list', {'group_id': int(group_id)})
+
+    def set_group_add_request(self, flag: str, sub_type: str = 'add', approve: bool = True, reason: str = '') -> dict[str, Any]:
+        return self.call_api('set_group_add_request', {'flag': str(flag or ''), 'sub_type': str(sub_type or 'add'), 'approve': bool(approve), 'reason': str(reason or '')})
+
+    def get_msg(self, message_id: str | int) -> dict[str, Any]:
+        return self.call_api('get_msg', {'message_id': int(message_id)})
+
+
+_CLIENT: NapCatClientService | None = None
+
+
+def get_napcat_client() -> NapCatClientService:
+    global _CLIENT
+    if _CLIENT is None:
+        _CLIENT = NapCatClientService()
+    return _CLIENT

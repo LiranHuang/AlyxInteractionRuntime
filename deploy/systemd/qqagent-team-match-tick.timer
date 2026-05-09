@@ -1,0 +1,11 @@
+[Unit]
+Description=Run QQAgent team match background tick every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Persistent=true
+Unit=qqagent-team-match-tick.service
+
+[Install]
+WantedBy=timers.target

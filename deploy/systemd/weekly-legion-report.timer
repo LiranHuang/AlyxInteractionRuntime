@@ -1,0 +1,10 @@
+[Unit]
+Description=Run weekly legion report job every Thursday 00:05 Asia/Shanghai
+
+[Timer]
+OnCalendar=Thu *-*-* 00:05:00
+Persistent=true
+Unit=weekly-legion-report.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+import hashlib
+import base64
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
+DEFAULT_TTL_SECONDS = 3
+
+
+def _load_json(path: Path, default: Any) -> Any:
+    try:
+        if not path.exists():
+            return default
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return default
+
+
+def _save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _normalize_text(text: str) -> str:
+    return ' '.join(str(text or '').strip().split())
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.sha256(_normalize_text(text).encode('utf-8')).hexdigest()[:16]
+
+
+def _dedupe_key(target_id: str, source: str, text: str) -> str:
+    return f"{str(target_id or '').strip()}:{str(source or '').strip()}:{_hash_text(text)}"
+
+
+def _dedupe_should_suppress(target_id: str, source: str, text: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> tuple[bool, str]:
+    key = _dedupe_key(target_id, source, text)
+    now = time.time()
+    data = _load_json(OUTBOUND_DEDUPE_PATH, {})
+    data = data if isinstance(data, dict) else {}
+    for k in list(data.keys()):
+        try:
+            ts = float(data.get(k, 0) or 0)
+        except Exception:
+            ts = 0
+        if now - ts > max(1, ttl_seconds):
+            data.pop(k, None)
+    ts = float(data.get(key, 0) or 0)
+    if ts and now - ts <= max(1, ttl_seconds):
+        _save_json(OUTBOUND_DEDUPE_PATH, data)
+        return True, key
+    data[key] = now
+    _save_json(OUTBOUND_DEDUPE_PATH, data)
+    return False, key
+
+
+def _prepare_text(text: str, source: str) -> str:
+    normalized = normalize_model_reply(text)
+    guarded = final_outbound_text_guard(normalized)
+    if guarded != str(text or '').strip() and guarded == '我这边生成回复格式异常喵，请稍后再试。':
+        audit('outbound_json_shell_blocked', source=str(source or ''), message_preview=preview_text(text, 120))
+    return guarded
+
+
+def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = None) -> tuple[str, bool]:
+    s = str(text or '').strip()
+    if not s:
+        return s, False
+    # strip only leading plain @xxx prefix; keep body @ mentions untouched
+    m = re.match(r'^@[^\s]{1,40}\s+', s)
+    if m:
+        return s[m.end():].lstrip(), True
+    if display_names:
+        for d in display_names:
+            dn = str(d or '').strip()
+            if dn and s.startswith(f'@{dn} '):
+                return s[len(dn) + 2:].lstrip(), True
+    return s, False
+
+
+def _resolve_mentions(context: dict[str, Any] | None, mention_user_ids: list[str] | None, mention_sender: bool) -> list[str]:
+    out: list[str] = []
+    for uid in list(mention_user_ids or []):
+        v = str(uid or '').strip()
+        if v and v not in out:
+            out.append(v)
+    if mention_sender:
+        ctx = context or {}
+        uid = str(((ctx.get('current_speaker') or {}).get('user_id') if isinstance(ctx.get('current_speaker'), dict) else '') or ctx.get('sender_user_id') or ctx.get('user_id') or '').strip()
+        if uid and uid not in out:
+            out.insert(0, uid)
+    return out
+
+
+def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str) -> dict[str, Any]:
+    return {
+        'success': bool(success),
+        'status_code': int(status_code or 0),
+        'retcode': (body or {}).get('retcode') if isinstance(body, dict) else None,
+        'status': (body or {}).get('status') if isinstance(body, dict) else None,
+        'message': preview_text((body or {}).get('message', '') if isinstance(body, dict) else '', 120),
+        'wording': preview_text((body or {}).get('wording', '') if isinstance(body, dict) else '', 120),
+        'source': str(source or ''),
+        'group_id': safe_group_id(target_id) if is_group else '',
+        'user_id': '' if is_group else safe_user_id(target_id),
+        'message_preview': preview_text(message, 120),
+        'message_chars': len(str(message or '')),
+    }
+
+
+def build_image_segment(image_url_or_path: str, *, source: str = '', log_event: str = 'outbound_image_segment_normalized') -> tuple[dict[str, Any], dict[str, Any]]:
+    file_value = str(image_url_or_path or '').strip()
+    payload_type = 'unknown'
+    file_size = 0
+    exists = False
+    if file_value.startswith('http://') or file_value.startswith('https://'):
+        payload_type = 'url'
+    else:
+        try:
+            candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
+            exists = candidate.exists() and candidate.is_file()
+            if exists:
+                file_size = int(candidate.stat().st_size)
+                raw = candidate.read_bytes()
+                file_value = f"base64://{base64.b64encode(raw).decode('ascii')}"
+                payload_type = 'base64'
+            else:
+                payload_type = 'file'
+        except Exception:
+            payload_type = 'file'
+    audit(
+        log_event,
+        source=str(source or ''),
+        image_path=preview_text(str(image_url_or_path or ''), 200),
+        image_exists=bool(exists),
+        file_size=int(file_size),
+        image_payload_type=payload_type,
+        image_payload_preview=preview_text(file_value, 80),
+    )
+    return {'type': 'image', 'data': {'file': file_value}}, {
+        'image_payload_type': payload_type,
+        'image_exists': bool(exists),
+        'file_size': int(file_size),
+        'image_payload_preview': preview_text(file_value, 80),
+    }
+
+
+def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
+    if not isinstance(text, str):
+        audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
+        return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
+    if '[object Object]' in text:
+        audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(text, 120))
+        return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
+    prepared = _prepare_text(text, source)
+    if '[object Object]' in str(prepared or ''):
+        audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
+        return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
+    resolved_mentions = _resolve_mentions(context, mention_user_ids, mention_sender)
+    prepared, stripped = strip_leading_plain_at_prefix(prepared)
+    if stripped:
+        audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(prepared, 120))
+    audit('outbound_mentions_resolved', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120))
+    if not str(prepared or '').strip():
+        audit('outbound_empty_skipped', source=str(source or ''), group_id=safe_group_id(group_id))
+        return {'success': False, 'skipped': True, 'reason': 'empty'}
+    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    if suppress:
+        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+    segments: list[dict[str, Any]] = []
+    for uid in resolved_mentions:
+        segments.append({'type': 'at', 'data': {'qq': str(uid)}})
+        segments.append({'type': 'text', 'data': {'text': ' '}})
+    if prepared:
+        segments.append({'type': 'text', 'data': {'text': prepared}})
+    use_segments = len(resolved_mentions) > 0
+    if use_segments:
+        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120))
+    else:
+        audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared))
+    res = get_napcat_client().send_group_segments(group_id, segments) if use_segments else get_napcat_client().send_group_msg(group_id, prepared)
+    ok = bool(res.get('ok'))
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    status_code = int(res.get('status_code') or 0)
+    payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared)
+    audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
+    return payload
+
+
+def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+    if not isinstance(text, str):
+        audit('outbound_non_string_text_blocked', source=str(source or ''), user_id=safe_user_id(user_id), text_type=type(text).__name__)
+        return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
+    if '[object Object]' in text:
+        audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(text, 120))
+        return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
+    prepared = _prepare_text(text, source)
+    if '[object Object]' in str(prepared or ''):
+        audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120))
+        return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
+    if not str(prepared or '').strip():
+        audit('outbound_empty_skipped', source=str(source or ''), user_id=safe_user_id(user_id))
+        return {'success': False, 'skipped': True, 'reason': 'empty'}
+    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    if suppress:
+        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+    audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared))
+    res = get_napcat_client().send_private_msg(user_id, prepared)
+    ok = bool(res.get('ok'))
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    status_code = int(res.get('status_code') or 0)
+    payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared)
+    audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
+    return payload
+
+
+def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    normalized: list[dict[str, Any]] = []
+    for seg in list(segments or []):
+        if not isinstance(seg, dict):
+            continue
+        st = str(seg.get('type') or '').strip().lower()
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        if st == 'image':
+            image_input = str(data.get('file') or '')
+            img_seg, _ = build_image_segment(image_input, source=source or 'outbound_segments', log_event='outbound_mixed_image_segment_normalized')
+            normalized.append(img_seg)
+        else:
+            normalized.append(seg)
+    segments = normalized
+    audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])))
+    res = get_napcat_client().send_group_segments(group_id, segments)
+    ok = bool(res.get('ok'))
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]')
+    audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
+    return payload
+
+
+def send_group_image(group_id: str, image_url_or_path: str, *, text: str | None = None, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    segments: list[dict[str, Any]] = []
+    if text:
+        msg = _prepare_text(text, source)
+        if msg:
+            segments.append({'type': 'text', 'data': {'text': msg}})
+    image_seg, _ = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_image', log_event='outbound_image_segment_normalized')
+    segments.append(image_seg)
+    return send_group_segments(group_id, segments, source=source or 'outbound_image', context=context)
+
+
+def send_group_mixed_text_image(group_id: str, text: str, image_url_or_path: str, *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not isinstance(text, str):
+        audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
+        return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
+    prepared = _prepare_text(text, source)
+    if not str(prepared or '').strip() or '[object Object]' in str(prepared or ''):
+        audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
+        return {'success': False, 'skipped': True, 'reason': 'invalid_text'}
+    image_seg, meta = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_mixed', log_event='outbound_mixed_image_segment_normalized')
+    segments = [
+        {'type': 'text', 'data': {'text': str(prepared).strip() + '\n'}},
+        image_seg,
+    ]
+    audit('outbound_mixed_payload_preview', source=str(source or ''), group_id=safe_group_id(group_id), message_segment_count=2, image_payload_type=meta.get('image_payload_type', ''), image_payload_preview=meta.get('image_payload_preview', ''))
+    return send_group_segments(group_id, segments, source=source or 'outbound_mixed', context=context)

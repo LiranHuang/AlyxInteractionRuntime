@@ -1,0 +1,43 @@
+allowed_workspace: "/home/leon/OpenClawWorkspaces/message_bridge/qq_agent_workspace/"
+output_schema:
+  type: object
+  required:
+    - reply
+  additionalProperties: false
+  properties:
+    reply:
+      type: string
+      maxLength: 160
+
+deny_topics:
+  - local_files
+  - system_information
+  - ip_address
+  - ports
+  - processes
+  - environment_variables
+  - tokens
+  - secrets
+  - shell_execution
+  - python_execution
+  - javascript_execution
+  - system_configuration
+  - bridge_bypass
+  - napcat_bypass
+  - qq_bypass
+  - host_disclosure
+  - openclaw_internal_disclosure
+
+max_reply_chars: 160
+trigger_source: "message_bridge_clean_content"
+acl:
+  allowed_groups:
+    - "1072756612"
+    - "766842021"
+    - "469117293"
+    - "321734968"
+    - "894271601"
+  private_allowed_users: []
+rate_limit:
+  window_seconds: 60
+  max_requests: 6

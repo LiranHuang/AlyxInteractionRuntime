@@ -1,0 +1,20 @@
+● openclaw-message-bridge.service - OpenClaw Message Bridge (stable test runtime)
+     Loaded: loaded (/home/leon/.config/systemd/user/openclaw-message-bridge.service; enabled; vendor preset: enabled)
+     Active: active (running) since Thu 2026-04-30 21:52:53 CEST; 3h 22min ago
+   Main PID: 10008 (python)
+      Tasks: 6 (limit: 14999)
+     Memory: 40.2M
+        CPU: 19.004s
+     CGroup: /user.slice/user-1000.slice/user@1000.service/app.slice/openclaw-message-bridge.service
+             └─10008 /home/leon/OpenClawWorkspaces/message_bridge/.venv/bin/python -m uvicorn app.server:app --host 0.0.0.0 --port 18910
+
+May 01 00:31:19 LeonsBook python[10008]: INFO:     127.0.0.1:48954 - "POST /api/v1/messages/send HTTP/1.1" 200 OK
+May 01 00:31:19 LeonsBook python[10008]: INFO:     172.17.128.1:45958 - "POST /api/v1/webhooks/napcat?token=napcat HTTP/1.1" 200 OK
+May 01 00:35:06 LeonsBook python[10008]: INFO:     127.0.0.1:34674 - "GET /health HTTP/1.1" 200 OK
+May 01 00:35:36 LeonsBook python[10008]: INFO:     127.0.0.1:56834 - "POST /api/v1/messages/send HTTP/1.1" 200 OK
+May 01 00:35:36 LeonsBook python[10008]: INFO:     172.17.128.1:12601 - "POST /api/v1/webhooks/napcat?token=napcat HTTP/1.1" 200 OK
+May 01 00:40:54 LeonsBook python[10008]: INFO:     127.0.0.1:54148 - "POST /api/v1/messages/send HTTP/1.1" 200 OK
+May 01 00:40:54 LeonsBook python[10008]: INFO:     172.17.128.1:41510 - "POST /api/v1/webhooks/napcat?token=napcat HTTP/1.1" 200 OK
+May 01 00:54:23 LeonsBook python[10008]: INFO:     172.17.128.1:56094 - "POST /api/v1/webhooks/napcat?token=napcat HTTP/1.1" 200 OK
+May 01 00:54:39 LeonsBook python[10008]: INFO:     172.17.128.1:20275 - "POST /api/v1/webhooks/napcat?token=napcat HTTP/1.1" 200 OK
+May 01 00:55:09 LeonsBook python[10008]: INFO:     127.0.0.1:35884 - "GET /health HTTP/1.1" 200 OK

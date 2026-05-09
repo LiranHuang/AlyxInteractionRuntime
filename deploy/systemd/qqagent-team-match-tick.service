@@ -1,0 +1,8 @@
+[Unit]
+Description=QQAgent Team Match Background Tick
+After=network-online.target qqagent.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent
+ExecStart=/home/leon/OpenClawWorkspaces/QQAgent/.venv/bin/python /home/leon/OpenClawWorkspaces/QQAgent/scripts/team_match_tick.py

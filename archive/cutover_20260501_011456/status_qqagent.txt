@@ -1,0 +1,20 @@
+● qqagent.service - QQAgent Unified Runtime
+     Loaded: loaded (/home/leon/.config/systemd/user/qqagent.service; enabled; vendor preset: enabled)
+     Active: active (running) since Thu 2026-04-30 23:53:18 CEST; 1h 21min ago
+   Main PID: 25927 (python)
+      Tasks: 6 (limit: 14999)
+     Memory: 59.6M
+        CPU: 27.429s
+     CGroup: /user.slice/user-1000.slice/user@1000.service/app.slice/qqagent.service
+             └─25927 /home/leon/OpenClawWorkspaces/message_bridge/.venv/bin/python -m uvicorn qq_agent_service.app.server:app --host 127.0.0.1 --port 18913
+
+Apr 30 23:53:19 LeonsBook python[25927]: INFO:     Uvicorn running on http://127.0.0.1:18913 (Press CTRL+C to quit)
+Apr 30 23:53:19 LeonsBook python[25927]: INFO:     127.0.0.1:56838 - "GET /health HTTP/1.1" 200 OK
+Apr 30 23:53:43 LeonsBook python[25927]: INFO:     127.0.0.1:56842 - "POST /plugins/webhooks/bridge-inbound HTTP/1.1" 200 OK
+Apr 30 23:54:10 LeonsBook python[25927]: INFO:     127.0.0.1:43702 - "POST /plugins/webhooks/bridge-inbound HTTP/1.1" 200 OK
+Apr 30 23:54:45 LeonsBook python[25927]: INFO:     127.0.0.1:58654 - "POST /plugins/webhooks/bridge-inbound HTTP/1.1" 200 OK
+Apr 30 23:55:14 LeonsBook python[25927]: INFO:     127.0.0.1:48532 - "POST /plugins/webhooks/bridge-inbound HTTP/1.1" 200 OK
+May 01 00:12:44 LeonsBook systemd[283]: qqagent.service: Current command vanished from the unit file, execution of the command list won't be resumed.
+May 01 00:25:24 LeonsBook python[25927]: INFO:     127.0.0.1:44910 - "GET /health HTTP/1.1" 200 OK
+May 01 00:35:06 LeonsBook python[25927]: INFO:     127.0.0.1:53722 - "GET /health HTTP/1.1" 200 OK
+May 01 00:55:09 LeonsBook python[25927]: INFO:     127.0.0.1:53120 - "GET /health HTTP/1.1" 200 OK

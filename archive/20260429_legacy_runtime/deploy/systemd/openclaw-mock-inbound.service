@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenClaw Mock Inbound (stable test runtime)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/leon/OpenClawWorkspaces/message_bridge
+ExecStart=/home/leon/OpenClawWorkspaces/message_bridge/.venv/bin/python -m uvicorn mock_openclaw:app --host 127.0.0.1 --port 18912
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

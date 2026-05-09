@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenClaw QQAgent Isolated Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service
+ExecStart=/home/leon/OpenClawWorkspaces/QQAgent/.venv/bin/python -m uvicorn app.server:app --host 127.0.0.1 --port 18913
+Restart=always
+RestartSec=3
+Environment=PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service
+
+[Install]
+WantedBy=default.target

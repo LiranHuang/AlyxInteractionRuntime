@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path('/home/leon/OpenClawWorkspaces')
+QQAGENT_ROOT = ROOT / 'QQAgent'
+if str(QQAGENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(QQAGENT_ROOT))
+
+from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
+from qq_agent_service.app.user_memory_service import parse_user_memory_entries
+
+ROOT = Path('/home/leon/OpenClawWorkspaces')
+MEM = ROOT / 'QQManagerAgent/memory'
+MEM_DIR = MEM / 'user_memories'
+PROF_DIR = MEM / 'user_profiles'
+LOG = ROOT / 'QQAgent/qq_agent_service/logs/qqagent.log'
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def log(event_type: str, payload: dict) -> None:
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def parse_entries(text: str, user_id: str) -> list[dict]:
+    rows = parse_user_memory_entries(text, default_user_id=user_id)
+    out = []
+    for r in rows:
+        out.append({
+            'header': str(r.get('timestamp') or ''),
+            'meta': {
+                'group_id': str(r.get('group_id') or ''),
+                'source': str(r.get('source') or ''),
+                'message_id': str(r.get('message_id') or ''),
+            },
+            'text': str(r.get('text') or '')[:320],
+        })
+    return out
+
+
+def load_profile(user_id: str) -> dict:
+    p = PROF_DIR / f'{user_id}.json'
+    if not p.exists():
+        return {'version': 1, 'user_id': user_id, 'groups_seen': {}, 'preferences': {'tone': '', 'language': '', 'reply_style': []}, 'interests': [], 'facts': [], 'interaction': {'first_seen_at': '', 'last_seen_at': '', 'mention_count': 0}, 'privacy': {'allow_profile': True, 'allow_user_memory': True}, 'consolidation': {'last_consolidated_at': '', 'last_run_status': ''}}
+    try:
+        d = json.loads(p.read_text(encoding='utf-8'))
+        return d if isinstance(d, dict) else {'version': 1, 'user_id': user_id}
+    except Exception:
+        return {'version': 1, 'user_id': user_id}
+
+
+def save_profile(user_id: str, profile: dict) -> None:
+    p = PROF_DIR / f'{user_id}.json'
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def build_prompt(user_id: str, entries: list[dict]) -> str:
+    sample = []
+    for e in entries[-80:]:
+        sample.append({
+            'time': e.get('header', ''),
+            'group_id': str((e.get('meta') or {}).get('group_id', '')),
+            'source': str((e.get('meta') or {}).get('source', '')),
+            'text': str(e.get('text') or '')[:220],
+        })
+    return (
+        '你是用户画像提炼器。以下是某 QQ 用户过去一天的群聊发言摘录。\n'
+        '任务：只提炼长期有用、非敏感、非玩笑、非临时状态的信息。\n'
+        '严禁记录：密码、登录信息、token、cookie、私钥、2FA、隐私。\n'
+        '必须且只能返回一个 JSON object。\n'
+        '不要 Markdown。不要代码块。不要解释。不要前后缀。不要自然语言总结。\n'
+        'confidence < 0.7 的内容不要写入 preferences/interests/facts。\n'
+        '如果没有可写入内容，也必须返回空数组结构。\n\n'
+        f'user_id={user_id}\n'
+        f'entries={json.dumps(sample, ensure_ascii=False)}\n\n'
+        '返回 schema（字段名必须一致）：\n'
+        '{\n'
+        '  "preferences": [\n'
+        '    {"key": "reply_style", "value": "喜欢简短直接回答", "confidence": 0.8, "evidence_count": 3}\n'
+        '  ],\n'
+        '  "interests": [\n'
+        '    {"topic": "WOTB 十级匹配", "confidence": 0.75, "evidence_count": 2}\n'
+        '  ],\n'
+        '  "facts": [\n'
+        '    {"key": "activity_pattern", "value": "经常在晚上讨论组队", "confidence": 0.72, "evidence_count": 2}\n'
+        '  ],\n'
+        '  "discarded": ["临时情绪", "玩笑", "敏感内容"]\n'
+        '}\n\n'
+        '若无可写入：\n'
+        '{"preferences": [], "interests": [], "facts": [], "discarded": []}'
+    )
+
+
+def _normalize_output_schema(data: dict) -> dict:
+    out = data if isinstance(data, dict) else {}
+    prefs = out.get('preferences') if isinstance(out.get('preferences'), list) else []
+    interests = out.get('interests') if isinstance(out.get('interests'), list) else []
+    facts = out.get('facts') if isinstance(out.get('facts'), list) else []
+    discarded = out.get('discarded') if isinstance(out.get('discarded'), list) else []
+    return {'preferences': prefs, 'interests': interests, 'facts': facts, 'discarded': discarded}
+
+
+def extract_json_object_from_reply(text: str) -> dict:
+    value = str(text or '').strip()
+    if not value:
+        return {}
+
+    # 1) pure JSON
+    try:
+        parsed = json.loads(value)
+        if isinstance(parsed, dict):
+            return _normalize_output_schema(parsed)
+    except Exception:
+        pass
+
+    # 2) markdown code blocks
+    code_blocks = re.findall(r"```(?:json)?\s*([\s\S]*?)```", value, flags=re.IGNORECASE)
+    for block in code_blocks:
+        candidate = str(block or '').strip()
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return _normalize_output_schema(parsed)
+        except Exception:
+            pass
+
+    # 3) embedded first JSON object
+    end = value.rfind('}')
+    if end >= 0:
+        for start in range(0, end + 1):
+            if value[start] != '{':
+                continue
+            candidate = value[start:end + 1]
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return _normalize_output_schema(parsed)
+            except Exception:
+                continue
+
+    # 4) python-dict-like fallback
+    try:
+        py_obj = ast.literal_eval(value)
+        if isinstance(py_obj, dict):
+            return _normalize_output_schema(py_obj)
+    except Exception:
+        pass
+
+    return {}
+
+
+def call_qqma_consolidate(user_id: str, prompt: str, timeout_seconds: int = 120) -> dict:
+    payload = {
+        'content': prompt,
+        'task_type': 'analysis',
+        'user': {'user_id': str(user_id), 'role': 'system'},
+        'group': {'group_id': '', 'allowed': True},
+        'context': {'recent': [], 'summary': ''},
+        'conversation_context': {'recent': [], 'summary': ''},
+        'memory': {'persona_context': ''},
+    }
+    result = generate_reply_via_persistent_session(payload, timeout_seconds)
+    reply = str(result.get('reply', '') or '')
+    parsed = extract_json_object_from_reply(reply)
+    return parsed
+
+
+def apply_consolidation(profile: dict, output: dict) -> dict:
+    prefs = profile.get('preferences') if isinstance(profile.get('preferences'), dict) else {}
+    rs = list(prefs.get('reply_style', []) or [])
+    for item in list(output.get('preferences', []) or []):
+        if not isinstance(item, dict):
+            continue
+        if float(item.get('confidence', 0) or 0) < 0.7:
+            continue
+        val = str(item.get('value') or '').strip()
+        if val and val not in rs:
+            rs.append(val)
+    prefs['reply_style'] = rs[-20:]
+    profile['preferences'] = prefs
+
+    interests = list(profile.get('interests', []) or [])
+    for item in list(output.get('interests', []) or []):
+        if isinstance(item, dict) and float(item.get('confidence', 0) or 0) >= 0.7:
+            interests.append({'topic': str(item.get('topic') or '')[:60], 'confidence': float(item.get('confidence', 0) or 0), 'updated_at': now_iso(), 'source': 'daily_consolidation'})
+    profile['interests'] = interests[-120:]
+
+    facts = list(profile.get('facts', []) or [])
+    for item in list(output.get('facts', []) or []):
+        if not isinstance(item, dict):
+            continue
+        if float(item.get('confidence', 0) or 0) < 0.7:
+            continue
+        facts.append({'key': str(item.get('key') or '')[:48], 'value': str(item.get('value') or '')[:140], 'confidence': float(item.get('confidence', 0) or 0), 'source': 'daily_consolidation', 'updated_at': now_iso()})
+    profile['facts'] = facts[-120:]
+
+    profile['consolidation'] = {'last_consolidated_at': now_iso(), 'last_run_status': 'success'}
+    return profile
+
+
+def run_one(user_id: str, dry_run: bool) -> dict:
+    mem_file = MEM_DIR / f'{user_id}.md'
+    if not mem_file.exists():
+        return {'user_id': user_id, 'status': 'no_memory_file'}
+
+    entries = parse_entries(mem_file.read_text(encoding='utf-8', errors='ignore'), user_id)
+    profile = load_profile(user_id)
+    last = str((profile.get('consolidation') or {}).get('last_consolidated_at') or '')
+
+    new_entries = entries
+    if last:
+        newer = []
+        for e in entries:
+            h = str(e.get('header') or '')
+            if h and h >= last[:16]:
+                newer.append(e)
+        if newer:
+            new_entries = newer
+
+    if not new_entries:
+        return {'user_id': user_id, 'status': 'no_new_entries'}
+
+    log('user_memory_consolidation_started', {'user_id': user_id, 'source': 'daily_consolidation', 'count': len(new_entries)})
+    prompt = build_prompt(user_id, new_entries)
+    output = call_qqma_consolidate(user_id, prompt)
+    if not output:
+        log('user_memory_consolidation_failed', {'user_id': user_id, 'source': 'daily_consolidation', 'error': 'empty_or_invalid_json'})
+        return {'user_id': user_id, 'status': 'failed', 'error': 'empty_or_invalid_json'}
+
+    if dry_run:
+        return {'user_id': user_id, 'status': 'dry_run', 'output': output}
+
+    profile = apply_consolidation(profile, output)
+    save_profile(user_id, profile)
+    log('user_memory_consolidation_success', {'user_id': user_id, 'source': 'daily_consolidation', 'count': len(new_entries)})
+    return {'user_id': user_id, 'status': 'updated', 'output': output}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--user-id', default='')
+    args = ap.parse_args()
+
+    targets = [str(args.user_id)] if args.user_id else [p.stem for p in sorted(MEM_DIR.glob('*.md'))]
+    out = []
+    for uid in targets:
+        try:
+            out.append(run_one(uid, bool(args.dry_run)))
+        except Exception as exc:
+            log('user_memory_consolidation_failed', {'user_id': uid, 'source': 'daily_consolidation', 'error': str(exc)[:300]})
+            out.append({'user_id': uid, 'status': 'failed', 'error': str(exc)[:300]})
+
+    print(json.dumps({'ok': True, 'results': out}, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

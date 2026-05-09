@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .openclaw_persistent_backend import generate_reply_via_persistent_session
+from .reply_normalizer import final_outbound_text_guard, normalize_model_reply
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
+
+FALLBACK_REPLY = {
+    'reply': '我想了一下但还没想好喵。',
+    'safety': 'ok',
+    'reason': 'persistent_unavailable',
+    'backend_used': 'persistent_session',
+    'fallback_used': False,
+}
+
+
+def load_config() -> dict:
+    path = SERVICE_ROOT / 'config/config.yaml'
+    return yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+
+
+def _log(event_type: str, payload: dict[str, Any]) -> None:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LOG_PATH.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def _normalize_safety(value: str) -> str:
+    return 'refused' if str(value or '').strip().lower() == 'refused' else 'ok'
+
+
+def _normalize_reply(reply: str, safety: str = 'ok', reason: str = '') -> dict[str, Any]:
+    cleaned = final_outbound_text_guard(normalize_model_reply(reply))
+    if not cleaned:
+        return dict(FALLBACK_REPLY)
+    return {
+        'reply': cleaned,
+        'safety': _normalize_safety(safety),
+        'reason': str(reason or ''),
+        'backend_used': 'persistent_session',
+        'fallback_used': False,
+    }
+
+
+def is_identity_or_persona_query(content: str) -> bool:
+    text = str(content or '')
+    keywords = ['你是谁', '你叫什么', '你是猫娘吗', 'LeonYellow是谁', 'LeonYellow 是谁', 'leonyellow是谁', '你和LeonYellow什么关系', '你和 LeonYellow 什么关系', '你和leonyellow什么关系', '你知道LeonYellow是谁吗', 'alyx是谁', 'Alyx是谁', 'Alyx 是谁', '你的主人是谁', '你主人是谁', '你的人设是什么', '你记得我吗', '你是LeonYellow的什么']
+    return any(token in text for token in keywords)
+
+
+def requires_web_lookup(content: str, task_type: str) -> bool:
+    text = str(content or '')
+    if task_type in {'knowledge_answer', 'knowledge_rewrite'}:
+        return False
+    if is_identity_or_persona_query(text):
+        return False
+    signals = ['今天', '现在', '实时', '最近', '最新', '火车', '公交', '路线', '班次', '延误', '天气', '新闻', '上映', '价格', '股票', '查一下', '搜一下', '联网']
+    if any(token in text for token in signals):
+        return True
+    if task_type in {'technical', 'explain'}:
+        return False
+    return False
+
+
+def needs_web_evidence(content: str) -> bool:
+    return requires_web_lookup(content, 'chat')
+
+
+def should_escalate_to_search(content: str, task_type: str) -> tuple[bool, str]:
+    if not requires_web_lookup(content, task_type):
+        return False, 'no_web_needed'
+    return True, 'web_signal_detected'
+
+
+def generate_reply(payload: dict, timeout_seconds: int) -> dict:
+    task_type = str(payload.get('task_type', 'chat') or 'chat')
+    try:
+        reply = generate_reply_via_persistent_session(payload, timeout_seconds)
+        if not isinstance(reply, dict):
+            return dict(FALLBACK_REPLY)
+        if isinstance(reply.get('reply'), str):
+            normalized = _normalize_reply(str(reply.get('reply') or ''), str(reply.get('safety', 'ok') or 'ok'), str(reply.get('reason', '') or ''))
+            for key in ['backend_used', 'fallback_used', 'tool_search_called', 'tool_fetch_called', 'urls_found', 'evidence_summary', 'profile', 'reply_raw']:
+                if key in reply:
+                    normalized[key] = reply.get(key)
+            normalized.setdefault('backend_used', 'persistent_session')
+            normalized.setdefault('fallback_used', False)
+            return normalized
+        return dict(FALLBACK_REPLY)
+    except Exception as exc:
+        _log('llm_call_failed', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error': str(exc)[:300]})
+        return dict(FALLBACK_REPLY)

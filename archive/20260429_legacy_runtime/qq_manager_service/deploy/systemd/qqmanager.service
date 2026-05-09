@@ -1,0 +1,14 @@
+[Unit]
+Description=QQManager Stub Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/leon/OpenClawWorkspaces/message_bridge
+ExecStart=/home/leon/OpenClawWorkspaces/message_bridge/.venv/bin/python -m uvicorn qq_manager_service.app.server:app --host 127.0.0.1 --port 18914
+Restart=always
+RestartSec=3
+Environment=PYTHONPATH=/home/leon/OpenClawWorkspaces/message_bridge
+
+[Install]
+WantedBy=default.target

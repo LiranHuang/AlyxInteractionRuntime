@@ -1,0 +1,5 @@
+numpy==2.2.6
+scipy==1.15.3
+scikit-learn==1.7.2
+protobuf>=4.25
+grpcio-tools>=1.60

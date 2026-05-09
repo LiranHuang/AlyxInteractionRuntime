@@ -1,0 +1,28 @@
+server:
+  bind: 127.0.0.1
+  port: 18910
+  log_level: info
+
+security:
+  shared_secret: ""
+  hmac_algorithm: sha256
+  max_skew_seconds: 999999999
+  require_signature: false
+  timestamp_tolerance_seconds: 99999999999
+
+openclaw:
+  inbound_url: "http://127.0.0.1:18912/plugins/webhooks/bridge-inbound"
+  enabled: true
+
+audit:
+  enabled: true
+  jsonl_path: "/home/leon/OpenClawWorkspaces/message_bridge/logs/audit.jsonl"
+
+routing:
+  routes_file: "/home/leon/OpenClawWorkspaces/message_bridge/config/routes.yaml"
+
+trigger:
+  enabled: true
+  type: "mention"
+  name: "Alyx"
+  self_id: "2267236706"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run QQAgent user memory consolidation daily at 04:30 Asia/Shanghai
+
+[Timer]
+OnCalendar=*-*-* 04:30:00 Asia/Shanghai
+Persistent=true
+Unit=qqagent-user-memory-consolidate.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+import http from 'node:http';
+import { callInternalGateway, runFlow, safeErr } from './openclaw_gateway_worker.js';
+
+const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
+const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
+const DEFAULT_SESSION_KEY = process.env.QQAGENT_WORKER_SESSION_KEY || 'agent:qqmanageragent:main';
+
+let gatewayClientReady = false;
+let lastHealthError = '';
+let lastSessionKey = DEFAULT_SESSION_KEY;
+let warmupRetryTimer = null;
+
+function normalizeReply(value) {
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object' && typeof value.reply === 'string') return String(value.reply || '').trim();
+  return String(value || '').trim();
+}
+
+function json(res, code, payload) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 5 * 1024 * 1024) {
+        reject(new Error('body_too_large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+async function warmupGatewayClient() {
+  try {
+    console.log(JSON.stringify({ event_type: 'gateway_first_rpc_sent', payload: { method: 'sessions.get', session_key: DEFAULT_SESSION_KEY } }));
+    await callInternalGateway('sessions.get', { key: DEFAULT_SESSION_KEY, limit: 1 }, false, 15000);
+    gatewayClientReady = true;
+    lastHealthError = '';
+    lastSessionKey = DEFAULT_SESSION_KEY;
+    if (warmupRetryTimer) {
+      clearInterval(warmupRetryTimer);
+      warmupRetryTimer = null;
+    }
+    console.log(JSON.stringify({ event_type: 'gateway_client_initialized', payload: { session_key: DEFAULT_SESSION_KEY } }));
+  } catch (err) {
+    gatewayClientReady = false;
+    lastHealthError = safeErr(err);
+    console.log(JSON.stringify({ event_type: 'gateway_first_rpc_failed', payload: { method: 'sessions.get', error: lastHealthError } }));
+    console.log(JSON.stringify({ event_type: 'gateway_client_init_failed', payload: { error: lastHealthError } }));
+    if (!warmupRetryTimer) {
+      warmupRetryTimer = setInterval(() => {
+        if (gatewayClientReady) return;
+        warmupGatewayClient().catch(() => {});
+      }, 10000);
+      console.log(JSON.stringify({ event_type: 'gateway_client_retry_scheduled', payload: { interval_ms: 10000 } }));
+    }
+  }
+}
+
+async function resetGatewayClient(reason = 'manual_reset') {
+  gatewayClientReady = false;
+  console.log(JSON.stringify({ event_type: 'gateway_client_reset', payload: { session_key: lastSessionKey, reason } }));
+  await warmupGatewayClient();
+  if (gatewayClientReady) {
+    console.log(JSON.stringify({ event_type: 'gateway_client_reinitialized', payload: { session_key: lastSessionKey, reason } }));
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const started = Date.now();
+  try {
+    if (req.method === 'GET' && req.url === '/health') {
+      return json(res, 200, {
+        status: 'ok',
+        service: 'openclaw-gateway-worker',
+        gateway_client_ready: gatewayClientReady,
+        session_key: lastSessionKey,
+        last_error: lastHealthError,
+      });
+    }
+    if (req.method === 'POST' && req.url === '/health/reset') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      const reason = String(body.reason || 'transient_retry').slice(0, 120);
+      await resetGatewayClient(reason);
+      return json(res, 200, { ok: true, gateway_client_ready: gatewayClientReady, reason });
+    }
+    if (req.method === 'POST' && req.url === '/generate') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      try {
+        console.log(JSON.stringify({ event_type: 'worker_payload_user_context_received', payload: {
+          has_current_speaker: !!(body.current_speaker && body.current_speaker.user_id),
+          has_user_profile_context: !!(body.user_profile_context && body.user_profile_context.user_id),
+          has_quoted_context: !!(body.quoted_context && (body.quoted_context.present || body.quoted_context.text)),
+          current_user_message_chars: String(body.current_user_message || '').length,
+        } }));
+      } catch {}
+      lastSessionKey = String(body.session_key || lastSessionKey || DEFAULT_SESSION_KEY);
+      const flow = await runFlow(callInternalGateway, body || {});
+      gatewayClientReady = true;
+      lastHealthError = '';
+      return json(res, 200, {
+        request_id: body.request_id || `req-${Date.now()}`,
+        ok: true,
+        reply: normalizeReply(flow.reply),
+        reply_raw: flow.reply_raw,
+        safety: 'ok',
+        reason: '',
+        backend_used: 'persistent_worker_server',
+        elapsed_ms: Date.now() - started,
+        session_visible: flow.sessionVisible,
+        agent_wait_payload_used: flow.agentWaitPayloadUsed,
+        sessions_get_used: flow.sessionsGetUsed,
+        sessions_get_fallback_used: flow.sessionsGetUsed,
+        profile: flow.profile,
+        rpc_timings: (flow.profile && flow.profile.rpc_timings) || {},
+        manager_tools: (flow.profile && flow.profile.manager_tools) || {},
+      });
+    }
+    return json(res, 404, { ok: false, error_type: 'NotFound', error_message: 'not_found' });
+  } catch (err) {
+    lastHealthError = safeErr(err);
+    return json(res, 500, {
+      ok: false,
+      error_type: err?.name || 'Error',
+      error_message: safeErr(err),
+      elapsed_ms: Date.now() - started,
+    });
+  }
+});
+
+server.listen(PORT, HOST, async () => {
+  console.log(JSON.stringify({ event_type: 'worker_server_started', payload: { host: HOST, port: PORT } }));
+  await warmupGatewayClient();
+});

@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.config_service import get_qqmanager_knowledge_root
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+KB_ROOT = get_qqmanager_knowledge_root().resolve()
+INDEX_DIR = (SERVICE_ROOT / 'state/kb_index').resolve()
+MANIFEST_PATH = KB_ROOT / 'manifest.json'
+ALIASES_PATH = KB_ROOT / 'aliases.json'
+DOC_INDEX_PATH = INDEX_DIR / 'documents.json'
+CHUNK_INDEX_PATH = INDEX_DIR / 'chunks.json'
+VECTOR_INDEX_PATH = INDEX_DIR / 'tfidf_index.json'
+INDEX_META_PATH = INDEX_DIR / 'index.json'
+ALLOWED_SUFFIXES = {'.md', '.txt', '.json'}
+PATH_DENY_TOKENS = ('../', '/home/', '/etc/', '/root/', '/var/', '~/.openclaw', '.env', 'auth-profile', 'token', 'secret', 'private key', 'logs/', 'config/')
+DEFAULT_CHUNK_SIZE = 800
+DEFAULT_CHUNK_OVERLAP = 120
+INTENT_KEYWORDS = {
+    'definition_query': ['是什么', '介绍', '讲讲', '定义', '简介', '背景'],
+    'summary_query': ['讲了什么', '总结', '重点', '内容', '概述'],
+    'requirement_query': ['怎么成为', '如何加入', '条件', '要求', '流程', '规则', '资格', '申请', '加入', '成为'],
+    'lookup_query': ['查阅', '查看', '有没有', '记录', '文档', '资料', '章节'],
+    'comparison_query': ['区别', '对比', '哪个更'],
+}
+INTENT_EXPANSIONS = {
+    'definition_query': ['定义', '简介', '背景'],
+    'summary_query': ['摘要', '重点', '内容'],
+    'requirement_query': ['条件', '要求', '流程', '资格', '规则', '职责', '任命', '申请', '加入', '成为'],
+    'lookup_query': ['记录', '条目', '文档', '资料', '章节'],
+    'comparison_query': ['区别', '对比'],
+}
+NON_KB_HINTS = ['pid控制', 'pid', '控制理论', '微积分', '线性代数']
+
+
+def _load_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+
+
+def _save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _safe_relative_path(relative_path: str) -> Path:
+    raw = str(relative_path or '').strip().replace('\\', '/')
+    if not raw or raw.startswith('/'):
+        raise ValueError('unsafe_relative_path')
+    lowered = raw.lower()
+    if any(tok in lowered for tok in PATH_DENY_TOKENS):
+        raise ValueError('unsafe_relative_path')
+    candidate = (KB_ROOT / raw).resolve()
+    candidate.relative_to(KB_ROOT)
+    if candidate.is_symlink() or candidate.suffix.lower() not in ALLOWED_SUFFIXES:
+        raise ValueError('unsafe_relative_path')
+    return candidate
+
+
+def _normalize_text(text: str) -> str:
+    return re.sub(r'[《》“”"\'：:，,。！？?！、；;（）()\[\]{}_/\-]+', ' ', str(text or '').lower()).strip()
+
+
+def _tokenize(text: str) -> list[str]:
+    norm = _normalize_text(text)
+    parts = [p for p in re.split(r'\s+', norm) if p]
+    extra = re.findall(r'[a-z0-9_]{2,}|[\u4e00-\u9fff]{1,10}', norm)
+    out = []
+    for p in parts + extra:
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
+def _extract_bold_terms(content: str) -> list[str]:
+    out = []
+    for m in re.findall(r'\*\*(.+?)\*\*', str(content or '')):
+        out.extend(_tokenize(m))
+    return unique_tokens(out)
+
+
+def _top_phrases(content: str, limit: int = 20) -> list[str]:
+    text = ''.join(re.findall(r'[\u4e00-\u9fff]{2,}', str(content or '')))
+    counts = Counter()
+    for n in (2, 3, 4):
+        for i in range(0, max(0, len(text) - n + 1)):
+            seg = text[i:i+n]
+            if len(set(seg)) == 1:
+                continue
+            counts[seg] += 1
+    return [k for k, _ in counts.most_common(limit)]
+
+
+def unique_tokens(tokens: list[str]) -> list[str]:
+    out = []
+    for t in tokens:
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _title_from_content(rel: str, content: str) -> str:
+    m = re.search(r'^#\s+(.+)$', content, re.M)
+    return (m.group(1).strip() if m else Path(rel).stem.replace('_', ' '))[:120]
+
+
+def _headings(content: str) -> list[str]:
+    return [re.sub(r'^#{1,6}\s+', '', line).strip() for line in str(content).splitlines() if re.match(r'^#{1,6}\s+', line.strip())][:60]
+
+
+def _summary(content: str) -> str:
+    lines = [line.strip() for line in str(content).splitlines() if line.strip()]
+    return ' '.join(lines[:10])[:500]
+
+
+def _split_chunks(content: str, chunk_size: int, overlap: int) -> list[tuple[str, str]]:
+    lines = str(content).splitlines()
+    sections: list[tuple[str, list[str]]] = []
+    current_heading = ''
+    current_lines: list[str] = []
+    for line in lines:
+        s = line.strip()
+        if re.match(r'^#{1,3}\s+', s):
+            if current_lines:
+                sections.append((current_heading, current_lines[:]))
+            current_heading = re.sub(r'^#{1,3}\s+', '', s)
+            current_lines = []
+        else:
+            current_lines.append(line)
+    if current_lines:
+        sections.append((current_heading, current_lines[:]))
+    out: list[tuple[str, str]] = []
+    for heading, sec_lines in sections:
+        paras = [re.sub(r'\s+', ' ', p).strip() for p in re.split(r'\n\s*\n+', '\n'.join(sec_lines)) if p.strip()]
+        buf = ''
+        for para in paras:
+            candidate = (buf + '\n\n' + para).strip() if buf else para
+            if len(candidate) <= chunk_size:
+                buf = candidate
+            else:
+                if buf:
+                    out.append((heading, buf))
+                    tail = buf[-overlap:] if overlap > 0 else ''
+                    buf = (tail + ' ' + para).strip()
+                else:
+                    out.append((heading, para[:chunk_size]))
+                    buf = para[max(0, chunk_size - overlap):]
+        if buf:
+            out.append((heading, buf))
+    return out
+
+
+def detect_embedding_backend() -> tuple[str, bool]:
+    try:
+        import sentence_transformers  # type: ignore
+        return 'sentence_transformers', True
+    except Exception:
+        pass
+    try:
+        import sklearn  # type: ignore
+        return 'tfidf', True
+    except Exception:
+        pass
+    return 'lexical_only', False
+
+
+def rebuild_kb_index(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = config or {}
+    kb_cfg = cfg.get('knowledge_base', {}) if isinstance(cfg, dict) else {}
+    chunk_size = int(kb_cfg.get('chunk_size', DEFAULT_CHUNK_SIZE) or DEFAULT_CHUNK_SIZE)
+    overlap = int(kb_cfg.get('chunk_overlap', DEFAULT_CHUNK_OVERLAP) or DEFAULT_CHUNK_OVERLAP)
+    manifest = _load_json(MANIFEST_PATH) or {}
+    alias_json = _load_json(ALIASES_PATH) or {}
+    manifest_docs = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
+    path_aliases = defaultdict(list)
+    if isinstance(alias_json, dict):
+        for alias, targets in alias_json.items():
+            for target in (targets or []):
+                path_aliases[str(target)].append(str(alias))
+    docs = []
+    chunks = []
+    df = Counter()
+    for item in manifest_docs:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get('path', '') or '').replace('\\', '/')
+        try:
+            path = _safe_relative_path(rel)
+        except Exception:
+            continue
+        if not path.exists() or not path.is_file():
+            continue
+        content = path.read_text(encoding='utf-8', errors='ignore')
+        title = _title_from_content(rel, content)
+        headings = _headings(content)
+        summary = _summary(content)
+        auto_keywords = unique_tokens(
+            _tokenize(Path(rel).stem) +
+            _tokenize('/'.join(Path(rel).parts[:-1])) +
+            _tokenize(title) +
+            [tok for h in headings[:8] for tok in _tokenize(h)] +
+            _extract_bold_terms(content) +
+            _tokenize(summary[:500]) +
+            _top_phrases(summary[:500]) +
+            [str(x) for x in (item.get('keywords', []) or [])] +
+            [str(x) for x in (item.get('aliases', []) or [])] +
+            path_aliases.get(rel, [])
+        )
+        source_type = 'content'
+        if rel.endswith(('manifest.json', 'aliases.json')):
+            source_type = 'manifest'
+        elif '报告索引/' in rel or '_index.' in rel or 'classification' in rel:
+            source_type = 'report'
+        doc_id = rel
+        docs.append({'doc_id': doc_id, 'relative_path': rel, 'title': title, 'category': '/'.join(Path(rel).parts[:-1]), 'headings': headings[:30], 'aliases': unique_tokens(path_aliases.get(rel, []) + [str(x) for x in (item.get('aliases', []) or [])])[:40], 'keywords': auto_keywords[:80], 'summary': summary, 'source_type': source_type})
+        for idx, (heading, text) in enumerate(_split_chunks(content, chunk_size, overlap)):
+            chunk_id = f'{doc_id}#{idx}'
+            chunk_keywords = unique_tokens(_tokenize(heading) + _tokenize(text[:500]) + auto_keywords[:20])
+            for t in set(chunk_keywords):
+                df[t] += 1
+            chunks.append({'chunk_id': chunk_id, 'doc_id': doc_id, 'relative_path': rel, 'title': title, 'heading': heading[:120], 'text': text[:2200], 'chunk_index': idx, 'keywords': chunk_keywords[:80], 'source_type': source_type, 'category': '/'.join(Path(rel).parts[:-1])})
+    backend, available = detect_embedding_backend()
+    tfidf = {'idf': {}, 'backend': backend, 'vector_available': available}
+    if backend == 'tfidf' and chunks:
+        n = len(chunks)
+        tfidf['idf'] = {t: math.log((1 + n) / (1 + c)) + 1 for t, c in df.items()}
+    index_meta = {'documents_indexed': len(docs), 'chunks_indexed': len(chunks), 'embedding_backend': backend, 'vector_available': available}
+    _save_json(DOC_INDEX_PATH, {'documents': docs})
+    _save_json(CHUNK_INDEX_PATH, {'chunks': chunks})
+    _save_json(VECTOR_INDEX_PATH, tfidf)
+    _save_json(INDEX_META_PATH, index_meta)
+    return index_meta
+
+
+def _ensure_index(config: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    if not DOC_INDEX_PATH.exists() or not CHUNK_INDEX_PATH.exists() or not VECTOR_INDEX_PATH.exists() or not INDEX_META_PATH.exists():
+        rebuild_kb_index(config)
+    docs = (_load_json(DOC_INDEX_PATH) or {}).get('documents', [])
+    chunks = (_load_json(CHUNK_INDEX_PATH) or {}).get('chunks', [])
+    vector = _load_json(VECTOR_INDEX_PATH) or {}
+    meta = _load_json(INDEX_META_PATH) or {}
+    return docs, chunks, vector, meta
+
+
+def detect_query_intent(query: str) -> str:
+    raw = str(query or '')
+    for intent, keys in INTENT_KEYWORDS.items():
+        if any(k in raw for k in keys):
+            return intent
+    return 'lookup_query'
+
+
+def normalize_query(query: str) -> dict[str, Any]:
+    raw = str(query or '').strip()
+    normalized = _normalize_text(raw)
+    terms = _tokenize(raw)
+    intent = detect_query_intent(raw)
+    expanded = list(terms)
+    for token in INTENT_EXPANSIONS.get(intent, []):
+        expanded.extend(_tokenize(token))
+    manifest = _load_json(MANIFEST_PATH) or {}
+    alias_json = _load_json(ALIASES_PATH) or {}
+    if isinstance(alias_json, dict):
+        for alias in alias_json.keys():
+            if alias and alias in raw:
+                expanded.extend(_tokenize(alias))
+    if isinstance(manifest, dict):
+        for doc in manifest.get('documents', []) or []:
+            if not isinstance(doc, dict):
+                continue
+            title = str(doc.get('title', '') or '')
+            if title and any(t in raw for t in _tokenize(title)[:3]):
+                expanded.extend(_tokenize(title))
+            for alias in (doc.get('aliases', []) or []):
+                alias = str(alias)
+                if alias and alias in raw:
+                    expanded.extend(_tokenize(alias))
+    entity_terms = [t for t in terms if len(t) >= 2]
+    expanded.extend(entity_terms)
+    return {'raw': raw, 'normalized': normalized, 'intent': intent, 'terms': unique_tokens(terms), 'expandedTerms': unique_tokens(expanded), 'entities': unique_tokens(entity_terms)}
+
+
+def should_trigger_kb_search(query: str) -> bool:
+    raw = _normalize_text(query)
+    if not raw:
+        return False
+    if any(hint in raw for hint in NON_KB_HINTS):
+        return False
+    intent = detect_query_intent(query)
+    if intent in {'summary_query', 'requirement_query', 'lookup_query', 'comparison_query'}:
+        return True
+    kb_hints = ['知识库', '文献库', '档案库']
+    return any(h in raw for h in kb_hints)
+
+
+def _bm25_like_score(query_terms: list[str], tokens: list[str], idf: dict[str, float]) -> float:
+    counts = Counter(tokens)
+    score = 0.0
+    for t in query_terms:
+        if t in counts:
+            score += counts[t] * float(idf.get(t, 1.0))
+    return score
+
+
+def _vector_score(q: dict[str, Any], chunk: dict[str, Any], vector: dict[str, Any]) -> float:
+    if vector.get('backend') != 'tfidf':
+        return 0.0
+    idf = vector.get('idf', {}) or {}
+    q_counts = Counter(q['expandedTerms'])
+    d_counts = Counter(chunk.get('keywords', []) or [])
+    num = qn = dn = 0.0
+    for t in set(q_counts) | set(d_counts):
+        w = float(idf.get(t, 1.0))
+        qv = q_counts.get(t, 0) * w
+        dv = d_counts.get(t, 0) * w
+        num += qv * dv
+        qn += qv * qv
+        dn += dv * dv
+    if qn <= 0 or dn <= 0:
+        return 0.0
+    return min(3.0, 3.0 * (num / ((qn ** 0.5) * (dn ** 0.5))))
+
+
+def _rerank_score(q: dict[str, Any], chunk: dict[str, Any], vector: dict[str, Any]) -> tuple[float, list[str]]:
+    score = 0.0
+    matched = []
+    title = str(chunk.get('title', ''))
+    heading = str(chunk.get('heading', ''))
+    text = str(chunk.get('text', ''))
+    filename = Path(str(chunk.get('relative_path', ''))).stem
+    category = str(chunk.get('category', ''))
+    expanded = q['expandedTerms']
+    entities = q['entities']
+    normalized_compact = q['normalized'].replace(' ', '')
+    if normalized_compact and normalized_compact in _normalize_text(title).replace(' ', ''):
+        score += 5; matched.append('title_exact')
+    if any(t in title for t in expanded):
+        score += 3; matched.append('title_contains')
+    if any(t in filename for t in expanded):
+        score += 2.5; matched.append('filename_match')
+    if any(t in heading for t in expanded):
+        score += 2; matched.append('heading_match')
+    if any(t in ' '.join(chunk.get('keywords', []) or []) for t in expanded):
+        score += 3; matched.append('alias_match')
+    if any(e in text or e in title or e in heading for e in entities):
+        score += 2; matched.append('entity_match')
+    if any(k in text for k in INTENT_EXPANSIONS.get(q['intent'], [])):
+        score += 1.5; matched.append('intent_keyword_match')
+    body_hits = sum(1 for t in expanded if t and t in text)
+    if body_hits:
+        score += 1 + min(2, body_hits * 0.2); matched.append('body_match')
+    if body_hits >= 2:
+        score += 1; matched.append('same_chunk_co_occurrence')
+    if entities and all(e in text for e in entities[: min(2, len(entities))]):
+        score += 1; matched.append('proximity_boost')
+    score += _vector_score(q, chunk, vector)
+    if chunk.get('source_type') == 'content':
+        score += 1
+    else:
+        score -= 3
+    if any(x in category for x in ['规则', '军团', '群组', 'test']):
+        score += 0.8
+    return score, unique_tokens(matched)
+
+
+def _apply_mmr(rows: list[dict[str, Any]], top_k: int, lambda_mult: float) -> list[dict[str, Any]]:
+    selected = []
+    per_doc = defaultdict(int)
+    for row in rows:
+        doc = row['relative_path']
+        if per_doc[doc] >= 2:
+            continue
+        if selected and any(s['relative_path'] == doc for s in selected):
+            row = dict(row)
+            row['score'] = row['score'] * lambda_mult - (1 - lambda_mult)
+        selected.append(row)
+        per_doc[doc] += 1
+        if len(selected) >= top_k:
+            break
+    return selected
+
+
+def search_knowledge_base(query: str, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not should_trigger_kb_search(query):
+        return {'ok': True, 'query': query, 'normalized_query': _normalize_text(query), 'results': [], 'embedding_backend': detect_embedding_backend()[0], 'vector_available': detect_embedding_backend()[1], 'kb_search_hit': False}
+    q = normalize_query(query)
+    docs, chunks, vector, meta = _ensure_index(config)
+    idf = vector.get('idf', {}) or {}
+    rows = []
+    for chunk in chunks:
+        recall = _bm25_like_score(q['expandedTerms'], chunk.get('keywords', []) or [], idf)
+        if recall <= 0 and not any(e in chunk.get('text', '') for e in q['entities']):
+            continue
+        score, matched = _rerank_score(q, chunk, vector)
+        if score < float(((config or {}).get('knowledge_base', {}) or {}).get('min_score', 0.15)):
+            continue
+        rows.append({**chunk, 'score': score, 'matched_fields': matched})
+    rows.sort(key=lambda x: x['score'], reverse=True)
+    kb_cfg = ((config or {}).get('knowledge_base', {}) or {})
+    top_k = int(kb_cfg.get('top_k', 5) or 5)
+    candidate_multiplier = int(kb_cfg.get('candidate_multiplier', 8) or 8)
+    rows = rows[: max(top_k * candidate_multiplier, top_k)]
+    rows = _apply_mmr(rows, top_k, float(kb_cfg.get('mmr_lambda', 0.7) or 0.7)) if bool(kb_cfg.get('enable_mmr', True)) else rows[:top_k]
+    results = []
+    total_chars = 0
+    for row in rows:
+        snippet = row['text'][:420]
+        if total_chars + len(snippet) > int(kb_cfg.get('max_context_chars', 2500) or 2500):
+            break
+        total_chars += len(snippet)
+        results.append({'source': row['relative_path'], 'title': row['title'], 'heading': row['heading'], 'snippet': snippet, 'score': round(float(row['score']), 4), 'matched_fields': row['matched_fields'], 'source_type': row.get('source_type', 'content')})
+    return {'ok': True, 'query': query, 'normalized_query': q['normalized'], 'results': results, 'embedding_backend': vector.get('backend', 'lexical_only'), 'vector_available': bool(vector.get('vector_available', False)), 'kb_search_hit': bool(results), 'documents_indexed': meta.get('documents_indexed', 0), 'chunks_indexed': meta.get('chunks_indexed', 0)}

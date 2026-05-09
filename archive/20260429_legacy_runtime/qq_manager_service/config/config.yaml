@@ -1,0 +1,13 @@
+server:
+  host: 127.0.0.1
+  port: 18914
+  timeout_seconds: 60
+manager:
+  timeout_seconds: 60
+reply_policy:
+  chat_max_chars: 120
+  explain_max_chars: 300
+  analysis_max_chars: 400
+  summary_max_chars: 350
+  memory_query_max_chars: 250
+  default_max_chars: 200

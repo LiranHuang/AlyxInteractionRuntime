@@ -1,0 +1,8 @@
+[Unit]
+Description=QQAgent user memory daily consolidation
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent
+ExecStart=/usr/bin/python3 /home/leon/OpenClawWorkspaces/QQAgent/scripts/user_memory_daily_consolidate.py

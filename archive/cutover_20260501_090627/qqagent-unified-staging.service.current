@@ -1,0 +1,14 @@
+[Unit]
+Description=QQAgent Unified Runtime (staging)
+After=network.target
+
+[Service]
+WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent
+Environment=PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent
+EnvironmentFile=%h/.config/qqagent-unified-staging.env
+ExecStart=/home/leon/OpenClawWorkspaces/message_bridge/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18915
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

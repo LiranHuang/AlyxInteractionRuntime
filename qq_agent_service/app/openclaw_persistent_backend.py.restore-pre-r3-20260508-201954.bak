@@ -1,0 +1,730 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import yaml
+from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
+
+BASE = Path(__file__).resolve().parents[1]
+LOG_PATH = BASE / 'logs/qqagent.log'
+WORKER_PATH = BASE / 'node_helpers/openclaw_gateway_worker.js'
+WORKER_SERVER_PATH = BASE / 'node_helpers/openclaw_gateway_worker_server.js'
+SESSION_MAP_PATH = BASE / 'state/openclaw_sessions.json'
+CONVERSATIONS_PATH = BASE / 'state/conversations.json'
+_CONSECUTIVE_WORKER_FAILURES = 0
+
+
+def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
+    err_type = exc.__class__.__name__
+    text = f"{err_type}: {str(exc or '')}".lower()
+    signals = [
+        'remotedisconnected',
+        'connectionreseterror',
+        'econnreset',
+        'socket hang up',
+        'gateway_closed',
+        'fetch failed',
+        'websocket closed',
+        'connection reset by peer',
+    ]
+    for s in signals:
+        if s in text:
+            return True, s
+    return False, ''
+
+
+def load_config() -> dict:
+    return yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8')) or {}
+
+
+def _log(event_type: str, payload: dict) -> None:
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LOG_PATH.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def _cfg() -> dict:
+    return load_config().get('persistent_backend', {}) or {}
+
+
+def _read_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+
+
+def _probe_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str, Any]:
+    url = f"{str(worker_url or '').rstrip('/')}/health"
+    req = urllib.request.Request(url, method='GET')
+    try:
+        with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
+            payload = json.loads(resp.read().decode('utf-8', errors='replace'))
+        return {
+            'reachable': True,
+            'status': str(payload.get('status', '') or ''),
+            'gateway_client_ready': bool(payload.get('gateway_client_ready', False)),
+            'last_error': str(payload.get('last_error', '') or '')[:300],
+            'worker_url': url,
+        }
+    except Exception as exc:
+        return {
+            'reachable': False,
+            'status': 'error',
+            'gateway_client_ready': False,
+            'last_error': f"{exc.__class__.__name__}: {str(exc)[:240]}",
+            'worker_url': url,
+        }
+
+
+def _classify_persistent_error(exc: Exception) -> str:
+    text = f"{exc.__class__.__name__}: {str(exc or '')}".lower()
+    if 'echo_reply_detected' in text:
+        return 'echo'
+    if 'no_assistant_reply' in text:
+        return 'no_reply'
+    if 'json' in text or 'parse' in text or 'decode' in text:
+        return 'parse'
+    if 'timed out' in text or 'timeout' in text:
+        return 'timeout'
+    if 'gateway' in text or 'websocket' in text or 'sessions.get' in text:
+        return 'gateway'
+    if 'connection' in text or 'socket' in text or 'refused' in text or 'reset by peer' in text or 'remotedisconnected' in text:
+        return 'transport'
+    if 'session_key' in text or 'openclaw_session' in text:
+        return 'session_mapping'
+    if 'reply' in text and 'failed' in text:
+        return 'backend_response'
+    return 'unknown'
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def build_conversation_id(group_id: str | None, user_id: str | None) -> str:
+    gid = str(group_id or '').strip()
+    uid = str(user_id or '').strip()
+    conversation_id = f'group:{gid}' if gid else f'private:{uid or "unknown"}'
+    _log('conversation_id_built', {'conversation_id': conversation_id, 'conversation_scope': 'group' if gid else 'private'})
+    return conversation_id
+
+
+def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None) -> str:
+    digest = hashlib.sha256(conversation_id.encode('utf-8')).hexdigest()[:12]
+    key = f'agent:qqmanageragent:conv:{digest}'
+    data = _read_json(SESSION_MAP_PATH)
+    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    existing = data.get(conversation_id)
+    if isinstance(existing, dict) and existing.get('session_key') == key:
+        existing['updated_at'] = now
+        data[conversation_id] = existing
+        _write_json(SESSION_MAP_PATH, data)
+        _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': key})
+        return key
+    data[conversation_id] = {
+        'session_key': key,
+        'scope': 'group' if str(group_id or '').strip() else 'private',
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'created_at': now,
+        'updated_at': now,
+    }
+    _write_json(SESSION_MAP_PATH, data)
+    _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key})
+    return key
+
+
+def _reset_local_conversation(conversation_id: str) -> dict[str, bool]:
+    deleted_conversation = False
+    deleted_session_mapping = False
+    conv = _read_json(CONVERSATIONS_PATH)
+    if conversation_id in conv:
+        del conv[conversation_id]
+        _write_json(CONVERSATIONS_PATH, conv)
+        deleted_conversation = True
+    mapping = _read_json(SESSION_MAP_PATH)
+    if conversation_id in mapping:
+        del mapping[conversation_id]
+        _write_json(SESSION_MAP_PATH, mapping)
+        deleted_session_mapping = True
+    return {
+        'local_conversation_deleted': deleted_conversation,
+        'local_session_mapping_deleted': deleted_session_mapping,
+    }
+
+
+def maybe_handle_reset_command(content: str, group_id: str | None, user_id: str | None, actor_user_id: str | None) -> tuple[bool, str]:
+    text = str(content or '').strip()
+    if text not in {'重置本群上下文', '重置我的私聊上下文'}:
+        return False, ''
+    if str(actor_user_id or '') != '534612161':
+        return True, '这个重置指令暂时只给主人开放喵。'
+    conversation_id = build_conversation_id(group_id if text == '重置本群上下文' else '', user_id)
+    _log('conversation_reset_requested', {'conversation_id': conversation_id, 'command': text})
+    reset_state = _reset_local_conversation(conversation_id)
+    _log('conversation_reset_done', {
+        'conversation_id': conversation_id,
+        **reset_state,
+        'remote_session_reset': 'unsupported',
+        'boundary_note': 'remote_session_not_guaranteed',
+    })
+    return True, '这个上下文我先帮你清掉了喵。'
+
+
+def _strip_leading_timestamp(text: str) -> str:
+    return re.sub(r'^\[[^\]]*GMT[^\]]*\]\s*', '', str(text or '').strip(), flags=re.IGNORECASE)
+
+
+def _normalize_space(text: str) -> str:
+    return re.sub(r'\s+', ' ', str(text or '').strip())
+
+
+def _looks_like_echo(reply: str, content: str, raw_content: str) -> bool:
+    reply_text = str(reply or '').strip()
+    if not reply_text:
+        return True
+    stripped_reply = _normalize_space(_strip_leading_timestamp(reply_text))
+    content_norm = _normalize_space(content)
+    raw_norm = _normalize_space(raw_content)
+    if reply_text == content or reply_text == raw_content:
+        return True
+    if stripped_reply and (stripped_reply == content_norm or stripped_reply == raw_norm):
+        return True
+    if re.match(r'^\[.*GMT.*\]\s*.+$', reply_text, flags=re.IGNORECASE):
+        if stripped_reply and (stripped_reply in {content_norm, raw_norm}):
+            return True
+    if content_norm and content_norm in stripped_reply and len(stripped_reply) <= len(content_norm) + 8:
+        return True
+    if raw_norm and raw_norm in stripped_reply and len(stripped_reply) <= len(raw_norm) + 8:
+        return True
+    return False
+
+
+def _extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, int, bool]:
+    text, detected, blocked, depth = rn_extract_clean_reply(value, max_depth=max_depth)
+    return text, depth, blocked
+
+
+def _sanitize_manager_tool_observation(raw: dict[str, Any] | None) -> dict[str, Any]:
+    data = raw if isinstance(raw, dict) else {}
+    def _bool_or_none(value: Any) -> bool | None:
+        return value if isinstance(value, bool) else None
+    safe_sources = []
+    for item in list(data.get('knowledge_sources', []) or [])[:10]:
+        text = str(item or '').replace('\\', '/')
+        if 'knowledge_base/' in text:
+            text = text[text.lower().find('knowledge_base/'):]
+        if text.startswith(('群组资料/', '军团资料/', '规则制度/', '报告索引/', '原始文档/', 'knowledge_base/')):
+            safe_sources.append(text[:200])
+    tool_names = [str(x or '')[:80] for x in list(data.get('tool_names', []) or [])[:10] if str(x or '').strip()]
+    safe_tool_arguments = []
+    for item in list(data.get('tool_arguments', []) or [])[:10]:
+        if not isinstance(item, dict):
+            continue
+        tool_name = str(item.get('tool_name', '') or '')[:80]
+        args = item.get('args', {}) if isinstance(item.get('args'), dict) else {}
+        safe_args = {}
+        for key, value in args.items():
+            key_text = str(key or '')[:40]
+            if isinstance(value, str):
+                val = value.replace('\\', '/')[:200]
+                if 'knowledge_base/' in val:
+                    val = val[val.lower().find('knowledge_base/'):]
+                safe_args[key_text] = val
+        safe_tool_arguments.append({'tool_name': tool_name, 'args': safe_args})
+    return {
+        'memory_search_called': _bool_or_none(data.get('memory_search_called')),
+        'memory_get_called': _bool_or_none(data.get('memory_get_called')),
+        'memory_hit': _bool_or_none(data.get('memory_hit')),
+        'knowledge_base_search_called': _bool_or_none(data.get('knowledge_base_search_called')),
+        'knowledge_base_read_called': _bool_or_none(data.get('knowledge_base_read_called')),
+        'knowledge_hit': _bool_or_none(data.get('knowledge_hit')),
+        'tool_names': tool_names,
+        'tool_call_count': int(data.get('tool_call_count', 0) or 0),
+        'knowledge_sources': safe_sources,
+        'tool_arguments': safe_tool_arguments,
+        'execution_trace_present': bool(data.get('execution_trace_present', False)),
+        'tool_summary_present': bool(data.get('tool_summary_present', False)),
+        'system_tools_visible': bool(data.get('system_tools_visible', False)),
+        'observation_unavailable': bool(data.get('observation_unavailable', False)),
+    }
+
+
+def _log_manager_tool_observation(observation: dict[str, Any], conversation_id: str, session_key: str) -> None:
+    payload = {
+        'conversation_id': conversation_id,
+        'session_key': session_key,
+        **observation,
+    }
+    if observation.get('tool_summary_present'):
+        _log('manager_tool_summary_found', {'conversation_id': conversation_id, 'session_key': session_key, 'tool_call_count': observation.get('tool_call_count', 0)})
+    else:
+        _log('manager_tool_summary_missing', {'conversation_id': conversation_id, 'session_key': session_key, 'execution_trace_present': observation.get('execution_trace_present', False), 'observation_unavailable': observation.get('observation_unavailable', False)})
+    if not observation.get('tool_names') and not observation.get('tool_summary_present') and not observation.get('execution_trace_present') and not observation.get('system_tools_visible'):
+        _log('manager_tool_observation_unavailable', payload)
+        return
+    _log('manager_tool_observation', payload)
+    _log('manager_tool_summary_parsed', {
+        'conversation_id': conversation_id,
+        'session_key': session_key,
+        'tool_names': observation.get('tool_names', []),
+        'tool_call_count': observation.get('tool_call_count', 0),
+        'tool_summary_present': observation.get('tool_summary_present', False),
+        'execution_trace_present': observation.get('execution_trace_present', False),
+    })
+    _log('manager_system_tools_visible', {
+        'conversation_id': conversation_id,
+        'session_key': session_key,
+        'system_tools_visible': observation.get('system_tools_visible', False),
+        'tool_names': observation.get('tool_names', [])[:10],
+    })
+    _log('manager_tool_names_extracted', {
+        'conversation_id': conversation_id,
+        'session_key': session_key,
+        'tool_names': observation.get('tool_names', [])[:10],
+        'tool_arguments': observation.get('tool_arguments', [])[:10],
+    })
+    if observation.get('memory_search_called') is not None:
+        _log('manager_memory_search_called', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('memory_search_called')})
+    if observation.get('memory_hit') is not None:
+        _log('manager_memory_hit', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('memory_hit')})
+    if observation.get('knowledge_base_search_called') is not None:
+        _log('manager_knowledge_base_search_called', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('knowledge_base_search_called')})
+    if observation.get('knowledge_base_read_called') is not None:
+        _log('manager_knowledge_base_read_called', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('knowledge_base_read_called')})
+    if observation.get('knowledge_hit') is not None:
+        _log('manager_knowledge_hit', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('knowledge_hit')})
+    if observation.get('knowledge_sources'):
+        _log('manager_knowledge_sources_extracted', {'conversation_id': conversation_id, 'session_key': session_key, 'sources': observation.get('knowledge_sources', [])[:10]})
+        _log('manager_tool_sources_extracted', {'conversation_id': conversation_id, 'session_key': session_key, 'sources': observation.get('knowledge_sources', [])[:10]})
+
+
+TECHNICAL_EXPLAIN_KEYWORDS = (
+    '解释', '什么是', '原理', '控制', '模型', '相位', '反馈', '状态空间', 'pid', '电机', '系统'
+)
+
+
+def _should_shorten_technical_reply(payload: dict) -> bool:
+    task_type = str(payload.get('task_type', '') or '').strip().lower()
+    if task_type not in {'chat', 'explain', 'analysis'}:
+        return False
+    if task_type == 'analysis':
+        return True
+    text = str(payload.get('content', '') or '').lower()
+    return any(keyword.lower() in text for keyword in TECHNICAL_EXPLAIN_KEYWORDS)
+
+
+def _extra_system_prompt_for_payload(payload: dict) -> str:
+    prompts: list[str] = []
+    if _should_shorten_technical_reply(payload):
+        prompts.append('For ordinary technical or explanatory requests, answer in 2-3 short sentences, no markdown, no lists, no long background, and do not use web search or knowledge-base tools unless the user explicitly asks for them.')
+    if str(payload.get('current_user_message', '') or '').strip():
+        prompts.append('You must answer current_user_message. quoted_context and recent_context are auxiliary only and cannot replace the current question. If topic conflicts, follow current_user_message.')
+    if isinstance(payload.get('current_speaker'), dict):
+        prompts.append("In current_user_message, first-person references like 我/我的/本人 always refer to current_speaker.user_id only. Never replace with historical users, admins, group owner, last speaker, or LeonYellow. If any memory conflicts with current_speaker, current_speaker wins.")
+    else:
+        prompts.append('If current_speaker is missing, do not guess identity. Ask upstream to provide current_speaker.')
+    q = payload.get('quoted_context')
+    q_text = ''
+    if isinstance(q, dict):
+        q_text = str(q.get('text') or '').strip()
+    elif isinstance(payload.get('quoted_context_text'), str):
+        q_text = str(payload.get('quoted_context_text') or '').strip()
+    cur = str(payload.get('current_user_message', '') or '').strip()
+    if q_text and cur in {'评价一下', '看看', '分析一下', '这个呢', '怎么样', '讲讲', '你怎么看', '给点建议'}:
+        prompts.append('This is a short follow-up on quoted_context. Evaluate quoted_context directly instead of asking user to resend content.')
+    aff = None
+    if isinstance(payload.get('user_profile_context'), dict):
+        aff = payload.get('user_profile_context', {}).get('affinity')
+    if isinstance(aff, dict):
+        prompts.append('You will receive current_speaker affinity context. Use it only to adjust tone/closeness. Never reveal numeric affinity in normal replies. Also output JSON with fields: reply, safety, reason, affinity{delta(-3..3 int),confidence(0..1),reason_tag,reason}. If uncertain use delta=0 confidence=0.5 reason_tag=unclear.')
+    return ' '.join(prompts).strip()
+
+
+def _message_text_for_payload(payload: dict) -> str:
+    current = str(payload.get('current_user_message', '') or '').strip()
+    if current:
+        base = current
+    else:
+        base = str(payload.get('user_input_with_ids', '') or payload.get('user_input_with_user_id', '') or payload.get('content', '') or '')
+
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
+    quoted = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {}
+    quoted_text = str(quoted.get('text') or payload.get('quoted_context_text') or '').strip()
+    quoted_present = bool(quoted.get('present')) or bool(quoted_text)
+
+    if isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
+        bind = speaker.get('wotb_binding') if isinstance(speaker.get('wotb_binding'), dict) else {}
+        roles = speaker.get('roles') if isinstance(speaker.get('roles'), list) else []
+        role_text = '/'.join([str(x) for x in roles if str(x).strip()][:3]) or 'normal'
+        bind_text = '未绑定'
+        if bind and str(bind.get('nickname') or '').strip():
+            bind_text = f"{str(bind.get('nickname') or '')} / {str(bind.get('server') or '').upper()} / {str(bind.get('clan_tag') or '')}"
+        ctx_lines = [
+            '【当前发言人】',
+            f"user_id: {str(speaker.get('user_id') or '')}",
+            f"group_id: {str(speaker.get('group_id') or '')}",
+            f"群名片: {str(speaker.get('card') or '')}",
+            f"QQ昵称: {str(speaker.get('nickname') or '')}",
+            f"WOTB绑定: {bind_text}",
+            f"角色: {role_text}",
+        ]
+        if isinstance(profile_ctx, dict):
+            affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
+            ctx_lines.extend([
+                '【用户画像上下文】',
+                f"profile_user_id: {str(profile_ctx.get('user_id') or '')}",
+                f"has_profile_summary: {bool(str(profile_ctx.get('profile_summary') or '').strip())}",
+                f"recent_memory_count: {int(profile_ctx.get('recent_user_memory_count', 0) or 0)}",
+                f"affinity_level: {str(affinity.get('level') or 'neutral')}",
+                f"affinity_summary: {str(affinity.get('summary') or '')[:120]}",
+            ])
+        if quoted_present:
+            ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])
+        ctx_lines.extend([
+            '【当前用户消息】',
+            base,
+            '【规则】',
+            f"- ‘我/我的/本人’一律指当前发言人 user_id={str(speaker.get('user_id') or '')}。",
+            '- “你”一律指 Alyx（机器人助手）。',
+        ])
+        base = '\n'.join(ctx_lines)
+
+    if not _should_shorten_technical_reply(payload):
+        return base
+    return f"请只用2到3句短句直接回答，不要分点，不要Markdown，不要展开背景，也不要搜索或查知识库：{base}"
+
+
+def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
+    message_text = _message_text_for_payload(payload)
+    req: dict[str, Any] = {
+        'request_id': f"qqagent-{int(time.time() * 1000)}",
+        'method': 'agent',
+        'session_key': session_key,
+        'message': message_text,
+        'content': message_text,
+        'task_type': str(payload.get('task_type', '') or 'chat'),
+        'persona_context': str(((payload.get('memory') or {}) if isinstance(payload.get('memory'), dict) else {}).get('persona_context', '') or ''),
+        'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
+        'source_facts': payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else [],
+        'timeout_seconds': int(cfg.get('timeout_seconds', timeout_seconds) or timeout_seconds),
+        'system_presence_enabled': system_presence_enabled,
+        'system_presence_reason': system_presence_reason,
+        'skip_session_precheck_if_recent': bool(cfg.get('skip_session_precheck_if_recent', True)),
+        'session_precheck_ttl_seconds': int(cfg.get('session_precheck_ttl_seconds', 60) or 60),
+    }
+    extra_system_prompt = _extra_system_prompt_for_payload(payload)
+    if extra_system_prompt:
+        req['extra_system_prompt'] = extra_system_prompt
+    req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
+    req['quoted_context'] = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {'present': bool(str(payload.get('quoted_context_text') or '').strip()), 'text': str(payload.get('quoted_context_text') or '')[:1200]}
+    req['current_user_message'] = str(payload.get('current_user_message') or '')
+    attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
+    if attachments:
+        normalized_attachments: list[dict[str, Any]] = []
+        for item in attachments[:4]:
+            if not isinstance(item, dict):
+                continue
+            path_value = str(item.get('path', '') or '').strip()
+            mime_type = str(item.get('mimeType', '') or 'application/octet-stream').strip() or 'application/octet-stream'
+            file_name = str(item.get('name', '') or Path(path_value).name or 'attachment').strip() or 'attachment'
+            if not path_value:
+                continue
+            try:
+                raw = Path(path_value).read_bytes()
+            except Exception:
+                continue
+            normalized_attachments.append({
+                'type': 'image' if mime_type.startswith('image/') else 'file',
+                'mimeType': mime_type,
+                'fileName': file_name,
+                'content': base64.b64encode(raw).decode('ascii'),
+            })
+        if normalized_attachments:
+            req['attachments'] = normalized_attachments
+    return req
+
+
+def _run_subprocess_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
+    proc = subprocess.run(
+        ['node', str(WORKER_PATH)],
+        input=json.dumps(request_payload, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        timeout=int(request_payload['timeout_seconds']) + 10,
+        check=False,
+    )
+    text = (proc.stdout or '').strip() or (proc.stderr or '').strip()
+    parsed = json.loads(text)
+    if not parsed.get('ok'):
+        error_type = str(parsed.get('error_type', '') or '')
+        error_message = str(parsed.get('error_message', 'persistent_worker_failed'))[:300]
+        if error_type == 'no_assistant_reply':
+            raise RuntimeError('no_assistant_reply')
+        raise RuntimeError(error_message)
+    return parsed
+
+
+def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict[str, Any]:
+    url = f"{worker_url.rstrip('/')}/generate"
+    body = json.dumps(request_payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    with urllib.request.urlopen(req, timeout=int(request_payload['timeout_seconds']) + 10) as resp:
+        payload = json.loads(resp.read().decode('utf-8'))
+    if not payload.get('ok'):
+        error_type = str(payload.get('error_type', '') or '')
+        error_message = str(payload.get('error_message', 'persistent_worker_server_failed'))[:300]
+        if error_type == 'no_assistant_reply':
+            raise RuntimeError('no_assistant_reply')
+        raise RuntimeError(error_message)
+    return payload
+
+
+def _reset_worker_gateway_client(worker_url: str, request_id: str, reason: str) -> bool:
+    url = f"{worker_url.rstrip('/')}/health/reset"
+    body = json.dumps({'request_id': request_id, 'reason': reason}, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode('utf-8', errors='replace'))
+        return bool(payload.get('ok', False))
+    except Exception as exc:
+        _log('gateway_client_reset_failed', {'request_id': request_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
+        return False
+
+
+def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -> dict:
+    global _CONSECUTIVE_WORKER_FAILURES
+    started = time.time()
+    ingress_started_at = float(payload.get('_ingress_started_at') or 0.0)
+    _log('persistent_attempted', {'timeout_seconds': timeout_seconds})
+    if ingress_started_at > 0:
+        _log('perf_marker', {'stage': 'persistent_start', 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
+    conversation_id = build_conversation_id((payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
+    cfg = _cfg()
+    session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
+    used_custom = False
+    if bool(cfg.get('per_conversation_session', False)):
+        try:
+            session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
+            used_custom = True
+            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key})
+        except Exception as exc:
+            _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
+    system_presence_cfg = cfg.get('system_presence', {}) or {}
+    failure_threshold = int(system_presence_cfg.get('failure_threshold', 2) or 2)
+    system_presence_enabled = bool(system_presence_cfg.get('enabled', False)) or bool(payload.get('debug_health_check', False)) or (_CONSECUTIVE_WORKER_FAILURES >= failure_threshold)
+    system_presence_reason = 'enabled_by_config' if bool(system_presence_cfg.get('enabled', False)) else ('debug_health_check' if bool(payload.get('debug_health_check', False)) else ('failure_threshold_reached' if _CONSECUTIVE_WORKER_FAILURES >= failure_threshold else 'disabled_for_normal_request'))
+    worker_mode = str(cfg.get('worker_mode', 'subprocess') or 'subprocess').strip().lower()
+    worker_url = str(cfg.get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916').strip()
+    allow_server_fallback = bool(cfg.get('fallback_to_subprocess_worker', False))
+    retry_on_transient = bool(cfg.get('retry_on_transient_error', True))
+    transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
+    retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
+    req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
+    _log('persistent_request_context', {
+        'request_id': str(req.get('request_id', '') or ''),
+        'conversation_id': conversation_id,
+        'session_key': session_key,
+        'worker_mode': worker_mode,
+        'worker_url': worker_url,
+        'custom_session_used': used_custom,
+    })
+    _log('persistent_worker_mode', {'request_id': str(req.get('request_id', '') or ''), 'conversation_id': conversation_id, 'session_key': session_key, 'worker_mode': worker_mode, 'worker_url': worker_url, 'fallback_to_cli': False})
+
+    def _run(request_payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        if worker_mode == 'server':
+            _log('worker_server_attempted', {'request_id': str(request_payload.get('request_id', '') or ''), 'conversation_id': conversation_id, 'worker_url': worker_url, 'session_key': request_payload.get('session_key', '')})
+            try:
+                parsed = _run_server_worker(request_payload, worker_url)
+                _log('worker_server_success', {'request_id': str(request_payload.get('request_id', '') or ''), 'conversation_id': conversation_id, 'worker_url': worker_url, 'session_key': request_payload.get('session_key', '')})
+                return parsed, False
+            except Exception as exc:
+                health = _probe_worker_health(worker_url, timeout_seconds=5)
+                _log('worker_server_failed', {
+                    'request_id': str(request_payload.get('request_id', '') or ''),
+                    'conversation_id': conversation_id,
+                    'worker_url': worker_url,
+                    'session_key': request_payload.get('session_key', ''),
+                    'error_type': exc.__class__.__name__,
+                    'error_category': _classify_persistent_error(exc),
+                    'error_message': str(exc)[:300],
+                    'worker_health': health,
+                    'fallback_to_subprocess_worker_enabled': allow_server_fallback,
+                })
+                if not allow_server_fallback:
+                    raise
+                _log('fallback_to_subprocess_worker', {'conversation_id': conversation_id, 'worker_url': worker_url, 'session_key': request_payload.get('session_key', ''), 'fallback_to_cli': False})
+                return _run_subprocess_worker(request_payload), True
+        return _run_subprocess_worker(request_payload), False
+
+    try:
+        parsed, fell_back_to_subprocess = _run(req)
+        _CONSECUTIVE_WORKER_FAILURES = 0
+    except Exception as exc:
+        transient, signal = _is_transient_connection_error(exc)
+        if transient:
+            _log('persistent_transient_connection_error', {
+                'request_id': str(req.get('request_id', '') or ''),
+                'error_type': exc.__class__.__name__,
+                'signal': signal,
+                'retry_count': transient_retry_count,
+                'backend_used': 'persistent_worker_server',
+                'fallback_to_cli': False,
+            })
+        retried_transient = False
+        if transient and retry_on_transient and worker_mode == 'server' and transient_retry_count > 0:
+            _log('persistent_retry_started', {
+                'request_id': str(req.get('request_id', '') or ''),
+                'error_type': exc.__class__.__name__,
+                'retry_count': transient_retry_count,
+                'backend_used': 'persistent_worker_server',
+                'fallback_to_cli': False,
+            })
+            _log('transient_error_retry_started', {'request_id': str(req.get('request_id', '') or ''), 'backend_used': 'persistent_worker_server'})
+            _reset_worker_gateway_client(worker_url, str(req.get('request_id', '') or ''), exc.__class__.__name__)
+            if retry_delay_ms > 0:
+                time.sleep(retry_delay_ms / 1000.0)
+            try:
+                parsed, fell_back_to_subprocess = _run(req)
+                retried_transient = True
+                _CONSECUTIVE_WORKER_FAILURES = 0
+                _log('persistent_retry_success', {'request_id': str(req.get('request_id', '') or ''), 'retry_count': transient_retry_count, 'backend_used': 'persistent_worker_server', 'fallback_to_cli': False})
+                _log('transient_error_retry_success', {'request_id': str(req.get('request_id', '') or ''), 'backend_used': 'persistent_worker_server'})
+            except Exception as retry_exc:
+                _log('persistent_retry_failed', {
+                    'request_id': str(req.get('request_id', '') or ''),
+                    'conversation_id': conversation_id,
+                    'session_key': session_key,
+                    'error_type': retry_exc.__class__.__name__,
+                    'error_category': _classify_persistent_error(retry_exc),
+                    'error_message': str(retry_exc)[:300],
+                    'retry_count': transient_retry_count,
+                    'backend_used': 'persistent_worker_server',
+                    'fallback_to_cli': False,
+                })
+                _log('transient_error_retry_failed', {'request_id': str(req.get('request_id', '') or ''), 'backend_used': 'persistent_worker_server'})
+                exc = retry_exc
+
+        if not retried_transient:
+            _CONSECUTIVE_WORKER_FAILURES += 1
+            error_text = str(exc).strip()
+            no_retry_error = error_text in {'no_assistant_reply', 'echo_reply_detected'}
+            retried_with_presence = False
+            if (not no_retry_error) and (not req.get('system_presence_enabled')) and bool(system_presence_cfg.get('check_on_failure', True)):
+                fallback_presence_req = dict(req)
+                fallback_presence_req['system_presence_enabled'] = True
+                fallback_presence_req['system_presence_reason'] = 'retry_after_failure'
+                try:
+                    parsed, fell_back_to_subprocess = _run(fallback_presence_req)
+                    _CONSECUTIVE_WORKER_FAILURES = 0
+                    req = fallback_presence_req
+                    retried_with_presence = True
+                except Exception:
+                    pass
+            if 'parsed' not in locals() or not isinstance(parsed, dict):
+                if (not no_retry_error) and used_custom and bool(cfg.get('fallback_to_default_session', True)):
+                    _log('openclaw_custom_session_unsupported', {'request_id': str(req.get('request_id', '') or ''), 'conversation_id': conversation_id, 'session_key': session_key, 'error_type': exc.__class__.__name__, 'error_category': _classify_persistent_error(exc)})
+                    fallback_req = dict(req)
+                    fallback_req['session_key'] = str(cfg.get('default_session_key') or 'agent:qqmanageragent:main')
+                    parsed, fell_back_to_subprocess = _run(fallback_req)
+                    _CONSECUTIVE_WORKER_FAILURES = 0
+                    session_key = fallback_req['session_key']
+                    used_custom = False
+                else:
+                    raise
+            elif retried_with_presence:
+                _log('system_presence_retry_succeeded', {'conversation_id': conversation_id, 'session_key': session_key})
+    normalized_reply_obj = normalize_model_reply_with_metadata(parsed.get('reply_raw', parsed.get('reply', '')))
+    reply = normalize_model_reply(normalized_reply_obj.get('reply', ''))
+    affinity_meta = ((normalized_reply_obj.get('metadata') or {}) if isinstance(normalized_reply_obj.get('metadata'), dict) else {}).get('affinity')
+    _, nested_depth, blocked = _extract_clean_reply(parsed.get('reply', ''))
+    if nested_depth > 0:
+        _log('reply_json_shell_unwrapped', {'request_id': str(req.get('request_id', '') or ''), 'input_type': type(parsed.get('reply')).__name__, 'nested_depth': nested_depth, 'final_chars': len(reply), 'blocked': blocked, 'preview': str(reply or '')[:80]})
+    if blocked:
+        _log('reply_json_shell_blocked', {'request_id': str(req.get('request_id', '') or ''), 'input_type': type(parsed.get('reply')).__name__, 'nested_depth': nested_depth, 'final_chars': len(reply), 'blocked': True, 'preview': str(parsed.get('reply', ''))[:80]})
+    content = str(payload.get('content', '') or '').strip()
+    raw_content = str(payload.get('raw_content', '') or '').strip()
+    if _looks_like_echo(reply, content, raw_content):
+        _log('echo_reply_detected', {
+            'backend_used': 'persistent_node_worker',
+            'conversation_id': conversation_id,
+            'session_key': session_key,
+            'reply_preview': reply[:300],
+            'content_preview': content[:300],
+            'raw_content_preview': raw_content[:300],
+        })
+        raise RuntimeError('echo_reply_detected')
+    profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
+    manager_tools = _sanitize_manager_tool_observation(profile.get('manager_tools') if isinstance(profile.get('manager_tools'), dict) else {})
+    result = {
+        'reply': reply,
+        'metadata': {'affinity': affinity_meta} if isinstance(affinity_meta, dict) else {},
+        'safety': str(parsed.get('safety', 'ok') or 'ok'),
+        'reason': str(parsed.get('reason', '') or ''),
+        'backend_used': str(parsed.get('backend_used', 'persistent_node_worker') or 'persistent_node_worker'),
+        'fallback_used': False,
+        'fallback_to_subprocess_worker': bool(locals().get('fell_back_to_subprocess', False)),
+        'agent_wait_payload_used': bool(parsed.get('agent_wait_payload_used', False)),
+        'sessions_get_used': bool(parsed.get('sessions_get_used', False)),
+        'sessions_get_fallback_used': bool(parsed.get('sessions_get_fallback_used', False)),
+        'custom_session_used': used_custom,
+        'conversation_id': conversation_id,
+        'session_key': session_key,
+        'profile': {
+            'tool_search_called': profile.get('tool_search_called', None),
+            'tool_fetch_called': profile.get('tool_fetch_called', None),
+            'fetch_count': profile.get('fetch_count', 0),
+            'urls_found_count': profile.get('urls_found_count', 0),
+            'web_evidence_present': bool(profile.get('web_evidence_present', False)),
+            'persistent_elapsed_ms': profile.get('persistent_elapsed_ms', None),
+            'agent_elapsed_ms': profile.get('agent_elapsed_ms', None),
+            'manager_tools': manager_tools,
+            'sources': manager_tools.get('knowledge_sources', []),
+        },
+    }
+    _log('conversation_context_used', {'conversation_id': conversation_id, 'session_key': session_key, 'custom_session_used': used_custom})
+    _log('persistent_profile_received', {
+        'conversation_id': conversation_id,
+        'tool_search_called': result['profile'].get('tool_search_called'),
+        'tool_fetch_called': result['profile'].get('tool_fetch_called'),
+        'fetch_count': result['profile'].get('fetch_count'),
+        'urls_found_count': result['profile'].get('urls_found_count'),
+        'web_evidence_present': result['profile'].get('web_evidence_present'),
+        'execution_trace_present': manager_tools.get('execution_trace_present', False),
+    })
+    _log_manager_tool_observation(manager_tools, conversation_id, session_key)
+    _log('persistent_success', {'request_id': str(req.get('request_id', '') or ''), 'conversation_id': conversation_id, 'backend_used': result.get('backend_used', 'persistent_node_worker'), 'fallback_used': False, 'fallback_to_subprocess_worker': result.get('fallback_to_subprocess_worker', False), 'cli_invoked': False, 'session_key': session_key})
+    if ingress_started_at > 0:
+        _log('perf_marker', {'stage': 'openclaw_first_reply', 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'session_key': session_key})
+    _log('persistent_backend_elapsed_ms', {
+        'request_id': str(req.get('request_id', '') or ''),
+        'conversation_id': conversation_id,
+        'backend_used': result.get('backend_used', 'persistent_node_worker'),
+        'persistent_elapsed_ms': int((time.time() - started) * 1000),
+        'fallback_used': False,
+        'fallback_to_subprocess_worker': result.get('fallback_to_subprocess_worker', False),
+        'cli_invoked': False,
+        'session_key': session_key,
+        'session_visible': bool(parsed.get('session_visible', False)),
+        'agent_wait_payload_used': bool(parsed.get('agent_wait_payload_used', False)),
+        'sessions_get_used': bool(parsed.get('sessions_get_used', False)),
+        'sessions_get_fallback_used': bool(parsed.get('sessions_get_fallback_used', False)),
+        'rpc_timings': ((parsed.get('profile') or {}) if isinstance(parsed.get('profile'), dict) else {}).get('rpc_timings', {}),
+    })
+    return result
