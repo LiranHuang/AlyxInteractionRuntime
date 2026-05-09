@@ -492,7 +492,7 @@ export async function runFlow(caller, req) {
   if (Array.isArray(req.attachments) && req.attachments.length) {
     agentParams.attachments = req.attachments;
     try {
-      process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')) })) } })}\n`);
+      process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, attachment_size_chars: req.attachments.slice(0, 4).reduce((n, item) => n + String(item?.content || '').length, 0), items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')), size_chars: String(item?.content || '').length })) } })}\n`);
     } catch {}
   }
   t0 = Date.now();
@@ -511,7 +511,7 @@ export async function runFlow(caller, req) {
   let waited;
   try {
     emitPhase('worker_agent_wait_started');
-    const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 6000) : timeoutMs;
+    const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 12000) : timeoutMs;
     waited = await caller('agent.wait', { runId, timeoutMs: effectiveWaitMs }, true, effectiveWaitMs + 5000);
     timings.agent_wait_ms = Date.now() - t0;
     timings.agent_wait_timeout_ms = effectiveWaitMs;

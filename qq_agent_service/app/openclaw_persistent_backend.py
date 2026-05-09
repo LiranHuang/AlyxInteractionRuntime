@@ -437,6 +437,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
     if attachments:
         normalized_attachments: list[dict[str, Any]] = []
+        attachment_audit: list[dict[str, Any]] = []
         for item in attachments[:4]:
             if not isinstance(item, dict):
                 continue
@@ -449,14 +450,35 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
                 raw = Path(path_value).read_bytes()
             except Exception:
                 continue
+            encoded = base64.b64encode(raw).decode('ascii')
+            attachment_audit.append({
+                'fileName': file_name,
+                'mimeType': mime_type,
+                'raw_size_bytes': len(raw),
+                'base64_size_chars': len(encoded),
+            })
             normalized_attachments.append({
                 'type': 'image' if mime_type.startswith('image/') else 'file',
                 'mimeType': mime_type,
                 'fileName': file_name,
-                'content': base64.b64encode(raw).decode('ascii'),
+                'content': encoded,
             })
         if normalized_attachments:
             req['attachments'] = normalized_attachments
+            _log('attachment_size_summary', {
+                'request_id': str(req.get('request_id', '') or ''),
+                'attachment_count': len(normalized_attachments),
+                'items': attachment_audit[:4],
+            })
+            for row in attachment_audit:
+                if int(row.get('base64_size_chars', 0) or 0) > 2_000_000:
+                    _log('attachment_large_warning', {
+                        'request_id': str(req.get('request_id', '') or ''),
+                        'fileName': str(row.get('fileName', '') or ''),
+                        'mimeType': str(row.get('mimeType', '') or ''),
+                        'raw_size_bytes': int(row.get('raw_size_bytes', 0) or 0),
+                        'base64_size_chars': int(row.get('base64_size_chars', 0) or 0),
+                    })
     return req
 
 
@@ -517,13 +539,24 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         _log('perf_marker', {'stage': 'persistent_start', 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
     conversation_id = build_conversation_id((payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
     cfg = _cfg()
+    attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
+    attachment_count = len(attachments[:4])
+    has_attachments = attachment_count > 0
+    request_id = f"qqagent-{int(time.time() * 1000)}"
     session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
+    session_key_type = 'default'
     used_custom = False
-    if bool(cfg.get('per_conversation_session', False)):
+    if has_attachments:
+        session_key = f'agent:qqmanageragent:req:{request_id}'
+        session_key_type = 'req'
+        used_custom = True
+        _log('openclaw_attachment_request_session_selected', {'request_id': request_id, 'conversation_id': conversation_id, 'session_key': session_key, 'session_key_type': session_key_type, 'has_attachments': True, 'attachment_count': attachment_count})
+    elif bool(cfg.get('per_conversation_session', False)):
         try:
             session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
+            session_key_type = 'conv'
             used_custom = True
-            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key})
+            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key, 'session_key_type': session_key_type, 'has_attachments': False, 'attachment_count': 0})
         except Exception as exc:
             _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
     system_presence_cfg = cfg.get('system_presence', {}) or {}
@@ -537,10 +570,14 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
+    req['request_id'] = request_id
     _log('persistent_request_context', {
         'request_id': str(req.get('request_id', '') or ''),
         'conversation_id': conversation_id,
         'session_key': session_key,
+        'session_key_type': session_key_type,
+        'has_attachments': has_attachments,
+        'attachment_count': attachment_count,
         'worker_mode': worker_mode,
         'worker_url': worker_url,
         'custom_session_used': used_custom,
