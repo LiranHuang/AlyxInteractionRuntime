@@ -35,15 +35,18 @@ from qq_agent_service.app.output_filter import prepare_reply, extract_clean_repl
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
 from qq_agent_service.app.user_memory_service import append_user_memory, load_user_memory_file  # type: ignore
-from qq_agent_service.app.outbound_service import send_group_text, send_private_text  # type: ignore
+from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
+from qq_agent_service.app.time_service import BEIJING_TZ, BEIJING_TZ_NAME, beijing_date_str  # type: ignore
 from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
 from qq_agent_service.skills.wotb_stats import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
 from qq_agent_service.skills import team_match  # type: ignore
+from qq_agent_service.skills import wotb_stats  # type: ignore
 from qq_agent_service.skills import all_members_counter  # type: ignore
 from qq_agent_service.skills import join_request_review, join_card_rename, join_welcome  # type: ignore
 from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
+from qq_agent_service.skills import deer_checkin  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -118,10 +121,8 @@ def _is_primary_runtime_for_startup_notice() -> bool:
 
 
 def _today_in_tz(tz_name: str) -> str:
-    try:
-        return datetime.now(ZoneInfo(str(tz_name or 'Asia/Shanghai'))).strftime('%Y-%m-%d')
-    except Exception:
-        return datetime.now().strftime('%Y-%m-%d')
+    # Daily startup/wake gating is fixed to Beijing time.
+    return beijing_date_str()
 
 
 def _startup_notice_targets(cfg: dict[str, Any]) -> list[str]:
@@ -151,7 +152,7 @@ def _startup_notice_run() -> None:
         return
 
     try:
-        tz_name = str(cfg.get('timezone', 'Asia/Shanghai') or 'Asia/Shanghai')
+        tz_name = BEIJING_TZ_NAME
         date_key = _today_in_tz(tz_name)
         message = str(cfg.get('message', '猫猫睡醒了喵') or '猫猫睡醒了喵').strip() or '猫猫睡醒了喵'
         targets = _startup_notice_targets(cfg)
@@ -391,35 +392,45 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     if not raw:
         return False, 'none', '', ''
 
-    # 1) @Alyx / ＠Alyx
-    m_at = re.match(r'^[\s\u3000]*[@＠]\s*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
+    alias_tokens = ('alyx', '猫猫', '猫娘', '小猫娘')
+    alias_group = r'(?:alyx|猫猫|猫娘|小猫娘)'
+
+    # 1) @Alyx / ＠Alyx / @猫猫 / @猫娘
+    m_at = re.match(rf'^[\s\u3000]*[@＠]\s*({alias_group})(?=$|[\s\u3000:：,，。.!?！？])', raw, flags=re.I)
     if m_at:
         prefix = raw[:m_at.end()].strip()
-        clean = re.sub(r'^[\s\u3000]*[@＠]\s*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
+        clean = re.sub(rf'^[\s\u3000]*[@＠]\s*{alias_group}[\s\u3000:：,，。]*', '', raw, flags=re.I).strip()
         return True, 'textual_at', prefix, clean
 
-    # 2) Alyx 开头 + 分隔符
-    m_name = re.match(r'^[\s\u3000]*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
+    # 2) Alyx/猫猫/猫娘 开头 + 分隔符或自然中文称呼
+    m_name = re.match(rf'^[\s\u3000]*({alias_group})(?=$|[\s\u3000:：,，。.!?！？]|[你在醒帮查看给要能会讲说评怎干搞陪])', raw, flags=re.I)
     if m_name:
         prefix = raw[:m_name.end()].strip()
-        clean = re.sub(r'^[\s\u3000]*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
-        return True, 'textual_name', prefix, clean
+        clean = re.sub(rf'^[\s\u3000]*{alias_group}[\s\u3000:：,，。]*', '', raw, flags=re.I).strip()
+        return True, 'textual_alias', prefix, clean
 
-    # 3) Alyx 开头 + 无分隔常见唤醒短句白名单
-    m_head = re.match(r'^[\s\u3000]*(alyx)(.+)$', raw, flags=re.I)
+    # 3) Alyx/猫猫/猫娘 开头 + 无分隔常见唤醒短句白名单
+    m_head = re.match(rf'^[\s\u3000]*({alias_group})(.+)$', raw, flags=re.I)
     if m_head:
         suffix = str(m_head.group(2) or '').strip()
         wake_starts = (
-            '在不在', '在吗', '醒醒', '你好', '帮我', '查', '查询', '绑定', 'help', '帮助'
+            '在不在', '在吗', '醒醒', '你好', '帮我', '帮忙', '查', '查询', '绑定', '怎么看', '你怎么看', 'help', '帮助'
         )
         if any(suffix.lower().startswith(x.lower()) for x in wake_starts):
-            return True, 'textual_name', str(m_head.group(1) or 'Alyx'), suffix
+            return True, 'textual_alias', str(m_head.group(1) or 'Alyx'), suffix
 
-    # 4) 尾部 @Alyx
-    m_tail = re.search(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', raw, flags=re.I)
+    # 4) 尾部 @Alyx / @猫猫 / @猫娘
+    m_tail = re.search(rf'([\s\u3000]*[@＠]\s*{alias_group}[\s\u3000]*)$', raw, flags=re.I)
     if m_tail:
-        clean = re.sub(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，:：')
+        clean = re.sub(rf'([\s\u3000]*[@＠]\s*{alias_group}[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，。:：')
         return True, 'textual_at_tail', m_tail.group(0).strip(), clean
+
+    # 5) 非@自然提及 Alyx，或明确把话递给猫猫/猫娘：接入 QQMA，但保留原句给模型理解上下文。
+    if re.search(r'(?<![A-Za-z0-9_])alyx(?![A-Za-z0-9_])', raw, flags=re.I):
+        return True, 'textual_alias_embedded', 'Alyx', raw
+    if any(token in raw for token in alias_tokens[1:]) and re.search(r'(问|叫|让|找|给|看看|听听|觉得|怎么看|你)', raw):
+        matched = next((token for token in alias_tokens[1:] if token in raw), '')
+        return True, 'textual_alias_embedded', matched, raw
 
     return False, 'none', '', raw
 
@@ -842,24 +853,30 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
             if scene == 'group':
-                result = send_group_text(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or '')}, mention_sender=True)
+                result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_sender=True)
             else:
-                result = send_private_text(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id})
+                result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id})
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
             sent.append(result)
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
 
 
+def _leading_plain_qq_mentions(text: str) -> list[str]:
+    mentions: list[str] = []
+    for m in re.finditer(r'@([0-9]{5,12})(?=\s|$)', str(text or '').strip()[:80]):
+        uid = str(m.group(1) or '').strip()
+        if uid and uid not in mentions:
+            mentions.append(uid)
+    return mentions[:3]
+
+
 def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '') -> str:
     text = str(reply or '').strip()
-    if scene != 'group':
-        return text
-    mention = str(display_name or '').strip() or str(user_id or '').strip()
-    if not mention:
-        return text
-    if text.startswith(f'@{mention} '):
-        return text
-    return f'@{mention} {text}'
+    # Group sender mentions are emitted as NapCat at-segments by send_group_text
+    # with mention_sender=True. Do not prepend a plain-text @display_name here:
+    # QQ cards can contain spaces (e.g. "Wait What？"), and later plain-prefix
+    # stripping would remove only "@Wait " and leak the rest of the name.
+    return text
 
 
 def _guess_task_type(content: str) -> str:
@@ -1126,31 +1143,56 @@ async def napcat_webhook(request: Request):
     if not mentioned:
         if scene == 'group':
             try:
-                amc = all_members_counter.try_handle(clean_content, tm_ctx)
-                if isinstance(amc, dict) and amc.get('handled'):
-                    amc_reply = str(amc.get('reply') or '').strip()
-                    if amc_reply:
-                        final_reply = _format_group_reply(amc_reply, str(user_id or ''), 'group', str(display_name or ''))
-                        send_group_text(str(group_id or ''), final_reply, source='all_members_counter', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or '')}, mention_sender=True)
-                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'all_members_counter'})
+                deer = deer_checkin.try_handle(clean_content, tm_ctx)
+                if isinstance(deer, dict) and deer.get('handled'):
+                    deer_reply = str(deer.get('reply') or '').strip()
+                    if deer_reply:
+                        deer_mentions = _leading_plain_qq_mentions(deer_reply)
+                        send_group_text(str(group_id or ''), deer_reply, source='deer_checkin_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_user_ids=deer_mentions)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'deer_checkin'})
+                if isinstance(deer, str) and deer.strip():
+                    deer_text = deer.strip()
+                    deer_mentions = _leading_plain_qq_mentions(deer_text)
+                    send_group_text(str(group_id or ''), deer_text, source='deer_checkin_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_user_ids=deer_mentions)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'deer_checkin'})
             except Exception as exc:
-                audit('all_members_counter_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+                audit('deer_checkin_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
-                auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(clean_content, tm_ctx)
-                if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
-                    audit('wotb_auto_bind_confirm_non_at_detected', {
+                wotb = wotb_stats.try_handle(clean_content, tm_ctx)
+                if isinstance(wotb, dict) and wotb.get('handled'):
+                    audit('wotb_non_at_detected', {
                         'group_id': tm_ctx['group_id'],
                         'user_id': tm_ctx['user_id'],
                         'message_id': tm_ctx['message_id'],
                         'content_preview': str(clean_content or '')[:80],
                     })
-                    reply_text = str(auto_bind_confirm.get('reply') or '').strip()
-                    if reply_text:
-                        final_reply = _format_group_reply(reply_text, str(user_id or ''), 'group', str(display_name or ''))
-                        send_group_text(str(group_id or ''), final_reply, source='wotb_auto_bind_confirm_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or '')}, mention_sender=True)
-                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_auto_bind_confirm_non_at'})
+                    wotb_reply = str(wotb.get('reply') or '').strip()
+                    if wotb_reply:
+                        final_reply = _format_group_reply(wotb_reply, str(user_id or ''), 'group', str(display_name or ''))
+                        send_group_text(str(group_id or ''), final_reply, source='wotb_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_sender=True)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_non_at'})
+                if isinstance(wotb, str) and wotb.strip():
+                    audit('wotb_non_at_detected', {
+                        'group_id': tm_ctx['group_id'],
+                        'user_id': tm_ctx['user_id'],
+                        'message_id': tm_ctx['message_id'],
+                        'content_preview': str(clean_content or '')[:80],
+                    })
+                    final_reply = _format_group_reply(wotb.strip(), str(user_id or ''), 'group', str(display_name or ''))
+                    send_group_text(str(group_id or ''), final_reply, source='wotb_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_sender=True)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_non_at'})
             except Exception as exc:
-                audit('wotb_auto_bind_confirm_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+                audit('wotb_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+            try:
+                amc = all_members_counter.try_handle(clean_content, tm_ctx)
+                if isinstance(amc, dict) and amc.get('handled'):
+                    amc_reply = str(amc.get('reply') or '').strip()
+                    if amc_reply:
+                        final_reply = _format_group_reply(amc_reply, str(user_id or ''), 'group', str(display_name or ''))
+                        send_group_text(str(group_id or ''), final_reply, source='all_members_counter', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_sender=True)
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'all_members_counter'})
+            except Exception as exc:
+                audit('all_members_counter_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
                 team_match.maybe_process_team_match_due_tasks(tm_ctx)
             except Exception as exc:

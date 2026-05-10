@@ -23,6 +23,7 @@ def reply_max_chars(task_type: str) -> int:
         'explain': int(cfg.get('explain_max_chars', 700)),
         'analysis': int(cfg.get('analysis_max_chars', 700)),
         'summary': int(cfg.get('summary_max_chars', 600)),
+        'search': int(cfg.get('explain_max_chars', 700)),
     }
     return mapping.get(task_type, int(cfg.get('default_max_chars', 160)))
 
@@ -52,6 +53,9 @@ def classify_task_type(content: str) -> str:
         return 'unknown'
     if _is_knowledge_query(text):
         return 'knowledge_native'
+    web_signals = ['今天', '现在', '实时', '最近', '最新', '火车', '公交', '路线', '班次', '延误', '天气', '新闻', '上映', '价格', '股票', '查一下', '搜一下', '联网']
+    if any(token in text for token in web_signals):
+        return 'search'
     if text.startswith('/summarize') or '总结' in text:
         return 'summary'
     if any(x in text for x in ['为什么', '怎么', '啥意思', '解释']):

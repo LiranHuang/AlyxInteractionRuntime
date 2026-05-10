@@ -135,8 +135,9 @@ groups:
         join_request_review: true
         join_card_rename: true
         join_welcome: true
+        deer_checkin: true
     '469117293':
-      name: 正式群
+      name: HHC干部委员会
       type: official
       enabled: true
       features:
@@ -161,7 +162,7 @@ groups:
         join_card_rename: true
         join_welcome: true
     '111840729':
-      name: 历史正式群
+      name: HHC欧气冶炼厂
       type: official_or_legacy
       enabled: true
       features:
@@ -184,6 +185,7 @@ groups:
         join_request_review: true
         join_card_rename: true
         join_welcome: true
+        deer_checkin: true
     '766842021':
       name: 允许聊天群
       type: unknown
@@ -211,20 +213,20 @@ groups:
       enabled: true
       features:
         chat: true
-        wotb: false
-        wotb_compare: false
-        wotb_clan_search: false
-        tank_stats: false
-        chat_gate: false
-        group_card_audit: false
-        team_match: false
-        all_members_counter: false
-        group_level: false
+        wotb: true
+        wotb_compare: true
+        wotb_clan_search: true
+        tank_stats: true
+        chat_gate: true
+        group_card_audit: true
+        team_match: true
+        all_members_counter: true
+        group_level: true
         weekly_report: false
-        join_request_auto_approve: false
-        random_reply: false
-        local_docs: false
-        knowledge: false
+        join_request_auto_approve: true
+        random_reply: true
+        local_docs: true
+        knowledge: true
         startup_wake_notice: false
     '894271601':
       name: 允许聊天群

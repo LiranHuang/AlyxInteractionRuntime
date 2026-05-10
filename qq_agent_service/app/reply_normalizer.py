@@ -75,6 +75,26 @@ def detect_json_shell(text: str) -> bool:
     return s.startswith('{') and any(k in s for k in ['"reply"', '"safety"', '"reason"', '"ok"'])
 
 
+def _try_decode_leading_json_shell(text: str) -> tuple[Any, str] | None:
+    s = str(text or '').strip()
+    if not s or s[0] not in '{[':
+        return None
+    try:
+        value, end = json.JSONDecoder().raw_decode(s)
+    except Exception:
+        return None
+    suffix = s[end:].strip()
+    return value, suffix
+
+
+def _merge_unwrapped_with_suffix(unwrapped: str, suffix: str) -> str:
+    left = str(unwrapped or '').strip()
+    right = str(suffix or '').strip()
+    if left and right:
+        return f'{left}\n\n{right}'
+    return left or right
+
+
 def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool, int]:
     current = value
     depth = 0
@@ -105,6 +125,20 @@ def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool
                     depth += 1
                     continue
                 except Exception:
+                    leading = _try_decode_leading_json_shell(s)
+                    if leading is not None:
+                        decoded, suffix = leading
+                        if isinstance(decoded, dict) and any(k in decoded for k in ['reply', 'result', 'text']):
+                            remaining_depth = max(1, max_depth - depth - 1)
+                            unwrapped, _, blocked, _ = extract_clean_reply(decoded, max_depth=remaining_depth)
+                            if blocked:
+                                return unwrapped, True, True, depth
+                            suffix_text = suffix
+                            if suffix_text.startswith('{') or suffix_text.startswith('['):
+                                suffix_unwrapped, suffix_detected, suffix_blocked, _ = extract_clean_reply(suffix_text, max_depth=remaining_depth)
+                                if suffix_detected and not suffix_blocked:
+                                    suffix_text = suffix_unwrapped
+                            return _merge_unwrapped_with_suffix(unwrapped, suffix_text), True, False, depth + 1
                     if detect_json_shell(s):
                         audit('reply_json_shell_blocked', preview=preview_text(s, 120))
                         return FALLBACK_TEXT, True, True, depth

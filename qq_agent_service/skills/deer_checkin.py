@@ -1,0 +1,813 @@
+from __future__ import annotations
+
+import calendar
+import fcntl
+import json
+import os
+import re
+import tempfile
+import urllib.request
+import hashlib
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.config_service import get_wotb_bindings_path
+from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.outbound_service import send_group_image
+from qq_agent_service.app.time_service import beijing_now
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+STATE_DIR = SERVICE_ROOT / 'state'
+STATE_PATH = STATE_DIR / 'deer_checkin.json'
+LOCK_PATH = STATE_DIR / 'deer_checkin.lock'
+IMAGE_DIR = STATE_DIR / 'deer_checkin_images'
+AVATAR_DIR = STATE_DIR / 'deer_checkin_avatars'
+ASSET_DIR = SERVICE_ROOT / 'assets' / 'deer_checkin'
+
+BOT_QQ_IDS = {'2267236706'}
+FEATURE_NAME = 'deer_checkin'
+SIGN_COMMANDS = {'🦌', '鹿', '鹿管'}
+HELP_SIGN_COMMANDS = {'帮鹿', '帮🦌'}
+CALENDAR_COMMANDS = {'看鹿', '看🦌', '看看日历', '查看日历'}
+RANK_COMMANDS = {'鹿榜', '🦌榜', '鹿管排行榜'}
+MAKEUP_COMMANDS = {'补🦌', '补鹿'}
+CANCEL_COMMANDS = {'戒🦌', '戒鹿', '寸止'}
+LOCK_COMMANDS = {'鹿锁', '锁鹿', '鹿管上锁'}
+UNLOCK_COMMANDS = {'鹿解锁', '解锁鹿', '鹿管解锁'}
+HELP_COMMANDS = {'鹿帮助', '鹿管帮助', '🦌帮助'}
+
+MAX_SELF_CHECKIN_PER_DAY = 1
+MAX_HELP_CHECKIN_PER_DAY = 5
+LEADERBOARD_LIMIT = 10
+MAX_CANCEL_PER_DAY = 1
+ALYX_SIGNED_TIPS = [
+    '今天也有好好鹿呢，哼。',
+    '明天也要加油鹿哦，臭杂鱼。',
+    '勉强算你今天有努力啦，喵。',
+    '小鹿印章盖好了，不许偷懒喵。',
+    '继续保持，别让猫猫失望哦。',
+    '今天的鹿已收到，尾巴勉强给你摇一下。',
+    '哼，这次表现还不错，明天也要来。',
+    '鹿完就去好好打坦克，别发呆喵。',
+]
+ALYX_UNSIGNED_TIPS = [
+    '今天还没有鹿，快来签到喵。',
+    '还没鹿呢，臭杂鱼别偷懒。',
+    '猫猫盯着你呢，今天的鹿还没补上。',
+    '空着的日子会被猫猫记小本本喵。',
+]
+
+
+def _now() -> datetime:
+    return beijing_now()
+
+
+def _iso(dt: datetime | None = None) -> str:
+    return (dt or _now()).isoformat(timespec='seconds')
+
+
+def _month_key(dt: datetime | None = None) -> str:
+    d = dt or _now()
+    return f'{d.year:04d}-{d.month:02d}'
+
+
+def _empty_state() -> dict[str, Any]:
+    return {'version': 1, 'groups': {}}
+
+
+def _load_unlocked() -> dict[str, Any]:
+    try:
+        if not STATE_PATH.exists():
+            return _empty_state()
+        data = json.loads(STATE_PATH.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            return _empty_state()
+        data.setdefault('version', 1)
+        data.setdefault('groups', {})
+        if not isinstance(data.get('groups'), dict):
+            data['groups'] = {}
+        return data
+    except Exception as exc:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        corrupt = STATE_PATH.with_name(f'deer_checkin.json.corrupt.{int(_now().timestamp())}')
+        try:
+            if STATE_PATH.exists():
+                STATE_PATH.replace(corrupt)
+        except Exception:
+            pass
+        audit('deer_state_corrupt_recovered', reason=type(exc).__name__, corrupt_path=str(corrupt))
+        return _empty_state()
+
+
+def _save_unlocked(data: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='deer_checkin.', suffix='.tmp', dir=str(STATE_DIR))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write('\n')
+        os.replace(tmp_name, STATE_PATH)
+    finally:
+        try:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        except Exception:
+            pass
+
+
+class _StateLock:
+    def __enter__(self):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self._fh = LOCK_PATH.open('a+', encoding='utf-8')
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._fh.close()
+
+
+def _group(data: dict[str, Any], group_id: str) -> dict[str, Any]:
+    groups = data.setdefault('groups', {})
+    group = groups.setdefault(group_id, {'users': {}})
+    group.setdefault('users', {})
+    return group
+
+
+def _user(group: dict[str, Any], user_id: str, name: str = '') -> dict[str, Any]:
+    users = group.setdefault('users', {})
+    user = users.setdefault(user_id, {
+        'name': name or user_id,
+        'first_seen_at': _iso(),
+        'last_seen_at': _iso(),
+        'allow_help': True,
+        'items': [],
+        'months': {},
+        'total_all_time': 0,
+        'help_given': {},
+        'cancel_used': {},
+    })
+    if name:
+        user['name'] = name
+    user.setdefault('name', name or user_id)
+    user.setdefault('first_seen_at', _iso())
+    user['last_seen_at'] = _iso()
+    user.setdefault('allow_help', True)
+    user.setdefault('items', [])
+    user.setdefault('months', {})
+    user.setdefault('total_all_time', 0)
+    user.setdefault('help_given', {})
+    user.setdefault('cancel_used', {})
+    return user
+
+
+def _month(user: dict[str, Any], key: str) -> dict[str, Any]:
+    months = user.setdefault('months', {})
+    month = months.setdefault(key, {'days': {}, 'total': 0})
+    month.setdefault('days', {})
+    month.setdefault('total', 0)
+    return month
+
+
+def _recount_user(user: dict[str, Any]) -> None:
+    total_all = 0
+    for month in (user.get('months') or {}).values():
+        if not isinstance(month, dict):
+            continue
+        total = 0
+        for rec in (month.get('days') or {}).values():
+            if isinstance(rec, dict):
+                total += int(rec.get('count') or 0)
+            else:
+                total += 1
+        month['total'] = total
+        total_all += total
+    user['total_all_time'] = total_all
+
+
+def _display_name(ctx: dict[str, Any], fallback: str = '') -> str:
+    for key in ('sender_card', 'display_name', 'nickname'):
+        v = str(ctx.get(key) or '').strip()
+        if v:
+            return v[:40]
+    return fallback[:40] if fallback else ''
+
+
+def _extract_mentions(ctx: dict[str, Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for seg in ctx.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        qq = str(data.get('qq') or data.get('id') or '').strip()
+        if not qq or qq in BOT_QQ_IDS:
+            continue
+        name = str(data.get('name') or data.get('display') or data.get('card') or qq).strip()
+        if qq not in {x['user_id'] for x in out}:
+            out.append({'user_id': qq, 'name': name[:40]})
+    return out
+
+
+def _strip_at_text(text: str, ctx: dict[str, Any]) -> str:
+    result = str(text or '').strip()
+    for seg in ctx.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        tokens = [str(data.get(k) or '').strip() for k in ('name', 'display', 'card', 'qq', 'id')]
+        for token in tokens:
+            if token:
+                result = result.replace(f'@{token}', ' ')
+    result = re.sub(r'\[CQ:at,[^\]]+\]', ' ', result)
+    return re.sub(r'\s+', ' ', result).strip()
+
+
+def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
+    clean = _strip_at_text(text, ctx)
+    mentions = _extract_mentions(ctx)
+    if clean in SIGN_COMMANDS:
+        return {'kind': 'help_sign' if mentions else 'sign', 'mentions': mentions}
+    if clean in HELP_SIGN_COMMANDS:
+        return {'kind': 'help_sign', 'mentions': mentions}
+    if clean in CALENDAR_COMMANDS:
+        return {'kind': 'calendar', 'mentions': mentions}
+    if clean in RANK_COMMANDS:
+        return {'kind': 'rank', 'mentions': mentions}
+    m = re.match(r'^(补🦌|补鹿)\s*([0-9]{1,2})$', clean)
+    if m:
+        return {'kind': 'makeup', 'day': int(m.group(2)), 'mentions': mentions}
+    m = re.match(r'^(戒🦌|戒鹿|寸止)(?:\s*([0-9]{1,2}))?$', clean)
+    if m:
+        return {'kind': 'cancel', 'day': int(m.group(2) or _now().day), 'mentions': mentions}
+    if clean in LOCK_COMMANDS:
+        return {'kind': 'lock', 'mentions': mentions}
+    if clean in UNLOCK_COMMANDS:
+        return {'kind': 'unlock', 'mentions': mentions}
+    if clean in HELP_COMMANDS:
+        return {'kind': 'help', 'mentions': mentions}
+    return None
+
+
+def _stable_tip(pool: list[str], *, user_id: str, month_key: str, signed_count: int) -> str:
+    if not pool:
+        return ''
+    seed = f'{user_id}:{month_key}:{signed_count}'.encode('utf-8', 'ignore')
+    h = hashlib.sha256(seed).digest()[0]
+    return pool[h % len(pool)]
+
+
+def _load_wotb_binding(user_id: str) -> dict[str, Any] | None:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return None
+    try:
+        path = get_wotb_bindings_path()
+        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        bucket = data.get('global') if isinstance(data, dict) and isinstance(data.get('global'), dict) else {}
+        item = bucket.get(uid) if isinstance(bucket, dict) else None
+        if isinstance(item, dict) and str(item.get('nickname') or '').strip():
+            return item
+    except Exception as exc:
+        audit('deer_wotb_binding_check_failed', user_id=safe_user_id(uid), error=preview_text(str(exc), 160))
+    return None
+
+
+def _require_wotb_binding(group_id: str, user_id: str, *, context: dict[str, Any], content: str, target_label: str = '你') -> dict[str, Any] | None:
+    binding = _load_wotb_binding(user_id)
+    if binding:
+        audit('deer_wotb_binding_gate_allowed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), nickname=preview_text(str(binding.get('nickname') or ''), 80))
+        return None
+    audit('deer_wotb_binding_gate_denied', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id))
+    if target_label == '对方':
+        return {'handled': True, 'reply': '这个用户还没有绑定 WOTB 账号喵，请让 TA 发送 @Alyx 绑定WOTB账号 游戏昵称。'}
+    from qq_agent_service.skills import wotb_stats
+    reply = wotb_stats.suggest_auto_bind_for_unbound(dict(context or {}), content)
+    return {'handled': True, 'reply': str(reply or '')}
+
+
+def _signed_days(user: dict[str, Any], key: str) -> dict[int, int]:
+    month = (user.get('months') or {}).get(key) or {}
+    out: dict[int, int] = {}
+    for k, rec in (month.get('days') or {}).items():
+        try:
+            day = int(k)
+        except Exception:
+            continue
+        out[day] = int((rec or {}).get('count') or 1) if isinstance(rec, dict) else 1
+    return out
+
+
+def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        ASSET_DIR / ('font-bold.ttf' if bold else 'font.ttf'),
+        # WSL deployments can reuse Windows CJK fonts; these avoid tofu boxes in Chinese text.
+        Path('/mnt/c/Windows/Fonts/msyhbd.ttc' if bold else '/mnt/c/Windows/Fonts/msyh.ttc'),
+        Path('/mnt/c/Windows/Fonts/NotoSansSC-VF.ttf'),
+        Path('/mnt/c/Windows/Fonts/simhei.ttf'),
+        Path('/mnt/c/Windows/Fonts/simsun.ttc'),
+        Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc' if bold else '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
+        Path('/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc' if bold else '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc'),
+        Path('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf' if bold else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
+    ]
+    for p in candidates:
+        try:
+            if p.exists():
+                return ImageFont.truetype(str(p), size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _emoji_font(size: int = 52) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        ASSET_DIR / 'emoji.ttf',
+        Path('/mnt/c/Windows/Fonts/seguiemj.ttf'),
+        Path('/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf'),
+    ]
+    # NotoColorEmoji commonly only accepts fixed strike sizes; try 109 as fallback.
+    sizes = [size, 64, 72, 96, 109, 128, 48, 40, 32]
+    for p in candidates:
+        try:
+            if not p.exists():
+                continue
+            for s in sizes:
+                try:
+                    return ImageFont.truetype(str(p), s)
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return _font(size, True)
+
+
+def _rounded(draw: ImageDraw.ImageDraw, xy: tuple[int, int, int, int], radius: int, fill, outline=None, width: int = 1) -> None:
+    draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
+
+
+def _avatar_cache_path(user_id: str) -> Path:
+    safe = re.sub(r'[^0-9A-Za-z_-]+', '_', str(user_id or '').strip() or 'unknown')
+    return AVATAR_DIR / f'{safe}.jpg'
+
+
+def _download_avatar(user_id: str) -> Path | None:
+    uid = str(user_id or '').strip()
+    if not uid or not uid.isdigit():
+        return None
+    AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+    path = _avatar_cache_path(uid)
+    try:
+        if path.exists() and path.stat().st_size > 200:
+            return path
+    except Exception:
+        pass
+    urls = [
+        f'https://q1.qlogo.cn/g?b=qq&nk={uid}&s=640',
+        f'https://q.qlogo.cn/headimg_dl?dst_uin={uid}&spec=640&img_type=jpg',
+    ]
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent-DeerCheckin/1.0'})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                raw = resp.read(1024 * 512)
+            if len(raw) < 200:
+                continue
+            tmp = path.with_suffix('.tmp')
+            tmp.write_bytes(raw)
+            # Validate as image before accepting.
+            with Image.open(tmp) as im:
+                im.verify()
+            os.replace(tmp, path)
+            return path
+        except Exception as exc:
+            audit('deer_avatar_fetch_failed', user_id=safe_user_id(uid), error=preview_text(str(exc), 180))
+            try:
+                tmp = path.with_suffix('.tmp')
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
+            continue
+    return path if path.exists() else None
+
+
+def _draw_avatar(base: Image.Image, draw: ImageDraw.ImageDraw, user_id: str, name: str, xy: tuple[int, int], size: int) -> None:
+    x, y = xy
+    fill = (255, 231, 204, 255)
+    outline = (235, 184, 145, 255)
+    draw.ellipse((x - 3, y - 3, x + size + 3, y + size + 3), fill=(255, 247, 238, 255), outline=outline, width=2)
+    avatar_path = _download_avatar(user_id)
+    if avatar_path:
+        try:
+            av = Image.open(avatar_path).convert('RGBA').resize((size, size), Image.LANCZOS)
+            mask = Image.new('L', (size, size), 0)
+            md = ImageDraw.Draw(mask)
+            md.ellipse((0, 0, size - 1, size - 1), fill=255)
+            base.paste(av, (x, y), mask)
+            return
+        except Exception as exc:
+            audit('deer_avatar_draw_failed', user_id=safe_user_id(user_id), error=preview_text(str(exc), 180))
+    draw.ellipse((x, y, x + size, y + size), fill=fill, outline=outline, width=1)
+    label = (str(name or user_id or '?').strip()[:1] or '?').upper()
+    f = _font(max(20, size // 2), True)
+    try:
+        bbox = draw.textbbox((0, 0), label, font=f)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    except Exception:
+        tw, th = size // 2, size // 2
+    draw.text((x + (size - tw) / 2, y + (size - th) / 2 - 1), label, fill=(126, 76, 48, 255), font=f)
+
+
+def _paste_asset(base: Image.Image, name: str, box: tuple[int, int, int, int], alpha: int = 255) -> bool:
+    path = ASSET_DIR / name
+    if not path.exists():
+        return False
+    try:
+        img = Image.open(path).convert('RGBA')
+        img.thumbnail((box[2] - box[0], box[3] - box[1]), Image.LANCZOS)
+        if alpha < 255:
+            a = img.getchannel('A').point(lambda p: int(p * alpha / 255))
+            img.putalpha(a)
+        x = box[0] + ((box[2] - box[0]) - img.width) // 2
+        y = box[1] + ((box[3] - box[1]) - img.height) // 2
+        base.alpha_composite(img, (x, y))
+        return True
+    except Exception:
+        return False
+
+
+def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_month: str | None = None) -> Path:
+    now = _now()
+    key = target_month or _month_key(now)
+    year, month_no = [int(x) for x in key.split('-', 1)]
+    days = _signed_days(user, key)
+    cal = calendar.Calendar(firstweekday=0)
+    weeks = cal.monthdayscalendar(year, month_no)
+    while len(weeks) < 6:
+        weeks.append([0] * 7)
+
+    IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    out = IMAGE_DIR / f'{group_id}_{user_id}_{key}.png'
+    w, h = 960, 720
+    img = Image.new('RGBA', (w, h), (250, 242, 232, 255))
+    draw = ImageDraw.Draw(img)
+
+    # warm gradient background
+    for y in range(h):
+        r = int(255 - y * 18 / h)
+        g = int(244 - y * 34 / h)
+        b = int(226 - y * 42 / h)
+        draw.line([(0, y), (w, y)], fill=(r, g, b, 255))
+    _paste_asset(img, 'background.png', (0, 0, w, h), alpha=120)
+
+    _rounded(draw, (42, 36, 918, 684), 34, (255, 255, 255, 218), (235, 184, 145, 255), 3)
+    _rounded(draw, (70, 70, 890, 166), 26, (255, 248, 238, 238), None)
+
+    name = str(user.get('name') or user_id)[:24]
+    month_total = int(((user.get('months') or {}).get(key) or {}).get('total') or 0)
+    total_all = int(user.get('total_all_time') or 0)
+    title_font = _font(42, True)
+    sub_font = _font(24)
+    small_font = _font(19)
+    day_font = _font(24, True)
+    num_font = _font(30, True)
+    tiny_font = _font(16)
+
+    # Header: large avatar aligned with the combined title/subtitle height; text sits to the right.
+    _draw_avatar(img, draw, user_id, name, (96, 86), 72)
+    draw.text((186, 82), 'HHC猎鹿日历', fill=(105, 64, 42, 255), font=title_font)
+    draw.text((188, 130), f'{name} · {year}年{month_no:02d}月', fill=(126, 89, 63, 255), font=sub_font)
+    _rounded(draw, (610, 88, 860, 146), 20, (255, 224, 190, 235), None)
+    draw.text((634, 104), f'本月 {month_total} 次 · 总计 {total_all} 次', fill=(133, 72, 45, 255), font=small_font)
+
+    grid_y = 204
+    cell_w, cell_h = 108, 66
+    gap_x, gap_y = 6, 10
+    grid_total_w = 7 * cell_w + 6 * gap_x
+    grid_x = int((w - grid_total_w) / 2)
+    week_names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+    for i, label in enumerate(week_names):
+        x = grid_x + i * (cell_w + gap_x)
+        fill = (180, 90, 72, 255) if i >= 5 else (116, 86, 68, 255)
+        bbox = draw.textbbox((0, 0), label, font=day_font)
+        tw = bbox[2] - bbox[0]
+        draw.text((x + (cell_w - tw) / 2, grid_y - 38), label, fill=fill, font=day_font)
+
+    today_key = _month_key(now)
+    today = now.day if key == today_key else -1
+    for r, week in enumerate(weeks):
+        for c, day in enumerate(week):
+            x = grid_x + c * (cell_w + gap_x)
+            y = grid_y + r * (cell_h + gap_y)
+            if day == 0:
+                continue
+            is_weekend = c >= 5
+            signed = day in days
+            is_today = day == today
+            fill = (255, 250, 244, 238) if not is_weekend else (255, 244, 233, 238)
+            outline = (246, 196, 123, 255) if is_today else (233, 205, 178, 255)
+            width = 4 if is_today else 1
+            if signed:
+                fill = (255, 236, 220, 246)
+            _rounded(draw, (x, y, x + cell_w, y + cell_h), 18, fill, outline, width)
+            num_fill = (126, 76, 48, 255) if signed else ((152, 105, 82, 255) if day <= now.day or key != today_key else (190, 172, 156, 255))
+            draw.text((x + 14, y + 14), str(day), fill=num_fill, font=num_font)
+            if signed:
+                # Deer stamp: prefer the requested 🦌 mark instead of the old check mark.
+                stamp_cx = x + cell_w - 30
+                stamp_cy = y + 35
+                draw.ellipse((stamp_cx - 25, stamp_cy - 25, stamp_cx + 25, stamp_cy + 25), fill=(210, 92, 62, 232), outline=(255, 235, 210, 255), width=2)
+                deer_font = _emoji_font(36)
+                try:
+                    bbox = draw.textbbox((0, 0), '🦌', font=deer_font, embedded_color=True)
+                    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                    draw.text((stamp_cx - tw / 2, stamp_cy - th / 2 - 1), '🦌', font=deer_font, embedded_color=True)
+                except TypeError:
+                    draw.text((x + 64, y + 18), '鹿', fill=(255, 248, 236, 255), font=_font(28, True))
+                except Exception:
+                    draw.text((x + 64, y + 18), '鹿', fill=(255, 248, 236, 255), font=_font(28, True))
+                if days.get(day, 1) > 1:
+                    draw.text((x + 76, y + 42), f'x{days[day]}', fill=(144, 62, 47, 255), font=tiny_font)
+
+    _rounded(draw, (82, 646, 878, 674), 14, (255, 244, 230, 230), None)
+    tip = _stable_tip(ALYX_SIGNED_TIPS if today in days else ALYX_UNSIGNED_TIPS, user_id=user_id, month_key=key, signed_count=month_total)
+    draw.text((110, 649), tip, fill=(132, 82, 56, 255), font=small_font)
+
+    try:
+            draw.text((772, 526), '🌲', font=_emoji_font(160), embedded_color=True)
+    except TypeError:
+            draw.text((862, 546), '树', fill=(160, 92, 54, 255), font=_font(48, True))
+    except Exception:
+            draw.text((862, 546), '树s', fill=(160, 92, 54, 255), font=_font(48, True))
+
+
+    if not _paste_asset(img, 'deer.png', (790, 582, 872, 664), alpha=230):
+        try:
+            draw.text((762, 606), '🦌', font=_emoji_font(80), embedded_color=True)
+        except TypeError:
+            draw.text((812, 586), '鹿', fill=(160, 92, 54, 255), font=_font(48, True))
+        except Exception:
+            draw.text((812, 586), '鹿', fill=(160, 92, 54, 255), font=_font(48, True))
+
+    img.convert('RGB').save(out, 'PNG', optimize=True)
+    audit('deer_calendar_render_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), path=str(out), month=key)
+    return out
+
+
+def _mention(user_id: str, fallback: str = '') -> str:
+    uid = str(user_id or '').strip()
+    return f'@{uid}' if uid else (str(fallback or '').strip() or '你')
+
+
+def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str, *, is_help: bool) -> str:
+    today = _now().day
+    month_key = _month_key()
+    day_key = str(today)
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        actor = _user(group, actor_id, actor_name)
+        target = _user(group, target_id, target_name)
+        if is_help and not bool(target.get('allow_help', True)):
+            return f'{_mention(target_id, target.get("name") or target_id)} 戴着锁，不让别人帮鹿喵。'
+        if is_help:
+            help_key = f'{month_key}-{today:02d}'
+            help_given = actor.setdefault('help_given', {})
+            if int(help_given.get(help_key) or 0) >= MAX_HELP_CHECKIN_PER_DAY:
+                return f'{_mention(actor_id, actor_name)} 你今天帮别人鹿的次数已经到上限 {MAX_HELP_CHECKIN_PER_DAY} 次了喵。'
+        month = _month(target, month_key)
+        days = month.setdefault('days', {})
+        rec = days.get(day_key)
+        if isinstance(rec, dict) and int(rec.get('count') or 0) >= MAX_SELF_CHECKIN_PER_DAY:
+            prefix = _mention(target_id, target_name) if is_help else _mention(actor_id, actor_name)
+            who = 'TA今天' if is_help else '你今天'
+            return f'{prefix} {who}已经鹿过了喵。'
+        if not isinstance(rec, dict):
+            rec = {'count': 0, 'by': [], 'updated_at': _iso()}
+        rec['count'] = int(rec.get('count') or 0) + 1
+        by = rec.setdefault('by', [])
+        if actor_id not in by:
+            by.append(actor_id)
+        rec['updated_at'] = _iso()
+        days[day_key] = rec
+        if is_help:
+            help_key = f'{month_key}-{today:02d}'
+            actor.setdefault('help_given', {})[help_key] = int(actor.get('help_given', {}).get(help_key) or 0) + 1
+        _recount_user(target)
+        if actor_id != target_id:
+            _recount_user(actor)
+        _save_unlocked(data)
+    audit('deer_checkin_success', group_id=safe_group_id(group_id), actor_id=safe_user_id(actor_id), target_id=safe_user_id(target_id), is_help=bool(is_help))
+    if is_help:
+        return f'{_mention(target_id, target_name)} 已帮你鹿了一下喵。'
+    return f'{_mention(actor_id, actor_name)} 今日鹿管签到成功喵。'
+
+
+def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
+    now = _now()
+    if day < 1 or day > calendar.monthrange(now.year, now.month)[1]:
+        return '日期不对喵，请输入本月 1 到月底之间的数字。'
+    if day > now.day:
+        return '未来的日子还不能补鹿喵。'
+    month_key = _month_key(now)
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, user_id, name)
+        month = _month(user, month_key)
+        days = month.setdefault('days', {})
+        key = str(day)
+        if key in days:
+            return f'{day} 号已经鹿过了，不用补喵。'
+        days[key] = {'count': 1, 'by': [user_id], 'updated_at': _iso()}
+        _recount_user(user)
+        _save_unlocked(data)
+    audit('deer_makeup_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day))
+    return f'补鹿成功：已补 {month_key}-{day:02d} 喵。'
+
+
+def _cancel(group_id: str, user_id: str, name: str, day: int) -> str:
+    now = _now()
+    if day < 1 or day > calendar.monthrange(now.year, now.month)[1]:
+        return f'{_mention(user_id, name)} 日期不对喵，请输入本月 1 到月底之间的数字。'
+    if day > now.day:
+        return f'{_mention(user_id, name)} 未来的日子还没鹿，不能戒喵。'
+    month_key = _month_key(now)
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, user_id, name)
+        cancel_key = now.strftime('%Y-%m-%d')
+        cancel_used = user.setdefault('cancel_used', {})
+        if int(cancel_used.get(cancel_key) or 0) >= MAX_CANCEL_PER_DAY:
+            return f'{_mention(user_id, name)} 你今天已经寸止过一次了，明天再说喵。'
+        month = _month(user, month_key)
+        days = month.setdefault('days', {})
+        key = str(day)
+        if key not in days:
+            return f'{_mention(user_id, name)} {day} 号本来就没鹿过喵。'
+        del days[key]
+        cancel_used[cancel_key] = int(cancel_used.get(cancel_key) or 0) + 1
+        _recount_user(user)
+        _save_unlocked(data)
+    audit('deer_cancel_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), cancel_key=cancel_key)
+    return f'{_mention(user_id, name)} 已戒掉 {month_key}-{day:02d} 这次鹿喵。'
+
+
+def _set_help_lock(group_id: str, user_id: str, name: str, *, allow_help: bool) -> str:
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, user_id, name)
+        user['allow_help'] = bool(allow_help)
+        _save_unlocked(data)
+    audit('deer_help_lock_changed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), allow_help=bool(allow_help))
+    if allow_help:
+        return f'{_mention(user_id, name)} 已解锁，别人可以帮你鹿了喵。'
+    return f'{_mention(user_id, name)} 已上锁，别人暂时不能帮你鹿了喵。'
+
+
+def _help_text() -> str:
+    return '\n'.join([
+        '鹿管签到指令：',
+        '🦌 / 鹿 / 鹿管：今日签到',
+        '鹿 @用户 / 帮鹿 @用户：帮别人签到',
+        '看鹿 / 看鹿 @用户：查看日历',
+        '鹿榜：查看本月排行榜',
+        '补鹿 15：补本月某天',
+        '戒鹿 15 / 寸止 15：取消本月某天，每天最多一次',
+        '鹿锁 / 鹿解锁：禁止或允许别人帮你鹿',
+    ])
+
+
+def _rank(group_id: str) -> str:
+    key = _month_key()
+    with _StateLock():
+        data = _load_unlocked()
+        users = (_group(data, group_id).get('users') or {}).items()
+        rows = []
+        for uid, user in users:
+            month = ((user or {}).get('months') or {}).get(key) or {}
+            total = int(month.get('total') or 0)
+            if total > 0:
+                rows.append((total, str((user or {}).get('name') or uid), str(uid)))
+    rows.sort(key=lambda x: (-x[0], x[1]))
+    if not rows:
+        return '本月还没人鹿过喵。'
+    lines = [f'鹿管排行榜 · {key}']
+    medals = ['🥇', '🥈', '🥉']
+    for i, (total, name, _uid) in enumerate(rows[:LEADERBOARD_LIMIT], 1):
+        prefix = medals[i - 1] if i <= 3 else f'{i}.'
+        lines.append(f'{prefix} {name}：{total} 次')
+    return '\n'.join(lines)
+
+
+def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool) -> dict[str, Any]:
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, target_id, target_name)
+        _recount_user(user)
+        _save_unlocked(data)
+        # copy through JSON to detach from locked state before rendering
+        user_copy = json.loads(json.dumps(user, ensure_ascii=False))
+    audit('deer_calendar_render_started', group_id=safe_group_id(group_id), user_id=safe_user_id(target_id))
+    path = _render_calendar(group_id, target_id, user_copy)
+    caption = f'{user_copy.get("name") or target_id} 的鹿管日历喵：'
+    if dry_run:
+        return {'handled': True, 'reply': f'[dry_run] 已生成鹿管日历：{path}'}
+    res = send_group_image(group_id, str(path), text=caption, source='deer_checkin')
+    audit('deer_calendar_send_result', group_id=safe_group_id(group_id), user_id=safe_user_id(target_id), success=bool(res.get('success')), result=preview_text(str(res), 300))
+    if not res.get('success'):
+        return {'handled': True, 'reply': '日历图生成好了，但发送图片失败了喵。'}
+    return {'handled': True, 'action': 'image_sent'}
+
+
+def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+    ctx = context or {}
+    if str(ctx.get('scene') or '') != 'group':
+        return None
+    text = str(content or '').strip()
+    parsed = _parse(text, ctx)
+    if not parsed:
+        return None
+
+    group_id = str(ctx.get('group_id') or '').strip()
+    user_id = str(ctx.get('user_id') or '').strip()
+    if not group_id or not is_feature_enabled(group_id, FEATURE_NAME):
+        return None
+    if not user_id:
+        return {'handled': True, 'reply': '群或用户信息不完整，鹿不了喵。'}
+    actor_name = _display_name(ctx, user_id)
+    mentions = parsed.get('mentions') or []
+    dry_run = bool(ctx.get('dry_run'))
+    audit('deer_checkin_requested', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), kind=str(parsed.get('kind') or ''), content=preview_text(text, 120))
+
+    kind = parsed['kind']
+    if kind in {'help_sign', 'calendar'}:
+        if len(mentions) > 1:
+            return {'handled': True, 'reply': '一次只能指定一个人喵。'}
+    if kind == 'help':
+        return {'handled': True, 'reply': _help_text()}
+    if kind == 'help_sign':
+        gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
+        if gate:
+            return gate
+        if not mentions:
+            return {'handled': True, 'reply': '要帮谁鹿？请 @一个成员喵。'}
+        target = mentions[0]
+        if target['user_id'] == user_id:
+            return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, user_id, actor_name, is_help=False)}
+        target_gate = _require_wotb_binding(group_id, target['user_id'], context=ctx, content=text, target_label='对方')
+        if target_gate:
+            return target_gate
+        return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, target['user_id'], target.get('name') or target['user_id'], is_help=True)}
+    if kind == 'sign':
+        gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
+        if gate:
+            return gate
+        return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, user_id, actor_name, is_help=False)}
+    if kind == 'calendar':
+        target_id = user_id
+        target_name = actor_name
+        if mentions:
+            target_id = mentions[0]['user_id']
+            target_name = mentions[0].get('name') or target_id
+        return _calendar(group_id, target_id, target_name, dry_run=dry_run)
+    if kind == 'rank':
+        return {'handled': True, 'reply': _rank(group_id)}
+    if kind == 'makeup':
+        gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
+        if gate:
+            return gate
+        if mentions:
+            return {'handled': True, 'reply': '第一版只允许给自己补鹿，不支持帮别人补签喵。'}
+        return {'handled': True, 'reply': _makeup(group_id, user_id, actor_name, int(parsed.get('day') or 0))}
+    if kind == 'cancel':
+        gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
+        if gate:
+            return gate
+        if mentions:
+            return {'handled': True, 'reply': '只能戒自己的鹿，不支持帮别人寸止喵。'}
+        return {'handled': True, 'reply': _cancel(group_id, user_id, actor_name, int(parsed.get('day') or 0))}
+    if kind == 'lock':
+        gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
+        if gate:
+            return gate
+        if mentions:
+            return {'handled': True, 'reply': '鹿锁只能给自己开关喵。'}
+        return {'handled': True, 'reply': _set_help_lock(group_id, user_id, actor_name, allow_help=False)}
+    if kind == 'unlock':
+        gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
+        if gate:
+            return gate
+        if mentions:
+            return {'handled': True, 'reply': '鹿锁只能给自己开关喵。'}
+        return {'handled': True, 'reply': _set_help_lock(group_id, user_id, actor_name, allow_help=True)}
+    return None

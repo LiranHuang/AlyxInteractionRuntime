@@ -1,4 +1,4 @@
-from skills import all_members_counter, group_card_audit, group_level, image_source_test, join_request_admin, memory_capture, memory_cleanup, pdf_reader, ping, random_reply_admin, summarize, tank_stats, team_match, weekly_legion_report, wotb_stats
+from skills import all_members_counter, deer_checkin, group_card_audit, group_level, image_source_test, join_request_admin, memory_capture, memory_cleanup, pdf_reader, ping, random_reply_admin, summarize, tank_stats, team_match, weekly_legion_report, wotb_stats
 
 SKILLS = [
     memory_cleanup.try_handle,
@@ -11,6 +11,7 @@ SKILLS = [
     join_request_admin.try_handle,
     group_card_audit.try_handle,
     group_level.try_handle,
+    deer_checkin.try_handle,
     wotb_stats.try_handle,
     weekly_legion_report.try_handle,
     pdf_reader.try_handle,

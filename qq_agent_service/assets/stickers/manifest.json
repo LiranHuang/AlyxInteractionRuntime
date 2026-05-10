@@ -1,0 +1,298 @@
+{
+  "version": 1,
+  "format": "QQAgent sticker manifest",
+  "stickers": {
+    "cute_01": {
+      "file": "卖萌可爱1.jpg",
+      "description": "卖萌、可爱、打招呼、轻松活泼",
+      "tags": [
+        "cute",
+        "hello",
+        "happy",
+        "playful"
+      ]
+    },
+    "cute_02": {
+      "file": "卖萌可爱2.jpg",
+      "description": "卖萌、可爱、调皮、撒娇",
+      "tags": [
+        "cute",
+        "silly",
+        "playful",
+        "cat"
+      ]
+    },
+    "cute_03": {
+      "file": "卖萌可爱3.jpg",
+      "description": "可爱问候、开心、友好打招呼",
+      "tags": [
+        "cute",
+        "greeting",
+        "happy",
+        "friendly"
+      ]
+    },
+    "cute_04": {
+      "file": "卖萌可爱4.jpg",
+      "description": "开心、大笑、活跃气氛",
+      "tags": [
+        "happy",
+        "laugh",
+        "cute",
+        "meme"
+      ]
+    },
+    "laugh_smug": {
+      "file": "嘲笑_开心_幸灾乐祸.gif",
+      "description": "开心、嘲笑、幸灾乐祸、坏笑",
+      "tags": [
+        "laugh",
+        "smug",
+        "tease",
+        "funny",
+        "gif"
+      ]
+    },
+    "thinking_speechless_01": {
+      "file": "思考_无奈_无语.jpg",
+      "description": "思考、无奈、无语、认真琢磨",
+      "tags": [
+        "thinking",
+        "speechless",
+        "helpless",
+        "hmm"
+      ]
+    },
+    "thinking_speechless_02": {
+      "file": "思考_无语.jpg",
+      "description": "思考、等待、无语、淡定观察",
+      "tags": [
+        "thinking",
+        "speechless",
+        "waiting",
+        "calm"
+      ]
+    },
+    "surprised_01": {
+      "file": "惊讶1.jpg",
+      "description": "惊讶、睁大眼、意外但偏可爱",
+      "tags": [
+        "surprised",
+        "shocked",
+        "cute"
+      ]
+    },
+    "surprised_thinking": {
+      "file": "惊讶_思考.jpg",
+      "description": "惊讶后思考、疑惑、犹豫判断",
+      "tags": [
+        "surprised",
+        "thinking",
+        "confused",
+        "hmm"
+      ]
+    },
+    "thanks_01": {
+      "file": "感谢.jpg",
+      "description": "感谢、递花、示好、温柔回应",
+      "tags": [
+        "thanks",
+        "rose",
+        "kind",
+        "appreciation"
+      ]
+    },
+    "panic_shock": {
+      "file": "慌乱_震惊.jpg",
+      "description": "慌乱、震惊、绷不住、突发状况",
+      "tags": [
+        "panic",
+        "shocked",
+        "overwhelmed",
+        "surprised"
+      ]
+    },
+    "give_up_despair": {
+      "file": "放弃思考_绝望.jpg",
+      "description": "放弃思考、绝望、崩溃、被难住",
+      "tags": [
+        "despair",
+        "give_up",
+        "confused",
+        "tired"
+      ]
+    },
+    "helpless_speechless": {
+      "file": "无奈_无语.jpg",
+      "description": "无奈、无语、尴尬、没办法",
+      "tags": [
+        "helpless",
+        "speechless",
+        "awkward"
+      ]
+    },
+    "awkward_confused": {
+      "file": "无所适从_尴尬_装糊涂.jpg",
+      "description": "无所适从、尴尬、装糊涂、试图蒙混",
+      "tags": [
+        "awkward",
+        "confused",
+        "play_dumb",
+        "embarrassed"
+      ]
+    },
+    "speechless_annoyed": {
+      "file": "无语_无奈_生气.jpg",
+      "description": "无语、无奈、生气、不爽但克制",
+      "tags": [
+        "speechless",
+        "annoyed",
+        "angry",
+        "helpless"
+      ]
+    },
+    "angry_02": {
+      "file": "生气2.jpg",
+      "description": "生气、不满、被惹毛",
+      "tags": [
+        "angry",
+        "annoyed",
+        "mad"
+      ]
+    },
+    "angry_03": {
+      "file": "生气3.jpg",
+      "description": "不爽、吃瓜式吐槽、阴阳怪气",
+      "tags": [
+        "annoyed",
+        "reaction",
+        "tease",
+        "gossip"
+      ]
+    },
+    "angry_04": {
+      "file": "生气4.jpg",
+      "description": "冷脸、不悦、严肃警告前的低气压",
+      "tags": [
+        "displeased",
+        "cold",
+        "angry",
+        "serious"
+      ]
+    },
+    "angry_05": {
+      "file": "生气5.jpg",
+      "description": "凝视、威压、非常不满",
+      "tags": [
+        "stare",
+        "pressure",
+        "angry",
+        "displeased"
+      ]
+    },
+    "play_dumb_01": {
+      "file": "装糊涂1.jpg",
+      "description": "装糊涂、无辜、眼巴巴、假装不知道",
+      "tags": [
+        "play_dumb",
+        "innocent",
+        "cute",
+        "confused"
+      ]
+    },
+    "warning_01": {
+      "file": "警告1.jpg",
+      "description": "警告、提醒、认真提示、别乱来",
+      "tags": [
+        "warning",
+        "alert",
+        "serious",
+        "stop"
+      ]
+    },
+    "playful_01": {
+      "file": "调皮1.jpg",
+      "description": "调皮、卖萌、轻微挑逗、活跃气氛",
+      "tags": [
+        "playful",
+        "cute",
+        "tease",
+        "happy"
+      ]
+    },
+    "playful_02": {
+      "file": "调皮2.jpg",
+      "description": "调皮、否认、尴尬、嘴硬",
+      "tags": [
+        "playful",
+        "denial",
+        "awkward",
+        "tease"
+      ]
+    },
+    "scold_01": {
+      "file": "责备.jpg",
+      "description": "责备、教训、督促、让对方好好反省",
+      "tags": [
+        "scold",
+        "lecture",
+        "study",
+        "serious"
+      ]
+    },
+    "question_doubt": {
+      "file": "质问_质疑.jpg",
+      "description": "质问、质疑、不理解、反问",
+      "tags": [
+        "question",
+        "doubt",
+        "confused",
+        "why"
+      ]
+    },
+    "shocked_01": {
+      "file": "震惊1.jpg",
+      "description": "震惊、惊吓、被吓到、强烈意外",
+      "tags": [
+        "shocked",
+        "scared",
+        "surprised"
+      ]
+    },
+    "shock_alert": {
+      "file": "震惊_警醒.jpg",
+      "description": "震惊、警醒、突然注意到问题",
+      "tags": [
+        "shocked",
+        "alert",
+        "surprised",
+        "notice"
+      ]
+    },
+    "furious_01": {
+      "file": "非常生气.jpg",
+      "description": "非常生气、极度不爽、龙颜大怒",
+      "tags": [
+        "furious",
+        "angry",
+        "rage",
+        "displeased"
+      ]
+    },
+    "playful_curse_cat": {
+      "file": "挑衅1.jpg",
+      "description": "挑衅、阴阳怪气、熟人互怼、可爱式回怼、被气到但用玩笑骂回去；含萌化粗口，避免正式场景",
+      "tags": [
+        "taunt",
+        "sarcasm",
+        "teasing",
+        "mockery",
+        "playful_insult",
+        "annoyed",
+        "cat",
+        "meme",
+        "profanity"
+      ]
+    }
+  }
+}

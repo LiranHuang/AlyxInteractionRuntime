@@ -142,6 +142,142 @@ function extractReply(obj) {
   return '';
 }
 
+
+function messageTimestampMs(msg) {
+  const raw = msg?.timestamp ?? msg?.createdAt ?? msg?.created_at ?? msg?.time ?? msg?.ts;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 1e12 ? raw * 1000 : raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const n = Number(raw);
+    if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function messageRole(msg) {
+  return String(msg?.role || msg?.author || msg?.sender || msg?.type || '').toLowerCase();
+}
+
+function messageLooksUser(msg) {
+  return messageRole(msg) === 'user';
+}
+
+function messageLooksAssistant(msg) {
+  return roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type) || roleLooksAssistant(messageRole(msg)) || typeLooksAssistant(messageRole(msg));
+}
+
+function messageContentText(msg) {
+  const parts = [];
+  const direct = extractAssistantTextFromValue(msg);
+  if (direct) parts.push(direct);
+  const content = Array.isArray(msg?.content) ? msg.content : [];
+  for (const item of content) {
+    const text = extractAssistantTextFromValue(item?.text ?? item);
+    if (text) parts.push(text);
+  }
+  return parts.join('\n').trim();
+}
+
+function messageMatchesCurrentRequest(msg, opts = {}) {
+  if (!messageLooksUser(msg)) return false;
+  const body = messageContentText(msg);
+  const current = String(opts.currentUserMessage || '').trim();
+  const speaker = opts.currentSpeaker && typeof opts.currentSpeaker === 'object' ? opts.currentSpeaker : {};
+  const uid = String(speaker.user_id || '').trim();
+  const gid = String(speaker.group_id || '').trim();
+  if (current && !body.includes(current)) return false;
+  if (uid && !body.includes(`user_id: ${uid}`)) return false;
+  if (gid && !body.includes(`group_id: ${gid}`)) return false;
+  return !!(current || uid || gid);
+}
+
+function uniqueTexts(texts) {
+  const out = [];
+  const seen = new Set();
+  for (const text of texts) {
+    const cleaned = String(text || '').trim();
+    if (!cleaned || looksUserEcho(cleaned)) continue;
+    const key = cleaned.replace(/\s+/g, ' ').slice(0, 500);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function extractReplyBundle(obj, opts = {}) {
+  if (!obj) return '';
+  const messages = Array.isArray(obj.messages) ? [...obj.messages] : [];
+  if (messages.length) {
+    const withTs = messages.filter((m) => messageTimestampMs(m) > 0).length;
+    if (withTs >= Math.max(2, Math.floor(messages.length / 2))) {
+      messages.sort((a, b) => messageTimestampMs(a) - messageTimestampMs(b));
+    }
+
+    let startIndex = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messageMatchesCurrentRequest(messages[i], opts)) {
+        startIndex = i;
+        break;
+      }
+    }
+    if (startIndex < 0 && opts.sinceTimestampMs) {
+      const since = Number(opts.sinceTimestampMs) - 1500;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const ts = messageTimestampMs(messages[i]);
+        if (messageLooksUser(messages[i]) && ts && ts >= since) {
+          startIndex = i;
+          break;
+        }
+      }
+    }
+    if (startIndex < 0) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messageLooksUser(messages[i])) {
+          startIndex = i;
+          break;
+        }
+      }
+    }
+
+    const texts = [];
+    const since = opts.sinceTimestampMs ? Number(opts.sinceTimestampMs) - 1500 : 0;
+    const until = opts.untilTimestampMs ? Number(opts.untilTimestampMs) + 2500 : 0;
+    for (let i = Math.max(0, startIndex + 1); i < messages.length; i++) {
+      const msg = messages[i];
+      if (i > startIndex + 1 && messageLooksUser(msg)) break;
+      if (!messageLooksAssistant(msg)) continue;
+      const ts = messageTimestampMs(msg);
+      if (since && ts && ts < since) continue;
+      if (until && ts && ts > until) continue;
+      const text = messageContentText(msg);
+      if (text) texts.push(text);
+    }
+    const uniqRaw = uniqueTexts(texts);
+    const uniqClean = uniqRaw.map((text) => extractCleanReply(text));
+    if (uniqClean.length > 1) return uniqClean.join('\n\n');
+    if (uniqRaw.length === 1) return uniqRaw[0];
+  }
+
+  const payloads = Array.isArray(obj.payloads) ? obj.payloads : [];
+  if (payloads.length) {
+    const texts = [];
+    for (const payload of payloads) {
+      const authorOk = roleLooksAssistant(payload?.role) || roleLooksAssistant(payload?.author) || roleLooksAssistant(payload?.sender) || typeLooksAssistant(payload?.type);
+      if (!authorOk) continue;
+      const text = extractAssistantTextFromValue(payload);
+      if (text) texts.push(text);
+    }
+    const uniqRaw = uniqueTexts(texts);
+    const uniqClean = uniqRaw.map((text) => extractCleanReply(text));
+    if (uniqClean.length > 1) return uniqClean.join('\n\n');
+    if (uniqRaw.length === 1) return uniqRaw[0];
+  }
+
+  return extractReply(obj);
+}
+
 const OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw';
 
 export async function runWrapperGatewayCall(method, params, expectFinal, timeoutMs) {
@@ -494,7 +630,18 @@ export async function runFlow(caller, req) {
     }
   }
 
-  const modelRefRaw = String(req.model || '').trim();
+  const requestedModelRefRaw = String(req.model || '').trim();
+  const isUserMemoryDreaming = String(req.task_type || '') === 'user_memory_dreaming';
+  const defaultUserMemoryDreamingModel = String(process.env.QQMA_USER_MEMORY_DREAMING_MODEL || 'openai-codex/gpt-5.4-mini').trim();
+  const defaultUserMemoryDreamingTail = defaultUserMemoryDreamingModel.split('/').pop().toLowerCase();
+  const safeUserMemoryDreamingModel = defaultUserMemoryDreamingTail.endsWith('-mini') ? defaultUserMemoryDreamingModel : 'openai-codex/gpt-5.4-mini';
+  const requestedTail = requestedModelRefRaw.split('/').pop().toLowerCase();
+  const modelRefRaw = isUserMemoryDreaming
+    ? (requestedTail.endsWith('-mini') ? requestedModelRefRaw : safeUserMemoryDreamingModel)
+    : requestedModelRefRaw;
+  if (isUserMemoryDreaming && modelRefRaw !== requestedModelRefRaw) {
+    emitPhase('user_memory_dreaming_model_forced_mini', { requested_model: requestedModelRefRaw, model: modelRefRaw });
+  }
   const hasExplicitModelOverride = modelRefRaw.length > 0;
   const modelRef = hasExplicitModelOverride ? modelRefRaw : '';
   const slash = modelRef.indexOf('/');
@@ -511,6 +658,7 @@ export async function runFlow(caller, req) {
     process.stderr.write(`${JSON.stringify({ event_type: 'qqma_transcript_user_turn_preview', payload: {
       has_current_speaker_block: msg.includes('【当前发言人】'),
       has_profile_context_block: msg.includes('【用户画像上下文】'),
+      has_persona_context_block: msg.includes('【Alyx人设/口癖上下文】'),
       has_current_user_message_block: msg.includes('【当前用户消息】'),
       preview: msg.slice(0, 220),
     } })}\n`);
@@ -544,6 +692,8 @@ export async function runFlow(caller, req) {
   t0 = Date.now();
   const agentWaitStartedAt = t0;
   let waited;
+  let runStartedAt = 0;
+  let runEndedAt = 0;
   try {
     emitPhase('worker_agent_wait_started');
     const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 12000) : timeoutMs;
@@ -555,8 +705,8 @@ export async function runFlow(caller, req) {
     timings.agent_wait_ended_at = agentWaitEndedAt;
     const waitStatus = String(waited?.status || '').toLowerCase();
     timings.agent_wait_status = waitStatus || '';
-    const runStartedAt = Number(waited?.startedAt || 0);
-    const runEndedAt = Number(waited?.endedAt || 0);
+    runStartedAt = Number(waited?.startedAt || 0);
+    runEndedAt = Number(waited?.endedAt || 0);
     if (runStartedAt > 0) timings.run_started_at = runStartedAt;
     if (runEndedAt > 0) timings.run_ended_at = runEndedAt;
     if (runStartedAt > 0 && runEndedAt >= runStartedAt) timings.run_exec_ms = runEndedAt - runStartedAt;
@@ -567,7 +717,12 @@ export async function runFlow(caller, req) {
     throw phaseError('agent_wait', err);
   }
   writeDebugArtifact('agent-wait', waited);
-  let reply = extractReply(waited);
+  let reply = extractReplyBundle(waited, {
+    currentUserMessage: req.current_user_message || req.message,
+    currentSpeaker: req.current_speaker || {},
+    sinceTimestampMs: runStartedAt || agentSubmitStartedAt,
+    untilTimestampMs: runEndedAt || 0,
+  });
   agentWaitPayloadUsed = !!reply;
   let profile = extractProfile(waited, Date.now() - started);
   let latestAssistantTimestamp = 0;
@@ -575,7 +730,7 @@ export async function runFlow(caller, req) {
     try {
       emitPhase('worker_gateway_session_get_started', { step: 'fallback' });
       t0 = Date.now();
-      let sess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
+      let sess = await caller('sessions.get', { key: sessionKey, limit: 30 }, false, 15000);
       timings.sessions_get_fallback_ms = Date.now() - t0;
       writeDebugArtifact('sessions-get', sess);
       sessionsGetUsed = true;
@@ -587,7 +742,12 @@ export async function runFlow(caller, req) {
           if (authorOk && ts > latestAssistantTimestamp) latestAssistantTimestamp = ts;
         }
       }
-      reply = extractReply(sess);
+      reply = extractReplyBundle(sess, {
+        currentUserMessage: req.current_user_message || req.message,
+        currentSpeaker: req.current_speaker || {},
+        sinceTimestampMs: runStartedAt || agentSubmitStartedAt,
+        untilTimestampMs: runEndedAt || 0,
+      });
       profile = extractProfile(sess, Date.now() - started);
       emitPhase('worker_gateway_session_get_success', { step: 'fallback', sessions_get_fallback_ms: timings.sessions_get_fallback_ms });
       if (!reply) {
@@ -599,7 +759,7 @@ export async function runFlow(caller, req) {
         for (const waitMs of pollIntervalsMs) {
           await sleep(waitMs);
           timings.sessions_get_retry_count += 1;
-          const retrySess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
+          const retrySess = await caller('sessions.get', { key: sessionKey, limit: 30 }, false, 15000);
           writeDebugArtifact(`sessions-get-retry-${timings.sessions_get_retry_count}`, retrySess);
           if (Array.isArray(retrySess?.messages)) {
             for (const msg of retrySess.messages) {
@@ -609,7 +769,12 @@ export async function runFlow(caller, req) {
               if (authorOk && ts > latestAssistantTimestamp) latestAssistantTimestamp = ts;
             }
           }
-          reply = extractReply(retrySess);
+          reply = extractReplyBundle(retrySess, {
+            currentUserMessage: req.current_user_message || req.message,
+            currentSpeaker: req.current_speaker || {},
+            sinceTimestampMs: runStartedAt || agentSubmitStartedAt,
+            untilTimestampMs: runEndedAt || 0,
+          });
           profile = extractProfile(retrySess, Date.now() - started);
           if (reply) break;
         }

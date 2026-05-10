@@ -9,7 +9,6 @@ from qq_agent_service.app.config_service import load_runtime_config
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
-ROOT_CONFIG_PATH = PROJECT_ROOT / 'config' / 'qqagent.yaml'
 LOG_PATH = SERVICE_ROOT / 'logs' / 'qqagent.log'
 
 _LAST_REGISTRY_SIGNATURE = ''

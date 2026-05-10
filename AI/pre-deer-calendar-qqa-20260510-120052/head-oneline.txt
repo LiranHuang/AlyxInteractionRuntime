@@ -1,0 +1,1 @@
+736dee7 (HEAD -> main, tag: baseline-qqa-2026-05-10-0105) perf: instrument agent.wait breakdown and optimize non-wait fallback path

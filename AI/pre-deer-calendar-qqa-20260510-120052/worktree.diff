@@ -1,0 +1,65 @@
+diff --git a/qq_agent_service/app/router.py b/qq_agent_service/app/router.py
+index d9b2cab..26ad83c 100644
+--- a/qq_agent_service/app/router.py
++++ b/qq_agent_service/app/router.py
+@@ -1013,16 +1013,24 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
+         affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
+         direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
+         long_openclaw_mode = bool(task_type in {'search', 'analysis', 'explain'} or len(current_text) > 60 or any(term in current_text for term in ['查', '搜', '最新', '下载', '测试版', '资格', '开放', 'iOS']))
+-        compact_profile_summary = profile_summary[:800] if long_openclaw_mode else profile_summary
+-        compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else []) if long_openclaw_mode else (list((user_profile.get('groups_seen') or {}).keys())[:8] if isinstance(user_profile.get('groups_seen'), dict) else [])
+-        compact_recent = recent[-1:] if long_openclaw_mode else recent[-3:]
++        is_web_like_long = bool(long_openclaw_mode and any(term in current_text for term in ['联网', '来源', '链接', '最新', 'OpenClaw', 'iOS', 'beta', '新闻']))
++        payload_budget_mode = 'web_long' if is_web_like_long else ('long' if long_openclaw_mode else 'short')
++        budget = {
++            'short': {'profile_chars': 700, 'recent_keep': 2, 'quoted_chars': 220, 'user_with_ids_chars': 900, 'current_msg_chars': 280},
++            'long': {'profile_chars': 520, 'recent_keep': 1, 'quoted_chars': 260, 'user_with_ids_chars': 760, 'current_msg_chars': 260},
++            'web_long': {'profile_chars': 320, 'recent_keep': 0, 'quoted_chars': 180, 'user_with_ids_chars': 560, 'current_msg_chars': 220},
++        }.get(payload_budget_mode, {'profile_chars': 700, 'recent_keep': 2, 'quoted_chars': 220, 'user_with_ids_chars': 900, 'current_msg_chars': 280})
++        compact_profile_summary = profile_summary[:int(budget.get('profile_chars', 700) or 700)]
++        compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:2] if payload_budget_mode in {'long', 'web_long'} else (list((user_profile.get('groups_seen') or {}).keys())[:6])) if isinstance(user_profile.get('groups_seen'), dict) else []
++        keep_recent = int(budget.get('recent_keep', 2) or 0)
++        compact_recent = [] if keep_recent <= 0 else (recent[-keep_recent:] if recent else [])
+         compact_quoted_context_obj = {
+             'present': bool(quoted_context_obj.get('present')),
+-            'text': str(quoted_context_obj.get('text') or '')[:300],
+-        } if long_openclaw_mode else quoted_context_obj
+-        compact_quoted_text = str(quoted_context or '')[:300] if long_openclaw_mode else quoted_context
++            'text': str(quoted_context_obj.get('text') or '')[:int(budget.get('quoted_chars', 220) or 220)],
++        }
++        compact_quoted_text = str(quoted_context or '')[:int(budget.get('quoted_chars', 220) or 220)]
+         before_chars_est = len(str(content or '')) + len(str(profile_summary or '')) + len(str(quoted_context or '')) + sum(len(str(x)) for x in recent[-3:])
+-        hard_compact = bool(long_openclaw_mode and (before_chars_est > 6000 or len(current_text) > 200 or 'iOS' in current_text))
++        hard_compact = bool(payload_budget_mode in {'long', 'web_long'} and (before_chars_est > 4500 or len(current_text) > int(budget.get('current_msg_chars', 260) or 260) or 'iOS' in current_text))
+         if hard_compact:
+             compact_profile_summary = profile_summary[:500]
+             compact_recent = recent[-1:] if recent else []
+@@ -1030,7 +1038,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
+             compact_quoted_text = str(quoted_context or '')[:500]
+         payload.update({
+             '_ingress_started_at': time.time(),
+-            'raw_content': current_text if long_openclaw_mode else content,
++            'raw_content': (current_text[:int(budget.get('current_msg_chars', 280) or 280)] if payload_budget_mode in {'long', 'web_long'} else current_text),
+             'user_profile': {
+                 'user_id': str(user_id or ''),
+                 'display_name': str(display_name or ''),
+@@ -1049,9 +1057,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
+                 'affinity': affinity_ctx,
+             },
+             'current_speaker': current_speaker,
+-            'user_input_with_ids': '' if hard_compact else (composed_user_input[:1200] if long_openclaw_mode else composed_user_input),
++            'user_input_with_ids': '' if hard_compact else composed_user_input[:int(budget.get('user_with_ids_chars', 900) or 900)],
+             'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
+-            'current_user_message': current_text,
++            'current_user_message': current_text[:int(budget.get('current_msg_chars', 280) or 280)],
+             'quoted_context': compact_quoted_context_obj,
+             'quoted_context_text': compact_quoted_text,
+             'debug_backend': '' if hard_compact else (debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent'),
+@@ -1084,6 +1092,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
+             payload['long_hard_compact_before_chars'] = before_chars_est
+             payload['long_hard_compact_after_chars'] = after_chars_est
+             audit_events.append({'event_type': 'qqagent_long_hard_compact_applied', 'payload': {'before_chars': before_chars_est, 'after_chars': after_chars_est, 'recent_before': len(recent[-3:]), 'recent_after': len(compact_recent)}})
++        audit_events.append({'event_type': 'payload_budget_applied', 'payload': {'mode': payload_budget_mode, 'profile_chars': int(budget.get('profile_chars', 0) or 0), 'recent_keep': int(budget.get('recent_keep', 0) or 0), 'quoted_chars': int(budget.get('quoted_chars', 0) or 0), 'user_with_ids_chars': int(budget.get('user_with_ids_chars', 0) or 0), 'current_msg_chars': int(budget.get('current_msg_chars', 0) or 0), 'hard_compact': bool(hard_compact)}})
+         audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': current_text[:300], 'current_text_chars': len(current_text)}})
+         if quoted_message:
+             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})

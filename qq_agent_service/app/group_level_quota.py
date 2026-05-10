@@ -10,18 +10,18 @@ import httpx
 import yaml
 
 from qq_agent_service.app.acl import load_acl
+from qq_agent_service.app.time_service import BEIJING_TZ, BEIJING_TZ_NAME, beijing_date_str
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
-ROOT_CONFIG_PATH = QQAGENT_ROOT / 'config/qqagent.yaml'
 NAPCAT_CONFIG_PATH = QQAGENT_ROOT / 'config/adapters/napcat.yaml'
 STATE_DIR = SERVICE_ROOT / 'state/group_level_quota'
 USAGE_PATH = STATE_DIR / 'usage.json'
 CACHE_PATH = STATE_DIR / 'member_level_cache.json'
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 CACHE_TTL_SECONDS = 6 * 3600
-DEFAULT_TZ = 'Asia/Shanghai'
+DEFAULT_TZ = BEIJING_TZ_NAME
 MASTER_USER_ID = '534612161'
 UNLIMITED_QUOTA = -1
 
@@ -50,14 +50,9 @@ def load_runtime_config() -> dict[str, Any]:
     return _load_yaml(RUNTIME_CONFIG_PATH)
 
 
-def load_root_config() -> dict[str, Any]:
-    return _load_yaml(ROOT_CONFIG_PATH)
-
-
 def _quota_cfg() -> dict[str, Any]:
-    root = load_root_config().get('group_level_quota', {}) or {}
     runtime = load_runtime_config().get('group_level_quota', {}) or {}
-    return runtime or root or {}
+    return runtime if isinstance(runtime, dict) else {}
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -81,15 +76,12 @@ def _now_utc() -> datetime:
 
 
 def _quota_tz() -> ZoneInfo:
-    name = str((_quota_cfg().get('reset_timezone') or DEFAULT_TZ)).strip() or DEFAULT_TZ
-    try:
-        return ZoneInfo(name)
-    except Exception:
-        return ZoneInfo(DEFAULT_TZ)
+    # Daily quota reset is fixed to Beijing time by product policy.
+    return BEIJING_TZ
 
 
 def current_quota_day() -> str:
-    return datetime.now(_quota_tz()).date().isoformat()
+    return beijing_date_str()
 
 
 def _usage_key(group_id: str | None, user_id: str | None) -> str:
@@ -270,30 +262,32 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
     }
 
 
-def check_group_level_quota(group_id: str | None, user_id: str | None) -> dict[str, Any]:
+def check_group_level_quota(group_id: str | None, user_id: str | None, *, cost: int = 1) -> dict[str, Any]:
     cfg = _quota_cfg()
     if not bool(cfg.get('enabled', False)):
         return {'allowed': True, 'enabled': False}
+    cost = max(1, int(cost or 1))
     snap = get_member_quota_snapshot(group_id, user_id, refresh_level=False)
-    _log('group_quota_checked', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'level': snap.get('level'), 'role': snap.get('role')})
-    if int(snap.get('quota', 0)) >= 0 and int(snap.get('used', 0)) >= int(snap.get('quota', 0)):
-        _log('group_quota_exceeded', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'level': snap.get('level'), 'role': snap.get('role')})
-        return {'allowed': False, **snap, 'enabled': True}
-    _log('group_quota_allowed', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'level': snap.get('level'), 'role': snap.get('role')})
-    return {'allowed': True, **snap, 'enabled': True}
+    _log('group_quota_checked', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'cost': cost, 'level': snap.get('level'), 'role': snap.get('role')})
+    if int(snap.get('quota', 0)) >= 0 and int(snap.get('used', 0)) + cost > int(snap.get('quota', 0)):
+        _log('group_quota_exceeded', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'cost': cost, 'level': snap.get('level'), 'role': snap.get('role')})
+        return {'allowed': False, **snap, 'cost': cost, 'enabled': True}
+    _log('group_quota_allowed', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'cost': cost, 'level': snap.get('level'), 'role': snap.get('role')})
+    return {'allowed': True, **snap, 'cost': cost, 'enabled': True}
 
 
-def increment_group_level_usage(group_id: str | None, user_id: str | None) -> dict[str, Any]:
+def increment_group_level_usage(group_id: str | None, user_id: str | None, *, amount: int = 1) -> dict[str, Any]:
+    amount = max(1, int(amount or 1))
     snap = get_member_quota_snapshot(group_id, user_id, refresh_level=False)
     if int(snap.get('quota', 0)) < 0:
-        _log('group_quota_usage_skipped_unlimited', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': snap.get('quota')})
+        _log('group_quota_usage_skipped_unlimited', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': snap.get('quota'), 'amount': amount})
         return snap
     usage = _load_json(USAGE_PATH, {})
     day = str(snap.get('date') or current_quota_day())
     key = _usage_key(group_id, user_id)
     usage.setdefault(day, {})
     usage[day][key] = {
-        'used': int(snap.get('used', 0)) + 1,
+        'used': int(snap.get('used', 0)) + amount,
         'quota': int(snap.get('quota', 0)),
         'level': snap.get('level'),
         'role': snap.get('role'),
@@ -301,7 +295,7 @@ def increment_group_level_usage(group_id: str | None, user_id: str | None) -> di
     }
     _save_json(USAGE_PATH, usage)
     updated = get_member_quota_snapshot(group_id, user_id, refresh_level=False)
-    _log('group_quota_usage_incremented', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': updated.get('quota'), 'used': updated.get('used'), 'remaining': updated.get('remaining')})
+    _log('group_quota_usage_incremented', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': updated.get('quota'), 'used': updated.get('used'), 'remaining': updated.get('remaining'), 'amount': amount})
     return updated
 
 

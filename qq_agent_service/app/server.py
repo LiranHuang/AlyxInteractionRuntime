@@ -75,15 +75,7 @@ def _health_backend_summary() -> dict:
 
 
 def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '') -> str:
-    text = str(reply or '').strip()
-    if scene != 'group':
-        return text
-    mention = str(display_name or '').strip() or str(user_id or '').strip()
-    if not mention:
-        return text
-    if text.startswith(f'@{mention} '):
-        return text
-    return f'@{mention} {text}'
+    return str(reply or '').strip()
 
 
 def _guess_task_type(content: str) -> str:
