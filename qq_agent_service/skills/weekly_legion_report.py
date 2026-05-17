@@ -72,6 +72,7 @@ TOP_MEMBER_SCORE_WHITELIST = '0123456789'
 REPEATED_CHAR_NOISE_RE = re.compile(r'^(.)\1{4,}$', re.IGNORECASE)
 MANUAL_CORRECTION_PATTERN = re.compile(r'^(?:@\S+\s*)?修正本周\s+(.+?)\s+(最高贡献|进度)\s+(.+?)\s*$')
 VALIDATOR_VERSION = 'weekly_qqma_raw_image_v1'
+QQMA_PARSE_PENDING_STATUSES = {'qqma_parse_failed', 'pending_download'}
 OCR_DEBUG_ARTIFACTS_ENABLED = os.getenv('QQAGENT_WEEKLY_OCR_DEBUG', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 PROGRESS_EARLY_ACCEPT_SCORE = 0.95
 RANKING_EARLY_ACCEPT_SCORE = 1.05
@@ -2803,7 +2804,11 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             _log('weekly_report_single_ack_sent', {'message_id': message_id, 'group_id': group_id, 'subgroup': subgroup, 'reply_kind': 'download_failed'})
             return reply
         if not validation.get('is_valid'):
-            if validation.get('image_validation_status') == 'unsupported':
+            validation_status = str(validation.get('image_validation_status') or '')
+            if validation_status in QQMA_PARSE_PENDING_STATUSES:
+                _log('weekly_report_single_ack_suppressed_pending_qqma_parse', {'message_id': message_id, 'group_id': group_id, 'subgroup': subgroup, 'validation_status': validation_status, 'reason': str(validation.get('reason', '') or '')[:120]})
+                return None
+            if validation_status == 'unsupported':
                 reply = '这张图已收到，但当前环境还不能可靠识别截图内容，暂时不会把它算作有效汇报喵。'
                 _log('weekly_report_single_ack_sent', {'message_id': message_id, 'group_id': group_id, 'subgroup': subgroup, 'reply_kind': 'unsupported'})
                 return reply

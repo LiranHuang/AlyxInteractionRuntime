@@ -65,8 +65,10 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
         original_is_report = weekly._is_report_group
         original_week = weekly.current_week_id
         original_generate = weekly.generate_model_reply
+        original_processed_path = weekly.PROCESSED_MESSAGES_PATH
         try:
             weekly.STATE_BASE = root / 'state'
+            weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
             weekly._is_report_group = lambda _group_id: True
             weekly.current_week_id = lambda: '2026-W20'
             weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
@@ -93,6 +95,7 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
             weekly._is_report_group = original_is_report
             weekly.current_week_id = original_week
             weekly.generate_model_reply = original_generate
+            weekly.PROCESSED_MESSAGES_PATH = original_processed_path
         assert item['subgroup'] == 'HHC-C'
         assert item['subgroup_source'] == 'qqma_image_parse'
         assert item['image_validation']['detected_progress'] == '10/10'
@@ -110,8 +113,10 @@ def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
         original_state = weekly.STATE_BASE
         original_memory_root = weekly.get_qqmanager_group_memory_root
         original_generate = weekly.generate_model_reply
+        original_processed_path = weekly.PROCESSED_MESSAGES_PATH
         try:
             weekly.STATE_BASE = root / 'state'
+            weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
             weekly.get_qqmanager_group_memory_root = lambda: memory_root
             captured = {}
             def fake_generate(payload, timeout_seconds):
@@ -141,13 +146,56 @@ def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
             weekly.STATE_BASE = original_state
             weekly.get_qqmanager_group_memory_root = original_memory_root
             weekly.generate_model_reply = original_generate
+            weekly.PROCESSED_MESSAGES_PATH = original_processed_path
         assert result['ok'] is True
         assert '上周热点' in result['summary_text']
         assert captured['timeout_seconds'] == 60
+
+
+def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        source = root / 'source.jpg'
+        source.write_bytes(b'raw weekly screenshot')
+        original_state = weekly.STATE_BASE
+        original_is_report = weekly._is_report_group
+        original_week = weekly.current_week_id
+        original_generate = weekly.generate_model_reply
+        original_processed_path = weekly.PROCESSED_MESSAGES_PATH
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
+            weekly._is_report_group = lambda _group_id: True
+            weekly.current_week_id = lambda: '2026-W20'
+            weekly.generate_model_reply = lambda _payload, _timeout: {'reply_suppressed': True, 'reply': '', 'reason': 'no_assistant_reply'}
+            result = weekly.try_handle('B团进度', {
+                'group_id': '111840729',
+                'user_id': '534612161',
+                'message_id': 'weekly-pending-msg',
+                'content': 'B团进度',
+                'raw_text': 'B团进度',
+                'media': {'images': [{'path': str(source)}]},
+                'message_segments': [{'type': 'at', 'data': {'qq': '2267236706'}}],
+                'has_bot_mention': True,
+            })
+        finally:
+            meta_path = weekly.metadata_path('2026-W20', '111840729')
+            weekly.STATE_BASE = original_state
+            weekly._is_report_group = original_is_report
+            weekly.current_week_id = original_week
+            weekly.generate_model_reply = original_generate
+            weekly.PROCESSED_MESSAGES_PATH = original_processed_path
+        assert result is None
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        item = meta['items'][0]
+        assert item['subgroup'] != 'unknown'
+        assert item['image_validation']['image_validation_status'] == 'qqma_parse_failed'
+        assert item['image_validation']['is_valid'] is False
 
 
 if __name__ == '__main__':
     test_validate_weekly_report_image_delegates_to_qqma_raw_image()
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
     test_weekly_summary_requests_qqma_hot_events_from_group_memory()
+    test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     print('OK: weekly report raw-image QQMA workflow verified')

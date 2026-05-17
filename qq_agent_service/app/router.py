@@ -1191,6 +1191,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'qqma_interim_reply_deferred_relay_started', 'payload': {'message_id': str(message_id or ''), 'session_key': session_key_for_relay, 'latest_assistant_timestamp': latest_ts}})
             else:
                 audit_events.append({'event_type': 'qqma_interim_reply_no_relay_session', 'payload': {'message_id': str(message_id or ''), 'reason': 'missing_session_key'}})
+            reply = '__NO_REPLY__'
+            audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'reply_kind': 'interim', 'debug_backend': debug_backend or 'persistent'}})
+            return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
         audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
         ok_topic, reason_topic = _validate_answer_topic(current_text, reply)
