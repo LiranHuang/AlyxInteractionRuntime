@@ -451,7 +451,7 @@ def acl_summary(filter_key: str | None = None) -> str:
         suffix = f'｜筛选未识别:{str(filter_key).strip()}'
 
     return (
-        f'QQA 权限列表喵{suffix}：\n\n'
+        f'Alyx 权限列表喵{suffix}：\n\n'
         f'【System Master｜{master_count}】\n{master_text}\n\n'
         f'【团长｜{leader_count}】\n{leader_text}\n\n'
         f'【副团长｜{deputy_count}】\n{deputy_text}'

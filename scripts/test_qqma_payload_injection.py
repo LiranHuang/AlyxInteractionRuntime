@@ -100,7 +100,7 @@ def main() -> None:
     assert 'group_memory_path:' in group_message and 'group_memory_address:' in group_message, 'group memory labels missing'
     assert '本轮为私聊或无 group_id' in private_message, 'private-turn no-group-memory note missing'
 
-    assert 'MUST first inspect, search, or call the relevant QQA helpers/scripts' in group_system, 'QQA helper MUST-first instruction missing'
+    assert 'MUST first inspect, search, or call the relevant Alyx helpers/scripts' in group_system, 'Alyx helper MUST-first instruction missing'
     assert 'asking the owner to run scripts' in group_system, 'owner-run-script prohibition context missing'
     lowered = group_system.lower()
     assert 'read-only' not in lowered and 'readonly' not in lowered, 'read-only wording still present'

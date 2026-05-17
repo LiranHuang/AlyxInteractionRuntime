@@ -23,7 +23,7 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                 assert '只返回严格 JSON' in payload['content']
                 assert '任务总进度上限一定是 10' in payload['content']
                 assert '识别到进度上限/分母是 7' in payload['content']
-                assert 'QQA 只负责保存原图' in payload['content']
+                assert 'Alyx 只负责保存原图' in payload['content']
                 return {'reply': json.dumps({
                     'is_valid': True,
                     'subgroup': 'B团',
@@ -39,7 +39,7 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                     'reason': '',
                 }, ensure_ascii=False)}
             def forbidden_ocr(*_args, **_kwargs):
-                raise AssertionError('QQA local OCR path must not run')
+                raise AssertionError('Alyx local OCR path must not run')
             weekly.generate_model_reply = fake_generate
             weekly.run_ocr_multi_strategy = forbidden_ocr
             result = weekly.validate_weekly_report_image(str(image), raw_text='B团本周汇报', subgroup_hint='unknown')

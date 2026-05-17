@@ -55,7 +55,7 @@ BRIDGE_CFG = yaml.safe_load((BASE / 'config/bridge.yaml').read_text(encoding='ut
 NAPCAT_CFG = yaml.safe_load((BASE / 'config/adapters/napcat.yaml').read_text(encoding='utf-8')) or {}
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
-app = FastAPI(title='QQAgent Unified Runtime')
+app = FastAPI(title='Alyx Unified Runtime')
 napcat_adapter = NapCatAdapter(NAPCAT_CFG)
 
 
@@ -1297,7 +1297,7 @@ async def admin_home():
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>QQAgent 管理后台</title>
+  <title>Alyx 管理后台</title>
   <style>
     :root { color-scheme: light; }
     body { font-family: sans-serif; margin: 24px; color: #111827; background: #f3f4f6; }
@@ -1317,7 +1317,7 @@ async def admin_home():
   </style>
 </head>
 <body>
-  <h1>QQAgent 管理后台</h1>
+  <h1>Alyx 管理后台</h1>
   <p class="muted">管理接口使用 <code>X-QQAgent-Admin-Token</code> 请求头进行鉴权。</p>
 
   <section id="loginPanel" class="card">

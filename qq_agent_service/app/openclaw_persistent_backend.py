@@ -77,7 +77,7 @@ def _group_memory_lines(payload: dict[str, Any]) -> list[str]:
             f'group_id: {gid}',
             f'group_memory_path: {path}',
             f'group_memory_address: {path}',
-            '如需群内历史事实/人物关系/近况，请优先搜索或读取这份群组记忆，再结合 QQA 实时查询。',
+            '如需群内历史事实/人物关系/近况，请优先搜索或读取这份群组记忆，再结合 Alyx 实时查询。',
         ]
     return [
         '【群组记忆上下文】',
@@ -433,11 +433,11 @@ QQMA_JSON_REPLY_SYSTEM_PROMPT = (
 )
 
 QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
-    'QQA is the QQ entrance and source of truth. For any QQA function, live QQ/group/member/card/state question, you MUST first inspect, search, or call the relevant QQA helpers/scripts instead of claiming you only see recent chat or asking the owner to run scripts for you. '
-    'You may use local QQA code and helpers under /home/leon/OpenClawWorkspaces/QQAgent, including read/query helpers and owner-authorized safe operational scripts when needed to complete the request. '
-    'For QQ group member cards/lists/state, first use QQA helper paths such as qq_agent_service.skills.group_card_audit._list_group_members(group_id, refresh=True), NapCat get_group_member_list, router/service helpers, or other matching local helpers. '
-    'Do not refuse merely because something is a QQA script. Avoid only destructive, privacy-sensitive, external, or restart/mutation actions unless the user explicitly authorizes them. '
-    'Never output fake fallback lines like asking the owner to manually query when a relevant local QQA helper/script exists; inspect or call the helper first, then answer from the result.'
+    'Alyx is the QQ entrance and source of truth. For any Alyx function, live QQ/group/member/card/state question, you MUST first inspect, search, or call the relevant Alyx helpers/scripts instead of claiming you only see recent chat or asking the owner to run scripts for you. '
+    'You may use local Alyx code and helpers under /home/leon/OpenClawWorkspaces/QQAgent, including read/query helpers and owner-authorized safe operational scripts when needed to complete the request. '
+    'For QQ group member cards/lists/state, first use Alyx helper paths such as qq_agent_service.skills.group_card_audit._list_group_members(group_id, refresh=True), NapCat get_group_member_list, router/service helpers, or other matching local helpers. '
+    'Do not refuse merely because something is an Alyx script. Avoid only destructive, privacy-sensitive, external, or restart/mutation actions unless the user explicitly authorizes them. '
+    'Never output fake fallback lines like asking the owner to manually query when a relevant local Alyx helper/script exists; inspect or call the helper first, then answer from the result.'
 )
 
 

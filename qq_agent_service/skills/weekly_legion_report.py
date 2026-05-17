@@ -1382,7 +1382,7 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         _log('weekly_qqma_image_parse_failed', {'image_path': str(candidate)[:200], 'reason': result['reason']})
         return result
     content = (
-        '你是 QQAgent 的军团周报截图识别器。本轮 QQA 只负责保存原图、用户原文和分团线索；所有图片内容识别必须由你完成。\n'
+        '你是 Alyx 的军团周报截图识别器。本轮 Alyx 只负责保存原图、用户原文和分团线索；所有图片内容识别必须由你完成。\n'
         '请使用可用图片分析能力读取 raw_image_path 指向的原始截图，识别：分团、任务进度、已完成奖励格数量、总奖励格数量、前三贡献者。\n'
         '任务总进度上限一定是 10。若图片中识别到进度上限/分母是 7（例如 1/7、7个格子/7阶段），必须过滤这个“7作为上限”的信号；改用绿色/已完成奖励格子的数量作为 completed_rewards，并输出 progress=completed_rewards/10、total_rewards=10。\n'
         '只有当可见数字明确是 x/10 时才直接采用；否则用绿色/已完成奖励格数量推断 x/10。\n'
@@ -1391,7 +1391,7 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         '"top_contributors":[{"rank":1,"name":"player","score":""},{"rank":2,"name":"player2","score":""},{"rank":3,"name":"player3","score":""}],'
         '"confidence":0.0,"reason":""}\n'
         f'用户原文：{str(raw_text or "")[:500]}\n'
-        f'QQA已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}\n'
+        f'Alyx已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}\n'
         f'raw_image_path: {candidate}'
     )
     payload = {
@@ -2169,7 +2169,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
     memory_window = structured.get('hot_events') if isinstance(structured.get('hot_events'), dict) else {}
     content = (
         '请使用可用图片分析能力读取 weekly_collage_path 指向的周报长图，并结合结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
-        '热点事件必须由 QQMA 基于 group memory 候选文件/路径自行读取、归纳；QQA 不负责内容总结。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
+        '热点事件必须由 QQMA 基于 group memory 候选文件/路径自行读取、归纳；Alyx 不负责内容总结。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"report_text":"适合直接发到QQ群的完整周报文本，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
