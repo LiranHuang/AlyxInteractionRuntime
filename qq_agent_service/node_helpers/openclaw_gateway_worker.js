@@ -114,9 +114,6 @@ export function extractCleanReply(value, maxDepth = 5) {
     return String(current).trim();
   }
   const fallback = String(current ?? '').trim();
-  if (fallback.startsWith('{') && (fallback.includes('"reply"') || fallback.includes('"safety"') || fallback.includes('"reason"'))) {
-    return '我这边生成回复格式异常喵，请稍后再试。';
-  }
   return fallback;
 }
 

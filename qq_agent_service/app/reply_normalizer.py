@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
@@ -75,6 +76,19 @@ def detect_json_shell(text: str) -> bool:
     return s.startswith('{') and any(k in s for k in ['"reply"', '"safety"', '"reason"', '"ok"'])
 
 
+def _extract_loose_reply_text(text: str) -> str:
+    s = str(text or '').strip()
+    if not s:
+        return ''
+    m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*(["\'])(.*?)\1', s)
+    if m:
+        return m.group(2).strip()
+    m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*([^,}\n\r]+)', s)
+    if m:
+        return m.group(1).strip().strip('"\'').strip()
+    return s
+
+
 def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool, int]:
     current = value
     depth = 0
@@ -105,18 +119,20 @@ def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool
                     depth += 1
                     continue
                 except Exception:
+                    loose = _extract_loose_reply_text(s)
                     if detect_json_shell(s):
-                        audit('reply_json_shell_blocked', preview=preview_text(s, 120))
-                        return FALLBACK_TEXT, True, True, depth
-                    return s, detected, False, depth
+                        audit('reply_json_shell_loose_unwrapped', preview=preview_text(s, 120), output_preview=preview_text(loose, 120))
+                        return loose, True, False, depth
+                    return loose, detected, False, depth
             return s, detected, False, depth
         if current is None:
             return '', detected, True, depth
         return str(current).strip(), detected, False, depth
     out = str(current or '').strip()
     if detect_json_shell(out):
-        audit('reply_json_shell_blocked', preview=preview_text(out, 120))
-        return FALLBACK_TEXT, True, True, depth
+        loose = _extract_loose_reply_text(out)
+        audit('reply_json_shell_loose_unwrapped', preview=preview_text(out, 120), output_preview=preview_text(loose, 120))
+        return loose, True, False, depth
     return out, detected, False, depth
 
 
@@ -152,6 +168,7 @@ def final_outbound_text_guard(text: str) -> str:
     if not value:
         return FALLBACK_TEXT
     if detect_json_shell(value):
-        audit('reply_json_shell_blocked', preview=preview_text(value, 120))
-        return FALLBACK_TEXT
+        loose = _extract_loose_reply_text(value)
+        audit('reply_json_shell_loose_unwrapped', preview=preview_text(value, 120), output_preview=preview_text(loose, 120))
+        return loose or value
     return value

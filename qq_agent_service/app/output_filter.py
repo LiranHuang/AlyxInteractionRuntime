@@ -164,9 +164,9 @@ def prepare_reply(reply: str, task_type: str = '', content: str = '', scene: str
     if _looks_like_json_shell_text(unwrapped_text):
         second_pass, detected2, blocked2, _ = extract_clean_reply(unwrapped_text)
         json_shell_detected = bool(json_shell_detected or detected2)
-        if blocked2 or _looks_like_json_shell_text(second_pass):
+        if blocked2:
             _log('reply_json_shell_blocked', {'input_type': type(reply).__name__, 'blocked': True, 'preview': original[:80]})
-            unwrapped_text = '我这边生成回复格式异常喵，请稍后再试。'
+            unwrapped_text = second_pass or unwrapped_text
         else:
             _log('reply_json_shell_unwrapped', {'input_type': type(reply).__name__, 'blocked': False, 'preview': second_pass[:80]})
             unwrapped_text = second_pass

@@ -68,8 +68,6 @@ def _dedupe_should_suppress(target_id: str, source: str, text: str, ttl_seconds:
 def _prepare_text(text: str, source: str) -> str:
     normalized = normalize_model_reply(text)
     guarded = final_outbound_text_guard(normalized)
-    if guarded != str(text or '').strip() and guarded == '我这边生成回复格式异常喵，请稍后再试。':
-        audit('outbound_json_shell_blocked', source=str(source or ''), message_preview=preview_text(text, 120))
     return guarded
 
 
