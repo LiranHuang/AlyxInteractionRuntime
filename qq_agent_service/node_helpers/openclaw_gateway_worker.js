@@ -82,7 +82,7 @@ function extractAssistantTextFromValue(value) {
   return '';
 }
 
-function extractCleanReply(value, maxDepth = 5) {
+export function extractCleanReply(value, maxDepth = 5) {
   let current = value;
   let depth = 0;
   while (depth < maxDepth) {
@@ -731,7 +731,10 @@ export async function runFlow(caller, req) {
   if (!reply) {
     const err = new Error('no_assistant_reply');
     err.code = 'no_assistant_reply';
+    err.runId = runId;
+    err.sessionKey = sessionKey;
     err.latestAssistantTimestamp = latestAssistantTimestamp;
+    err.timings = timings;
     throw phaseError('normalize_reply', err);
   }
   profile.rpc_timings = timings;

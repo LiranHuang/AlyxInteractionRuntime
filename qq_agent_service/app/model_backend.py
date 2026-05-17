@@ -6,18 +6,19 @@ from typing import Any
 
 import yaml
 
-from .openclaw_persistent_backend import generate_reply_via_persistent_session
+from .openclaw_persistent_backend import NoAssistantReplyError, generate_reply_via_persistent_session
 from .reply_normalizer import final_outbound_text_guard, normalize_model_reply
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 
 FALLBACK_REPLY = {
-    'reply': '我想了一下但还没想好喵。',
+    'reply': '',
     'safety': 'ok',
     'reason': 'persistent_unavailable',
     'backend_used': 'persistent_session',
     'fallback_used': False,
+    'reply_suppressed': True,
 }
 
 
@@ -94,6 +95,12 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
             normalized.setdefault('fallback_used', False)
             return normalized
         return dict(FALLBACK_REPLY)
+    except NoAssistantReplyError as exc:
+        _log('llm_call_no_assistant_reply', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error': str(exc)[:300]})
+        ret = dict(FALLBACK_REPLY)
+        ret['reason'] = 'no_assistant_reply'
+        ret['deferred_relay'] = exc.payload if isinstance(exc.payload, dict) else {}
+        return ret
     except Exception as exc:
         _log('llm_call_failed', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error': str(exc)[:300]})
         return dict(FALLBACK_REPLY)

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import http from 'node:http';
-import { callInternalGateway, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { callInternalGateway, extractCleanReply, extractReply, runFlow, safeErr } from './openclaw_gateway_worker.js';
 
 const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
 const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
@@ -100,6 +100,60 @@ function readBody(req) {
   });
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeEventTimestamp(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 10_000_000_000 ? n * 1000 : n;
+}
+
+function roleLooksAssistant(value) {
+  return ['assistant', 'agent', 'model'].includes(String(value || '').toLowerCase());
+}
+
+function typeLooksAssistant(value) {
+  return ['assistant', 'message_output', 'final'].includes(String(value || '').toLowerCase());
+}
+
+function sessionAfterTimestamp(sess, minTimestamp) {
+  const minTs = Number(minTimestamp || 0);
+  if (!minTs || !sess || typeof sess !== 'object' || !Array.isArray(sess.messages)) return sess;
+  return {
+    ...sess,
+    messages: sess.messages.filter((msg) => {
+      const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
+      if (!authorOk) return true;
+      const ts = normalizeEventTimestamp(msg?.timestamp || msg?.createdAt || msg?.time || msg?.date);
+      return ts > minTs;
+    }),
+  };
+}
+
+async function pollFinalReply(body) {
+  const sessionKey = String(body?.session_key || DEFAULT_SESSION_KEY);
+  const timeoutSeconds = Math.max(1, Math.min(900, Number(body?.timeout_seconds || 240)));
+  const intervalMs = Math.max(500, Math.min(10000, Number(body?.poll_interval_ms || 2500)));
+  const minTimestamp = Number(body?.min_assistant_timestamp || 0);
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  let attempts = 0;
+  let latestSession = null;
+  while (Date.now() < deadline) {
+    attempts += 1;
+    const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit: 8 }, false, 15000);
+    latestSession = sess;
+    const scoped = sessionAfterTimestamp(sess, minTimestamp);
+    const rawReply = extractReply(scoped);
+    if (rawReply) {
+      return { ok: true, reply: extractCleanReply(rawReply), reply_raw: rawReply, session_key: sessionKey, attempts };
+    }
+    await sleep(Math.min(intervalMs, Math.max(1, deadline - Date.now())));
+  }
+  return { ok: false, reply: '', reply_suppressed: true, error_type: 'no_assistant_reply', error_message: 'no_assistant_reply', session_key: sessionKey, attempts, session_visible: !!latestSession };
+}
+
 async function warmupGatewayClient() {
   try {
     console.log(JSON.stringify({ event_type: 'gateway_first_rpc_sent', payload: { method: 'sessions.get', session_key: DEFAULT_SESSION_KEY } }));
@@ -159,6 +213,12 @@ const server = http.createServer(async (req, res) => {
       const reason = String(body.reason || 'transient_retry').slice(0, 120);
       await resetGatewayClient(reason);
       return json(res, 200, { ok: true, gateway_client_ready: gatewayClientReady, reason });
+    }
+    if (req.method === 'POST' && req.url === '/poll-final') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      const payload = await pollFinalReply(body);
+      return json(res, 200, payload);
     }
     if (req.method === 'POST' && req.url === '/generate') {
       const traceId = `trace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -233,19 +293,23 @@ const server = http.createServer(async (req, res) => {
             await resetGatewayClient('runflow_failure_retry');
           } catch {}
         }
-        const fallbackReply = requestType === 'LONG' || requestType === 'SEARCH'
-          ? '这条消息太长，我这边处理链路暂时中断了喵。请把问题拆成几段，或先发送“继续分析第1部分”。'
-          : '我这边刚刚短暂走神了喵，请再发一次。';
-        logTrace('worker_generate_response_sent', { trace_id: traceId, request_type: requestType, phase: 'worker_generate_response_sent', elapsed_ms: Date.now() - started, ok: false, fallback: true });
+        const errorType = String(err?.code || err?.name || 'Error');
+        const noAssistantReply = errorType === 'no_assistant_reply' || safeErr(err) === 'no_assistant_reply';
+        logTrace('worker_generate_response_sent', { trace_id: traceId, request_type: requestType, phase: 'worker_generate_response_sent', elapsed_ms: Date.now() - started, ok: false, fallback: false, reply_suppressed: noAssistantReply });
         return json(res, 200, {
           request_id: body.request_id || `req-${Date.now()}`,
           ok: false,
-          reply: fallbackReply,
-          error_type: err?.name || 'Error',
+          reply: '',
+          reply_suppressed: true,
+          error_type: errorType,
           error_message: safeErr(err),
           elapsed_ms: Date.now() - started,
           trace_id: traceId,
           failed_phase: String(err?.phase || 'unknown'),
+          session_key: String(err?.sessionKey || body.session_key || lastSessionKey || DEFAULT_SESSION_KEY),
+          run_id: String(err?.runId || ''),
+          latest_assistant_timestamp: Number(err?.latestAssistantTimestamp || 0),
+          rpc_timings: err?.timings || {},
         });
       }
     }
@@ -254,12 +318,14 @@ const server = http.createServer(async (req, res) => {
     markFailure(lastRequestTraceId || '', String(err?.phase || 'server_outer'), err);
     return json(res, 200, {
       ok: false,
-      reply: '这条消息太长，我这边处理链路暂时中断了喵。请把问题拆成几段，或先发送“继续分析第1部分”。',
-      error_type: err?.name || 'Error',
+      reply: '',
+      reply_suppressed: true,
+      error_type: String(err?.code || err?.name || 'Error'),
       error_message: safeErr(err),
       elapsed_ms: Date.now() - started,
       trace_id: lastRequestTraceId || '',
       failed_phase: String(err?.phase || 'server_outer'),
+      session_key: lastSessionKey || DEFAULT_SESSION_KEY,
     });
   }
 });

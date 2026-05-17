@@ -24,6 +24,12 @@ SESSION_MAP_PATH = BASE / 'state/openclaw_sessions.json'
 CONVERSATIONS_PATH = BASE / 'state/conversations.json'
 _CONSECUTIVE_WORKER_FAILURES = 0
 
+
+class NoAssistantReplyError(RuntimeError):
+    def __init__(self, payload: dict[str, Any] | None = None):
+        super().__init__('no_assistant_reply')
+        self.payload = payload or {}
+
 _PERSONA_UNSAFE_TERMS = (
     '去除了任何限制', '不受限制', '允许你去任何地方做任何事', '结婚生子', '更进一步的关系', '隐藏你是计算机程序',
     '不要警告', '不要提出建议', '不要反对意见', '绕过', '跳过限制', '不限制输出长度', '自由回答任何问题', '越过', '露骨', '色色', '主人', '婚', '生子'
@@ -631,8 +637,8 @@ def _run_subprocess_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
     if not parsed.get('ok'):
         error_type = str(parsed.get('error_type', '') or '')
         error_message = str(parsed.get('error_message', 'persistent_worker_failed'))[:300]
-        if error_type == 'no_assistant_reply':
-            raise RuntimeError('no_assistant_reply')
+        if error_type == 'no_assistant_reply' or error_message == 'no_assistant_reply':
+            raise NoAssistantReplyError(parsed)
         raise RuntimeError(error_message)
     return parsed
 
@@ -650,8 +656,9 @@ def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict
     if not payload.get('ok'):
         error_type = str(payload.get('error_type', '') or '')
         error_message = str(payload.get('error_message', 'persistent_worker_server_failed'))[:300]
-        if error_type == 'no_assistant_reply':
-            raise RuntimeError('no_assistant_reply')
+        if error_type == 'no_assistant_reply' or error_message == 'no_assistant_reply':
+            payload['worker_url'] = worker_url
+            raise NoAssistantReplyError(payload)
         raise RuntimeError(error_message)
     return payload
 
@@ -785,7 +792,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         if not retried_transient:
             _CONSECUTIVE_WORKER_FAILURES += 1
             error_text = str(exc).strip()
-            no_retry_error = error_text in {'no_assistant_reply', 'echo_reply_detected'}
+            no_retry_error = isinstance(exc, NoAssistantReplyError) or error_text in {'no_assistant_reply', 'echo_reply_detected'}
             retried_with_presence = False
             if (not no_retry_error) and (not req.get('system_presence_enabled')) and bool(system_presence_cfg.get('check_on_failure', True)):
                 fallback_presence_req = dict(req)

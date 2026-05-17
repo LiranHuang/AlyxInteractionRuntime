@@ -785,8 +785,9 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit(event.get('event_type', 'unknown'), event.get('payload', {}))
     prepared = prepare_reply(reply, task_type=_guess_task_type(clean_content), content=clean_content, scene=scene)
     no_reply_flag = bool(prepared.get('no_reply', False))
-    if no_reply_flag or str(prepared.get('reply', '') or '').strip() == 'NO_REPLY':
-        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'no_reply': no_reply_flag})
+    prepared_reply_sentinel = str(prepared.get('reply', '') or '').strip()
+    if no_reply_flag or prepared_reply_sentinel in {'NO_REPLY', '__NO_REPLY__'}:
+        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'no_reply': no_reply_flag, 'sentinel': prepared_reply_sentinel})
         return
     raw_prepared_reply = str(prepared.get('reply', '') or '').strip()
     if not raw_prepared_reply:

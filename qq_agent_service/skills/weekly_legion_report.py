@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -33,15 +34,18 @@ BRIDGE_OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
 STATE_BASE = SERVICE_ROOT / 'state/weekly_reports'
 QQAGENT_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 KB_BASE = get_qqmanager_memory_knowledge_root()
-SUBGROUPS_PATH = KB_BASE / '军团资料/subgroups.json'
+SUBGROUPS_PATH = KB_BASE / '军团战略/subgroups.json'
 MASTER_USER_ID = '534612161'
 ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
-WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '自动生成本周汇报')
-WEEKLY_TRIGGER_KEYWORDS = ('进度', '完成情况', '本周汇报', '本周进度', '周报', '军团任务', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
+WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '生成周报', '自动生成本周汇报', '转发周报到主群')
+WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
+WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '周报', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
+WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
+WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
-SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部)', re.IGNORECASE)
-SUBGROUP_INTENT_PATTERN = re.compile(r'(?:HHC[- ]?[A-Z]|[A-Z]团|HHC总部)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
+SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部)', re.IGNORECASE)
+SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
 PROGRESS_PATTERN = re.compile(r'(\d{1,2})\s*/\s*10(?:\s*个?奖励)?')
 OCR_TEXT_HINTS = ('军团', '任务', '奖励', '排行榜', '本周排名', '已解锁', '成员')
 USERNAME_PATTERN = re.compile(r'[A-Za-z0-9_\-]{3,32}')
@@ -67,7 +71,7 @@ TOP_MEMBER_OCR_WHITELIST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 TOP_MEMBER_SCORE_WHITELIST = '0123456789'
 REPEATED_CHAR_NOISE_RE = re.compile(r'^(.)\1{4,}$', re.IGNORECASE)
 MANUAL_CORRECTION_PATTERN = re.compile(r'^(?:@\S+\s*)?修正本周\s+(.+?)\s+(最高贡献|进度)\s+(.+?)\s*$')
-VALIDATOR_VERSION = 'weekly_ocr_v2'
+VALIDATOR_VERSION = 'weekly_qqma_raw_image_v1'
 OCR_DEBUG_ARTIFACTS_ENABLED = os.getenv('QQAGENT_WEEKLY_OCR_DEBUG', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 PROGRESS_EARLY_ACCEPT_SCORE = 0.95
 RANKING_EARLY_ACCEPT_SCORE = 1.05
@@ -308,6 +312,11 @@ def _has_weekly_keywords(raw_text: str, clean_content: str) -> bool:
         return False
     if any(keyword in combined for keyword in WEEKLY_TRIGGER_KEYWORDS):
         return True
+    has_progress_phrase = any(keyword in combined for keyword in ('进度', '完成情况', '军团任务'))
+    has_upload_intent = any(keyword in combined for keyword in WEEKLY_UPLOAD_INTENT_KEYWORDS)
+    has_info_question = any(keyword in combined for keyword in WEEKLY_INFO_QUESTION_KEYWORDS)
+    if has_progress_phrase and has_upload_intent and not has_info_question:
+        return True
     return bool(SUBGROUP_INTENT_PATTERN.search(combined))
 
 
@@ -338,40 +347,53 @@ def _subgroup_alias_map() -> dict[str, str]:
     return mapping
 
 
+def _compact_subgroup_token(value: str) -> str:
+    return re.sub(r'[\u3000\s，,。.!！?？:：;；、_\-]+', '', str(value or '')).upper()
+
+
+def _canonical_weekly_subgroup_token(value: str) -> str:
+    token = _compact_subgroup_token(value)
+    if not token:
+        return 'unknown'
+    token = re.sub(r'(?:本周)?(?:进度|完成情况|汇报|提交|截图)$', '', token)
+    if not token:
+        return 'unknown'
+    if token in {'总部', 'HHC总部', 'HHC'}:
+        return 'HHC'
+    matched = re.fullmatch(r'(?:HHC)?([A-Z])(?:团|梯队)?', token)
+    if matched:
+        return f'HHC-{matched.group(1)}'
+    alias_map = _subgroup_alias_map()
+    for alias, canonical in alias_map.items():
+        if _compact_subgroup_token(alias) == token:
+            return canonical
+    return 'unknown'
+
+
 def _detect_subgroup_value(text: str) -> str:
     normalized = str(text or '').strip()
     if not normalized:
         return 'unknown'
+    direct = _canonical_weekly_subgroup_token(normalized)
+    if direct != 'unknown':
+        return direct
     lowered = normalized.lower()
     alias_map = _subgroup_alias_map()
     for alias, canonical in alias_map.items():
-        if alias and alias in lowered:
+        alias_text = str(alias or '').strip()
+        if alias_text and alias_text in lowered:
             return canonical
     matched = SUBGROUP_PATTERN.search(normalized)
     if matched:
-        subgroup = str(matched.group(1) or '').strip()
-        subgroup_norm = subgroup.upper().replace(' ', '-')
-        if subgroup_norm.startswith('HHC-'):
-            return alias_map.get(subgroup_norm.lower(), subgroup_norm)
-        if subgroup_norm.upper().endswith('团') and len(subgroup_norm) == 2:
-            return alias_map.get(subgroup_norm.lower(), subgroup_norm)
-        return alias_map.get(subgroup.lower(), subgroup)
+        return _canonical_weekly_subgroup_token(str(matched.group(1) or '').strip())
+    intent = SUBGROUP_INTENT_PATTERN.search(normalized)
+    if intent:
+        return _canonical_weekly_subgroup_token(str(intent.group(1) or '').strip())
     return 'unknown'
 
 
 def normalize_weekly_subgroup(text: str) -> str:
-    raw = str(text or '').strip()
-    if not raw:
-        return 'unknown'
-    normalized = re.sub(r'[\u3000\s]+', '', raw)
-    normalized = re.sub(r'[，,。.!！?？:：;；、\-]+', '', normalized)
-    if normalized == '总部':
-        return 'HHC总部'
-    if normalized == 'HHC总部':
-        return 'HHC总部'
-    if re.fullmatch(r'[A-Za-z]团', normalized):
-        return normalized.upper()
-    return 'unknown'
+    return _canonical_weekly_subgroup_token(text)
 
 
 def _detect_direct_subgroup_upload(context: dict | None) -> dict:
@@ -1262,113 +1284,166 @@ def _extract_top_member_from_username_crops(
     return None, rejected_candidates[:8], 'no_reliable_candidate'
 
 
-def validate_weekly_report_image(image_path: str) -> dict:
+def _parse_qqma_weekly_json(reply: str) -> dict[str, Any]:
+    text = str(reply or '').strip()
+    if not text:
+        return {}
+    if text.startswith('```'):
+        text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.I).strip()
+        text = re.sub(r'\s*```$', '', text).strip()
+    candidates = [text]
+    brace_start = text.find('{')
+    brace_end = text.rfind('}')
+    if brace_start >= 0 and brace_end > brace_start:
+        candidates.append(text[brace_start:brace_end + 1])
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            pass
+        try:
+            parsed = ast.literal_eval(candidate)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            pass
+    return {}
+
+
+def _normalize_progress_value(value: Any, completed_value: Any = None, total_value: Any = None) -> tuple[str, int | None, int, str]:
+    total = 10
+    try:
+        if total_value is not None and str(total_value).strip():
+            total = max(1, int(float(str(total_value).strip())))
+    except Exception:
+        total = 10
+    raw = str(value or '').strip()
+    completed: int | None = None
+    matched = PROGRESS_PATTERN.search(raw) or re.search(r'(\d{1,2})\s*/\s*(\d{1,2})', raw)
+    if matched:
+        try:
+            completed = max(0, int(matched.group(1)))
+            if len(matched.groups()) >= 2 and matched.group(2):
+                total = max(1, int(matched.group(2)))
+        except Exception:
+            completed = None
+    if completed is None:
+        try:
+            if completed_value is not None and str(completed_value).strip() != '':
+                completed = max(0, int(float(str(completed_value).strip())))
+        except Exception:
+            completed = None
+    if completed is None:
+        return '', None, total, 'unknown'
+    completed = min(completed, total)
+    return f'{completed}/{total}', completed, total, 'completed_all' if completed == total else f'progress_{completed}'
+
+
+def _normalize_qqma_ranking_members(value: Any) -> list[dict]:
+    raw_items = value if isinstance(value, list) else []
+    out: list[dict] = []
+    for idx, entry in enumerate(raw_items[:3], start=1):
+        if isinstance(entry, dict):
+            name = str(entry.get('name') or entry.get('username') or entry.get('member') or '').strip()
+            score = str(entry.get('score') or entry.get('points') or entry.get('contribution') or '').strip()
+            rank_raw = entry.get('rank', idx)
+        else:
+            name = str(entry or '').strip()
+            score = ''
+            rank_raw = idx
+        if not name:
+            continue
+        try:
+            rank = int(rank_raw)
+        except Exception:
+            rank = idx
+        out.append({'rank': rank, 'name': name[:64], 'score': score[:32], 'extra': '', 'confidence': 'qqma', 'raw': entry})
+    return out
+
+
+def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgroup_hint: str = '') -> dict[str, Any]:
+    started = time.time()
     candidate = Path(str(image_path or '')).resolve()
-    _log('weekly_report_image_validation_started', {'image_path': str(candidate)[:200]})
+    _log('weekly_qqma_image_parse_started', {'image_path': str(candidate)[:200], 'subgroup_hint': str(subgroup_hint or '')[:80]})
     if not candidate.exists() or not candidate.is_file():
         result = _empty_validation('image_missing', 'missing')
-        _log('weekly_report_image_validation_failed', {'image_path': str(candidate)[:200], 'reason': result['reason']})
+        _log('weekly_qqma_image_parse_failed', {'image_path': str(candidate)[:200], 'reason': result['reason']})
         return result
-
+    content = (
+        '你是 QQAgent 的军团周报截图识别器。本轮 QQA 只负责保存原图、用户原文和分团线索；所有图片内容识别必须由你完成。\n'
+        '请读取附件中的军团任务周报截图，识别：分团、任务进度、已完成奖励格数量、总奖励格数量、前三贡献者。\n'
+        '进度优先读取可见数字如 7/10；如果没有明确数字，用绿色/已完成奖励格数量推断。\n'
+        '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
+        '{"is_valid":true,"subgroup":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10,'
+        '"top_contributors":[{"rank":1,"name":"player","score":""},{"rank":2,"name":"player2","score":""},{"rank":3,"name":"player3","score":""}],'
+        '"confidence":0.0,"reason":""}\n'
+        f'用户原文：{str(raw_text or "")[:500]}\n'
+        f'QQA已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}'
+    )
+    payload = {
+        'content': content,
+        'task_type': 'weekly_report_image_parse',
+        'user': {'user_id': MASTER_USER_ID, 'role': 'master'},
+        'group': {'group_id': _weekly_target_group_id(), 'allowed': True},
+        'conversation_context': {'recent': [], 'summary': ''},
+        'memory': {'persona_context': ''},
+        'raw_content': content,
+        'debug_backend': 'persistent',
+        'source_facts': [],
+        'knowledge_context': [],
+        'attachments': [{'path': str(candidate), 'mimeType': 'image/jpeg', 'name': candidate.name}],
+    }
     try:
-        image = Image.open(candidate).convert('RGB')
+        raw_result = generate_model_reply(payload, 90)
     except Exception as exc:
-        result = _empty_validation(str(exc)[:120], 'image_open_failed')
-        _log('weekly_report_image_validation_failed', {'image_path': str(candidate)[:200], 'reason': result['reason']})
+        result = _empty_validation(str(exc)[:120], 'qqma_parse_failed')
+        _log('weekly_qqma_image_parse_failed', {'image_path': str(candidate)[:200], 'reason': exc.__class__.__name__, 'elapsed_ms': int((time.time() - started) * 1000)})
         return result
-
-    debug_base = _ocr_debug_dir(candidate)
-    regions = _crop_regions(image)
-    progress_best = {'score': -1.0, 'raw_text': '', 'progress': '', 'completed': None, 'total': 10, 'status': 'unknown', 'strategy': '', 'ocr_backend': 'tesseract_cli'}
-    ranking_best = {'score': -1.0, 'raw_text': '', 'top_member': None, 'ranking_members': [], 'strategy': '', 'ocr_backend': 'tesseract_cli', 'candidate_list': [], 'select_reason': ''}
-    for region_name in ['progress_top', 'progress_middle', 'progress_reward_line_a', 'progress_reward_line_b', 'progress_reward_line_c']:
-        result = run_ocr_multi_strategy(regions[region_name], region_name, debug_base, candidate.stem)
-        if result.get('score', -1.0) > progress_best.get('score', -1.0):
-            progress_best = result
-        if progress_best.get('progress') and float(progress_best.get('score', -1.0) or -1.0) >= PROGRESS_EARLY_ACCEPT_SCORE:
-            break
-    for region_name in ['ranking_left', 'ranking_full']:
-        result = run_ocr_multi_strategy(regions[region_name], region_name, debug_base, candidate.stem)
-        adjusted_score = float(result.get('score', -1.0) or -1.0)
-        if region_name == 'ranking_full':
-            adjusted_score -= 0.25
-        result['score'] = adjusted_score
-        if adjusted_score > ranking_best.get('score', -1.0):
-            ranking_best = result
-        top_member = result.get('top_member') if isinstance(result.get('top_member'), dict) else None
-        if top_member and str(top_member.get('confidence', '') or '').lower() in {'high', 'medium'} and adjusted_score >= RANKING_EARLY_ACCEPT_SCORE:
-            break
-
-    username_top_member = None
-    username_candidates: list[str] = []
-    username_reason = 'top_member_disabled'
-    rank_top_member = None
-    rank1_line = ''
-    rank_candidates: list[str] = []
-    rank_reason = 'top_member_disabled'
-    ocr_lines = []
-
-    recognized_text = '\n'.join([str(progress_best.get('raw_text', '') or ''), str(ranking_best.get('raw_text', '') or '')]).strip()
-    if not recognized_text:
-        result = _empty_validation('ocr_no_text_extracted', 'ocr_failed')
-        result['ocr_backend'] = 'tesseract_cli'
-        _log('weekly_report_image_validation_failed', {'image_path': str(candidate)[:200], 'reason': result['reason'], 'ocr_backend': 'tesseract_cli'})
-        return result
-
-    compact_text = re.sub(r'\s+', ' ', recognized_text).strip()
-    progress = str(progress_best.get('progress', '') or '')
-    completed = progress_best.get('completed')
-    total = progress_best.get('total', 10)
-    progress_status = str(progress_best.get('status', 'unknown') or 'unknown')
-    top_member = None
-    ranking_members = []
-    subgroup_from_image = _detect_subgroup_value(recognized_text)
-    hint_hits = sum(1 for hint in OCR_TEXT_HINTS if hint in recognized_text)
-    confidence = 0.0
-    if progress:
-        confidence += 0.7
-    if hint_hits:
-        confidence += min(0.2, hint_hits * 0.05)
-    if top_member:
-        confidence += 0.1
-    confidence = min(1.0, confidence)
-    valid = bool(progress) and confidence >= 0.6
-    result = {
+    reply = str(raw_result.get('reply', '') or '').strip() if isinstance(raw_result, dict) else str(raw_result or '').strip()
+    parsed = _parse_qqma_weekly_json(reply)
+    progress, completed, total, status = _normalize_progress_value(parsed.get('progress') or parsed.get('detected_progress'), parsed.get('completed_rewards'), parsed.get('total_rewards'))
+    ranking_members = _normalize_qqma_ranking_members(parsed.get('top_contributors') or parsed.get('ranking_members') or parsed.get('members'))
+    subgroup_from_image = normalize_weekly_subgroup(str(parsed.get('subgroup') or parsed.get('subgroup_from_image') or ''))
+    if subgroup_from_image == 'unknown':
+        subgroup_from_image = _detect_subgroup_value(str(parsed.get('subgroup') or parsed.get('subgroup_from_image') or ''))
+    confidence_raw = parsed.get('confidence', 0.0)
+    try:
+        confidence = max(0.0, min(1.0, float(confidence_raw)))
+    except Exception:
+        confidence = 0.85 if progress else 0.0
+    if progress and confidence <= 0:
+        confidence = 0.85
+    top_member = ranking_members[0] if ranking_members else None
+    valid = bool(progress)
+    result = _empty_validation('' if valid else 'qqma_progress_missing', 'validated' if valid else 'qqma_parse_failed')
+    result.update({
         'is_valid': valid,
         'supported': True,
         'valid': valid,
         'detected_progress': progress,
         'completed_rewards': completed,
         'total_rewards': total,
-        'progress_status': progress_status,
+        'progress_status': status,
         'top_member': top_member,
         'ranking_members': ranking_members,
-        'ocr_debug': {
-            'progress_text': str(progress_best.get('raw_text', '') or '')[:500],
-            'ranking_text': str(ranking_best.get('raw_text', '') or '')[:500],
-            'strategy': {'progress': progress_best.get('strategy', ''), 'ranking': ranking_best.get('strategy', '')},
-            'candidate_list': _dedupe_keep_order(list(rank_candidates or username_candidates or ranking_best.get('candidate_list', []) or []))[:8],
-            'top_member_reason': str(rank_reason if rank_reason not in {'rank1_line_not_found', 'rank1_line_no_valid_candidate'} else (username_reason or ranking_best.get('select_reason', '') or '')),
-            'lines_topdown': [str(line.get('line_text', '') or '')[:160] for line in ocr_lines[:40]],
-            'rank1_line': rank1_line[:200],
-            'top_member_extraction_method': 'rank1_line_after_sequence' if rank_top_member else 'demoted_crop_fallback' if username_top_member else 'none',
-        },
         'confidence': confidence,
-        'reason': '' if valid else 'weekly_report_features_not_confident_enough',
-        'image_validation_status': 'validated',
-        'recognized_text': recognized_text,
-        'recognized_text_preview': compact_text[:300],
+        'reason': '' if valid else str(parsed.get('reason') or 'qqma_progress_missing'),
+        'image_validation_status': 'validated' if valid else 'qqma_parse_failed',
+        'recognized_text': reply[:2000],
+        'recognized_text_preview': reply[:300],
         'progress': progress,
         'top_member_name': str((top_member or {}).get('name', '') or ''),
         'members': [str(x.get('name', '') or '') for x in ranking_members],
         'subgroup_from_image': subgroup_from_image if subgroup_from_image != 'unknown' else '',
-        'ocr_backend': 'tesseract_cli',
-    }
-    if valid:
-        _log('weekly_report_image_validation_success', {'image_path': str(candidate)[:200], 'progress': progress, 'confidence': confidence, 'ocr_backend': 'tesseract_cli', 'top_member': result['top_member_name']})
-    else:
-        _log('weekly_report_image_validation_failed', {'image_path': str(candidate)[:200], 'reason': result['reason'], 'confidence': confidence, 'ocr_backend': 'tesseract_cli'})
+        'ocr_backend': 'qqma_vision',
+        'validator_version': VALIDATOR_VERSION,
+    })
+    _log('weekly_qqma_image_parse_finished', {'image_path': str(candidate)[:200], 'valid': valid, 'progress': progress, 'subgroup': result['subgroup_from_image'], 'top_members': result['members'][:3], 'elapsed_ms': int((time.time() - started) * 1000)})
     return result
+
+
+def validate_weekly_report_image(image_path: str, raw_text: str = '', subgroup_hint: str = '') -> dict:
+    return _request_qqma_weekly_image_parse(image_path, raw_text=raw_text, subgroup_hint=subgroup_hint)
 
 
 def _safe_image_out_path(week_id: str, message_id: str, idx: int, suffix: str = '.jpg', group_id: str | None = None) -> Path:
@@ -1455,7 +1530,11 @@ def _validate_and_cache_item(item: dict, image_path_value: str, counters: dict[s
         counters['rerun_count'] = int(counters.get('rerun_count', 0) or 0) + 1
     _log('weekly_validation_cache_miss', {'message_id': str(item.get('message_id', '') or ''), 'image_name': Path(str(image_path_value)).name, 'reason': reason})
     _log('weekly_validation_rerun_reason', {'message_id': str(item.get('message_id', '') or ''), 'image_name': Path(str(image_path_value)).name, 'reason': reason})
-    validation = validate_weekly_report_image(image_path_value)
+    validation = validate_weekly_report_image(image_path_value, raw_text=str(item.get('raw_text', '') or ''), subgroup_hint=str(item.get('subgroup', '') or ''))
+    qqma_subgroup = normalize_weekly_subgroup(str(validation.get('subgroup_from_image', '') or ''))
+    if str(item.get('subgroup', 'unknown') or 'unknown') == 'unknown' and qqma_subgroup != 'unknown':
+        item['subgroup'] = qqma_subgroup
+        item['subgroup_source'] = 'qqma_image_parse'
     cache = _image_stat_signature(image_path_value)
     cache['validated_at'] = datetime.now(timezone.utc).isoformat()
     item['image_validation'] = validation
@@ -1595,7 +1674,11 @@ def _store_item(context: dict) -> dict:
 
     validation = _empty_validation('image_not_ready', 'pending_download' if download_status == 'pending_download' else 'download_failed')
     if download_status == 'downloaded' and image_path_value:
-        validation = validate_weekly_report_image(image_path_value)
+        validation = validate_weekly_report_image(image_path_value, raw_text=str(context.get('raw_text', '') or context.get('content', '') or ''), subgroup_hint=subgroup)
+        qqma_subgroup = normalize_weekly_subgroup(str(validation.get('subgroup_from_image', '') or ''))
+        if subgroup == 'unknown' and qqma_subgroup != 'unknown':
+            subgroup = qqma_subgroup
+            subgroup_source = 'qqma_image_parse'
         progress = validation.get('detected_progress', '')
         if validation.get('is_valid') and progress:
             _log('weekly_report_progress_detected', {'message_id': str(context.get('message_id', '') or ''), 'progress': progress})
@@ -1726,7 +1809,13 @@ def _progress_summary(validation: dict) -> str:
 
 
 def _top_member_reply_text(top_member: dict | None) -> str:
-    return ''
+    if not isinstance(top_member, dict):
+        return '前三贡献未识别'
+    name = str(top_member.get('name', '') or '').strip()
+    score = str(top_member.get('score', '') or '').strip()
+    if not name:
+        return '前三贡献未识别'
+    return f'第一贡献：{name}' + (f'（{score}）' if score else '')
 
 
 def _status_text(week_id: str | None = None, group_id: str | None = None, resolved_items: list[dict] | None = None, pending_download_count: int | None = None) -> str:
@@ -1978,9 +2067,13 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
         subgroup = str(item.get('subgroup', 'unknown') or 'unknown')
         if subgroup == 'unknown' or subgroup in grouped:
             continue
+        validation = _effective_validation(item)
         grouped[subgroup] = {
             'name': subgroup,
             'progress': _progress_for_summary(item),
+            'completed_rewards': validation.get('completed_rewards'),
+            'total_rewards': validation.get('total_rewards', 10),
+            'top_contributors': list(validation.get('ranking_members', []) or [])[:3],
         }
     return {
         'type': 'weekly_report_collage',

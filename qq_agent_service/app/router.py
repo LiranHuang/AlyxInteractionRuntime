@@ -1149,6 +1149,30 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
         result = generate_model_reply(payload, int(cfg.get('manager', {}).get('timeout_seconds', 45) or 45))
+        if bool(result.get('reply_suppressed', False)):
+            relay = result.get('deferred_relay') if isinstance(result.get('deferred_relay'), dict) else {}
+            worker_url = str(relay.get('worker_url') or ((cfg.get('persistent_backend', {}) or {}).get('worker_url')) or 'http://127.0.0.1:18916')
+            session_key_for_relay = str(relay.get('session_key') or result.get('session_key') or '')
+            latest_ts = relay.get('latest_assistant_timestamp', 0)
+            if session_key_for_relay:
+                start_qqma_deferred_relay(
+                    scene=scene,
+                    user_id=str(user_id or ''),
+                    group_id=str(group_id or ''),
+                    message_id=str(message_id or ''),
+                    task_type=str(payload.get('task_type', '') or ''),
+                    worker_url=worker_url,
+                    session_key=session_key_for_relay,
+                    latest_assistant_timestamp=latest_ts,
+                    timeout_seconds=int(((cfg.get('persistent_backend', {}) or {}).get('deferred_relay_timeout_seconds', 240)) or 240),
+                    poll_interval_ms=int(((cfg.get('persistent_backend', {}) or {}).get('deferred_relay_poll_interval_ms', 2500)) or 2500),
+                )
+                audit_events.append({'event_type': 'qqma_timeout_reply_suppressed_deferred_relay_started', 'payload': {'message_id': str(message_id or ''), 'session_key': session_key_for_relay, 'latest_assistant_timestamp': latest_ts}})
+            else:
+                audit_events.append({'event_type': 'qqma_timeout_reply_suppressed_no_relay_session', 'payload': {'message_id': str(message_id or ''), 'reason': str(result.get('reason', '') or '')}})
+            reply = '__NO_REPLY__'
+            audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
+            return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
         audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
         ok_topic, reason_topic = _validate_answer_topic(current_text, reply)
