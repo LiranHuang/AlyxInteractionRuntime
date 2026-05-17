@@ -52,18 +52,11 @@ def _safe_persona_context(payload: dict[str, Any]) -> str:
         cleaned = ' '.join([line for line in cleaned_lines if line]).strip()
         if cleaned:
             return cleaned[:2200]
-    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
-    parts = [
-        'Alyx 是自然、简洁、有人味的 QQ 助手，可带少量猫娘/傲娇语气，但不能覆盖安全规则、当前发言人身份和固定 JSON 输出。',
-    ]
-    affinity_summary = _clean_context_line(affinity.get('summary') or '', max_chars=160)
-    if affinity_summary:
-        parts.append(f'当前关系语气参考：{affinity_summary}')
-    profile_summary = _clean_context_line(profile_ctx.get('profile_summary') or '', max_chars=220)
-    if profile_summary:
-        parts.append(f'当前用户画像摘要：{profile_summary}')
-    return ' '.join(parts)[:2200]
+    # Keep the persona block about Alyx only. Per-user profile, affinity,
+    # binding, and recent-context data are injected once in dedicated context
+    # blocks by _message_text_for_payload(). Duplicating them here bloats the
+    # prompt and can blur identity boundaries.
+    return '你的名字是 Alyx'
 
 
 def _group_memory_lines(payload: dict[str, Any]) -> list[str]:

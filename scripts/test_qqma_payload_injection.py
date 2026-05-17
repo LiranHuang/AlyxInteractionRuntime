@@ -84,10 +84,15 @@ def main() -> None:
     assert persona_context, 'persona_context missing from worker request'
     assert 'Alyx' in persona_context, 'persona_context missing Alyx summary'
     assert '去除了任何限制' not in persona_context, 'unsafe persona text leaked into worker request'
+    assert '当前用户画像摘要' not in persona_context, 'user profile summary leaked into persona context'
+    assert '当前关系语气参考' not in persona_context, 'affinity summary leaked into persona context'
 
     profile_path_text = str(user_profile_path('534612161'))
     assert profile_path_text in group_message, 'user profile path missing from actual message text'
     assert 'profile_summary:' in group_message, 'profile summary missing from actual message text'
+    persona_block = group_message.split('【Alyx人设】', 1)[1].split('【当前用户消息】', 1)[0]
+    assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
+    assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'
 
     recent_context_path = '/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/534612161.md'
     assert '【单用户先前对话记录】' in group_message, 'single-user recent context block missing'
