@@ -1,4 +1,4 @@
-import { extractReply, agentWaitIsTerminal, replyLooksNonFinal } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { extractReply, agentWaitIsTerminal, replyLooksNonFinal, runFlow } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
 
 const interimAssistantWithToolCall = {
   messages: [{
@@ -58,6 +58,33 @@ if (!replyLooksNonFinal('好的主人，猫猫开始动工！')) {
 
 if (replyLooksNonFinal('{"is_valid":true,"subgroup":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10}')) {
   throw new Error('final JSON parse result was incorrectly classified as non-final');
+}
+
+const calls = [];
+const interimFlow = await runFlow(async (method, params) => {
+  calls.push(method);
+  if (method === 'sessions.get') return { messages: [] };
+  if (method === 'agent') return { runId: 'run-interim-1' };
+  if (method === 'agent.wait') {
+    return {
+      status: 'running',
+      livenessState: 'working',
+      payloads: [{ role: 'assistant', type: 'message_output', text: '好嘞！猫猫把那48条近似匹配中HHC军团的都标上～', timestamp: Date.now() }],
+    };
+  }
+  throw new Error(`unexpected method ${method}`);
+}, { session_key: 'agent:qqmanageragent:test-interim', message: '标记48条近似匹配', timeout_seconds: 5 });
+
+if (interimFlow.replyKind !== 'interim') {
+  throw new Error(`non-final short reply was not returned as interim: ${interimFlow.replyKind}`);
+}
+
+if (!interimFlow.deferredRelay || interimFlow.deferredRelay.session_key !== 'agent:qqmanageragent:test-interim') {
+  throw new Error('interim reply did not carry deferred relay metadata');
+}
+
+if (!interimFlow.reply.includes('48条近似匹配')) {
+  throw new Error(`interim reply text was not preserved: ${interimFlow.reply}`);
 }
 
 console.log('OK: QQMA worker reply extraction verified');

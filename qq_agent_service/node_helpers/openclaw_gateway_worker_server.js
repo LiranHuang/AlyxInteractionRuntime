@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import http from 'node:http';
-import { callInternalGateway, extractCleanReply, extractReply, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { callInternalGateway, extractCleanReply, extractReply, replyLooksNonFinal, runFlow, safeErr } from './openclaw_gateway_worker.js';
 
 const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
 const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
@@ -263,6 +263,11 @@ const server = http.createServer(async (req, res) => {
           reason: '',
           backend_used: 'persistent_worker_server',
           elapsed_ms: Date.now() - started,
+          reply_kind: flow.replyKind,
+          deferred_relay: flow.deferredRelay,
+          session_key: flow.sessionKey,
+          run_id: flow.runId,
+          latest_assistant_timestamp: flow.latestAssistantTimestamp,
           session_visible: flow.sessionVisible,
           agent_wait_payload_used: flow.agentWaitPayloadUsed,
           sessions_get_used: flow.sessionsGetUsed,
