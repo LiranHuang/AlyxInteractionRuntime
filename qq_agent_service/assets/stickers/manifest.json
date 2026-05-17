@@ -85,6 +85,102 @@
     ],
     "cat_turn_transform_ominous": [
       "cat_turn_transform_ominous"
+    ],
+    "cat_meme": [
+      "cat_meme_cute_1",
+      "cat_meme_cute_2",
+      "cat_meme_cute_3",
+      "cat_meme_cute_4",
+      "cat_meme_mocking_happy_schadenfreude",
+      "cat_meme_thinking_helpless_speechless",
+      "cat_meme_thinking_speechless",
+      "cat_meme_surprised_1",
+      "cat_meme_surprised_thinking",
+      "cat_meme_thanks",
+      "cat_meme_panic_shocked",
+      "cat_meme_giveup_despair",
+      "cat_meme_helpless_speechless",
+      "cat_meme_awkward_confused_acting_dumb",
+      "cat_meme_speechless_helpless_angry",
+      "cat_meme_angry_1",
+      "cat_meme_angry_2",
+      "cat_meme_angry_3",
+      "cat_meme_angry_4",
+      "cat_meme_angry_5",
+      "cat_meme_acting_dumb_1",
+      "cat_meme_warning_1",
+      "cat_meme_tease_1",
+      "cat_meme_tease_2",
+      "cat_meme_blame",
+      "cat_meme_question_doubt",
+      "cat_meme_shocked_1",
+      "cat_meme_shocked_alert",
+      "cat_meme_very_angry"
+    ],
+    "cat_meme_cute": [
+      "cat_meme_cute_1",
+      "cat_meme_cute_2",
+      "cat_meme_cute_3",
+      "cat_meme_cute_4"
+    ],
+    "cat_meme_mocking": [
+      "cat_meme_mocking_happy_schadenfreude"
+    ],
+    "cat_meme_thinking": [
+      "cat_meme_thinking_helpless_speechless",
+      "cat_meme_thinking_speechless"
+    ],
+    "cat_meme_surprised": [
+      "cat_meme_surprised_1",
+      "cat_meme_surprised_thinking"
+    ],
+    "cat_meme_thanks": [
+      "cat_meme_thanks"
+    ],
+    "cat_meme_panic": [
+      "cat_meme_panic_shocked"
+    ],
+    "cat_meme_despair": [
+      "cat_meme_giveup_despair"
+    ],
+    "cat_meme_speechless": [
+      "cat_meme_helpless_speechless"
+    ],
+    "cat_meme_awkward": [
+      "cat_meme_awkward_confused_acting_dumb"
+    ],
+    "cat_meme_angry": [
+      "cat_meme_speechless_helpless_angry",
+      "cat_meme_angry_1",
+      "cat_meme_angry_2",
+      "cat_meme_angry_3",
+      "cat_meme_angry_4",
+      "cat_meme_angry_5"
+    ],
+    "cat_meme_acting_dumb": [
+      "cat_meme_acting_dumb_1"
+    ],
+    "cat_meme_warning": [
+      "cat_meme_warning_1"
+    ],
+    "cat_meme_tease": [
+      "cat_meme_tease_1",
+      "cat_meme_tease_2"
+    ],
+    "cat_meme_blame": [
+      "cat_meme_blame"
+    ],
+    "cat_meme_doubt": [
+      "cat_meme_question_doubt"
+    ],
+    "cat_meme_shocked": [
+      "cat_meme_shocked_1"
+    ],
+    "cat_meme_alert": [
+      "cat_meme_shocked_alert"
+    ],
+    "cat_meme_very_angry": [
+      "cat_meme_very_angry"
     ]
   },
   "stickers": {
@@ -777,6 +873,556 @@
       "mood": "turn_transform_ominous",
       "fit_when": "轮到你了、诡异转折、轻度威胁感、整活式催促或变身梗",
       "avoid_when": "普通提醒、温柔问候、撒娇开心、真诚安慰、Alyx 本体自我情绪"
+    },
+    "cat_meme_cute_1": {
+      "file": "cat_meme/cat_meme_cute_1.jpg",
+      "category": "cat_meme_cute",
+      "description": "通用猫梗卖萌可爱表情，适合轻松、撒娇、缓和气氛。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "cute",
+        "playful",
+        "soft"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "卖萌可爱1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "cute",
+      "fit_when": "卖萌可爱表情，适合轻松、撒娇、缓和气氛",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_cute_2": {
+      "file": "cat_meme/cat_meme_cute_2.jpg",
+      "category": "cat_meme_cute",
+      "description": "通用猫梗卖萌可爱表情，适合轻松、撒娇、缓和气氛。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "cute",
+        "playful",
+        "soft"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "卖萌可爱2.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "cute",
+      "fit_when": "卖萌可爱表情，适合轻松、撒娇、缓和气氛",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_cute_3": {
+      "file": "cat_meme/cat_meme_cute_3.jpg",
+      "category": "cat_meme_cute",
+      "description": "通用猫梗卖萌可爱表情，适合轻松、撒娇、缓和气氛。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "cute",
+        "playful",
+        "soft"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "卖萌可爱3.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "cute",
+      "fit_when": "卖萌可爱表情，适合轻松、撒娇、缓和气氛",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_cute_4": {
+      "file": "cat_meme/cat_meme_cute_4.jpg",
+      "category": "cat_meme_cute",
+      "description": "通用猫梗卖萌可爱表情，适合轻松、撒娇、缓和气氛。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "cute",
+        "playful",
+        "soft"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "卖萌可爱4.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "cute",
+      "fit_when": "卖萌可爱表情，适合轻松、撒娇、缓和气氛",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_mocking_happy_schadenfreude": {
+      "file": "cat_meme/cat_meme_mocking_happy_schadenfreude.gif",
+      "category": "cat_meme_mocking",
+      "description": "通用猫梗嘲笑/开心/幸灾乐祸表情，适合轻度调侃和玩笑。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "mocking",
+        "happy",
+        "tease",
+        "laugh"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "嘲笑_开心_幸灾乐祸.gif",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "mocking",
+      "fit_when": "嘲笑/开心/幸灾乐祸表情，适合轻度调侃和玩笑",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_thinking_helpless_speechless": {
+      "file": "cat_meme/cat_meme_thinking_helpless_speechless.jpg",
+      "category": "cat_meme_thinking",
+      "description": "通用猫梗思考但无奈无语表情，适合吐槽、卡壳、复杂判断。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "thinking",
+        "helpless",
+        "speechless"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "思考_无奈_无语.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "thinking",
+      "fit_when": "思考但无奈无语表情，适合吐槽、卡壳、复杂判断",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_thinking_speechless": {
+      "file": "cat_meme/cat_meme_thinking_speechless.jpg",
+      "category": "cat_meme_thinking",
+      "description": "通用猫梗思考无语表情，适合疑惑、沉默、轻度吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "thinking",
+        "speechless",
+        "confused"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "思考_无语.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "thinking",
+      "fit_when": "思考无语表情，适合疑惑、沉默、轻度吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_surprised_1": {
+      "file": "cat_meme/cat_meme_surprised_1.jpg",
+      "category": "cat_meme_surprised",
+      "description": "通用猫梗惊讶表情，适合意外、吃惊、突然发现问题。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "surprised",
+        "shocked"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "惊讶1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "surprised",
+      "fit_when": "惊讶表情，适合意外、吃惊、突然发现问题",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_surprised_thinking": {
+      "file": "cat_meme/cat_meme_surprised_thinking.jpg",
+      "category": "cat_meme_surprised",
+      "description": "通用猫梗惊讶思考表情，适合被信息震住后认真琢磨。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "surprised",
+        "thinking",
+        "confused"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "惊讶_思考.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "surprised",
+      "fit_when": "惊讶思考表情，适合被信息震住后认真琢磨",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_thanks": {
+      "file": "cat_meme/cat_meme_thanks.jpg",
+      "category": "cat_meme_thanks",
+      "description": "通用猫梗感谢表情，适合道谢、收到、温和确认。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "thanks",
+        "grateful",
+        "acknowledge"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "感谢.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "thanks",
+      "fit_when": "感谢表情，适合道谢、收到、温和确认",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_panic_shocked": {
+      "file": "cat_meme/cat_meme_panic_shocked.jpg",
+      "category": "cat_meme_panic",
+      "description": "通用猫梗慌乱震惊表情，适合突发状况、震惊、手忙脚乱。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "panic",
+        "shocked",
+        "surprised"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "慌乱_震惊.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "panic",
+      "fit_when": "慌乱震惊表情，适合突发状况、震惊、手忙脚乱",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_giveup_despair": {
+      "file": "cat_meme/cat_meme_giveup_despair.jpg",
+      "category": "cat_meme_despair",
+      "description": "通用猫梗放弃思考/绝望表情，适合被复杂问题击沉或无语到摆烂。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "despair",
+        "giveup",
+        "speechless"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "放弃思考_绝望.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "despair",
+      "fit_when": "放弃思考/绝望表情，适合被复杂问题击沉或无语到摆烂",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_helpless_speechless": {
+      "file": "cat_meme/cat_meme_helpless_speechless.jpg",
+      "category": "cat_meme_speechless",
+      "description": "通用猫梗无奈无语表情，适合吐槽、无力、轻微嫌弃。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "helpless",
+        "speechless",
+        "deadpan"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "无奈_无语.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "speechless",
+      "fit_when": "无奈无语表情，适合吐槽、无力、轻微嫌弃",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_awkward_confused_acting_dumb": {
+      "file": "cat_meme/cat_meme_awkward_confused_acting_dumb.jpg",
+      "category": "cat_meme_awkward",
+      "description": "通用猫梗无所适从/尴尬/装糊涂表情，适合尴尬圆场。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "awkward",
+        "confused",
+        "acting_dumb"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "无所适从_尴尬_装糊涂.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "awkward",
+      "fit_when": "无所适从/尴尬/装糊涂表情，适合尴尬圆场",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_speechless_helpless_angry": {
+      "file": "cat_meme/cat_meme_speechless_helpless_angry.jpg",
+      "category": "cat_meme_angry",
+      "description": "通用猫梗无语无奈带生气表情，适合被气笑、压着火吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "speechless",
+        "helpless",
+        "angry"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "无语_无奈_生气.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "angry",
+      "fit_when": "无语无奈带生气表情，适合被气笑、压着火吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_angry_1": {
+      "file": "cat_meme/cat_meme_angry_1.jpg",
+      "category": "cat_meme_angry",
+      "description": "通用猫梗生气表情，适合轻度炸毛、警告、吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "angry",
+        "warning",
+        "pout"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "生气1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "angry",
+      "fit_when": "生气表情，适合轻度炸毛、警告、吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_angry_2": {
+      "file": "cat_meme/cat_meme_angry_2.jpg",
+      "category": "cat_meme_angry",
+      "description": "通用猫梗生气表情，适合轻度炸毛、警告、吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "angry",
+        "warning",
+        "pout"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "生气2.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "angry",
+      "fit_when": "生气表情，适合轻度炸毛、警告、吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_angry_3": {
+      "file": "cat_meme/cat_meme_angry_3.jpg",
+      "category": "cat_meme_angry",
+      "description": "通用猫梗生气表情，适合轻度炸毛、警告、吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "angry",
+        "warning",
+        "pout"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "生气3.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "angry",
+      "fit_when": "生气表情，适合轻度炸毛、警告、吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_angry_4": {
+      "file": "cat_meme/cat_meme_angry_4.jpg",
+      "category": "cat_meme_angry",
+      "description": "通用猫梗生气表情，适合轻度炸毛、警告、吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "angry",
+        "warning",
+        "pout"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "生气4.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "angry",
+      "fit_when": "生气表情，适合轻度炸毛、警告、吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_angry_5": {
+      "file": "cat_meme/cat_meme_angry_5.jpg",
+      "category": "cat_meme_angry",
+      "description": "通用猫梗生气表情，适合轻度炸毛、警告、吐槽。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "angry",
+        "warning",
+        "pout"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "生气5.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "angry",
+      "fit_when": "生气表情，适合轻度炸毛、警告、吐槽",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_acting_dumb_1": {
+      "file": "cat_meme/cat_meme_acting_dumb_1.jpg",
+      "category": "cat_meme_acting_dumb",
+      "description": "通用猫梗装糊涂表情，适合打哈哈、假装不知道、轻松圆场。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "acting_dumb",
+        "confused",
+        "playful"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "装糊涂1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "acting_dumb",
+      "fit_when": "装糊涂表情，适合打哈哈、假装不知道、轻松圆场",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_warning_1": {
+      "file": "cat_meme/cat_meme_warning_1.jpg",
+      "category": "cat_meme_warning",
+      "description": "通用猫梗警告表情，适合提醒、别乱来、半开玩笑制止。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "warning",
+        "angry",
+        "serious"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "警告1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "warning",
+      "fit_when": "警告表情，适合提醒、别乱来、半开玩笑制止",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_tease_1": {
+      "file": "cat_meme/cat_meme_tease_1.jpg",
+      "category": "cat_meme_tease",
+      "description": "通用猫梗调皮表情，适合开玩笑、轻松挑逗、活跃气氛。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "tease",
+        "playful",
+        "cute"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "调皮1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "tease",
+      "fit_when": "调皮表情，适合开玩笑、轻松挑逗、活跃气氛",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_tease_2": {
+      "file": "cat_meme/cat_meme_tease_2.jpg",
+      "category": "cat_meme_tease",
+      "description": "通用猫梗调皮表情，适合开玩笑、轻松挑逗、活跃气氛。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "tease",
+        "playful",
+        "cute"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "调皮2.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "tease",
+      "fit_when": "调皮表情，适合开玩笑、轻松挑逗、活跃气氛",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_blame": {
+      "file": "cat_meme/cat_meme_blame.jpg",
+      "category": "cat_meme_blame",
+      "description": "通用猫梗责备表情，适合吐槽对方、轻度训话、指出问题。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "blame",
+        "scold",
+        "angry"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "责备.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "blame",
+      "fit_when": "责备表情，适合吐槽对方、轻度训话、指出问题",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_question_doubt": {
+      "file": "cat_meme/cat_meme_question_doubt.jpg",
+      "category": "cat_meme_doubt",
+      "description": "通用猫梗质问/质疑表情，适合反问、怀疑、不太信。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "question",
+        "doubt",
+        "skeptical"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "质问_质疑.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "doubt",
+      "fit_when": "质问/质疑表情，适合反问、怀疑、不太信",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_shocked_1": {
+      "file": "cat_meme/cat_meme_shocked_1.jpg",
+      "category": "cat_meme_shocked",
+      "description": "通用猫梗震惊表情，适合强烈吃惊、离谱、难以置信。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "shocked",
+        "surprised"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "震惊1.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "shocked",
+      "fit_when": "震惊表情，适合强烈吃惊、离谱、难以置信",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_shocked_alert": {
+      "file": "cat_meme/cat_meme_shocked_alert.jpg",
+      "category": "cat_meme_alert",
+      "description": "通用猫梗震惊警醒表情，适合突然意识到问题、警觉提醒。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "shocked",
+        "alert",
+        "warning"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "震惊_警醒.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "alert",
+      "fit_when": "震惊警醒表情，适合突然意识到问题、警觉提醒",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "cat_meme_very_angry": {
+      "file": "cat_meme/cat_meme_very_angry.jpg",
+      "category": "cat_meme_very_angry",
+      "description": "通用猫梗非常生气表情，适合强烈炸毛、严肃制止。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "very_angry",
+        "angry",
+        "warning"
+      ],
+      "source": "cat_meme_import_2026-05-17",
+      "source_file": "非常生气.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的通用猫梗表情包",
+      "mood": "very_angry",
+      "fit_when": "非常生气表情，适合强烈炸毛、严肃制止",
+      "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
     }
   }
 }
