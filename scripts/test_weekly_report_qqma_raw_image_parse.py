@@ -230,6 +230,58 @@ def test_weekly_chat_about_weekly_session_does_not_trigger_upload_prompt():
     assert result is None
 
 
+def test_weekly_embedded_generate_command_does_not_trigger_upload_prompt():
+    original_is_report = weekly._is_report_group
+    try:
+        weekly._is_report_group = lambda _group_id: True
+        ctx = {
+            'group_id': '111840729',
+            'user_id': '534612161',
+            'message_id': 'weekly-embedded-generate-command',
+            'content': '负责生成周报的session有读到最新的要求吗',
+            'raw_text': '@Alyx 负责生成周报的session有读到最新的要求吗',
+            'media': {'images': []},
+            'message_segments': [
+                {'type': 'at', 'data': {'qq': '2267236706'}},
+                {'type': 'text', 'data': {'text': ' 负责生成周报的session有读到最新的要求吗'}},
+            ],
+            'has_bot_mention': True,
+        }
+        trigger = weekly.weekly_trigger_check(ctx)
+        result = weekly.try_handle(ctx['content'], ctx)
+    finally:
+        weekly._is_report_group = original_is_report
+    assert trigger['mention_ok'] is True
+    assert trigger['keyword_ok'] is False
+    assert result is None
+
+
+def test_weekly_embedded_upload_command_does_not_trigger_upload_prompt():
+    original_is_report = weekly._is_report_group
+    try:
+        weekly._is_report_group = lambda _group_id: True
+        ctx = {
+            'group_id': '111840729',
+            'user_id': '534612161',
+            'message_id': 'weekly-embedded-upload-command',
+            'content': '我想问上传本周汇报这个功能怎么用',
+            'raw_text': '@Alyx 我想问上传本周汇报这个功能怎么用',
+            'media': {'images': []},
+            'message_segments': [
+                {'type': 'at', 'data': {'qq': '2267236706'}},
+                {'type': 'text', 'data': {'text': ' 我想问上传本周汇报这个功能怎么用'}},
+            ],
+            'has_bot_mention': True,
+        }
+        trigger = weekly.weekly_trigger_check(ctx)
+        result = weekly.try_handle(ctx['content'], ctx)
+    finally:
+        weekly._is_report_group = original_is_report
+    assert trigger['mention_ok'] is True
+    assert trigger['keyword_ok'] is False
+    assert result is None
+
+
 def test_weekly_explicit_upload_still_prompts_for_missing_image():
     original_is_report = weekly._is_report_group
     try:
@@ -352,6 +404,8 @@ if __name__ == '__main__':
     test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup()
     test_direct_subgroup_missing_image_mentions_requested_subgroup()
     test_weekly_chat_about_weekly_session_does_not_trigger_upload_prompt()
+    test_weekly_embedded_generate_command_does_not_trigger_upload_prompt()
+    test_weekly_embedded_upload_command_does_not_trigger_upload_prompt()
     test_weekly_explicit_upload_still_prompts_for_missing_image()
     test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()

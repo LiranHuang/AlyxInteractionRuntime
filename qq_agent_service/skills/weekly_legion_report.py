@@ -322,24 +322,25 @@ def _strip_weekly_mentions(text: str, segments: list[dict] | None = None) -> str
     return re.sub(r'\s+', ' ', value).strip()
 
 
-def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> bool:
+def _weekly_command_text(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> str:
     raw_clean = _strip_weekly_mentions(raw_text, segments)
     content_clean = _strip_weekly_mentions(clean_content, segments)
-    combined = f'{raw_clean} {content_clean}'.strip()
-    if not combined:
+    if raw_clean and content_clean and content_clean in raw_clean:
+        return content_clean
+    if content_clean:
+        return content_clean
+    return raw_clean
+
+
+def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> bool:
+    command_text = _weekly_command_text(raw_text, clean_content, segments)
+    if not command_text:
         return False
-    if combined in WEEKLY_CONTROL_KEYWORDS:
+    if command_text in WEEKLY_CONTROL_KEYWORDS:
         return True
-    if any(keyword in combined for keyword in WEEKLY_EXPLICIT_UPLOAD_TERMS):
+    if command_text in WEEKLY_TRIGGER_KEYWORDS or command_text in WEEKLY_EXPLICIT_UPLOAD_TERMS:
         return True
-    if any(keyword in combined for keyword in WEEKLY_TRIGGER_KEYWORDS):
-        return True
-    has_progress_phrase = any(keyword in combined for keyword in ('进度', '完成情况', '军团任务'))
-    has_upload_intent = any(keyword in combined for keyword in WEEKLY_UPLOAD_INTENT_KEYWORDS)
-    has_info_question = any(keyword in combined for keyword in WEEKLY_INFO_QUESTION_KEYWORDS)
-    if has_progress_phrase and has_upload_intent and not has_info_question:
-        return True
-    return bool(SUBGROUP_INTENT_PATTERN.search(combined))
+    return bool(SUBGROUP_INTENT_PATTERN.fullmatch(command_text))
 
 
 def _load_subgroups() -> list[dict]:
