@@ -24,10 +24,13 @@ for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁�
     ITEM_CATALOG[f'farm:crop:{_name}'] = {'name': _name, 'category': '铁血农场'}
     for _quality in ('优质', '精品', '极品'):
         ITEM_CATALOG[f'farm:cropq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': '铁血农场'}
-for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'):
-    ITEM_CATALOG[f'farm:fish:{_name}'] = {'name': _name, 'category': '铁血农场'}
+FARM_RARE_FISH = {'铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'}
+
+for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'):
+    _category = '特殊仓库' if _name in FARM_RARE_FISH else '铁血农场'
+    ITEM_CATALOG[f'farm:fish:{_name}'] = {'name': _name, 'category': _category}
     for _quality in ('优质', '精品', '极品'):
-        ITEM_CATALOG[f'farm:fishq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': '铁血农场'}
+        ITEM_CATALOG[f'farm:fishq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': _category}
 for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
     ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': '铁血农场'}
 for _name in ('高级鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
@@ -151,7 +154,7 @@ def summary(user_id: str, *, category: str | None = None) -> str:
         return '暂无道具'
     if category:
         return '、'.join(groups.get(str(category), [])) or '暂无道具'
-    order = ['牛牛决斗', '铁血农场', '铁血军火库', 'Alyx 道具', '其他']
+    order = ['牛牛决斗', '铁血农场', '特殊仓库', '铁血军火库', 'Alyx 道具', '其他']
     lines = []
     for cat in order + sorted(x for x in groups if x not in order):
         if cat in groups:
