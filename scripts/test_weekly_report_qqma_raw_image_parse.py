@@ -21,13 +21,15 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                 assert payload['source_facts'][0]['path'] == str(image.resolve())
                 assert f'raw_image_path: {image.resolve()}' in payload['content']
                 assert '只返回严格 JSON' in payload['content']
+                assert '任务总进度上限一定是 10' in payload['content']
+                assert '识别到进度上限/分母是 7' in payload['content']
                 assert 'QQA 只负责保存原图' in payload['content']
                 return {'reply': json.dumps({
                     'is_valid': True,
                     'subgroup': 'B团',
-                    'progress': '7/10',
-                    'completed_rewards': 7,
-                    'total_rewards': 10,
+                    'progress': '1/7',
+                    'completed_rewards': 1,
+                    'total_rewards': 7,
                     'top_contributors': [
                         {'rank': 1, 'name': 'GZ_Kyson', 'score': '123'},
                         {'rank': 2, 'name': 'djrm', 'score': ''},
@@ -46,8 +48,8 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
             weekly.run_ocr_multi_strategy = original_ocr
         assert calls
         assert result['is_valid'] is True
-        assert result['detected_progress'] == '7/10'
-        assert result['completed_rewards'] == 7
+        assert result['detected_progress'] == '1/10'
+        assert result['completed_rewards'] == 1
         assert result['total_rewards'] == 10
         assert result['subgroup_from_image'] == 'HHC-B'
         assert result['ocr_backend'] == 'qqma_vision'
