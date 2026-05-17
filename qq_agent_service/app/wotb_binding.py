@@ -79,7 +79,7 @@ def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -
     if not group_id or not actor_user_id:
         return None
     compact = re.sub(r'\s+', '', text)
-    if not any(k in compact for k in AUTO_BIND_CONFIRM_PATTERNS + AUTO_BIND_PROXY_PATTERNS):
+    if not _is_auto_bind_confirmation_text(text):
         return None
 
     pending_all = _purge_expired_auto_pending(_load_pending_auto_bindings())

@@ -569,9 +569,33 @@ def is_identity_bypass_command_text(text: str) -> bool:
         return True
     if is_unbind_command(t):
         return True
-    if any(k in re.sub(r'\s+', '', t) for k in AUTO_BIND_CONFIRM_PATTERNS + AUTO_BIND_PROXY_PATTERNS):
+    if _is_auto_bind_confirmation_text(t):
         return True
     return False
+
+
+def _is_auto_bind_confirmation_text(text: str) -> bool:
+    """Return true only for explicit auto-bind confirmation commands.
+
+    This must be anchored to the whole user text.  A broad substring check makes
+    ordinary chat such as “群友都是我的家人” look like the confirmation phrase
+    “是我的”, which bypasses normal chat routing and triggers binding replies.
+    """
+    compact = re.sub(r'\s+', '', str(text or '').strip())
+    if not compact:
+        return False
+    return bool(re.fullmatch(
+        r'(?:'
+        r'确认绑定(?:第?[一二三四五六七八九十0-9]+个?)?'
+        r'|绑定这个(?:账号)?'
+        r'|就这个(?:账号)?'
+        r'|是我的(?:账号)?'
+        r'|替他确认绑定(?:第?[一二三四五六七八九十0-9]+个?)?'
+        r'|确认给他绑定(?:第?[一二三四五六七八九十0-9]+个?)?'
+        r'|帮他绑定这个(?:账号)?'
+        r')',
+        compact,
+    ))
 
 
 def chat_gate_wotb_identity_check(context: dict[str, Any], content: str) -> dict[str, Any]:
