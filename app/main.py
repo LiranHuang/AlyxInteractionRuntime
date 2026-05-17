@@ -128,6 +128,21 @@ def _is_primary_runtime_for_startup_notice() -> bool:
     return True
 
 
+def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: dict | None) -> str:
+    segments = message_segments if isinstance(message_segments, list) else []
+    media_obj = media if isinstance(media, dict) else {}
+    has_image = bool(media_obj.get('images')) or any(isinstance(seg, dict) and seg.get('type') == 'image' for seg in segments)
+    if has_image:
+        return '请看这张图片'
+    has_file = bool(media_obj.get('files')) or any(isinstance(seg, dict) and seg.get('type') == 'file' for seg in segments)
+    if has_file:
+        return '请看这个文件'
+    has_audio = bool(media_obj.get('audio')) or any(isinstance(seg, dict) and seg.get('type') in {'record', 'voice', 'audio'} for seg in segments)
+    if has_audio:
+        return '请听这段语音'
+    return 'help'
+
+
 def _today_in_tz(tz_name: str) -> str:
     try:
         return datetime.now(ZoneInfo(str(tz_name or 'Asia/Shanghai'))).strftime('%Y-%m-%d')
@@ -1170,7 +1185,7 @@ async def napcat_webhook(request: Request):
         mention_source = 'qq_at_segment'
 
     if mentioned and not str(clean_content or '').strip():
-        clean_content = 'help'
+        clean_content = _mentioned_empty_message_prompt(message_segments, envelope.get('media') if isinstance(envelope.get('media'), dict) else {})
     audit('inbound_text_normalized', {
         'raw_message': str(body.get('raw_message', '') or '')[:500],
         'raw_content': str(raw_text or '')[:500],

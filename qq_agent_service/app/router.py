@@ -649,7 +649,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     weekly_report_control = _is_weekly_report_control(content, raw_text, group_id)
     if debug_skip_rate_limit:
         audit_events.append({'event_type': 'debug_skip_rate_limit_used', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
-    if not weekly_report_control and not check_rate_limit(user_id, group_id, skip=debug_skip_rate_limit):
+    rate_limit_interval = 0.1 if scene == 'private' else 0.9
+    if not weekly_report_control and not check_rate_limit(user_id, group_id, skip=debug_skip_rate_limit, min_interval_seconds=rate_limit_interval):
+        audit_events.append({'event_type': 'rate_limit_rejected', 'payload': {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'min_interval_seconds': rate_limit_interval, 'message_id': str(message_id or '')}})
         return '现在消息有点多，稍后再试。', audit_events
     if weekly_report_control:
         audit_events.append({'event_type': 'weekly_report_rate_limit_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
