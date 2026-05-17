@@ -1,0 +1,1332 @@
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import random
+import re
+import tempfile
+import calendar
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.asset_service import AssetError, purchase_with_items as asset_purchase_with_items
+from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
+from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
+from qq_agent_service.app.time_service import beijing_now
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+STATE_DIR = SERVICE_ROOT / 'state'
+STATE_PATH = STATE_DIR / 'niuniu_duel.json'
+LOCK_PATH = STATE_DIR / 'niuniu_duel.lock'
+
+FEATURE_NAME = 'niuniu_duel'
+GLOBAL_GROUP_ID = '__global__'
+BOT_QQ_IDS = {'2267236706'}
+FATIGUE_MAX_VALUE = 20
+FATIGUE_RECOVERY_SECONDS = 120
+NIUNIU_INITIAL_POWER = 60
+FATIGUE_LIGHT_THRESHOLD = 10
+FATIGUE_HEAVY_THRESHOLD = 5
+FATIGUE_LIGHT_EFFECTIVE_RATE = 0.80
+FATIGUE_HEAVY_EFFECTIVE_RATE = 0.50
+FATIGUE_SHRINK_BASE_CHANCE = 0.12
+FATIGUE_SHRINK_STEP_CHANCE = 0.04
+FATIGUE_SHRINK_MAX_CHANCE = 0.45
+MAX_TARGETED_BY_SAME_ACTOR_PER_DAY = 10
+NIUNIU_USER_COOLDOWN_SECONDS = 5
+DUEL_WIN_RATE_FACTORS = (
+    (0, 10, 100),
+    (10, 50, 80),
+    (50, 100, 60),
+    (100, 300, 40),
+    (300, 1000, 20),
+    (1000, 999999999999, 0),
+)
+DUEL_LONGER_BONUS = 5
+DUEL_NOT_LONGER_PENALTY = 5
+
+HELP_COMMANDS = {'牛牛帮助', '牛子帮助', '牛牛决斗帮助', '牛牛菜单'}
+PROFILE_COMMANDS = {'我的牛牛', '牛牛', '牛子', '查看牛牛'}
+RANK_COMMANDS = {'牛牛榜', '牛牛排行', '牛子榜', '牛子排行'}
+# 牛牛每日签到不再有独立入口；唯一全局签到入口是鹿管签到。
+DAILY_COMMANDS: set[str] = set()
+RECORD_COMMANDS = {'牛牛记录', '牛牛战报', '牛牛历史', '牛子记录', '牛牛战绩', '牛子战绩'}
+RESET_COMMANDS = {'重开牛牛', '重置牛牛', '牛牛重开', '牛子重开'}
+WEEK_RANK_COMMANDS = {'牛牛周榜', '牛子周榜'}
+MONTH_RANK_COMMANDS = {'牛牛月榜', '牛子月榜'}
+SEASON_COMMANDS = {'牛牛赛季', '牛牛冠军', '牛子赛季'}
+INVENTORY_COMMANDS = {'牛牛道具', '牛子道具'}
+USE_ITEM_PREFIXES = ('使用道具',)
+SHOP_COMMANDS = {'牛牛商店', '牛子商店'}
+TITLE_COMMANDS = {'牛牛称号', '牛子称号'}
+BOND_COMMANDS = {'牛牛贴贴', '牛牛合体', '牛子贴贴', '牛子合体'}
+DUEL_PREFIXES = ('牛牛决斗', '牛子决斗', '牛牛对决', '牛子对决', '牛牛battle', '牛牛 Battle')
+BOUNTY_PREFIXES = ('牛牛通缉', '牛子通缉')
+
+ITEM_NAMES = {
+    item_id.split(':', 1)[1]: warehouse_item_label(item_id)
+    for item_id in ITEM_CATALOG
+    if item_id.startswith('niuniu:')
+}
+ITEM_POOL = tuple(ITEM_NAMES.keys())
+SHOP_ITEM_PRICES = {
+    'magnifier': 3,
+    'guard': 2,
+    'steal': 3,
+    'lock': 3,
+    'reflect': 4,
+}
+BOUNTY_CREATE_MERIT_COST = 1
+SHOP_ITEM_ALIASES = {
+    '放大镜': 'magnifier',
+    '护裆': 'guard',
+    '护裆卡': 'guard',
+    '偷牛卡': 'steal',
+    '锁长卡': 'lock',
+    '锁长': 'lock',
+    '反弹卡': 'reflect',
+    '反弹': 'reflect',
+}
+EXERCISE_DELTA_MIN = 1
+EXERCISE_DELTA_MAX = 10
+EXERCISE_BLOWOUT_MIN_CHANCE = 0.001
+EXERCISE_BLOWOUT_CHANCE_PER_POWER = 0.0001
+EXERCISE_BLOWOUT_MAX_CHANCE = 0.05
+DUEL_WIN_GAIN_MIN = 1
+DUEL_WIN_GAIN_MAX = 10
+DUEL_LOSS_DELTA_MIN = -5
+DUEL_LOSS_DELTA_MAX = -1
+MAGNIFIER_EFFECTIVE_BONUS = 15
+GUARD_LOSS_REDUCTION = 5
+STEAL_EXTRA_POINTS = 3
+
+
+def _now() -> datetime:
+    return beijing_now()
+
+
+def _iso(dt: datetime | None = None) -> str:
+    return (dt or _now()).isoformat(timespec='seconds')
+
+
+def _date_key(dt: datetime | None = None) -> str:
+    d = dt or _now()
+    return f'{d.year:04d}-{d.month:02d}-{d.day:02d}'
+
+
+def _week_key(dt: datetime | None = None) -> str:
+    d = dt or _now()
+    year, week, _weekday = d.isocalendar()
+    return f'{year:04d}-W{week:02d}'
+
+
+def _month_key(dt: datetime | None = None) -> str:
+    d = dt or _now()
+    return f'{d.year:04d}-{d.month:02d}'
+
+
+def _month_date_range_text(dt: datetime | None = None) -> str:
+    d = dt or _now()
+    last_day = calendar.monthrange(d.year, d.month)[1]
+    return f'{d.year:04d}-{d.month:02d}-01 至 {d.year:04d}-{d.month:02d}-{last_day:02d}'
+
+
+def _season_title() -> str:
+    return f'本赛季牛牛榜（{_month_date_range_text()}）'
+
+
+def _seconds_until_user_action_ready(user: dict[str, Any], now: datetime | None = None) -> int:
+    raw = str(user.get('last_niuniu_action_at') or user.get('last_duel_at') or '').strip()
+    if not raw:
+        return 0
+    try:
+        last = datetime.fromisoformat(raw)
+    except Exception:
+        return 0
+    current = now or _now()
+    if current.tzinfo is not None and last.tzinfo is None:
+        last = last.replace(tzinfo=current.tzinfo)
+    elif current.tzinfo is None and last.tzinfo is not None:
+        current = current.replace(tzinfo=last.tzinfo)
+    remaining = NIUNIU_USER_COOLDOWN_SECONDS - int((current - last).total_seconds())
+    return max(0, remaining)
+
+
+def _mark_user_action(user: dict[str, Any], at: str | None = None) -> None:
+    stamp = at or _iso()
+    user['last_niuniu_action_at'] = stamp
+    user.pop('last_duel_at', None)
+
+
+def _cooldown_reply(seconds: int) -> str:
+    return f'牛牛冷却中，{max(1, int(seconds or 1))} 秒后再来喵。'
+
+
+def _empty_state() -> dict[str, Any]:
+    return {'version': 1, 'groups': {}}
+
+
+def _load_unlocked() -> dict[str, Any]:
+    try:
+        if not STATE_PATH.exists():
+            return _empty_state()
+        data = json.loads(STATE_PATH.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            return _empty_state()
+        data.setdefault('version', 1)
+        data.setdefault('groups', {})
+        if not isinstance(data.get('groups'), dict):
+            data['groups'] = {}
+        return data
+    except Exception as exc:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        corrupt = STATE_PATH.with_name(f'niuniu_duel.json.corrupt.{int(_now().timestamp())}')
+        try:
+            if STATE_PATH.exists():
+                STATE_PATH.replace(corrupt)
+        except Exception:
+            pass
+        audit('niuniu_state_corrupt_recovered', reason=type(exc).__name__, corrupt_path=str(corrupt))
+        return _empty_state()
+
+
+def _save_unlocked(data: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='niuniu_duel.', suffix='.tmp', dir=str(STATE_DIR))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write('\n')
+        os.replace(tmp_name, STATE_PATH)
+    finally:
+        try:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        except Exception:
+            pass
+
+
+class _StateLock:
+    def __enter__(self):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self._fh = LOCK_PATH.open('a+', encoding='utf-8')
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._fh.close()
+
+
+def _group(data: dict[str, Any], group_id: str) -> dict[str, Any]:
+    groups = data.setdefault('groups', {})
+    group = groups.setdefault(GLOBAL_GROUP_ID, {'users': {}, 'duels': []})
+    group.setdefault('users', {})
+    group.setdefault('duels', [])
+    group.setdefault('seasons', {})
+    group.setdefault('champions', [])
+    group.setdefault('bounties', {})
+    return group
+
+
+def _state_scope_id(group_id: str | None = None) -> str:
+    return GLOBAL_GROUP_ID
+
+
+def _base_power(group_id: str, user_id: str) -> int:
+    return NIUNIU_INITIAL_POWER
+
+
+def _user(group: dict[str, Any], group_id: str, user_id: str, name: str = '') -> dict[str, Any]:
+    users = group.setdefault('users', {})
+    user = users.setdefault(user_id, {
+        'name': name or user_id,
+        'created_at': _iso(),
+        'last_seen_at': _iso(),
+        'power': _base_power(group_id, user_id),
+        'user_id': user_id,
+        'wins': 0,
+        'losses': 0,
+        'draws': 0,
+        'streak': 0,
+        'best_streak': 0,
+        'daily_duels': {},
+        'daily_targets': {},
+    })
+    user['user_id'] = user_id
+    if name:
+        user['name'] = name
+    user.setdefault('name', name or user_id)
+    user.setdefault('created_at', _iso())
+    user['last_seen_at'] = _iso()
+    user.setdefault('power', _base_power(group_id, user_id))
+    user.setdefault('season_started_at', _month_key())
+    user.setdefault('wins', 0)
+    user.setdefault('losses', 0)
+    user.setdefault('draws', 0)
+    user.setdefault('streak', 0)
+    user.setdefault('best_streak', 0)
+    user.setdefault('daily_duels', {})
+    user.setdefault('daily_targets', {})
+    legacy_inventory = user.pop('inventory', None)
+    if isinstance(legacy_inventory, dict):
+        for legacy_item, legacy_count in legacy_inventory.items():
+            if legacy_item in ITEM_NAMES:
+                try:
+                    amount = int(legacy_count or 0)
+                except Exception:
+                    amount = 0
+                if amount > 0:
+                    try:
+                        warehouse_add_item(user_id, _warehouse_item_id(legacy_item), amount, source='niuniu_legacy_inventory_migration')
+                    except WarehouseError:
+                        pass
+    user.setdefault('pending_items', {})
+    user.setdefault('daily_rewards', {})
+    user.setdefault('daily_exercises', {})
+    user.setdefault('fatigue', {})
+    _fatigue_value(user)
+    user.setdefault('season_stats', {})
+    user.setdefault('biggest_win_margin', 0)
+    user.setdefault('biggest_loss_margin', 0)
+    user.setdefault('longest_ever', int(user.get('power') or _base_power(group_id, user_id)))
+    return user
+
+
+def _display_name(ctx: dict[str, Any], fallback: str = '') -> str:
+    for key in ('sender_card', 'display_name', 'nickname'):
+        v = str(ctx.get(key) or '').strip()
+        if v:
+            return v[:40]
+    return fallback[:40] if fallback else ''
+
+
+def _extract_mentions(ctx: dict[str, Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for seg in ctx.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        qq = str(data.get('qq') or data.get('id') or '').strip()
+        if not qq or qq in BOT_QQ_IDS or qq in seen:
+            continue
+        name = str(data.get('name') or data.get('display') or data.get('card') or qq).strip()
+        out.append({'user_id': qq, 'name': name[:40]})
+        seen.add(qq)
+    return out
+
+
+def _strip_at_text(text: str, ctx: dict[str, Any]) -> str:
+    result = str(text or '').strip()
+    for seg in ctx.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        tokens = [str(data.get(k) or '').strip() for k in ('name', 'display', 'card', 'qq', 'id')]
+        for token in tokens:
+            if token:
+                result = result.replace(f'@{token}', ' ')
+    result = re.sub(r'\[CQ:at,[^\]]+\]', ' ', result)
+    return re.sub(r'\s+', ' ', result).strip()
+
+
+def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
+    clean = _strip_at_text(text, ctx)
+    compact = re.sub(r'\s+', '', clean)
+    mentions = _extract_mentions(ctx)
+    if compact in HELP_COMMANDS:
+        return {'kind': 'help', 'mentions': mentions}
+    if compact in PROFILE_COMMANDS:
+        return {'kind': 'profile', 'mentions': mentions}
+    if compact in RANK_COMMANDS:
+        return {'kind': 'rank', 'mentions': mentions}
+    if compact in WEEK_RANK_COMMANDS:
+        return {'kind': 'week_rank', 'mentions': mentions}
+    if compact in MONTH_RANK_COMMANDS:
+        return {'kind': 'month_rank', 'mentions': mentions}
+    if compact in SEASON_COMMANDS:
+        return {'kind': 'season', 'mentions': mentions}
+    if compact in DAILY_COMMANDS:
+        return {'kind': 'daily', 'mentions': mentions}
+    if compact in RECORD_COMMANDS:
+        return {'kind': 'records', 'mentions': mentions}
+    if compact in INVENTORY_COMMANDS:
+        return {'kind': 'inventory', 'mentions': mentions}
+    for prefix in USE_ITEM_PREFIXES:
+        normalized_prefix = prefix.lower().replace(' ', '')
+        if compact.startswith(normalized_prefix):
+            return {'kind': 'use_item', 'item_text': compact[len(normalized_prefix):], 'mentions': mentions}
+    if compact in SHOP_COMMANDS:
+        return {'kind': 'shop', 'mentions': mentions}
+    for prefix in ('牛牛购买', '牛子购买', '牛牛买', '牛子买', '购买牛牛道具', '买牛牛道具'):
+        normalized_prefix = prefix.lower().replace(' ', '')
+        if compact.startswith(normalized_prefix):
+            return {'kind': 'shop_buy', 'item_text': compact[len(normalized_prefix):], 'mentions': mentions}
+    if compact.startswith('买') and len(compact) > 1:
+        item_text = compact[1:]
+        if item_text in SHOP_ITEM_ALIASES:
+            return {'kind': 'shop_buy', 'item_text': item_text, 'mentions': mentions}
+    if compact in TITLE_COMMANDS:
+        return {'kind': 'title', 'mentions': mentions}
+    if compact in RESET_COMMANDS:
+        return {'kind': 'reset', 'mentions': mentions}
+    if mentions and compact in BOND_COMMANDS:
+        return {'kind': 'bond', 'mentions': mentions}
+    if mentions and any(compact.startswith(prefix.lower().replace(' ', '')) for prefix in [p.lower() for p in BOUNTY_PREFIXES]):
+        return {'kind': 'bounty', 'mentions': mentions}
+    if mentions and any(compact.startswith(prefix.lower().replace(' ', '')) for prefix in [p.lower() for p in DUEL_PREFIXES]):
+        return {'kind': 'duel', 'mentions': mentions}
+    if mentions and compact in {'决斗', '对决', 'battle'}:
+        return {'kind': 'duel', 'mentions': mentions}
+    return None
+
+
+def _plain_name(user_id: str, fallback: str = '') -> str:
+    name = str(fallback or '').strip()
+    uid = str(user_id or '').strip()
+    return (name or uid or '你')[:40]
+
+
+def _is_numeric_fallback(user_id: str, name: str = '') -> bool:
+    uid = str(user_id or '').strip()
+    display = str(name or '').strip()
+    return bool(uid) and (not display or display == uid or display.isdigit())
+
+
+def _resolve_group_member_display_name(group_id: str, user_id: str, fallback: str = '') -> str:
+    if not _is_numeric_fallback(user_id, fallback):
+        return str(fallback or '').strip()[:40]
+    gid = str(group_id or '').strip()
+    uid = str(user_id or '').strip()
+    if not gid or not uid:
+        return str(fallback or '').strip()[:40]
+    try:
+        res = get_napcat_client().get_group_member_info(gid, uid, no_cache=False)
+        body = res.get('body') if isinstance(res.get('body'), dict) else {}
+        data = body.get('data') if isinstance(body.get('data'), dict) else body
+        if isinstance(data, dict):
+            name = str(data.get('card') or data.get('nickname') or '').strip()
+            if name and name != uid:
+                audit('niuniu_target_name_resolved', group_id=safe_group_id(gid), user_id=safe_user_id(uid), name=preview_text(name, 80))
+                return name[:40]
+    except Exception as exc:
+        audit('niuniu_target_name_resolve_failed', group_id=safe_group_id(gid), user_id=safe_user_id(uid), error=preview_text(str(exc), 120))
+    return str(fallback or '').strip()[:40]
+
+
+def _leading_sender_name(user_id: str, fallback: str = '') -> str:
+    return f'@{_plain_name(user_id, fallback)}'
+
+
+def _title_for_user(user: dict[str, Any]) -> str:
+    power = int(user.get('power') or 0)
+    wins = int(user.get('wins') or 0)
+    losses = int(user.get('losses') or 0)
+    streak = int(user.get('streak') or 0)
+    if power >= 160 or streak >= 8:
+        return '宇宙牛牛'
+    if power >= 130 or wins >= 25:
+        return '牛牛王'
+    if power >= 105 or streak >= 5:
+        return '巨牛战士'
+    if losses >= wins + 8:
+        return '逆风小牛'
+    if power <= 35:
+        return '迷你牛'
+    return '普通牛牛'
+
+
+def _daily_modifier(group_id: str, user_id: str, day: str | None = None) -> tuple[int, str]:
+    key = day or _date_key()
+    seed = hashlib.sha256(f'niuniu-daily:{_state_scope_id(group_id)}:{user_id}:{key}'.encode('utf-8', 'ignore')).digest()
+    raw = int.from_bytes(seed[:2], 'big')
+    modifier = raw % 25 - 12
+    if modifier >= 9:
+        fortune = '暴涨'
+    elif modifier >= 4:
+        fortune = '状态不错'
+    elif modifier <= -9:
+        fortune = '离谱缩水'
+    elif modifier <= -4:
+        fortune = '有点萎靡'
+    else:
+        fortune = '稳定发挥'
+    return modifier, fortune
+
+
+def _daily_count(user: dict[str, Any], key: str, today: str) -> int:
+    values = user.get(key) if isinstance(user.get(key), dict) else {}
+    try:
+        return int(values.get(today) or 0)
+    except Exception:
+        return 0
+
+
+def _fatigue_actions(user: dict[str, Any], today: str | None = None) -> int:
+    key = today or _date_key()
+    return _daily_count(user, 'daily_duels', key) + _daily_count(user, 'daily_exercises', key)
+
+
+def _fatigue_value(user: dict[str, Any], now: datetime | None = None) -> int:
+    current = now or _now()
+    today = _date_key(current)
+    state = user.get('fatigue') if isinstance(user.get('fatigue'), dict) else {}
+    if str(state.get('day') or '') != today:
+        state = {'day': today, 'value': FATIGUE_MAX_VALUE, 'updated_at': _iso(current)}
+    raw_value = state.get('value')
+    if raw_value is None or raw_value == '':
+        raw_value = FATIGUE_MAX_VALUE
+    try:
+        value = int(raw_value)
+    except Exception:
+        value = FATIGUE_MAX_VALUE
+    value = max(0, min(FATIGUE_MAX_VALUE, value))
+    updated_at = str(state.get('updated_at') or '')
+    try:
+        last = datetime.fromisoformat(updated_at) if updated_at else current
+        if current.tzinfo is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=current.tzinfo)
+        elif current.tzinfo is None and last.tzinfo is not None:
+            current = current.replace(tzinfo=last.tzinfo)
+    except Exception:
+        last = current
+    recovered = max(0, int((current - last).total_seconds()) // FATIGUE_RECOVERY_SECONDS)
+    if recovered > 0:
+        value = min(FATIGUE_MAX_VALUE, value + recovered)
+        last = last + timedelta(seconds=recovered * FATIGUE_RECOVERY_SECONDS)
+    state['day'] = today
+    state['value'] = value
+    state['updated_at'] = _iso(last)
+    user['fatigue'] = state
+    return value
+
+
+def _consume_fatigue(user: dict[str, Any], amount: int = 1, now: datetime | None = None) -> int:
+    current = now or _now()
+    value = max(0, _fatigue_value(user, current) - max(0, int(amount or 0)))
+    user['fatigue'] = {'day': _date_key(current), 'value': value, 'updated_at': _iso(current)}
+    return value
+
+
+def _fatigue_empty_reply(user_id: str, name: str, user: dict[str, Any]) -> str:
+    value = _fatigue_value(user)
+    return (
+        f'{_leading_sender_name(user_id, name)} 你已经累趴了喵，疲劳值 {value}/{FATIGUE_MAX_VALUE}，现在不能继续行动。'
+        f'等疲劳恢复后再来，每 2 分钟恢复 1 点。'
+    )
+
+
+def _fatigue_level(user: dict[str, Any], today: str | None = None) -> int:
+    value = _fatigue_value(user)
+    if value < FATIGUE_HEAVY_THRESHOLD:
+        return 2
+    if value <= FATIGUE_LIGHT_THRESHOLD:
+        return 1
+    return 0
+
+
+def _fatigue_shrink_chance(level: int) -> float:
+    if level <= 0:
+        return 0.0
+    return min(FATIGUE_SHRINK_MAX_CHANCE, FATIGUE_SHRINK_BASE_CHANCE + max(0, level - 1) * FATIGUE_SHRINK_STEP_CHANCE)
+
+
+def _exercise_blowout_chance(power: int) -> float:
+    length = max(1, int(power or 0))
+    chance = length * EXERCISE_BLOWOUT_CHANCE_PER_POWER
+    return min(EXERCISE_BLOWOUT_MAX_CHANCE, max(EXERCISE_BLOWOUT_MIN_CHANCE, chance))
+
+
+def _fatigue_label(level: int) -> str:
+    if level <= 0:
+        return '无疲劳'
+    if level == 1:
+        return '轻度疲劳'
+    return '重度疲劳'
+
+
+def _bump_daily_counter(user: dict[str, Any], key: str, today: str, amount: int = 1) -> int:
+    values = user.setdefault(key, {})
+    if not isinstance(values, dict):
+        values = {}
+        user[key] = values
+    values[today] = int(values.get(today) or 0) + int(amount or 1)
+    return int(values[today])
+
+
+def _fatigue_effective_rate(level: int) -> float:
+    if level >= 2:
+        return FATIGUE_HEAVY_EFFECTIVE_RATE
+    if level == 1:
+        return FATIGUE_LIGHT_EFFECTIVE_RATE
+    return 1.0
+
+
+def _fatigue_effect_text(level: int) -> str:
+    if level >= 2:
+        return '状态明显下滑'
+    if level == 1:
+        return '状态略有下滑'
+    return '状态正常'
+
+
+def _effective_power(group_id: str, user_id: str, user: dict[str, Any], *, today: str | None = None) -> int:
+    key = today or _date_key()
+    modifier, _fortune = _daily_modifier(group_id, user_id, key)
+    base = int(user.get('power') or _base_power(group_id, user_id)) + modifier
+    rate = _fatigue_effective_rate(_fatigue_level(user, key))
+    return max(1, int(base * rate))
+
+
+def _koishi_duel_win_probability(actor_power: int, target_power: int) -> float:
+    diff = int(actor_power or 0) - int(target_power or 0)
+    abs_diff = abs(diff)
+    base = 50
+    for min_length, max_length, rate in DUEL_WIN_RATE_FACTORS:
+        if abs_diff >= min_length and abs_diff < max_length:
+            base = rate
+            break
+    actor_longer = diff > 0
+    probability = base + DUEL_LONGER_BONUS if actor_longer else base - DUEL_NOT_LONGER_PENALTY
+    return max(0.0, min(100.0, float(probability)))
+
+
+def _apply_fatigue_to_win_probability(base_actor_probability: float, actor_fatigue_level: int, target_fatigue_level: int) -> float:
+    actor_weight = max(0.0, min(100.0, float(base_actor_probability))) * _fatigue_effective_rate(actor_fatigue_level)
+    target_weight = max(0.0, min(100.0, 100.0 - float(base_actor_probability))) * _fatigue_effective_rate(target_fatigue_level)
+    total = actor_weight + target_weight
+    if total <= 0:
+        return 50.0
+    return max(0.0, min(100.0, actor_weight / total * 100.0))
+
+
+def _duel_result_from_probability(actor_win_probability: float, roll: float, forced_result: str = '') -> str:
+    if forced_result in {'actor_win', 'target_win'}:
+        return forced_result
+    return 'actor_win' if float(roll) < actor_win_probability else 'target_win'
+
+
+def _warehouse_item_id(item: str) -> str:
+    return f'niuniu:{item}'
+
+
+def _add_item(user: dict[str, Any], item: str, amount: int = 1) -> None:
+    if item not in ITEM_NAMES:
+        return
+    uid = str(user.get('user_id') or '')
+    if not uid:
+        return
+    try:
+        warehouse_add_item(uid, _warehouse_item_id(item), int(amount or 1), source='niuniu')
+    except WarehouseError:
+        pass
+
+
+def _pending_items(user: dict[str, Any]) -> dict[str, int]:
+    pending = user.setdefault('pending_items', {})
+    if not isinstance(pending, dict):
+        pending = {}
+        user['pending_items'] = pending
+    return pending
+
+
+def _take_item(user: dict[str, Any], item: str) -> bool:
+    pending = _pending_items(user)
+    count = int(pending.get(item) or 0)
+    if count <= 0:
+        return False
+    if count == 1:
+        pending.pop(item, None)
+    else:
+        pending[item] = count - 1
+    return True
+
+
+def _item_summary_for_user_id(user_id: str) -> str:
+    try:
+        return warehouse_summary(user_id, category='牛牛决斗')
+    except WarehouseError:
+        return '暂无道具'
+
+
+def _pending_summary(user: dict[str, Any]) -> str:
+    parts = [f'{ITEM_NAMES[k]}×{int(v)}' for k, v in sorted(_pending_items(user).items()) if k in ITEM_NAMES and int(v or 0) > 0]
+    return '、'.join(parts) if parts else '暂无'
+
+
+def _award_daily_item(user: dict[str, Any], group_id: str, user_id: str, today: str) -> str:
+    rewards = user.setdefault('daily_rewards', {})
+    if not isinstance(rewards, dict):
+        rewards = {}
+        user['daily_rewards'] = rewards
+    if rewards.get(today):
+        return ''
+    seed = hashlib.sha256(f'niuniu-item:{_state_scope_id(group_id)}:{user_id}:{today}'.encode('utf-8', 'ignore')).digest()
+    item = ITEM_POOL[int.from_bytes(seed[:2], 'big') % len(ITEM_POOL)]
+    _add_item(user, item, 1)
+    rewards[today] = item
+    return ITEM_NAMES[item]
+
+
+def _season_user_stats(user: dict[str, Any], key: str) -> dict[str, int]:
+    seasons = user.setdefault('season_stats', {})
+    if not isinstance(seasons, dict):
+        seasons = {}
+        user['season_stats'] = seasons
+    row = seasons.setdefault(key, {'wins': 0, 'losses': 0, 'draws': 0, 'points': 0})
+    if not isinstance(row, dict):
+        row = {'wins': 0, 'losses': 0, 'draws': 0, 'points': 0}
+        seasons[key] = row
+    return row
+
+
+def _record_season_result(actor: dict[str, Any], target: dict[str, Any], result: str) -> None:
+    for key in (_month_key(),):
+        a = _season_user_stats(actor, key)
+        t = _season_user_stats(target, key)
+        if result == 'actor_win':
+            a['wins'] = int(a.get('wins') or 0) + 1
+            a['points'] = int(a.get('points') or 0) + 3
+            t['losses'] = int(t.get('losses') or 0) + 1
+        elif result == 'target_win':
+            t['wins'] = int(t.get('wins') or 0) + 1
+            t['points'] = int(t.get('points') or 0) + 3
+            a['losses'] = int(a.get('losses') or 0) + 1
+        else:
+            a['draws'] = int(a.get('draws') or 0) + 1
+            t['draws'] = int(t.get('draws') or 0) + 1
+            a['points'] = int(a.get('points') or 0) + 1
+            t['points'] = int(t.get('points') or 0) + 1
+
+
+def _help_text() -> str:
+    return (
+        '【牛牛决斗｜新手教学】\n\n'
+        '怎么开始\n'
+        '1. 发送“我的牛牛”查看自己的长度、疲劳和战绩。\n'
+        '2. 发送“鹿”进行今日签到；当天再次“鹿”可继续触发牛牛锻炼。\n'
+        '3. 发送“牛牛决斗 @对方”发起决斗。\n\n'
+        '常用指令\n'
+        '• 我的牛牛 / 牛牛：查看状态\n'
+        '• 牛牛决斗 @用户：主动挑战\n'
+        '• 牛牛道具：查看道具和已装备道具\n'
+        '• 牛牛商店：查看可购买道具\n'
+        '• 牛牛购买 放大镜：购买道具到“我的资产”\n'
+        '• 使用道具 护裆：装备到下一次决斗\n'
+        '• 牛牛战绩 / 牛牛记录：查看最近战报\n'
+        '• 牛牛榜 / 牛牛月榜 / 牛牛赛季：查看榜单\n'
+        f'• 牛牛通缉 @用户：花费 {BOUNTY_CREATE_MERIT_COST} 功勋挂通缉\n'
+        '• 牛牛贴贴 @用户 / 牛牛合体 @用户：双人互动\n'
+        '• 重开牛牛：重置长度和战绩\n\n'
+        '示例\n'
+        '• 我的牛牛\n'
+        '• 牛牛决斗 @张三\n'
+        '• 牛牛购买 护裆\n'
+        '• 使用道具 护裆\n\n'
+        '提示：疲劳低时会影响状态；决斗内部概率不会在战报里展开。'
+    )[:1200]
+
+
+def _profile_reply(group_id: str, user_id: str, name: str, *, viewer_id: str = '', viewer_name: str = '') -> str:
+    today = _date_key()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, group_id, user_id, name)
+        _save_unlocked(data)
+    wins = int(user.get('wins') or 0)
+    losses = int(user.get('losses') or 0)
+    draws = int(user.get('draws') or 0)
+    total = wins + losses + draws
+    rate = f'{(wins / total * 100):.1f}%' if total else '暂无'
+    modifier, fortune = _daily_modifier(group_id, user_id, today)
+    fatigue_value = _fatigue_value(user)
+    fatigue = _fatigue_level(user, today)
+    effective = _effective_power(group_id, user_id, user, today=today)
+    prefix_id = viewer_id or user_id
+    prefix_name = viewer_name or name
+    subject = _plain_name(user_id, name)
+    title = '你的牛牛' if not viewer_id or viewer_id == user_id else f'{subject} 的牛牛'
+    sign = '+' if modifier >= 0 else ''
+    return (
+        f'{_leading_sender_name(prefix_id, prefix_name)} {title}长度：{int(user.get("power") or 0)}（今日 {sign}{modifier}，实战 {effective}，{fortune}）\n'
+        f'称号：{_title_for_user(user)}\n'
+        f'疲劳：{_fatigue_label(fatigue)}（疲劳值 {fatigue_value}/{FATIGUE_MAX_VALUE}，每 2 分钟恢复 1）\n'
+        f'战绩：{wins}胜 / {losses}负 / {draws}平，共 {total} 场，胜率 {rate}\n'
+        f'当前连胜：{int(user.get("streak") or 0)}，最高连胜：{int(user.get("best_streak") or 0)}\n'
+        f'最大胜差：{int(user.get("biggest_win_margin") or 0)}，最大败差：{int(user.get("biggest_loss_margin") or 0)}\n'
+        '发送“牛牛帮助”查看完整玩法和道具说明。'
+    )[:1200]
+
+
+def build_deer_checkin_niuniu_text(group_id: str, user_id: str, name: str) -> str:
+    today = _date_key()
+    rng = random.SystemRandom()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, group_id, user_id, name)
+        cooldown_left = _seconds_until_user_action_ready(user)
+        if cooldown_left > 0:
+            _save_unlocked(data)
+            return _cooldown_reply(cooldown_left)
+        if _fatigue_value(user) <= 0:
+            reply = _fatigue_empty_reply(user_id, name, user)
+            _save_unlocked(data)
+            return reply
+        before = int(user.get('power') or _base_power(group_id, user_id))
+        _bump_daily_counter(user, 'daily_exercises', today, 1)
+        fatigue_value = _consume_fatigue(user, 1)
+        fatigue = _fatigue_level(user, today)
+        chance = _fatigue_shrink_chance(fatigue)
+        blowout_chance = _exercise_blowout_chance(before)
+        if rng.random() < blowout_chance:
+            after_blowout = max(1, before // 2)
+            user['power'] = after_blowout
+            result_text = f'小概率事件：爆缸！牛牛长度直接变成一半。'
+        else:
+            delta = rng.randint(EXERCISE_DELTA_MIN, EXERCISE_DELTA_MAX)
+            if fatigue > 0 and rng.random() < chance:
+                fatigue_loss = rng.randint(1, min(3, max(1, fatigue)))
+                delta = max(EXERCISE_DELTA_MIN, delta - fatigue_loss)
+                result_text = f'疲劳反噬，锻炼增长 {delta:+d}。'
+            else:
+                result_text = f'锻炼完成，增长 {delta:+d}。'
+            user['power'] = max(1, before + delta)
+        user['longest_ever'] = max(int(user.get('longest_ever') or 0), int(user.get('power') or 0))
+        _award_daily_item(user, group_id, user_id, today)
+        actions = _fatigue_actions(user, today)
+        fatigue_value = _fatigue_value(user)
+        fatigue = _fatigue_level(user, today)
+        _mark_user_action(user)
+        base = int(user.get('power') or 0)
+        _save_unlocked(data)
+    fatigue_text = f'{_fatigue_label(fatigue)}（疲劳值 {fatigue_value}/{FATIGUE_MAX_VALUE}，今日行动 {actions}，{_fatigue_effect_text(fatigue)}）'
+    return (
+        f'【牛牛锻炼】{_leading_sender_name(user_id, name)} {result_text}当前长度 {base}（{before}->{base}）\n'
+        f'疲劳：{fatigue_text}'
+    )[:800]
+
+
+def _inventory_reply(group_id: str, user_id: str, name: str) -> str:
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, group_id, user_id, name)
+        pending = _pending_summary(user)
+        _save_unlocked(data)
+    summary = _item_summary_for_user_id(user_id)
+    return f'{_leading_sender_name(user_id, name)} 你的牛牛道具：{summary}\n下一次决斗已装备：{pending}\n使用：使用道具 放大镜 / 护裆 / 偷牛卡 / 锁长卡 / 反弹卡。'
+
+
+def _shop_lines() -> list[str]:
+    rows = ['【牛牛商店】']
+    order = ['magnifier', 'guard', 'steal', 'lock', 'reflect']
+    effects = {
+        'magnifier': f'决斗临场 +{MAGNIFIER_EFFECTIVE_BONUS}',
+        'guard': f'失败减伤 {GUARD_LOSS_REDUCTION}',
+        'steal': f'胜利额外偷取 {STEAL_EXTRA_POINTS} 点',
+        'lock': '失败时免掉落一次',
+        'reflect': '失败时反杀一次',
+    }
+    for item in order:
+        rows.append(f'- {ITEM_NAMES[item]}：{SHOP_ITEM_PRICES[item]} 功勋（{effects[item]}）')
+    rows.append('购买：牛牛购买 放大镜 / 牛牛购买 护裆 / 牛牛购买 偷牛卡 / 牛牛购买 锁长卡 / 牛牛购买 反弹卡')
+    return rows
+
+
+def _shop_reply(user_id: str, name: str) -> str:
+    try:
+        wallet = get_wallet(user_id)
+        available = int(wallet.get('available', 0) or 0)
+    except MeritError:
+        available = 0
+    return f'{_leading_sender_name(user_id, name)} 当前可用功勋：{available}\n' + '\n'.join(_shop_lines())
+
+
+def _shop_item_id(item_text: str) -> str:
+    raw = str(item_text or '').strip()
+    raw = re.sub(r'^(买|购买)', '', raw)
+    raw = raw.replace('一个', '').replace('一张', '').replace('1个', '').replace('1张', '').strip()
+    return SHOP_ITEM_ALIASES.get(raw, '')
+
+
+def _use_item_reply(group_id: str, user_id: str, name: str, item_text: str) -> str:
+    item = _shop_item_id(item_text)
+    if not item:
+        return '格式：使用道具 放大镜 / 护裆 / 偷牛卡 / 锁长卡 / 反弹卡'
+    item_name = ITEM_NAMES[item]
+    try:
+        warehouse_remove_item(user_id, _warehouse_item_id(item), 1, reason='use_next_niuniu_duel')
+    except WarehouseError:
+        return f'{_leading_sender_name(user_id, name)} 资产里没有 {item_name} 喵。发送“牛牛商店”可以购买。'
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, group_id, user_id, name)
+        pending = _pending_items(user)
+        pending[item] = int(pending.get(item) or 0) + 1
+        pending_text = _pending_summary(user)
+        _save_unlocked(data)
+    audit('niuniu_item_armed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), item=item)
+    return f'{_leading_sender_name(user_id, name)} 已使用 {item_name}，会在下一次牛牛决斗中触发。\n下一次决斗已装备：{pending_text}'
+
+
+def _buy_shop_item(group_id: str, user_id: str, name: str, item_text: str) -> str:
+    item = _shop_item_id(item_text)
+    if not item:
+        return _shop_reply(user_id, name)
+    price = int(SHOP_ITEM_PRICES[item])
+    item_name = ITEM_NAMES[item]
+    try:
+        wallet, _tx = asset_purchase_with_items(user_id, price=price, item_adds={_warehouse_item_id(item): 1}, reason=f'牛牛商店购买：{item_name}', label_fn=warehouse_item_label, category_fn=warehouse_item_category)
+    except AssetError:
+        try:
+            available = int(get_wallet(user_id).get('available', 0) or 0)
+        except MeritError:
+            available = 0
+        return f'{_leading_sender_name(user_id, name)} 功勋不够喵。{item_name} 需要 {price} 功勋，你当前可用 {available}。'
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        _user(group, group_id, user_id, name)
+        _save_unlocked(data)
+    summary = _item_summary_for_user_id(user_id)
+    audit('niuniu_shop_purchase_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), item=item, price=price)
+    return f'{_leading_sender_name(user_id, name)} 已购买 {item_name}×1，花费 {price} 功勋，剩余 {int(wallet.get("available", 0) or 0)}。\n当前道具：{summary}'
+
+
+def _records_reply(group_id: str, user_id: str = '', name: str = '') -> str:
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        users = group.get('users') if isinstance(group.get('users'), dict) else {}
+        duels = list(group.get('duels') or [])[-5:]
+        me = users.get(user_id) if user_id and isinstance(users.get(user_id), dict) else None
+    lines: list[str] = []
+    if me:
+        wins = int(me.get('wins') or 0)
+        losses = int(me.get('losses') or 0)
+        draws = int(me.get('draws') or 0)
+        total = wins + losses + draws
+        rate = f'{(wins / total * 100):.1f}%' if total else '暂无'
+        lines.append(f'{_leading_sender_name(user_id, name)} 个人战绩：{wins}胜{losses}负{draws}平，胜率 {rate}，连胜 {int(me.get("streak") or 0)}')
+    if not duels:
+        lines.append('全局还没有牛牛决斗记录喵。')
+        return '\n'.join(lines)[:1200]
+    labels = {'actor_win': '挑战者胜', 'target_win': '被挑战者胜', 'draw': '平手'}
+    lines.append('【最近牛牛战报】')
+    for item in reversed(duels):
+        if not isinstance(item, dict):
+            continue
+        actor_id = str(item.get('actor_id') or '')
+        target_id = str(item.get('target_id') or '')
+        actor = users.get(actor_id) if isinstance(users.get(actor_id), dict) else {}
+        target = users.get(target_id) if isinstance(users.get(target_id), dict) else {}
+        actor_name = _plain_name(actor_id, str(actor.get('name') or item.get('actor_name') or actor_id))
+        target_name = _plain_name(target_id, str(target.get('name') or item.get('target_name') or target_id))
+        result = labels.get(str(item.get('result') or ''), '未知')
+        event = str(item.get('event') or '')
+        event_text = f'，事件：{event}' if event else ''
+        lines.append(f'- {actor_name} vs {target_name}：{int(item.get("actor_roll") or 0)}:{int(item.get("target_roll") or 0)}，{result}{event_text}')
+    return '\n'.join(lines)[:1200]
+
+
+def _rank_rows(group_id: str, group: dict[str, Any], *, season_key: str = '') -> list[tuple[int, int, int, int, str, str]]:
+    rows = []
+    for uid, user in (group.get('users') or {}).items():
+        if not isinstance(user, dict):
+            continue
+        if season_key:
+            stats = _season_user_stats(user, season_key)
+            points = int(stats.get('points') or 0)
+            wins = int(stats.get('wins') or 0)
+            losses = int(stats.get('losses') or 0)
+            total = wins + losses + int(stats.get('draws') or 0)
+            score = points
+        else:
+            wins = int(user.get('wins') or 0)
+            losses = int(user.get('losses') or 0)
+            total = wins + losses + int(user.get('draws') or 0)
+            score = int(user.get('power') or 0)
+        rows.append((score, wins, -losses, total, str(uid), str(user.get('name') or '').strip()))
+    rows.sort(reverse=True)
+    return rows
+
+
+def _rank_reply(group_id: str, *, season_key: str = '', title: str = '全局牛牛榜') -> str:
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        rows = _rank_rows(group_id, group, season_key=season_key)
+    if not rows:
+        return '全局还没有牛牛记录喵。'
+    lines = [f'【{title}】']
+    medals = ['🥇', '🥈', '🥉']
+    circled = {4: '④', 5: '⑤', 6: '⑥', 7: '⑦', 8: '⑧', 9: '⑨', 10: '⑩'}
+    for idx, (score, wins, neg_losses, total, uid, name) in enumerate(rows[:10], 1):
+        losses = -neg_losses
+        prefix = medals[idx - 1] if idx <= 3 else circled.get(idx, f'{idx}.')
+        if season_key:
+            lines.append(f'{prefix} {_plain_name(uid, name)}：赛季积分 {score}，{wins}胜{losses}负，共{total}场')
+        else:
+            lines.append(f'{prefix} {_plain_name(uid, name)}：长度 {score}，称号 {_title_for_user({"power": score, "wins": wins, "losses": losses})}，{wins}胜{losses}负，共{total}场')
+    return '\n'.join(lines)[:1200]
+
+
+def _season_reply(group_id: str) -> str:
+    season = _month_key()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        rows = _rank_rows(group_id, group, season_key=season)
+    if not rows or rows[0][0] <= 0:
+        top = '暂无积分'
+    else:
+        score, wins, neg_losses, total, uid, name = rows[0]
+        top = f'{_plain_name(uid, name)} {score}分（{wins}胜{-neg_losses}负，共{total}场）'
+    return f'【牛牛赛季】\n当前赛季：{season}（{_month_date_range_text()}，每月一个赛季，初始长度 {NIUNIU_INITIAL_POWER}）\n赛季第一：{top}\n发送 牛牛月榜 查看完整赛季榜单。'
+
+
+def _reset_reply(group_id: str, user_id: str, name: str) -> str:
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        users = group.setdefault('users', {})
+        existing = users.get(user_id) if isinstance(users.get(user_id), dict) else {}
+        legacy = existing.get('legacy_koishi') if isinstance(existing, dict) else None
+        created_at = existing.get('created_at') if isinstance(existing, dict) else None
+        daily_rewards = existing.get('daily_rewards') if isinstance(existing, dict) and isinstance(existing.get('daily_rewards'), dict) else {}
+        new_power = _base_power(group_id, user_id)
+        users[user_id] = {
+            'user_id': user_id,
+            'name': name or user_id,
+            'created_at': created_at or _iso(),
+            'last_seen_at': _iso(),
+            'power': new_power,
+            'wins': 0,
+            'losses': 0,
+            'draws': 0,
+            'streak': 0,
+            'best_streak': 0,
+            'daily_duels': {},
+            'daily_targets': {},
+            'pending_items': {},
+            'daily_rewards': dict(daily_rewards),
+            'daily_exercises': {},
+            'fatigue': {'day': _date_key(), 'value': FATIGUE_MAX_VALUE, 'updated_at': _iso()},
+            'season_stats': {},
+            'biggest_win_margin': 0,
+            'biggest_loss_margin': 0,
+            'longest_ever': new_power,
+            'season_started_at': _month_key(),
+            'reset_at': _iso(),
+        }
+        if legacy is not None:
+            users[user_id]['legacy_koishi'] = legacy
+        _save_unlocked(data)
+    return f'{_leading_sender_name(user_id, name)} 已重开牛牛：新长度 {new_power}，战绩、赛季、已装备道具和今日次数已清零喵；我的资产不会清空，今日道具领取记录也不会重置。'
+
+def _apply_loss_power(user: dict[str, Any], old_power: int, delta: int, notes: list[str], label: str) -> int:
+    if _take_item(user, 'lock'):
+        notes.append(f'{label} 的锁长卡触发，长度锁住不掉。')
+        return old_power
+    if _take_item(user, 'guard'):
+        reduced = max(0, delta - GUARD_LOSS_REDUCTION)
+        notes.append(f'{label} 的护裆触发，损失减少到 {reduced}。')
+        return max(1, old_power - reduced)
+    return max(1, old_power - delta)
+
+
+def _duel_identity_text(name: str) -> str:
+    text = re.sub(r'\s+', '', str(name or '').strip()).lower()
+    return text if text and not text.isdigit() else ''
+
+
+def _is_self_duel(actor_id: str, actor_name: str, target_id: str, target_name: str) -> bool:
+    actor_uid = str(actor_id or '').strip()
+    target_uid = str(target_id or '').strip()
+    if actor_uid and target_uid and actor_uid == target_uid:
+        return True
+    actor_identity = _duel_identity_text(actor_name)
+    target_identity = _duel_identity_text(target_name)
+    return bool(actor_identity and target_identity and actor_identity == target_identity)
+
+
+def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
+    actor_label = _plain_name(actor_id, actor_name)
+    target_label = _plain_name(target_id, target_name)
+    actor_prefix = _leading_sender_name(actor_id, actor_name)
+    if _is_self_duel(actor_id, actor_name, target_id, target_name):
+        return f'{actor_prefix} 不能和自己牛牛决斗喵。'
+    today = _date_key()
+    rng = random.SystemRandom()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        actor = _user(group, group_id, actor_id, actor_name)
+        cooldown_left = _seconds_until_user_action_ready(actor)
+        if cooldown_left > 0:
+            return _cooldown_reply(cooldown_left)
+        if _fatigue_value(actor) <= 0:
+            reply = _fatigue_empty_reply(actor_id, actor_name, actor)
+            _save_unlocked(data)
+            return reply
+        target = _user(group, group_id, target_id, target_name)
+        if _fatigue_level(target, today) >= 2:
+            return f'{actor_prefix} {_plain_name(target_id, target_name)} 已经重度疲劳，不能被挑战喵。让 TA 歇一会儿。'
+        daily_targets = actor.setdefault('daily_targets', {})
+        target_key = f'{today}:{target_id}'
+        if int(daily_targets.get(target_key) or 0) >= MAX_TARGETED_BY_SAME_ACTOR_PER_DAY:
+            return f'{actor_prefix} 今天已经挑战 TA 太多次了，换个人欺负喵。'
+
+        actor_power = int(actor.get('power') or _base_power(group_id, actor_id))
+        target_power = int(target.get('power') or _base_power(group_id, target_id))
+        actor_fatigue = _fatigue_level(actor, today)
+        target_fatigue = _fatigue_level(target, today)
+        notes: list[str] = []
+        if actor_fatigue > 0:
+            notes.append(f'{actor_label} {_fatigue_label(actor_fatigue)}。')
+        if target_fatigue > 0:
+            notes.append(f'{target_label} {_fatigue_label(target_fatigue)}。')
+        actor_duel_power = actor_power
+        target_duel_power = target_power
+        if _take_item(actor, 'magnifier'):
+            actor_duel_power += MAGNIFIER_EFFECTIVE_BONUS
+            notes.append(f'{actor_label} 使用放大镜，临场长度 +{MAGNIFIER_EFFECTIVE_BONUS}。')
+        if _take_item(target, 'magnifier'):
+            target_duel_power += MAGNIFIER_EFFECTIVE_BONUS
+            notes.append(f'{target_label} 使用放大镜，临场长度 +{MAGNIFIER_EFFECTIVE_BONUS}。')
+        base_actor_win_probability = _koishi_duel_win_probability(actor_duel_power, target_duel_power)
+        actor_win_probability = _apply_fatigue_to_win_probability(base_actor_win_probability, actor_fatigue, target_fatigue)
+        probability_roll = rng.random() * 100
+        forced_result = ''
+        event = ''
+        if probability_roll >= actor_win_probability and _take_item(actor, 'reflect'):
+            event = '反弹'
+            forced_result = 'actor_win'
+            notes.append(f'{actor_label} 的反弹卡触发，硬是反杀了。')
+        elif probability_roll < actor_win_probability and _take_item(target, 'reflect'):
+            event = '反弹'
+            forced_result = 'target_win'
+            notes.append(f'{target_label} 的反弹卡触发，硬是反杀了。')
+
+        win_gain = rng.randint(DUEL_WIN_GAIN_MIN, DUEL_WIN_GAIN_MAX)
+        loss_magnitude = rng.randint(abs(DUEL_LOSS_DELTA_MAX), abs(DUEL_LOSS_DELTA_MIN))
+        _bump_daily_counter(actor, 'daily_duels', today, 1)
+        _bump_daily_counter(target, 'daily_duels', today, 1)
+        actor_fatigue_after = _consume_fatigue(actor, 1)
+        target_fatigue_after = _consume_fatigue(target, 1)
+        daily_targets[target_key] = int(daily_targets.get(target_key) or 0) + 1
+
+        margin = abs(actor_duel_power - target_duel_power)
+        result = _duel_result_from_probability(actor_win_probability, probability_roll, forced_result)
+        if result == 'actor_win':
+            actor['wins'] = int(actor.get('wins') or 0) + 1
+            target['losses'] = int(target.get('losses') or 0) + 1
+            actor['streak'] = int(actor.get('streak') or 0) + 1
+            target['streak'] = 0
+            actor['best_streak'] = max(int(actor.get('best_streak') or 0), int(actor.get('streak') or 0))
+            actor['biggest_win_margin'] = max(int(actor.get('biggest_win_margin') or 0), margin)
+            target['biggest_loss_margin'] = max(int(target.get('biggest_loss_margin') or 0), margin)
+            actor_gain = win_gain
+            target_loss = loss_magnitude
+            if _take_item(actor, 'steal'):
+                actor_gain += STEAL_EXTRA_POINTS
+                target_loss += STEAL_EXTRA_POINTS
+                notes.append(f'{actor_label} 的偷牛卡触发，额外偷取 {STEAL_EXTRA_POINTS} 点。')
+            actor['power'] = max(1, actor_power + actor_gain)
+            target['power'] = _apply_loss_power(target, target_power, target_loss, notes, target_label)
+            outcome = f'{actor_label} 胜出，长度 +{actor_gain}；{target_label} 长度 {int(target["power"]) - target_power:+d}。'
+        else:
+            actor['losses'] = int(actor.get('losses') or 0) + 1
+            target['wins'] = int(target.get('wins') or 0) + 1
+            actor['streak'] = 0
+            target['streak'] = int(target.get('streak') or 0) + 1
+            target['best_streak'] = max(int(target.get('best_streak') or 0), int(target.get('streak') or 0))
+            target['biggest_win_margin'] = max(int(target.get('biggest_win_margin') or 0), margin)
+            actor['biggest_loss_margin'] = max(int(actor.get('biggest_loss_margin') or 0), margin)
+            target_gain = win_gain
+            actor_loss = loss_magnitude
+            if _take_item(target, 'steal'):
+                target_gain += STEAL_EXTRA_POINTS
+                actor_loss += STEAL_EXTRA_POINTS
+                notes.append(f'{target_label} 的偷牛卡触发，额外偷取 {STEAL_EXTRA_POINTS} 点。')
+            actor['power'] = _apply_loss_power(actor, actor_power, actor_loss, notes, actor_label)
+            target['power'] = max(1, target_power + target_gain)
+            outcome = f'{target_label} 反杀成功，长度 +{target_gain}；{actor_label} 长度 {int(actor["power"]) - actor_power:+d}。'
+
+        for user_obj, label, before_power in ((actor, actor_label, actor_power), (target, target_label, target_power)):
+            level = _fatigue_level(user_obj, today)
+            chance = _fatigue_shrink_chance(level)
+            if level > 0 and rng.random() < chance:
+                current_power = int(user_obj.get('power') or before_power)
+                shrink = min(current_power - 1, rng.randint(1, min(3, max(1, level))))
+                if shrink > 0:
+                    user_obj['power'] = max(1, current_power - shrink)
+                    notes.append(f'{label} 疲劳反噬，赛后长度额外 -{shrink}。')
+        for u in (actor, target):
+            u['longest_ever'] = max(int(u.get('longest_ever') or 0), int(u.get('power') or 0))
+        _record_season_result(actor, target, result)
+        notes.append(f'疲劳值：{actor_label} {actor_fatigue_after}/{FATIGUE_MAX_VALUE}；{target_label} {target_fatigue_after}/{FATIGUE_MAX_VALUE}。')
+
+        bounty_text = ''
+        bounties = group.setdefault('bounties', {})
+        bounty = bounties.get(target_id) if result == 'actor_win' else bounties.get(actor_id) if result == 'target_win' else None
+        if isinstance(bounty, dict):
+            winner = actor if result == 'actor_win' else target
+            prize = str(bounty.get('prize') or 'magnifier')
+            _add_item(winner, prize, 1)
+            caught = target_label if result == 'actor_win' else actor_label
+            bounty_text = f'\n通缉达成：{caught} 被击败，胜者获得 {ITEM_NAMES.get(prize, prize)}×1。'
+            bounties.pop(target_id if result == 'actor_win' else actor_id, None)
+
+        duel_at = _iso()
+        _mark_user_action(actor, duel_at)
+        group.setdefault('duels', []).append({
+            'at': duel_at,
+            'actor_id': actor_id,
+            'target_id': target_id,
+            'actor_name': actor_label,
+            'target_name': target_label,
+            'actor_roll': round(actor_win_probability, 2),
+            'target_roll': round(100 - actor_win_probability, 2),
+            'actor_duel_power': actor_duel_power,
+            'target_duel_power': target_duel_power,
+            'probability_roll': round(probability_roll, 2),
+            'result': result,
+            'event': event,
+        })
+        if len(group['duels']) > 200:
+            group['duels'] = group['duels'][-200:]
+        _save_unlocked(data)
+
+    note_text = ('\n' + '\n'.join(notes[:4])) if notes else ''
+    return (
+        f'{actor_prefix} 【牛牛决斗】\n'
+        f'{actor_label} ⚔️ {target_label}\n'
+        f'{outcome}{note_text}{bounty_text}'
+    )[:1200]
+
+
+def _bounty_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
+    if actor_id == target_id:
+        return f'{_leading_sender_name(actor_id, actor_name)} 不能通缉自己喵。'
+    cost = BOUNTY_CREATE_MERIT_COST
+    try:
+        wallet, _tx = deduct_merit(actor_id, cost, f'牛牛通缉：{_plain_name(target_id, target_name)}', actor_id, tx_type='niuniu_bounty_create')
+    except MeritError:
+        try:
+            available = int(get_wallet(actor_id).get('available', 0) or 0)
+        except MeritError:
+            available = 0
+        return f'{_leading_sender_name(actor_id, actor_name)} 功勋不够喵。牛牛通缉需要 {cost} 功勋，你当前可用 {available}。'
+    prize = random.SystemRandom().choice(ITEM_POOL)
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        _user(group, group_id, actor_id, actor_name)
+        _user(group, group_id, target_id, target_name)
+        group.setdefault('bounties', {})[target_id] = {'by': actor_id, 'by_name': actor_name, 'target_name': target_name, 'prize': prize, 'cost_merit': cost, 'at': _iso()}
+        _save_unlocked(data)
+    audit('niuniu_bounty_created', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(target_id), cost_merit=cost, prize=prize)
+    return f'{_leading_sender_name(actor_id, actor_name)} 已花费 {cost} 功勋通缉 {_plain_name(target_id, target_name)}：下一位在牛牛决斗中击败 TA 的人获得 {ITEM_NAMES[prize]}×1。剩余功勋 {int(wallet.get("available", 0) or 0)}。'
+
+
+def _bond_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
+    if actor_id == target_id:
+        return f'{_leading_sender_name(actor_id, actor_name)} 自己贴自己也不是不行，但不计入事件喵。'
+    rng = random.SystemRandom()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        actor = _user(group, group_id, actor_id, actor_name)
+        target = _user(group, group_id, target_id, target_name)
+        roll = rng.randint(1, 100)
+        if roll <= 55:
+            actor['power'] = max(1, int(actor.get('power') or 0) + 1)
+            target['power'] = max(1, int(target.get('power') or 0) + 1)
+            text = '贴贴成功，双方心情变好，长度都 +1。'
+        elif roll <= 85:
+            text = '贴贴失败，双方尴尬对视，什么都没发生。'
+        else:
+            actor['power'] = max(1, int(actor.get('power') or 0) - 1)
+            target['power'] = max(1, int(target.get('power') or 0) - 1)
+            text = '合体失败撞到一起，双方长度都 -1。'
+        _save_unlocked(data)
+    return f'{_leading_sender_name(actor_id, actor_name)} 【牛牛贴贴】\n{_plain_name(actor_id, actor_name)} × {_plain_name(target_id, target_name)}\n{text}'
+
+
+def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+    ctx = context or {}
+    if str(ctx.get('scene') or '') != 'group':
+        return None
+    text = str(content or '').strip()
+    parsed = _parse(text, ctx)
+    if not parsed:
+        return None
+    group_id = str(ctx.get('group_id') or '').strip()
+    user_id = str(ctx.get('user_id') or '').strip()
+    if not group_id or not is_feature_enabled(group_id, FEATURE_NAME):
+        return None
+    if not user_id:
+        return {'handled': True, 'reply': '群或用户信息不完整，牛牛决斗不了喵。'}
+    actor_name = _display_name(ctx, user_id)
+    mentions = parsed.get('mentions') or []
+    kind = str(parsed.get('kind') or '')
+    audit('niuniu_duel_requested', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), kind=kind, content=preview_text(text, 120))
+
+    if kind == 'help':
+        return {'handled': True, 'reply': _help_text()}
+    if kind == 'profile':
+        if len(mentions) > 1:
+            return {'handled': True, 'reply': '一次只能查看一个人的牛牛喵。'}
+        if len(mentions) == 1:
+            target = mentions[0]
+            target_id = str(target.get('user_id') or '').strip()
+            target_name = _resolve_group_member_display_name(group_id, target_id, str(target.get('name') or target_id)) or target_id
+            return {'handled': True, 'reply': _profile_reply(group_id, target_id, target_name, viewer_id=user_id, viewer_name=actor_name), 'mentions': [user_id]}
+        return {'handled': True, 'reply': _profile_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
+    if kind == 'rank':
+        return {'handled': True, 'reply': _rank_reply(group_id)}
+    if kind == 'week_rank':
+        return {'handled': True, 'reply': _rank_reply(group_id, season_key=_month_key(), title=_season_title())}
+    if kind == 'month_rank':
+        return {'handled': True, 'reply': _rank_reply(group_id, season_key=_month_key(), title=_season_title())}
+    if kind == 'season':
+        return {'handled': True, 'reply': _season_reply(group_id)}
+    if kind == 'inventory':
+        return {'handled': True, 'reply': _inventory_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
+    if kind == 'shop':
+        return {'handled': True, 'reply': _shop_reply(user_id, actor_name), 'mentions': [user_id]}
+    if kind == 'shop_buy':
+        return {'handled': True, 'reply': _buy_shop_item(group_id, user_id, actor_name, str(parsed.get('item_text') or '')), 'mentions': [user_id]}
+    if kind == 'use_item':
+        return {'handled': True, 'reply': _use_item_reply(group_id, user_id, actor_name, str(parsed.get('item_text') or '')), 'mentions': [user_id]}
+    if kind == 'title':
+        return {'handled': True, 'reply': _profile_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
+    if kind == 'records':
+        return {'handled': True, 'reply': _records_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
+    if kind == 'reset':
+        return {'handled': True, 'reply': _reset_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
+    if kind in {'duel', 'bounty', 'bond'}:
+        if len(mentions) != 1:
+            return {'handled': True, 'reply': '这个牛牛指令需要 @一个成员喵。'}
+        target = mentions[0]
+        target_id = str(target.get('user_id') or '').strip()
+        target_name = _resolve_group_member_display_name(group_id, target_id, str(target.get('name') or target_id))
+        if kind == 'bounty':
+            return {'handled': True, 'reply': _bounty_reply(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
+        if kind == 'bond':
+            return {'handled': True, 'reply': _bond_reply(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
+        return {'handled': True, 'reply': _duel(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
+    return None

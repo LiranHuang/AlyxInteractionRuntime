@@ -40,7 +40,6 @@ function summarizePayload(body, raw = '') {
   const quoted = String(body?.quoted_context?.text || '').trim();
   const profile = String(body?.user_profile_context?.profile_summary || '').trim();
   const recent = Array.isArray(body?.conversation_context?.recent) ? body.conversation_context.recent.length : 0;
-  const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
   return {
     body_bytes: Buffer.byteLength(String(raw || ''), 'utf8'),
     payload_chars: String(raw || '').length,
@@ -48,9 +47,6 @@ function summarizePayload(body, raw = '') {
     recent_count: recent,
     quoted_chars: quoted.length,
     profile_chars: profile.length,
-    has_attachments: attachments.length > 0,
-    attachment_count: attachments.length,
-    attachment_size_chars: attachments.slice(0, 4).reduce((n, item) => n + String(item?.content || '').length, 0),
   };
 }
 
@@ -178,15 +174,6 @@ const server = http.createServer(async (req, res) => {
       setPhase(traceId, 'worker_payload_parsed');
       logTrace('worker_payload_parsed', { trace_id: traceId, request_type: requestType, phase: 'worker_payload_parsed', elapsed_ms: Date.now() - started });
       logTrace('worker_payload_size_summary', { trace_id: traceId, request_type: requestType, phase: 'worker_payload_size_summary', elapsed_ms: Date.now() - started, ...summary });
-      if (summary.has_attachments) {
-        logTrace('worker_attachment_shape_summary', {
-          trace_id: traceId,
-          request_id: String(body.request_id || ''),
-          has_attachments: true,
-          attachment_count: Number(summary.attachment_count || 0),
-          attachment_size_chars: Number(summary.attachment_size_chars || 0),
-        });
-      }
       if (body.long_hard_compact_applied) {
         logTrace('worker_compact_mode_detected', { trace_id: traceId, request_type: requestType, phase: 'worker_compact_mode_detected', elapsed_ms: Date.now() - started, before_chars: Number(body.long_hard_compact_before_chars || 0), after_chars: Number(body.long_hard_compact_after_chars || 0) });
       }

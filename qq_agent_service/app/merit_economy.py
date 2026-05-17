@@ -1,0 +1,507 @@
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit
+from qq_agent_service.app import asset_service
+from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, grant_merit
+from qq_agent_service.app.time_service import beijing_iso
+
+ECONOMY_PATH = STATE_DIR / 'economy_accounts.json'
+LOCK_PATH = STATE_DIR / 'economy_accounts.lock'
+INITIAL_LEGION_FUND = 500
+TASK_REWARD_PER_PROGRESS = 2
+TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP = 20
+LEGION_TAX_RATE = 0.20
+LEADER_WEEKLY_SALARY = 5
+DEPUTY_WEEKLY_SALARY = 3
+WEEKLY_ECONOMY_VERSION = 'weekly_economy_v1'
+
+
+class EconomyError(ValueError):
+    pass
+
+
+class EconomyLock:
+    def __enter__(self):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self._fh = LOCK_PATH.open('a+', encoding='utf-8')
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._fh.close()
+
+
+def _empty() -> dict[str, Any]:
+    now = beijing_iso()
+    return {
+        'version': 1,
+        'fund': {
+            'name': '军团基金',
+            'balance': INITIAL_LEGION_FUND,
+            'initial_balance': INITIAL_LEGION_FUND,
+            'total_in': INITIAL_LEGION_FUND,
+            'total_out': 0,
+            'created_at': now,
+            'updated_at': now,
+        },
+        'subgroups': {},
+        'weeks': {},
+        'transactions': [],
+    }
+
+
+def _normalize(data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        data = _empty()
+    data.setdefault('version', 1)
+    if not isinstance(data.get('fund'), dict):
+        data['fund'] = _empty()['fund']
+    fund = data['fund']
+    fund.setdefault('name', '军团基金')
+    fund.setdefault('balance', INITIAL_LEGION_FUND)
+    fund.setdefault('initial_balance', INITIAL_LEGION_FUND)
+    fund.setdefault('total_in', INITIAL_LEGION_FUND)
+    fund.setdefault('total_out', 0)
+    fund.setdefault('created_at', beijing_iso())
+    fund.setdefault('updated_at', beijing_iso())
+    if not isinstance(data.get('subgroups'), dict):
+        data['subgroups'] = {}
+    if not isinstance(data.get('weeks'), dict):
+        data['weeks'] = {}
+    if not isinstance(data.get('transactions'), list):
+        data['transactions'] = []
+    return data
+
+
+def load_economy_unlocked() -> dict[str, Any]:
+    if not ECONOMY_PATH.exists():
+        return _empty()
+    try:
+        return _normalize(json.loads(ECONOMY_PATH.read_text(encoding='utf-8')))
+    except Exception:
+        return _empty()
+
+
+def save_economy_unlocked(data: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='economy_accounts.', suffix='.tmp', dir=str(STATE_DIR))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(_normalize(data), f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write('\n')
+        os.replace(tmp, ECONOMY_PATH)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except Exception:
+            pass
+
+
+def _subgroup(data: dict[str, Any], name: str) -> dict[str, Any]:
+    key = str(name or '').strip() or 'unknown'
+    now = beijing_iso()
+    subgroups = data.setdefault('subgroups', {})
+    acct = subgroups.get(key)
+    if not isinstance(acct, dict):
+        acct = {
+            'name': key,
+            'balance': 0,
+            'total_in': 0,
+            'total_out': 0,
+            'tax_paid': 0,
+            'salary_paid': 0,
+            'created_at': now,
+            'updated_at': now,
+        }
+        subgroups[key] = acct
+    acct.setdefault('name', key)
+    acct.setdefault('balance', 0)
+    acct.setdefault('total_in', 0)
+    acct.setdefault('total_out', 0)
+    acct.setdefault('tax_paid', 0)
+    acct.setdefault('salary_paid', 0)
+    acct.setdefault('created_at', now)
+    acct.setdefault('updated_at', now)
+    return acct
+
+
+def _tx(data: dict[str, Any], tx_type: str, amount: int, *, source: str = '', target: str = '', reason: str = '', week_id: str = '', meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    txs = data.setdefault('transactions', [])
+    row = {
+        'tx_id': f'econ_{len(txs) + 1:08d}',
+        'created_at': beijing_iso(),
+        'type': tx_type,
+        'amount': int(amount),
+        'source': source,
+        'target': target,
+        'reason': reason,
+        'week_id': week_id,
+        'meta': meta or {},
+    }
+    txs.append(row)
+    if len(txs) > 500:
+        del txs[:-500]
+    return row
+
+
+def _fmt_amount(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except Exception:
+        return 0
+
+
+def _tx_month(row: dict[str, Any]) -> str:
+    stamp = str(row.get('created_at') or '').strip()
+    if re_match := re.match(r'^(\d{4}-\d{2})', stamp):
+        return re_match.group(1)
+    return 'unknown'
+
+
+def _fund_month_rows(data: dict[str, Any], limit: int = 6) -> list[tuple[str, int, int, int]]:
+    months: dict[str, dict[str, int]] = {}
+    for row in data.get('transactions', []) if isinstance(data.get('transactions'), list) else []:
+        if not isinstance(row, dict):
+            continue
+        source = str(row.get('source') or '')
+        target = str(row.get('target') or '')
+        if source != '军团基金' and target != '军团基金':
+            continue
+        month = _tx_month(row)
+        bucket = months.setdefault(month, {'in': 0, 'out': 0})
+        amount = _fmt_amount(row.get('amount'))
+        if target == '军团基金':
+            bucket['in'] += amount
+        if source == '军团基金':
+            bucket['out'] += amount
+    rows = []
+    for month in sorted(months.keys(), reverse=True):
+        inc = months[month]['in']
+        out = months[month]['out']
+        rows.append((month, inc, out, inc - out))
+    return rows[:max(1, int(limit or 6))]
+
+
+def _fund_tx_direction(row: dict[str, Any]) -> str:
+    source = str(row.get('source') or '')
+    target = str(row.get('target') or '')
+    if target == '军团基金':
+        return '收入'
+    if source == '军团基金':
+        return '支出'
+    return ''
+
+
+def _compact_party(value: str) -> str:
+    text = str(value or '').strip()
+    if text.startswith('user:'):
+        return '用户' + text.split(':', 1)[1]
+    return text or '未知账户'
+
+
+def _fund_tx_detail_text(row: dict[str, Any]) -> str:
+    direction = _fund_tx_direction(row)
+    amount = _fmt_amount(row.get('amount'))
+    source = _compact_party(str(row.get('source') or ''))
+    target = _compact_party(str(row.get('target') or ''))
+    reason = str(row.get('reason') or '').strip() or str(row.get('type') or '').strip() or '未记录原因'
+    stamp = str(row.get('created_at') or '').replace('T', ' ')[:16]
+    if direction == '收入':
+        flow = f'{source} → 军团基金'
+    elif direction == '支出':
+        flow = f'军团基金 → {target}'
+    else:
+        flow = f'{source} → {target}'
+    return f'  · {stamp} {direction} {amount}｜{flow}｜{reason}'
+
+
+def _fund_month_detail_rows(data: dict[str, Any], month: str, limit: int = 8) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for row in data.get('transactions', []) if isinstance(data.get('transactions'), list) else []:
+        if not isinstance(row, dict):
+            continue
+        if _tx_month(row) != month:
+            continue
+        if not _fund_tx_direction(row):
+            continue
+        rows.append(row)
+    rows.sort(key=lambda item: str(item.get('created_at') or ''), reverse=True)
+    return rows[:max(1, int(limit or 8))]
+
+
+def _recent_fund_detail_rows(data: dict[str, Any], limit: int = 8) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for row in data.get('transactions', []) if isinstance(data.get('transactions'), list) else []:
+        if isinstance(row, dict) and _fund_tx_direction(row):
+            rows.append(row)
+    rows.sort(key=lambda item: str(item.get('created_at') or ''), reverse=True)
+    return rows[:max(1, int(limit or 8))]
+
+
+def get_fund_monthly_flow(limit: int = 12, detail_limit_per_month: int = 8) -> str:
+    with EconomyLock():
+        data = load_economy_unlocked()
+        fund = data['fund']
+        rows = _fund_month_rows(data, limit=limit)
+        details_by_month = {month: _fund_month_detail_rows(data, month, limit=detail_limit_per_month) for month, *_ in rows}
+    lines = ['【军团基金每月流水】', f'当前余额：{_fmt_amount(fund.get("balance"))} 功勋']
+    if not rows:
+        lines.append('暂无军团基金月度流水。')
+    else:
+        for month, inc, out, net in rows:
+            sign = '+' if net >= 0 else ''
+            lines.append(f'- {month}：收入 {inc}｜支出 {out}｜净变化 {sign}{net}')
+            detail_rows = details_by_month.get(month, [])
+            if detail_rows:
+                lines.append('  收支明细：')
+                lines.extend(_fund_tx_detail_text(row) for row in detail_rows)
+    return '\n'.join(lines)[:1800]
+
+
+def get_economy_summary() -> str:
+    current_month = beijing_iso()[:7]
+    with EconomyLock():
+        data = load_economy_unlocked()
+        fund = data['fund']
+        subgroups = data.get('subgroups', {}) if isinstance(data.get('subgroups'), dict) else {}
+        month_rows = {month: (inc, out, net) for month, inc, out, net in _fund_month_rows(data, limit=24)}
+        inc, out, net = month_rows.get(current_month, (0, 0, 0))
+        lines = [
+            '【军团经济账户】',
+            f'军团基金：{_fmt_amount(fund.get("balance"))} 功勋',
+            f'基金累计收入：{_fmt_amount(fund.get("total_in"))}｜累计支出：{_fmt_amount(fund.get("total_out"))}',
+            f'{current_month} 基金流水：收入 {inc}｜支出 {out}｜净变化 {"+" if net >= 0 else ""}{net}',
+            '分团账户：',
+        ]
+        if not subgroups:
+            lines.append('- 暂无分团账户流水')
+        else:
+            for name in sorted(subgroups):
+                acct = subgroups[name]
+                lines.append(f'- {name}：余额 {_fmt_amount(acct.get("balance"))}｜累计收入 {_fmt_amount(acct.get("total_in"))}｜税务 {_fmt_amount(acct.get("tax_paid"))}｜工资 {_fmt_amount(acct.get("salary_paid"))}')
+        lines.append('查看完整收支：发送“军团基金收支”或“军团基金流水”。')
+        return '\n'.join(lines)[:1200]
+
+
+def credit_subgroup_income(subgroup: str, amount: int, reason: str, *, tx_type: str = 'subgroup_income', week_id: str = '', meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    name = str(subgroup or '').strip()
+    amt = int(amount)
+    if not name:
+        raise EconomyError('missing subgroup')
+    if amt <= 0:
+        raise EconomyError('amount must be positive')
+    if not str(reason or '').strip():
+        raise EconomyError('reason required')
+    with EconomyLock():
+        data = load_economy_unlocked()
+        acct = _subgroup(data, name)
+        acct['balance'] = _fmt_amount(acct.get('balance')) + amt
+        acct['total_in'] = _fmt_amount(acct.get('total_in')) + amt
+        acct['updated_at'] = beijing_iso()
+        tx = _tx(data, tx_type, amt, source='铁血农场后勤订单', target=f'分团账户:{name}', reason=str(reason).strip(), week_id=str(week_id or ''), meta=meta or {})
+        save_economy_unlocked(data)
+    append_audit('merit_subgroup_income', {'subgroup': name, 'amount': amt, 'reason': reason, 'economy_tx_id': tx.get('tx_id'), 'week_id': str(week_id or '')})
+    return tx
+
+
+def fund_receive_user(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'fund_receive') -> tuple[dict[str, Any], dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    amt = int(amount)
+    if not uid:
+        raise EconomyError('missing user_id')
+    if amt <= 0:
+        raise EconomyError('amount must be positive')
+    if not str(reason or '').strip():
+        raise EconomyError('reason required')
+    try:
+        wallet, merit_tx = deduct_merit(uid, amt, str(reason).strip(), operator_user_id, tx_type=tx_type)
+    except MeritError as exc:
+        raise EconomyError(str(exc))
+    try:
+        with EconomyLock():
+            data = load_economy_unlocked()
+            fund = data['fund']
+            fund['balance'] = _fmt_amount(fund.get('balance')) + amt
+            fund['total_in'] = _fmt_amount(fund.get('total_in')) + amt
+            fund['updated_at'] = beijing_iso()
+            econ_tx = _tx(data, tx_type, amt, source=f'user:{uid}', target='军团基金', reason=str(reason).strip(), meta={'operator_user_id': str(operator_user_id or ''), 'merit_tx_id': merit_tx.get('tx_id')})
+            save_economy_unlocked(data)
+    except Exception:
+        try:
+            asset_service.change_merit(uid, available_delta=amt, lifetime_spent_delta=-amt, reason=f'{reason}（军团基金入账失败回滚）', tx_type=f'{tx_type}_rollback', operator_user_id=operator_user_id)
+        finally:
+            raise
+    append_audit('merit_fund_receive', {'user_id': uid, 'amount': amt, 'reason': reason, 'operator_user_id': operator_user_id, 'economy_tx_id': econ_tx.get('tx_id'), 'merit_tx_id': merit_tx.get('tx_id')})
+    return wallet, merit_tx
+
+
+def fund_grant_user(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'fund_grant') -> tuple[dict[str, Any], dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    amt = int(amount)
+    if not uid:
+        raise EconomyError('missing user_id')
+    if amt <= 0:
+        raise EconomyError('amount must be positive')
+    if not str(reason or '').strip():
+        raise EconomyError('reason required')
+    econ_tx: dict[str, Any]
+    with EconomyLock():
+        data = load_economy_unlocked()
+        fund = data['fund']
+        if _fmt_amount(fund.get('balance')) < amt:
+            raise EconomyError('军团基金余额不足')
+        fund['balance'] = _fmt_amount(fund.get('balance')) - amt
+        fund['total_out'] = _fmt_amount(fund.get('total_out')) + amt
+        fund['updated_at'] = beijing_iso()
+        econ_tx = _tx(data, tx_type, amt, source='军团基金', target=f'user:{uid}', reason=str(reason).strip(), meta={'operator_user_id': str(operator_user_id or '')})
+        save_economy_unlocked(data)
+    try:
+        wallet, merit_tx = grant_merit(uid, amt, str(reason).strip(), operator_user_id, tx_type=tx_type)
+    except Exception:
+        with EconomyLock():
+            data = load_economy_unlocked()
+            fund = data['fund']
+            fund['balance'] = _fmt_amount(fund.get('balance')) + amt
+            fund['total_out'] = max(0, _fmt_amount(fund.get('total_out')) - amt)
+            fund['updated_at'] = beijing_iso()
+            _tx(data, 'fund_grant_rollback', amt, source=f'user:{uid}', target='军团基金', reason=str(reason).strip(), meta={'rolled_back_tx_id': econ_tx.get('tx_id')})
+            save_economy_unlocked(data)
+        raise
+    append_audit('merit_fund_grant', {'user_id': uid, 'amount': amt, 'reason': reason, 'operator_user_id': operator_user_id, 'economy_tx_id': econ_tx.get('tx_id'), 'merit_tx_id': merit_tx.get('tx_id')})
+    return wallet, merit_tx
+
+
+def _deduct_subgroup_pool_unlocked(data: dict[str, Any], amount: int, reason: str, week_id: str) -> list[dict[str, Any]]:
+    remaining = int(amount)
+    rows: list[dict[str, Any]] = []
+    for name in sorted((data.get('subgroups') or {}).keys()):
+        if remaining <= 0:
+            break
+        acct = _subgroup(data, name)
+        available = _fmt_amount(acct.get('balance'))
+        take = min(available, remaining)
+        if take <= 0:
+            continue
+        acct['balance'] = available - take
+        acct['total_out'] = _fmt_amount(acct.get('total_out')) + take
+        acct['salary_paid'] = _fmt_amount(acct.get('salary_paid')) + take
+        acct['updated_at'] = beijing_iso()
+        _tx(data, 'subgroup_salary_pool_deduct', take, source=f'分团账户:{name}', target='干部工资池', reason=reason, week_id=week_id)
+        rows.append({'subgroup': name, 'amount': take})
+        remaining -= take
+    if remaining > 0:
+        raise EconomyError(f'分团账户余额不足，缺口 {remaining} 功勋')
+    return rows
+
+
+def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]], leader_user_ids: list[str], deputy_user_ids: list[str]) -> dict[str, Any]:
+    wid = str(week_id or '').strip()
+    if not wid:
+        raise EconomyError('missing week_id')
+    latest_by_subgroup: dict[str, dict[str, Any]] = {}
+    for item in valid_submissions:
+        if not isinstance(item, dict):
+            continue
+        subgroup = str(item.get('subgroup') or '').strip()
+        if not subgroup or subgroup == 'unknown':
+            continue
+        current = latest_by_subgroup.get(subgroup)
+        if current is None or str(item.get('received_at') or '') >= str(current.get('received_at') or ''):
+            latest_by_subgroup[subgroup] = item
+    leaders = []
+    for uid in leader_user_ids:
+        uid = str(uid or '').strip()
+        if uid and uid not in leaders:
+            leaders.append(uid)
+    deputies = []
+    for uid in deputy_user_ids:
+        uid = str(uid or '').strip()
+        if uid and uid not in deputies and uid not in leaders:
+            deputies.append(uid)
+
+    with EconomyLock():
+        data = load_economy_unlocked()
+        weeks = data.setdefault('weeks', {})
+        existing = weeks.get(wid)
+        if isinstance(existing, dict) and existing.get('settled'):
+            return dict(existing, already_settled=True)
+        production_rows: list[dict[str, Any]] = []
+        tax_rows: list[dict[str, Any]] = []
+        for subgroup, item in sorted(latest_by_subgroup.items()):
+            validation = item.get('image_validation') if isinstance(item.get('image_validation'), dict) else {}
+            try:
+                completed = int(validation.get('completed_rewards') or 0)
+            except Exception:
+                completed = 0
+            completed = max(0, min(10, completed))
+            production = min(completed * TASK_REWARD_PER_PROGRESS, TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP)
+            tax = int(math.floor(production * LEGION_TAX_RATE))
+            acct = _subgroup(data, subgroup)
+            if production > 0:
+                acct['balance'] = _fmt_amount(acct.get('balance')) + production
+                acct['total_in'] = _fmt_amount(acct.get('total_in')) + production
+                acct['updated_at'] = beijing_iso()
+                _tx(data, 'subgroup_weekly_production', production, source=f'{completed}任务进度', target=f'分团账户:{subgroup}', reason=f'{wid} 分团任务生产资料入账', week_id=wid, meta={'completed_rewards': completed, 'amount_per_progress': TASK_REWARD_PER_PROGRESS, 'weekly_cap': TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP})
+            if tax > 0:
+                acct['balance'] = _fmt_amount(acct.get('balance')) - tax
+                acct['total_out'] = _fmt_amount(acct.get('total_out')) + tax
+                acct['tax_paid'] = _fmt_amount(acct.get('tax_paid')) + tax
+                acct['updated_at'] = beijing_iso()
+                fund = data['fund']
+                fund['balance'] = _fmt_amount(fund.get('balance')) + tax
+                fund['total_in'] = _fmt_amount(fund.get('total_in')) + tax
+                fund['updated_at'] = beijing_iso()
+                _tx(data, 'weekly_tax', tax, source=f'分团账户:{subgroup}', target='军团基金', reason=f'{wid} 本周收益20%税务', week_id=wid)
+            production_rows.append({'subgroup': subgroup, 'completed_rewards': completed, 'production': production, 'tax': tax, 'net': production - tax})
+            if tax > 0:
+                tax_rows.append({'subgroup': subgroup, 'amount': tax})
+        salary_rows: list[dict[str, Any]] = []
+        salary_deduct_rows: list[dict[str, Any]] = []
+        salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
+        if salary_total > 0:
+            salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid)
+        weeks[wid] = {
+            'version': WEEKLY_ECONOMY_VERSION,
+            'settled': True,
+            'settled_at': beijing_iso(),
+            'production_rows': production_rows,
+            'tax_rows': tax_rows,
+            'salary_deduct_rows': salary_deduct_rows,
+            'salary_rows': [],
+            'leader_salary': LEADER_WEEKLY_SALARY,
+            'deputy_salary': DEPUTY_WEEKLY_SALARY,
+        }
+        save_economy_unlocked(data)
+
+    # Personal wallet grants happen after account settlement. The week lock above
+    # makes this settlement idempotent before any external wallet writes.
+    granted_salary_rows: list[dict[str, Any]] = []
+    for uid in leaders:
+        wallet, tx = grant_merit(uid, LEADER_WEEKLY_SALARY, f'{wid} 团长工资（分团账户结算）', 'weekly_economy', tx_type='salary')
+        granted_salary_rows.append({'user_id': uid, 'role': 'leader', 'amount': LEADER_WEEKLY_SALARY, 'tx_id': str(tx.get('tx_id') or ''), 'balance': int(wallet.get('available') or 0)})
+    for uid in deputies:
+        wallet, tx = grant_merit(uid, DEPUTY_WEEKLY_SALARY, f'{wid} 副团长工资（分团账户结算）', 'weekly_economy', tx_type='salary')
+        granted_salary_rows.append({'user_id': uid, 'role': 'deputy', 'amount': DEPUTY_WEEKLY_SALARY, 'tx_id': str(tx.get('tx_id') or ''), 'balance': int(wallet.get('available') or 0)})
+    with EconomyLock():
+        data = load_economy_unlocked()
+        if isinstance(data.get('weeks', {}).get(wid), dict):
+            data['weeks'][wid]['salary_rows'] = granted_salary_rows
+            save_economy_unlocked(data)
+            result = dict(data['weeks'][wid])
+        else:
+            result = {'settled': True, 'salary_rows': granted_salary_rows}
+    append_audit('weekly_economy_settled', {'week_id': wid, 'production_rows': result.get('production_rows'), 'salary_rows': result.get('salary_rows')})
+    return result

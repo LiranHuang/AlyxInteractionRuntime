@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { r as callGateway } from '/home/leon/.npm-global/lib/node_modules/openclaw/dist/call-BA3do6C0.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const RECENT_SESSION_PRECHECK = new Map();
@@ -53,13 +54,7 @@ function looksUserEcho(text) {
 function extractAssistantTextFromValue(value) {
   if (typeof value === 'string') {
     const inner = parseJson(value);
-    if (inner && typeof inner.reply === 'string' && !looksUserEcho(inner.reply)) {
-      // Preserve the full JSON envelope when it carries metadata such as
-      // affinity. The Python backend unwraps reply text separately, but needs
-      // the raw envelope to apply profile-side affinity deltas.
-      if (inner.affinity && typeof inner.affinity === 'object') return value;
-      return inner.reply;
-    }
+    if (inner && typeof inner.reply === 'string' && !looksUserEcho(inner.reply)) return inner.reply;
     if (!looksUserEcho(value)) return value;
     return '';
   }
@@ -142,142 +137,6 @@ function extractReply(obj) {
   return '';
 }
 
-
-function messageTimestampMs(msg) {
-  const raw = msg?.timestamp ?? msg?.createdAt ?? msg?.created_at ?? msg?.time ?? msg?.ts;
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 1e12 ? raw * 1000 : raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    const n = Number(raw);
-    if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
-    const parsed = Date.parse(raw);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return 0;
-}
-
-function messageRole(msg) {
-  return String(msg?.role || msg?.author || msg?.sender || msg?.type || '').toLowerCase();
-}
-
-function messageLooksUser(msg) {
-  return messageRole(msg) === 'user';
-}
-
-function messageLooksAssistant(msg) {
-  return roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type) || roleLooksAssistant(messageRole(msg)) || typeLooksAssistant(messageRole(msg));
-}
-
-function messageContentText(msg) {
-  const parts = [];
-  const direct = extractAssistantTextFromValue(msg);
-  if (direct) parts.push(direct);
-  const content = Array.isArray(msg?.content) ? msg.content : [];
-  for (const item of content) {
-    const text = extractAssistantTextFromValue(item?.text ?? item);
-    if (text) parts.push(text);
-  }
-  return parts.join('\n').trim();
-}
-
-function messageMatchesCurrentRequest(msg, opts = {}) {
-  if (!messageLooksUser(msg)) return false;
-  const body = messageContentText(msg);
-  const current = String(opts.currentUserMessage || '').trim();
-  const speaker = opts.currentSpeaker && typeof opts.currentSpeaker === 'object' ? opts.currentSpeaker : {};
-  const uid = String(speaker.user_id || '').trim();
-  const gid = String(speaker.group_id || '').trim();
-  if (current && !body.includes(current)) return false;
-  if (uid && !body.includes(`user_id: ${uid}`)) return false;
-  if (gid && !body.includes(`group_id: ${gid}`)) return false;
-  return !!(current || uid || gid);
-}
-
-function uniqueTexts(texts) {
-  const out = [];
-  const seen = new Set();
-  for (const text of texts) {
-    const cleaned = String(text || '').trim();
-    if (!cleaned || looksUserEcho(cleaned)) continue;
-    const key = cleaned.replace(/\s+/g, ' ').slice(0, 500);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(cleaned);
-  }
-  return out;
-}
-
-function extractReplyBundle(obj, opts = {}) {
-  if (!obj) return '';
-  const messages = Array.isArray(obj.messages) ? [...obj.messages] : [];
-  if (messages.length) {
-    const withTs = messages.filter((m) => messageTimestampMs(m) > 0).length;
-    if (withTs >= Math.max(2, Math.floor(messages.length / 2))) {
-      messages.sort((a, b) => messageTimestampMs(a) - messageTimestampMs(b));
-    }
-
-    let startIndex = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messageMatchesCurrentRequest(messages[i], opts)) {
-        startIndex = i;
-        break;
-      }
-    }
-    if (startIndex < 0 && opts.sinceTimestampMs) {
-      const since = Number(opts.sinceTimestampMs) - 1500;
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const ts = messageTimestampMs(messages[i]);
-        if (messageLooksUser(messages[i]) && ts && ts >= since) {
-          startIndex = i;
-          break;
-        }
-      }
-    }
-    if (startIndex < 0) {
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messageLooksUser(messages[i])) {
-          startIndex = i;
-          break;
-        }
-      }
-    }
-
-    const texts = [];
-    const since = opts.sinceTimestampMs ? Number(opts.sinceTimestampMs) - 1500 : 0;
-    const until = opts.untilTimestampMs ? Number(opts.untilTimestampMs) + 2500 : 0;
-    for (let i = Math.max(0, startIndex + 1); i < messages.length; i++) {
-      const msg = messages[i];
-      if (i > startIndex + 1 && messageLooksUser(msg)) break;
-      if (!messageLooksAssistant(msg)) continue;
-      const ts = messageTimestampMs(msg);
-      if (since && ts && ts < since) continue;
-      if (until && ts && ts > until) continue;
-      const text = messageContentText(msg);
-      if (text) texts.push(text);
-    }
-    const uniqRaw = uniqueTexts(texts);
-    const uniqClean = uniqRaw.map((text) => extractCleanReply(text));
-    if (uniqClean.length > 1) return uniqClean.join('\n\n');
-    if (uniqRaw.length === 1) return uniqRaw[0];
-  }
-
-  const payloads = Array.isArray(obj.payloads) ? obj.payloads : [];
-  if (payloads.length) {
-    const texts = [];
-    for (const payload of payloads) {
-      const authorOk = roleLooksAssistant(payload?.role) || roleLooksAssistant(payload?.author) || roleLooksAssistant(payload?.sender) || typeLooksAssistant(payload?.type);
-      if (!authorOk) continue;
-      const text = extractAssistantTextFromValue(payload);
-      if (text) texts.push(text);
-    }
-    const uniqRaw = uniqueTexts(texts);
-    const uniqClean = uniqRaw.map((text) => extractCleanReply(text));
-    if (uniqClean.length > 1) return uniqClean.join('\n\n');
-    if (uniqRaw.length === 1) return uniqRaw[0];
-  }
-
-  return extractReply(obj);
-}
-
 const OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw';
 
 export async function runWrapperGatewayCall(method, params, expectFinal, timeoutMs) {
@@ -303,29 +162,7 @@ export async function runWrapperGatewayCall(method, params, expectFinal, timeout
   });
 }
 
-let callGatewayPromise = null;
-
-async function loadCallGateway() {
-  if (!callGatewayPromise) {
-    callGatewayPromise = (async () => {
-      const distDir = '/home/leon/.npm-global/lib/node_modules/openclaw/dist';
-      const candidates = fs.readdirSync(distDir)
-        .filter((name) => /^call-.*\.js$/.test(name))
-        .sort()
-        .map((name) => path.join(distDir, name));
-      for (const candidate of candidates) {
-        const mod = await import(candidate);
-        if (typeof mod.callGateway === 'function') return mod.callGateway;
-        if (typeof mod.r === 'function') return mod.r;
-      }
-      throw new Error('openclaw_call_gateway_module_not_found');
-    })();
-  }
-  return await callGatewayPromise;
-}
-
 export async function callInternalGateway(method, params, expectFinal, timeoutMs) {
-  const callGateway = await loadCallGateway();
   return await callGateway({ method, params: params || {}, expectFinal: !!expectFinal, timeoutMs, clientName: 'cli', clientDisplayName: 'qqagent-persistent-worker', mode: 'cli' });
 }
 
@@ -630,20 +467,18 @@ export async function runFlow(caller, req) {
     }
   }
 
-  const requestedModelRefRaw = String(req.model || '').trim();
+  const requestedModelRefRaw = String(req.model || 'openai-codex/gpt-5.4').trim() || 'openai-codex/gpt-5.4';
   const isUserMemoryDreaming = String(req.task_type || '') === 'user_memory_dreaming';
   const defaultUserMemoryDreamingModel = String(process.env.QQMA_USER_MEMORY_DREAMING_MODEL || 'openai-codex/gpt-5.4-mini').trim();
   const defaultUserMemoryDreamingTail = defaultUserMemoryDreamingModel.split('/').pop().toLowerCase();
   const safeUserMemoryDreamingModel = defaultUserMemoryDreamingTail.endsWith('-mini') ? defaultUserMemoryDreamingModel : 'openai-codex/gpt-5.4-mini';
   const requestedTail = requestedModelRefRaw.split('/').pop().toLowerCase();
-  const modelRefRaw = isUserMemoryDreaming
+  const modelRef = isUserMemoryDreaming
     ? (requestedTail.endsWith('-mini') ? requestedModelRefRaw : safeUserMemoryDreamingModel)
     : requestedModelRefRaw;
-  if (isUserMemoryDreaming && modelRefRaw !== requestedModelRefRaw) {
-    emitPhase('user_memory_dreaming_model_forced_mini', { requested_model: requestedModelRefRaw, model: modelRefRaw });
+  if (isUserMemoryDreaming && modelRef !== requestedModelRefRaw) {
+    emitPhase('user_memory_dreaming_model_forced_mini', { requested_model: requestedModelRefRaw, model: modelRef });
   }
-  const hasExplicitModelOverride = modelRefRaw.length > 0;
-  const modelRef = hasExplicitModelOverride ? modelRefRaw : '';
   const slash = modelRef.indexOf('/');
   const provider = slash > 0 ? modelRef.slice(0, slash) : '';
   const model = slash > 0 ? modelRef.slice(slash + 1) : modelRef;
@@ -658,31 +493,25 @@ export async function runFlow(caller, req) {
     process.stderr.write(`${JSON.stringify({ event_type: 'qqma_transcript_user_turn_preview', payload: {
       has_current_speaker_block: msg.includes('【当前发言人】'),
       has_profile_context_block: msg.includes('【用户画像上下文】'),
-      has_persona_context_block: msg.includes('【Alyx人设/口癖上下文】'),
       has_current_user_message_block: msg.includes('【当前用户消息】'),
       preview: msg.slice(0, 220),
     } })}\n`);
   } catch {}
-  if (hasExplicitModelOverride && provider) agentParams.provider = provider;
-  if (hasExplicitModelOverride && model) agentParams.model = model;
+  if (provider) agentParams.provider = provider;
+  if (model) agentParams.model = model;
   if (typeof req.extra_system_prompt === 'string' && req.extra_system_prompt.trim()) agentParams.extraSystemPrompt = req.extra_system_prompt.trim();
   if (Array.isArray(req.attachments) && req.attachments.length) {
     agentParams.attachments = req.attachments;
     try {
-      process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, attachment_size_chars: req.attachments.slice(0, 4).reduce((n, item) => n + String(item?.content || '').length, 0), items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')), size_chars: String(item?.content || '').length })) } })}\n`);
+      process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')) })) } })}\n`);
     } catch {}
   }
   t0 = Date.now();
-  const agentSubmitStartedAt = t0;
   let agentResp;
-  let agentSubmitEndedAt = 0;
   try {
     emitPhase('worker_agent_submit_started');
     agentResp = await caller('agent', agentParams, false, timeoutMs);
-    agentSubmitEndedAt = Date.now();
-    timings.agent_submit_ms = agentSubmitEndedAt - t0;
-    timings.agent_submit_started_at = agentSubmitStartedAt;
-    timings.agent_submit_ended_at = agentSubmitEndedAt;
+    timings.agent_submit_ms = Date.now() - t0;
     emitPhase('worker_agent_submit_success', { agent_submit_ms: timings.agent_submit_ms });
   } catch (err) {
     throw phaseError('agent_submit', err);
@@ -690,39 +519,19 @@ export async function runFlow(caller, req) {
   const runId = agentResp?.runId || agentResp?.result?.runId || agentResp?.payload?.runId;
   if (!runId) throw phaseError('agent_submit', new Error('missing_run_id'));
   t0 = Date.now();
-  const agentWaitStartedAt = t0;
   let waited;
-  let runStartedAt = 0;
-  let runEndedAt = 0;
   try {
     emitPhase('worker_agent_wait_started');
-    const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 12000) : timeoutMs;
+    const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 6000) : timeoutMs;
     waited = await caller('agent.wait', { runId, timeoutMs: effectiveWaitMs }, true, effectiveWaitMs + 5000);
-    const agentWaitEndedAt = Date.now();
-    timings.agent_wait_ms = agentWaitEndedAt - t0;
+    timings.agent_wait_ms = Date.now() - t0;
     timings.agent_wait_timeout_ms = effectiveWaitMs;
-    timings.agent_wait_started_at = agentWaitStartedAt;
-    timings.agent_wait_ended_at = agentWaitEndedAt;
-    const waitStatus = String(waited?.status || '').toLowerCase();
-    timings.agent_wait_status = waitStatus || '';
-    runStartedAt = Number(waited?.startedAt || 0);
-    runEndedAt = Number(waited?.endedAt || 0);
-    if (runStartedAt > 0) timings.run_started_at = runStartedAt;
-    if (runEndedAt > 0) timings.run_ended_at = runEndedAt;
-    if (runStartedAt > 0 && runEndedAt >= runStartedAt) timings.run_exec_ms = runEndedAt - runStartedAt;
-    if (runStartedAt > 0 && agentSubmitEndedAt > 0) timings.submit_to_run_start_ms = Math.max(0, runStartedAt - agentSubmitEndedAt);
-    if (runEndedAt > 0) timings.run_end_to_wait_return_ms = Math.max(0, agentWaitEndedAt - runEndedAt);
-    emitPhase('worker_agent_wait_success', { agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: effectiveWaitMs, agent_wait_status: timings.agent_wait_status || '' });
+    emitPhase('worker_agent_wait_success', { agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: effectiveWaitMs });
   } catch (err) {
     throw phaseError('agent_wait', err);
   }
   writeDebugArtifact('agent-wait', waited);
-  let reply = extractReplyBundle(waited, {
-    currentUserMessage: req.current_user_message || req.message,
-    currentSpeaker: req.current_speaker || {},
-    sinceTimestampMs: runStartedAt || agentSubmitStartedAt,
-    untilTimestampMs: runEndedAt || 0,
-  });
+  let reply = extractReply(waited);
   agentWaitPayloadUsed = !!reply;
   let profile = extractProfile(waited, Date.now() - started);
   let latestAssistantTimestamp = 0;
@@ -730,7 +539,7 @@ export async function runFlow(caller, req) {
     try {
       emitPhase('worker_gateway_session_get_started', { step: 'fallback' });
       t0 = Date.now();
-      let sess = await caller('sessions.get', { key: sessionKey, limit: 30 }, false, 15000);
+      let sess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
       timings.sessions_get_fallback_ms = Date.now() - t0;
       writeDebugArtifact('sessions-get', sess);
       sessionsGetUsed = true;
@@ -742,24 +551,16 @@ export async function runFlow(caller, req) {
           if (authorOk && ts > latestAssistantTimestamp) latestAssistantTimestamp = ts;
         }
       }
-      reply = extractReplyBundle(sess, {
-        currentUserMessage: req.current_user_message || req.message,
-        currentSpeaker: req.current_speaker || {},
-        sinceTimestampMs: runStartedAt || agentSubmitStartedAt,
-        untilTimestampMs: runEndedAt || 0,
-      });
+      reply = extractReply(sess);
       profile = extractProfile(sess, Date.now() - started);
       emitPhase('worker_gateway_session_get_success', { step: 'fallback', sessions_get_fallback_ms: timings.sessions_get_fallback_ms });
       if (!reply) {
-        // Keep fallback retrieval fast when agent.wait already reached terminal ok,
-        // and only use slower retries on explicit timeout/error paths.
-        const waitStatus = String(waited?.status || '').toLowerCase();
-        const pollIntervalsMs = waitStatus === 'ok' ? [120, 220, 400] : [900, 1500, 2200];
+        const pollIntervalsMs = [1200, 1800, 2500];
         timings.sessions_get_retry_count = 0;
         for (const waitMs of pollIntervalsMs) {
           await sleep(waitMs);
           timings.sessions_get_retry_count += 1;
-          const retrySess = await caller('sessions.get', { key: sessionKey, limit: 30 }, false, 15000);
+          const retrySess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
           writeDebugArtifact(`sessions-get-retry-${timings.sessions_get_retry_count}`, retrySess);
           if (Array.isArray(retrySess?.messages)) {
             for (const msg of retrySess.messages) {
@@ -769,12 +570,7 @@ export async function runFlow(caller, req) {
               if (authorOk && ts > latestAssistantTimestamp) latestAssistantTimestamp = ts;
             }
           }
-          reply = extractReplyBundle(retrySess, {
-            currentUserMessage: req.current_user_message || req.message,
-            currentSpeaker: req.current_speaker || {},
-            sinceTimestampMs: runStartedAt || agentSubmitStartedAt,
-            untilTimestampMs: runEndedAt || 0,
-          });
+          reply = extractReply(retrySess);
           profile = extractProfile(retrySess, Date.now() - started);
           if (reply) break;
         }
@@ -794,9 +590,6 @@ export async function runFlow(caller, req) {
     err.latestAssistantTimestamp = latestAssistantTimestamp;
     throw phaseError('normalize_reply', err);
   }
-  // Mark this session as recently healthy to avoid redundant precheck calls
-  // on the next turn inside TTL window.
-  RECENT_SESSION_PRECHECK.set(sessionKey, Date.now());
   profile.rpc_timings = timings;
   let cleanReply;
   try {

@@ -15,10 +15,9 @@ from qq_agent_service.app.async_reply import release, send_deferred_result, shou
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
-from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
-from qq_agent_service.app.model_backend import generate_reply as generate_model_reply, requires_web_lookup
+from qq_agent_service.app.manager_core import classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
+from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
-from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.security import refusal_reply, should_refuse
 from qq_agent_service.app.random_reply import maybe_random_reply
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -48,42 +47,23 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     raw = str(content or '').strip()
     if not raw:
         return False, 'none', '', ''
-
-    alias_tokens = ('alyx', '猫猫', '猫娘', '小猫娘')
-    alias_group = r'(?:alyx|猫猫|猫娘|小猫娘)'
-
-    # @Alyx / ＠Alyx / @猫猫 / @猫娘 前缀
-    m_at = re.match(rf'^[\s\u3000]*[@＠]\s*({alias_group})(?=$|[\s\u3000:：,，。.!?！？])', raw, flags=re.I)
+    # @Alyx / ＠Alyx 前缀
+    m_at = re.match(r'^[\s\u3000]*[@＠]\s*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
     if m_at:
         prefix = raw[:m_at.end()].strip()
-        clean = re.sub(rf'^[\s\u3000]*[@＠]\s*{alias_group}[\s\u3000:：,，。]*', '', raw, flags=re.I).strip()
+        clean = re.sub(r'^[\s\u3000]*[@＠]\s*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
         return True, 'textual_at', prefix, clean
-    # Alyx/猫猫/猫娘 开头
-    m_name = re.match(rf'^[\s\u3000]*({alias_group})(?=$|[\s\u3000:：,，。.!?！？]|[你在醒帮查看给要能会讲说评怎干搞陪])', raw, flags=re.I)
+    # Alyx 开头
+    m_name = re.match(r'^[\s\u3000]*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
     if m_name:
         prefix = raw[:m_name.end()].strip()
-        clean = re.sub(rf'^[\s\u3000]*{alias_group}[\s\u3000:：,，。]*', '', raw, flags=re.I).strip()
-        return True, 'textual_alias', prefix, clean
-    # Alyx/猫猫/猫娘 开头 + 无分隔常见唤醒短句白名单
-    m_head = re.match(rf'^[\s\u3000]*({alias_group})(.+)$', raw, flags=re.I)
-    if m_head:
-        suffix = str(m_head.group(2) or '').strip()
-        wake_starts = (
-            '在不在', '在吗', '醒醒', '你好', '帮我', '帮忙', '查', '查询', '绑定', '怎么看', '你怎么看', 'help', '帮助'
-        )
-        if any(suffix.lower().startswith(x.lower()) for x in wake_starts):
-            return True, 'textual_alias', str(m_head.group(1) or 'Alyx'), suffix
-    # 尾部 @Alyx / @猫猫 / @猫娘
-    m_tail = re.search(rf'([\s\u3000]*[@＠]\s*{alias_group}[\s\u3000]*)$', raw, flags=re.I)
+        clean = re.sub(r'^[\s\u3000]*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
+        return True, 'textual_name', prefix, clean
+    # 尾部 @Alyx
+    m_tail = re.search(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', raw, flags=re.I)
     if m_tail:
-        clean = re.sub(rf'([\s\u3000]*[@＠]\s*{alias_group}[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，。:：')
+        clean = re.sub(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，:：')
         return True, 'textual_at_tail', m_tail.group(0).strip(), clean
-    # 非@自然提及 Alyx，或明确把话递给猫猫/猫娘：接入 QQMA，但保留原句给模型理解上下文。
-    if re.search(r'(?<![A-Za-z0-9_])alyx(?![A-Za-z0-9_])', raw, flags=re.I):
-        return True, 'textual_alias_embedded', 'Alyx', raw
-    if any(token in raw for token in alias_tokens[1:]) and re.search(r'(问|叫|让|找|给|看看|听听|觉得|怎么看|你)', raw):
-        matched = next((token for token in alias_tokens[1:] if token in raw), '')
-        return True, 'textual_alias_embedded', matched, raw
     return False, 'none', '', raw
 
 
@@ -157,11 +137,9 @@ def _build_current_speaker(scene: str, user_id: str | None, group_id: str | None
     return {
         'user_id': uid,
         'group_id': gid,
-        'display_name': str(display_name or sender_card or nickname or uid)[:120],
-        'card': str(sender_card or '')[:120],
-        'sender_card': str(sender_card or '')[:120],
-        'nickname': str(nickname or '')[:120],
-        'sender_nickname': str(nickname or '')[:120],
+        'display_name': str(display_name or sender_card or nickname or uid)[:80],
+        'card': str(sender_card or '')[:80],
+        'nickname': str(nickname or '')[:80],
         'wotb_binding': {
             'nickname': str(binding.get('nickname') or ''),
             'server': str(binding.get('region') or ''),
@@ -169,66 +147,6 @@ def _build_current_speaker(scene: str, user_id: str | None, group_id: str | None
         } if binding else {},
         'roles': [_role_label(uid)],
     }
-
-
-def _extract_mentioned_users(message_segments: list[dict] | None, group_id: str | None) -> list[dict[str, Any]]:
-    mentioned_ids: list[str] = []
-    for seg in message_segments or []:
-        if not isinstance(seg, dict) or str(seg.get('type') or '') != 'at':
-            continue
-        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-        qq = str(data.get('qq') or data.get('user_id') or '').strip()
-        if qq and qq != 'all' and qq not in mentioned_ids:
-            mentioned_ids.append(qq)
-    out: list[dict[str, Any]] = []
-    gid = str(group_id or '').strip()
-    for uid in mentioned_ids[:8]:
-        card = ''
-        nick = ''
-        role = ''
-        if gid:
-            try:
-                res = get_napcat_client().get_group_member_info(gid, uid, no_cache=False)
-                body = res.get('body') if isinstance(res.get('body'), dict) else {}
-                data = body.get('data') if isinstance(body.get('data'), dict) else body
-                if isinstance(data, dict):
-                    card = str(data.get('card') or '').strip()
-                    nick = str(data.get('nickname') or '').strip()
-                    role = str(data.get('role') or '').strip()
-            except Exception:
-                pass
-        out.append({
-            'user_id': uid,
-            'group_id': gid,
-            'display_name': card or nick or uid,
-            'sender_card': card,
-            'nickname': nick,
-            'role': role,
-            'profile_path': f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_profiles/{uid}.json',
-        })
-    return out
-
-
-
-def _enrich_text_with_mentioned_users(text: str, mentioned_users: list[dict[str, Any]]) -> str:
-    out = str(text or '')
-    for item in mentioned_users or []:
-        if not isinstance(item, dict):
-            continue
-        uid = str(item.get('user_id') or '').strip()
-        if not uid:
-            continue
-        card = str(item.get('sender_card') or '').strip()
-        nick = str(item.get('nickname') or '').strip()
-        display = str(item.get('display_name') or card or nick or uid).strip()
-        label_parts = [f'user_id:{uid}']
-        if card:
-            label_parts.append(f'群名片:{card}')
-        if nick and nick != card:
-            label_parts.append(f'QQ昵称:{nick}')
-        enriched = f"@{display}（{'; '.join(label_parts)}）"
-        out = out.replace(f'@{uid}', enriched)
-    return out
 
 
 def _deterministic_identity_reply(scene: str, user_id: str | None, group_id: str | None, sender_card: str, nickname: str) -> str:
@@ -292,17 +210,8 @@ def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
     return task_type in {'unsafe', 'persona_memory_command'}
 
 
-def _quota_cost_for_message(content: str, task_type: str) -> int:
-    return 2 if requires_web_lookup(content, task_type) else 1
-
-
 def _quota_exceeded_reply(info: dict[str, Any]) -> str:
-    quota = int(info.get('quota', 0) or 0)
-    cost = int(info.get('cost', 1) or 1)
-    remaining = int(info.get('remaining', 0) or 0)
-    if cost > 1 and remaining < cost:
-        return f"联网查询需要消耗 {cost} 次对话额度喵。你今天还剩 {remaining} 次，当前每日额度是 {quota} 次。"
-    return f"今天的 Alyx 对话次数用完了喵。你当前每日额度是 {quota} 次。加油提升你的群成员等级或者争取成为干部，能解锁更多额度哦。"
+    return f"今天的 Alyx 对话次数用完了喵。你当前每日额度是 {int(info.get('quota', 0) or 0)} 次。加油提升你的群成员等级或者争取成为干部，能解锁更多额度哦。"
 
 
 def _sender_card_compliance(sender_card: str, user_id: str | None = None) -> tuple[bool, str]:
@@ -657,7 +566,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({"event_type": "acl_revoke", "payload": {"operator": user_id, "target": target}})
             return f'已撤销 {target}', audit_events
         if action == 'list':
-            return acl_summary(), audit_events
+            return acl_summary(target), audit_events
 
     cfg = load_config()
     input_cfg = (cfg.get('input_policy', {}) or {}) if isinstance(cfg, dict) else {}
@@ -801,11 +710,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             append_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
 
-    quoted_message_id_for_precheck = _extract_quoted_message_id(message_segments)
-    quoted_message_for_precheck = None
-    if quoted_message_id_for_precheck and any(k in re.sub(r'\s+', '', str(content or '')) for k in ('确认绑定', '替他确认绑定', '确认给他绑定', '帮他绑定这个')):
-        quoted_message_for_precheck, _, _ = _resolve_quoted_message(message_segments, message_id)
-
     auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(content, {
         'scene': scene,
         'user_id': str(user_id or ''),
@@ -818,8 +722,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'media': media or {},
         'message_segments': message_segments or [],
         'message_id': message_id,
-        'quoted_message_id': quoted_message_id_for_precheck,
-        'quoted_message': quoted_message_for_precheck or {},
         'timestamp': timestamp,
         'content': content,
         'dry_run': dry_run,
@@ -1020,7 +922,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     quota_checked = False
-    quota_cost_charged = 0
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
     if str(payload_preview.get('task_type', '') or '') == 'knowledge_native':
@@ -1039,17 +940,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not try_acquire(conversation_id):
             audit_events.append({'event_type': 'async_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
             return str(async_cfg.get('busy_reply', '上一条还在想喵，等我一下。')), audit_events
-        classified_task_type = classify_task_type(content)
-        if scene == 'group' and not _quota_exempt(classified_task_type, weekly_report_control):
-            quota_cost = _quota_cost_for_message(content, task_type or classified_task_type)
-            quota_info = check_group_level_quota(group_id, user_id, cost=quota_cost)
-            audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'cost': quota_cost, 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
+        if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
+            quota_info = check_group_level_quota(group_id, user_id)
+            audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
             if not quota_info.get('allowed', True):
                 release(conversation_id)
                 return _quota_exceeded_reply(quota_info), audit_events
-            increment_group_level_usage(group_id, user_id, amount=quota_cost)
+            increment_group_level_usage(group_id, user_id)
             quota_checked = True
-            quota_cost_charged = quota_cost
         audit_events.append({'event_type': 'async_reply_started', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'task_type': task_type}})
         completed_in_time, result = wait_briefly_or_defer(scene, str(user_id or ''), str(group_id or ''), content, str(message_id or ''), conversation_id, task_type)
         if completed_in_time and isinstance(result, dict):
@@ -1066,16 +964,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return str((cfg.get('async_reply', {}) or {}).get('busy_reply', '上一条还在处理，等一下喵。')), audit_events
     acquired_sync_lock = True
     try:
-        classified_task_type = classify_task_type(content)
-        if scene == 'group' and not _quota_exempt(classified_task_type, weekly_report_control):
-            quota_cost = _quota_cost_for_message(content, task_type or classified_task_type)
-            quota_info = check_group_level_quota(group_id, user_id, cost=quota_cost)
-            audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'cost': quota_cost, 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
+        if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
+            quota_info = check_group_level_quota(group_id, user_id)
+            audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
             if not quota_info.get('allowed', True):
                 return _quota_exceeded_reply(quota_info), audit_events
-            increment_group_level_usage(group_id, user_id, amount=quota_cost)
+            increment_group_level_usage(group_id, user_id)
             quota_checked = True
-            quota_cost_charged = quota_cost
         payload = payload_preview
         identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
         quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
@@ -1096,9 +991,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         else:
             audit_events.append({'event_type': 'quoted_context_absent', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
         current_text = str(content or '').strip()
-        mentioned_users = _extract_mentioned_users(message_segments, str(group_id or ''))
-        current_text_for_model = _enrich_text_with_mentioned_users(current_text, mentioned_users)
-        composed_user_input = f"{identity_context} 当前用户消息：{current_text_for_model}"
+        composed_user_input = f"{identity_context} 当前用户消息：{current_text}"
         if quoted_context:
             composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
         user_profile = load_user_profile(str(user_id or ''))
@@ -1116,31 +1009,20 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             user_profile = {'user_id': sender_uid}
             audit_events.append({'event_type': 'user_profile_context_missing_minimal_used', 'payload': {'sender_user_id': sender_uid, 'profile_user_id_loaded': loaded_profile_user_id, 'match': False}})
         profile_summary = summarize_user_profile(user_profile, include_private=True)
-        user_profile_path = f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_profiles/{sender_uid}.json' if sender_uid else ''
         recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
         affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
-        persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
-        persona_context = str(persona_memory.get('persona_context', '') or '')
         direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
         long_openclaw_mode = bool(task_type in {'search', 'analysis', 'explain'} or len(current_text) > 60 or any(term in current_text for term in ['查', '搜', '最新', '下载', '测试版', '资格', '开放', 'iOS']))
-        is_web_like_long = bool(long_openclaw_mode and any(term in current_text for term in ['联网', '来源', '链接', '最新', 'OpenClaw', 'iOS', 'beta', '新闻']))
-        payload_budget_mode = 'web_long' if is_web_like_long else ('long' if long_openclaw_mode else 'short')
-        budget = {
-            'short': {'profile_chars': 700, 'recent_keep': 2, 'quoted_chars': 220, 'user_with_ids_chars': 900, 'current_msg_chars': 280},
-            'long': {'profile_chars': 520, 'recent_keep': 1, 'quoted_chars': 260, 'user_with_ids_chars': 760, 'current_msg_chars': 260},
-            'web_long': {'profile_chars': 320, 'recent_keep': 0, 'quoted_chars': 180, 'user_with_ids_chars': 560, 'current_msg_chars': 220},
-        }.get(payload_budget_mode, {'profile_chars': 700, 'recent_keep': 2, 'quoted_chars': 220, 'user_with_ids_chars': 900, 'current_msg_chars': 280})
-        compact_profile_summary = profile_summary[:int(budget.get('profile_chars', 700) or 700)]
-        compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:2] if payload_budget_mode in {'long', 'web_long'} else (list((user_profile.get('groups_seen') or {}).keys())[:6])) if isinstance(user_profile.get('groups_seen'), dict) else []
-        keep_recent = int(budget.get('recent_keep', 2) or 0)
-        compact_recent = [] if keep_recent <= 0 else (recent[-keep_recent:] if recent else [])
+        compact_profile_summary = profile_summary[:800] if long_openclaw_mode else profile_summary
+        compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else []) if long_openclaw_mode else (list((user_profile.get('groups_seen') or {}).keys())[:8] if isinstance(user_profile.get('groups_seen'), dict) else [])
+        compact_recent = recent[-1:] if long_openclaw_mode else recent[-3:]
         compact_quoted_context_obj = {
             'present': bool(quoted_context_obj.get('present')),
-            'text': str(quoted_context_obj.get('text') or '')[:int(budget.get('quoted_chars', 220) or 220)],
-        }
-        compact_quoted_text = str(quoted_context or '')[:int(budget.get('quoted_chars', 220) or 220)]
+            'text': str(quoted_context_obj.get('text') or '')[:300],
+        } if long_openclaw_mode else quoted_context_obj
+        compact_quoted_text = str(quoted_context or '')[:300] if long_openclaw_mode else quoted_context
         before_chars_est = len(str(content or '')) + len(str(profile_summary or '')) + len(str(quoted_context or '')) + sum(len(str(x)) for x in recent[-3:])
-        hard_compact = bool(payload_budget_mode in {'long', 'web_long'} and (before_chars_est > 4500 or len(current_text) > int(budget.get('current_msg_chars', 260) or 260) or 'iOS' in current_text))
+        hard_compact = bool(long_openclaw_mode and (before_chars_est > 6000 or len(current_text) > 200 or 'iOS' in current_text))
         if hard_compact:
             compact_profile_summary = profile_summary[:500]
             compact_recent = recent[-1:] if recent else []
@@ -1148,7 +1030,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             compact_quoted_text = str(quoted_context or '')[:500]
         payload.update({
             '_ingress_started_at': time.time(),
-            'raw_content': (current_text_for_model[:int(budget.get('current_msg_chars', 280) or 280)] if payload_budget_mode in {'long', 'web_long'} else current_text_for_model),
+            'raw_content': current_text if long_openclaw_mode else content,
             'user_profile': {
                 'user_id': str(user_id or ''),
                 'display_name': str(display_name or ''),
@@ -1161,23 +1043,21 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'user_id': str(user_id or ''),
                 'profile_summary': compact_profile_summary,
                 'recent_user_memory_count': recent_user_memory_count,
-                'profile_path': user_profile_path,
                 'groups_seen': compact_groups_seen,
                 'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
                 'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
                 'affinity': affinity_ctx,
             },
             'current_speaker': current_speaker,
-            'mentioned_users': mentioned_users,
-            'user_input_with_ids': '' if hard_compact else composed_user_input[:int(budget.get('user_with_ids_chars', 900) or 900)],
-            'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text_for_model}",
-            'current_user_message': current_text_for_model[:int(budget.get('current_msg_chars', 280) or 280)],
+            'user_input_with_ids': '' if hard_compact else (composed_user_input[:1200] if long_openclaw_mode else composed_user_input),
+            'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
+            'current_user_message': current_text,
             'quoted_context': compact_quoted_context_obj,
             'quoted_context_text': compact_quoted_text,
             'debug_backend': '' if hard_compact else (debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent'),
             'debug_force_persistent_fail': False if hard_compact else bool(debug_force_persistent_fail),
             'conversation_context': {'recent': compact_recent, 'summary': ''},
-            'memory': {'persona_context': persona_context},
+            'memory': {'persona_context': ''},
             'knowledge_context': [],
             'answer_draft': '',
             'knowledge_memory_miss': False,
@@ -1192,11 +1072,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             },
         })
         audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
-        audit_events.append({'event_type': 'persona_context_attached', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'chars': len(persona_context), 'preview': persona_context[:160]}})
         audit_events.append({'event_type': 'user_profile_context_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'operation': 'read', 'recent_user_memory_count': recent_user_memory_count}})
         audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
         audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'has_wotb_binding': bool((current_speaker.get('wotb_binding') or {}).get('nickname'))}})
-        audit_events.append({'event_type': 'persistent_payload_mentioned_users_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'mentioned_count': len(payload.get('mentioned_users') if isinstance(payload.get('mentioned_users'), list) else [])}})
         audit_events.append({'event_type': 'persistent_payload_user_profile_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'profile_user_id_loaded': loaded_profile_user_id, 'match': profile_match}})
         audit_events.append({'event_type': 'affinity_context_attached', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'score': int(affinity_ctx.get('score', 50) or 50), 'level': str(affinity_ctx.get('level', 'neutral') or 'neutral')}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
@@ -1206,8 +1084,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             payload['long_hard_compact_before_chars'] = before_chars_est
             payload['long_hard_compact_after_chars'] = after_chars_est
             audit_events.append({'event_type': 'qqagent_long_hard_compact_applied', 'payload': {'before_chars': before_chars_est, 'after_chars': after_chars_est, 'recent_before': len(recent[-3:]), 'recent_after': len(compact_recent)}})
-        audit_events.append({'event_type': 'payload_budget_applied', 'payload': {'mode': payload_budget_mode, 'profile_chars': int(budget.get('profile_chars', 0) or 0), 'recent_keep': int(budget.get('recent_keep', 0) or 0), 'quoted_chars': int(budget.get('quoted_chars', 0) or 0), 'user_with_ids_chars': int(budget.get('user_with_ids_chars', 0) or 0), 'current_msg_chars': int(budget.get('current_msg_chars', 0) or 0), 'hard_compact': bool(hard_compact)}})
-        audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': current_text[:300], 'current_text_for_model': current_text_for_model[:300], 'current_text_chars': len(current_text)}})
+        audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': current_text[:300], 'current_text_chars': len(current_text)}})
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
             payload['quoted_message'] = {
@@ -1256,10 +1133,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             reply = '我目前没有找到这个问题的明确记录喵。你可以补充更多线索，我再帮你查。'
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
-        if scene == 'group' and quota_checked and quota_cost_charged < 2 and bool(profile.get('tool_search_called', False)):
-            increment_group_level_usage(group_id, user_id, amount=2 - quota_cost_charged)
-            audit_events.append({'event_type': 'group_quota_web_search_extra_charged', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'initial_cost': quota_cost_charged, 'extra_amount': 2 - quota_cost_charged}})
-            quota_cost_charged = 2
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
         affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
         if isinstance(affinity_meta, dict):

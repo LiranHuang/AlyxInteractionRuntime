@@ -1,0 +1,2958 @@
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import random
+import re
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.config_service import get_wotb_bindings_path
+from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
+from qq_agent_service.app.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
+from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+STATE_DIR = SERVICE_ROOT / 'state'
+STATE_PATH = STATE_DIR / 'ironblood_farm.json'
+LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
+DAILY_ENERGY = 10
+ENERGY_RECOVER_SECONDS = 20 * 60
+HOUSE_ENERGY_RECOVER_REDUCTION_RATE = 0.10
+HOUSE_MIN_ENERGY_RECOVER_RATE = 0.50
+HOUSE_BASE_SLOTS = 3
+WITHER_AFTER_READY_SECONDS = 12 * 60 * 60
+STEAL_EXPOSE_SECONDS = 10 * 60
+STEAL_COOLDOWN_SECONDS = 10 * 60
+SCARECROW_MAX_STACKS = 4
+SCARECROW_STEAL_BLOCK_RATE = 0.20
+SCARECROW_PRICE_INCREMENT = 20
+CARE_SPEEDUP_RATE = 0.10
+DAILY_WITHDRAW_MERIT_CAP = 5
+RECHARGE_FARM_COIN_PER_MERIT = 20
+WITHDRAW_FARM_COIN_PER_MERIT = 100
+INITIAL_FARM_COINS = 20
+INITIAL_FIELDS = 1
+MAX_FIELDS = 6
+FIELD_BASE_COST = 100
+FIELD_COST_INCREMENT = 20
+MONTHLY_SHIPPING_DAY = 1
+SHIPPING_DAY_FARM_COIN_MULTIPLIER = 2
+BOT_QQ_IDS = {'2267236706'}
+
+HELP_COMMANDS = {'农场帮助', '铁血农场帮助'}
+STATUS_COMMANDS = {'铁血农场', '我的农场', '农场'}
+OTHER_STATUS_COMMANDS = {'他的农场', '她的农场', 'ta的农场', 'TA的农场', '对方农场'}
+FARM_COMMANDS = {'种田', '农场种田', '种植', '农场种植'}
+HARVEST_COMMANDS = {'收获', '农场收获', '收菜'}
+CARE_COMMANDS = {'施肥', '浇水', '农场施肥', '农场浇水'}
+CARE_BOTH_COMMANDS = {'施肥浇水', '浇水施肥', '农场施肥浇水', '农场浇水施肥'}
+STEAL_COMMANDS = {'偷菜', '农场偷菜'}
+BUY_FIELD_COMMANDS = {'购买农田', '农场购买农田', '扩建农田', '农场扩建'}
+FISH_COMMANDS = {'钓鱼', '农场钓鱼'}
+SHOP_COMMANDS = {'农场商店'}
+FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小屋家具'}
+BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
+SPECIALIZATION_COMMANDS = {'农场专精', '铁血农场专精'}
+NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托'}
+PROCESS_COMMANDS = {'农场加工', '加工'}
+DISASTER_COMMANDS = {'农场灾害', '农场保险', '购买保险', '农场购买保险'}
+HOUSE_COMMANDS = {'农场小屋', '我的小屋', '小屋'}
+SELL_COMMANDS = {'出售收成', '出售农产', '农场出售', '出售作物', '出售渔获', '出售垃圾', '出售杂物'}
+ORDER_COMMANDS = {'农场订单', '今日订单'}
+LOGISTICS_COMMANDS = {'军团后勤', '军团后勤订单', '后勤订单', '查看后勤订单'}
+SELL_PREFIXES = ('出售收成', '出售农产', '农场出售', '出售作物', '出售渔获', '出售垃圾', '出售杂物')
+BUILDING_UPGRADE_PREFIXES = ('升级建筑', '农场升级建筑', '农场升级', '升级')
+HOUSE_EXPAND_PREFIXES = ('扩建小屋', '农场扩建小屋')
+SPECIALIZATION_PREFIXES = ('选择专精', '农场选择专精', '切换专精', '农场切换专精')
+PROCESS_PREFIXES = ('农场加工', '加工')
+LOGISTICS_SUBMIT_PREFIXES = ('后勤提交', '提交后勤', '军团后勤提交', '提交军团后勤')
+RECHARGE_PREFIXES = ('农场币充值', '充值农场币')
+WITHDRAW_PREFIXES = ('农场币提现', '提现农场币')
+DEX_COMMANDS = {'农场图鉴'}
+RANK_COMMANDS = {'农场排行', '农场排行榜'}
+TV_COMMANDS = {'农场电视', '农场TV', '铁血农场电视', '农场预报', '农场天气', '农场日历'}
+TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(TV_COMMANDS, key=len, reverse=True))})\s*\d{{1,2}}")
+
+CROPS = [
+    {'name': '小麦', 'value': 3, 'weight': 24}, {'name': '土豆', 'value': 4, 'weight': 20},
+    {'name': '番茄', 'value': 6, 'weight': 16}, {'name': '玉米', 'value': 8, 'weight': 14},
+    {'name': '南瓜', 'value': 12, 'weight': 8}, {'name': '草莓', 'value': 16, 'weight': 6},
+    {'name': '铁血辣椒', 'value': 24, 'weight': 3}, {'name': '银叶白菜', 'value': 32, 'weight': 2},
+    {'name': '黄金麦穗', 'value': 60, 'weight': 1},
+]
+CROP_GROW_MINUTES = {
+    '小麦': 10, '土豆': 15, '番茄': 20, '玉米': 30, '南瓜': 45,
+    '草莓': 60, '铁血辣椒': 90, '银叶白菜': 120, '黄金麦穗': 180,
+}
+CROP_BY_NAME = {str(item['name']): item for item in CROPS}
+SEED_NAMES = {f'{name}种子' for name in CROP_BY_NAME}
+STARTER_SEEDS = {'小麦种子': 3, '土豆种子': 2}
+FISH = [
+    {'name': '鲫鱼', 'value': 1, 'weight': 26}, {'name': '鲤鱼', 'value': 2, 'weight': 22},
+    {'name': '鲈鱼', 'value': 2, 'weight': 16}, {'name': '鳗鱼', 'value': 3, 'weight': 8},
+    {'name': '锦鲤', 'value': 5, 'weight': 4}, {'name': '银鳞鱼', 'value': 6, 'weight': 3},
+    {'name': '铁血锦鲤', 'value': 18, 'weight': 1}, {'name': '装甲鲟鱼', 'value': 22, 'weight': 1},
+]
+FISH_KING_CHANCE = 0.01
+SEASONAL_FISH_KINGS = {
+    'spring': {'name': '春潮鱼王', 'value': 80, 'season': '春季'},
+    'summer': {'name': '炎夏鱼王', 'value': 80, 'season': '夏季'},
+    'autumn': {'name': '秋汛鱼王', 'value': 80, 'season': '秋季'},
+    'winter': {'name': '寒渊鱼王', 'value': 80, 'season': '冬季'},
+}
+FISH_KING_NAMES = {str(item['name']) for item in SEASONAL_FISH_KINGS.values()}
+FISH_KING_VALUES = {str(item['name']): int(item['value']) for item in SEASONAL_FISH_KINGS.values()}
+JUNK = [
+    {'name': '破履带', 'value': 2, 'weight': 6}, {'name': '旧靴子', 'value': 1, 'weight': 8},
+    {'name': '螺丝', 'value': 1, 'weight': 10}, {'name': '旧战报', 'value': 1, 'weight': 4},
+    {'name': '补给箱', 'value': 4, 'weight': 2},
+]
+SHOP = {
+    '高级鱼饵': {'price': 6, 'kind': 'item', 'item': '高级鱼饵', 'desc': '下次钓鱼稀有率提升'},
+    '丰收肥料': {'price': 18, 'kind': 'item', 'item': '丰收肥料', 'desc': '下次收获产量×2'},
+    '幸运水桶': {'price': 18, 'kind': 'buff', 'buff': 'lucky_bucket', 'desc': '今日钓鱼垃圾率下降'},
+    '温室券': {'price': 30, 'kind': 'item', 'item': '温室券', 'desc': '下次播种立即成熟'},
+    '自动照料卡': {'price': 24, 'kind': 'item', 'item': '自动照料卡', 'desc': '今日前 3 次种田不消耗行动力'},
+    '活力饮料': {'price': 10, 'kind': 'item', 'item': '活力饮料', 'desc': '使用后恢复 1 点行动力'},
+    '稻草人': {'price': 30, 'kind': 'defense', 'desc': '永久防偷概率 +20%，最多叠加 4 个'},
+    '小麦种子': {'price': 8, 'kind': 'seed', 'seed': '小麦种子', 'count': 3, 'desc': '获得小麦种子×3'},
+    '土豆种子': {'price': 10, 'kind': 'seed', 'seed': '土豆种子', 'count': 3, 'desc': '获得土豆种子×3'},
+    '番茄种子': {'price': 16, 'kind': 'seed', 'seed': '番茄种子', 'count': 3, 'desc': '获得番茄种子×3'},
+    '玉米种子': {'price': 20, 'kind': 'seed', 'seed': '玉米种子', 'count': 3, 'desc': '获得玉米种子×3'},
+}
+
+FURNITURE = {
+    '简易木桌': {'price': 30, 'slot': '桌子', 'tier': 1, 'desc': '朴素但可靠的农场桌'},
+    '橡木餐桌': {'price': 90, 'slot': '桌子', 'tier': 2, 'desc': '更体面的会客餐桌'},
+    '指挥官长桌': {'price': 180, 'slot': '桌子', 'tier': 3, 'desc': '适合摊开订单和图鉴的长桌'},
+    '草垫小床': {'price': 40, 'slot': '床铺', 'tier': 1, 'desc': '能睡，但会扎背'},
+    '木架单人床': {'price': 110, 'slot': '床铺', 'tier': 2, 'desc': '恢复感明显更强'},
+    '铁血软床': {'price': 220, 'slot': '床铺', 'tier': 3, 'desc': '小屋里最想赖床的位置'},
+    '旧木柜': {'price': 35, 'slot': '柜子', 'tier': 1, 'desc': '存放种子和旧战报'},
+    '玻璃展示柜': {'price': 120, 'slot': '柜子', 'tier': 2, 'desc': '适合展示图鉴收藏'},
+    '军需收藏柜': {'price': 240, 'slot': '柜子', 'tier': 3, 'desc': '小屋收藏核心家具'},
+    '纸糊灯笼': {'price': 25, 'slot': '灯具', 'tier': 1, 'desc': '照亮一点点夜色'},
+    '暖光台灯': {'price': 80, 'slot': '灯具', 'tier': 2, 'desc': '小屋氛围提升'},
+    '战术吊灯': {'price': 160, 'slot': '灯具', 'tier': 3, 'desc': '又亮又有仪式感'},
+}
+for _name, _item in FURNITURE.items():
+    SHOP[_name] = {'price': int(_item['price']), 'kind': 'furniture', 'furniture': _name, 'desc': _item['desc']}
+
+FISHING_RODS = (
+    {'name': '竹制鱼竿', 'price': 80, 'level': 1, 'bonus': 1, 'desc': '入门鱼竿，钓鱼品质小幅提升'},
+    {'name': '铁制鱼竿', 'price': 180, 'level': 2, 'bonus': 2, 'desc': '结实耐用，进一步降低断线风险'},
+    {'name': '复合鱼竿', 'price': 280, 'level': 3, 'bonus': 3, 'desc': '复合材料鱼竿，兼顾强度和灵敏度'},
+    {'name': '金色鱼竿', 'price': 400, 'level': 4, 'bonus': 4, 'desc': '高级鱼竿，永久提升钓鱼品质'},
+)
+FISHING_ROD_BY_NAME = {str(item['name']): item for item in FISHING_RODS}
+FISHING_ROD_BY_LEVEL = {int(item['level']): item for item in FISHING_RODS}
+MAX_FISHING_ROD_LEVEL = max(FISHING_ROD_BY_LEVEL)
+for _rod in FISHING_RODS:
+    SHOP[str(_rod['name'])] = {'price': int(_rod['price']), 'kind': 'rod_upgrade', 'rod': str(_rod['name']), 'desc': str(_rod['desc'])}
+
+SHOP_ALIASES = {'鱼饵': '高级鱼饵', '肥料': '丰收肥料', '水桶': '幸运水桶', '温室': '温室券', '照料卡': '自动照料卡', '饮料': '活力饮料', '活力': '活力饮料', '体力饮料': '活力饮料', '稻草': '稻草人', '防偷': '稻草人', '鱼竿': '鱼竿', '钓竿': '鱼竿', '钓鱼竿': '鱼竿', '复合竿': '复合鱼竿', '小麦': '小麦种子', '土豆': '土豆种子', '番茄': '番茄种子', '玉米': '玉米种子', '木桌': '简易木桌', '桌子': '简易木桌', '床': '草垫小床', '床铺': '草垫小床', '柜子': '旧木柜', '灯': '纸糊灯笼', '灯具': '纸糊灯笼'}
+
+BUILDINGS = {
+    '谷仓': {'max': 3, 'costs': [80, 160, 300], 'desc': '每日订单奖励 +5%/级'},
+    '温室': {'max': 3, 'costs': [100, 200, 360], 'desc': '作物成熟时间 -5%/级，轻微抗灾'},
+    '鱼塘': {'max': 3, 'costs': [90, 180, 320], 'desc': '钓鱼品质/稀有率 +1/级'},
+    '加工坊': {'max': 3, 'costs': [120, 240, 420], 'desc': '解锁料理/军需品加工'},
+    '保险站': {'max': 3, 'costs': [70, 140, 260], 'desc': '降低每日保险价格'},
+    '农场小屋': {'max': 5, 'costs': [80, 160, 260, 380, 520], 'desc': '展示位 +1/级，体力恢复时间 -10%/级'},
+}
+BUILDING_ALIASES = {'仓库': '谷仓', '温室大棚': '温室', '鱼池': '鱼塘', '工坊': '加工坊', '厨房': '加工坊', '保险': '保险站', '小屋': '农场小屋', '房子': '农场小屋', '农舍': '农场小屋'}
+SPECIALIZATIONS = {
+    '种植户': '作物成熟更快，收获品质略升。',
+    '渔夫': '钓鱼稀有率/品质更高。',
+    '后勤官': '订单和委托农场币奖励更高。',
+    '工匠': '加工有概率额外产出。',
+}
+SPECIALIZATION_ALIASES = {'种植': '种植户', '农夫': '种植户', '钓鱼': '渔夫', '钓手': '渔夫', '后勤': '后勤官', '后勤员': '后勤官', '后勤官': '后勤官', '商人': '后勤官', '加工': '工匠', '厨师': '工匠'}
+SPECIALIZATION_SWITCH_COST = 80
+SPECIALIZATION_SKILL = {'种植户': 'planting', '渔夫': 'fishing', '后勤官': 'logistics', '工匠': 'crafting'}
+SKILL_LABELS = {'planting': '种植', 'fishing': '钓鱼', 'logistics': '后勤', 'crafting': '工匠'}
+PROCESSED_PRODUCTS = {'军需面包': 10, '番茄鱼汤': 15, '战地炖菜': 18, '锦鲤便当': 24, '丰收餐包': 36}
+PROCESS_RECIPES = {
+    '军需面包': {'level': 1, 'req': {'小麦': 2}, 'out': {'军需面包': 1}},
+    '番茄鱼汤': {'level': 1, 'req': {'番茄': 1, '鲫鱼': 1}, 'out': {'番茄鱼汤': 1}},
+    '战地炖菜': {'level': 2, 'req': {'土豆': 1, '玉米': 1}, 'out': {'战地炖菜': 1}},
+    '锦鲤便当': {'level': 2, 'req': {'鲤鱼': 2, '番茄': 1}, 'out': {'锦鲤便当': 1}},
+    '丰收餐包': {'level': 3, 'req': {'军需面包': 1, '战地炖菜': 1}, 'out': {'丰收餐包': 1}},
+}
+NPCS = [
+    {'name': '猫猫军需官', 'req': {'军需面包': 1}, 'reward': 18, 'line': '军需处需要一份能边巡逻边吃的干粮。'},
+    {'name': '鹿鹿巡田员', 'req': {'番茄': 2, '土豆': 1}, 'reward': 22, 'line': '鹿鹿说田边补给要颜色好看一点。'},
+    {'name': '老渔夫', 'req': {'鲤鱼': 1, '螺丝': 1}, 'reward': 24, 'line': '老渔夫想修鱼竿，顺便加一道菜。'},
+    {'name': '分团炊事班', 'req': {'战地炖菜': 1}, 'reward': 30, 'line': '炊事班今天缺一锅热乎的。'},
+]
+DISASTERS = [
+    {'name': '平稳日', 'desc': '没有灾害，适合正常生产。', 'kind': 'none'},
+    {'name': '虫害预警', 'desc': '未投保时今日作物额外加成 -1，不影响基础收成。', 'kind': 'harvest_loss'},
+    {'name': '旱情', 'desc': '未投保时作物成熟时间 +10%。', 'kind': 'growth_slow'},
+    {'name': '暴雨积水', 'desc': '未投保时钓鱼判定 -2。', 'kind': 'fish_penalty'},
+]
+
+WEATHERS = [
+    ('晴天', '平平无奇，适合养老。', 0, 0), ('小雨', '作物产量略升。', 1, 0),
+    ('暴雨', '鱼更活跃，田里有点泥。', 0, 1), ('大风', '鱼线有点飘。', 0, -1),
+    ('丰收日', '作物额外丰收。', 1, 0), ('寒潮', '稀有鱼出没，作物无额外加成。', 0, 2),
+]
+
+FARM_EVENTS = [
+    '猫猫帮你赶走了虫子，田里安静得像刚开完会。', '鹿路过啃了一口菜，又心虚地留下几粒种子。',
+    '军需处路过巡田，夸你这块地很有后勤精神。', '雨后疯长，一片叶子支棱起来了。',
+    '虫害来袭，但被你及时拍散。', '田里挖出一枚旧螺丝，似乎来自某辆退役坦克。',
+    '牛牛路过踩歪了田埂，但土壤意外松软了。', '神秘商人留下了一包看不懂标签的种子。',
+    '资产盘点发现漏记的收成。', '分团采购员说今天菜相不错。',
+    '农场广播点名表扬你：摸鱼也要有纪律。', '铁血丰收旗在田边飘了一下。',
+    '你认真除草，草认真装死。', '一阵风吹过，麦穗像在敬礼。',
+    '后勤小队帮你搬了一趟筐。', '田里长出奇怪的辣椒，闻起来很有战斗力。',
+    '隔壁鱼塘的水汽让作物精神不少。', '你发现一小块肥沃黑土。',
+    '猫猫巡视完毕，批准这块地继续生产。', '鹿叼来一张“丰收许可证”。',
+    '田边出现神秘脚印，看起来像军靴也像鸭掌。', '一只麻雀偷看了你的作业式种田流程。',
+    '后勤账本上多了一行：今日表现稳定。', '小型彩虹落在田埂上。',
+    '你把稻草人摆得很有威慑力。', '一块石头被你挪开，下面全是好土。',
+    '风把旧战报吹进田里，作物读完更努力了。', '今天没有意外，这本身就是好事。',
+    '远处传来训练声，作物假装自己也在出勤。', '你给田浇水，田回报你一点安心。',
+    '田埂边的小旗被风吹直，看起来很像一次迷你阅兵。', '你检查排水沟，发现它今天比群聊还通畅。',
+    '一只猫蹲在田边监工，表情像在审核预算。', '农田边的木牌被你擦亮，作物看起来更有归属感。',
+    '你把土块敲碎，土块表示下次一定配合。', '远处传来集合号，叶子们整齐地抖了一下。',
+    '你巡视一圈，没有发现虫害，发现自己有点像老干部。', '田里冒出一阵清新的泥土味，适合继续劳动。',
+    '风从田垄穿过去，留下整齐的沙沙声。', '你给作物讲了一段战术课，作物沉默但看似听懂了。',
+    '旁边的牌子写着“禁止摸鱼”，但鱼塘方向传来可疑水声。', '你把工具摆整齐，后勤精神在此刻具象化。',
+    '一片叶子长得很有纪律，甚至像在站岗。', '土壤松软得刚刚好，适合让今天慢慢变好。',
+    '你绕着农田走了一圈，确认每块地都还在认真上班。', '小风吹过，稻草人的帽子歪出一点威严。',
+    '田边路过一队蚂蚁，纪律性强得令人沉默。', '你发现今天的田很安静，像一份没有 bug 的代码。',
+]
+FISH_LINE_BREAK_EVENTS = [
+    '大鱼猛地一拽，鱼线啪地断开，本轮钓鱼没有收获。',
+    '水下黑影拖着钩子一闪而过，鱼线断了，只剩你和风沉默对视。',
+    '鱼竿猛弯，鱼线承受不住断开了，本轮空手而归。',
+    '浮漂猛地下沉又弹起，鱼线留下最后一句“告辞”。',
+    '你刚想发力，鱼线先一步下班了。',
+    '鱼竿剧烈一抖，本轮只钓上来一声叹气。',
+    '水面平静下来，仿佛刚才什么都没发生，除了鱼线。',
+    '一阵大风配合水下拉扯，鱼线当场选择退休。',
+]
+
+FISH_EVENTS = [
+    '大鱼上钩，鱼竿弯成了问号。', '你钓到一只旧靴子，它看起来资历很老。',
+    '水面金光一闪，鱼群开始加班。', '鱼线差点断了，但你稳住了。',
+    '钓上来一张旧战报，湿得很有历史感。', '鱼开始盯着你，局势一度反客为主。',
+    '鹿把鱼竿叼走三秒，又假装无事发生地还回来。', '补给箱浮上水面，后勤味很重。',
+    '你今天没有空军，值得写进小日记。', '风很大，但你依旧稳如老干部。',
+    '水草缠住鱼钩，顺便送你一点材料。', '鱼群开会决定派一条代表上岸。',
+    '一条鱼试图装作水草，被你识破。', '你钓到一枚螺丝，鱼塘成分复杂。',
+    '传说鱼影掠过水面，大家都假装很冷静。', '猫猫在旁边监工，鱼不敢太嚣张。',
+    '水面冒泡，像有人在底下开锅。', '你甩竿的姿势得到了空气认可。',
+    '今日风向适合摸鱼，也适合真的钓鱼。', '一条小鱼带路，后面跟着更大的。',
+    '你把耐心扔进水里，捞上来一条鱼。', '鱼钩钩住旧履带，历史沉甸甸。',
+    '河面安静得像群里没人说话。', '你听见水里有“咕嘟”一声。',
+    '神秘涟漪出现，鱼篓突然有了期待。', '一只鸭子路过，对你的技术表示中立。',
+    '远征补给漂到岸边。', '鱼塘今日营业，欢迎后勤人员。',
+    '你盯着浮漂太久，浮漂也开始盯你。', '水下闪过银光，像一枚小勋章。',
+    '浮漂轻轻晃了一下，像是在试探你的耐心。', '岸边的猫看了你一眼，决定暂时不发表意见。',
+    '你调整了一下鱼线，动作专业得让空气点头。', '水面掠过一圈波纹，像有人在下面开小会。',
+    '鱼竿安静三秒后突然有了想法。', '你把鱼篓摆正，仪式感提升了 1 点。',
+    '一只小鸟停在岸边，围观你的后勤摸鱼工作。', '水草晃了晃，像在给你发暗号。',
+    '你听见远处有人训练，近处只有水声认真营业。', '鱼钩入水的声音很轻，像一次低调出勤。',
+    '岸边泥土有点滑，你稳住了，姿势还算体面。', '水面反光刺眼，鱼群趁机假装不存在。',
+    '你把耐心续上，浮漂也稍微认真了一点。', '一圈涟漪扩散开来，像鱼塘在刷新状态。',
+    '旁边的鸭子路过，留下一个不太可信的战术建议。', '你感觉鱼就在附近，只是它还没想好台词。',
+    '风把水面吹皱，像一张写满待办的纸。', '鱼竿微微发沉，你和水下开始短暂谈判。',
+]
+ENERGY_REWARD_EVENTS = {'后勤小队回来蹭饭，顺手帮你干了一点活。', '小型彩虹落在田埂上，今天适合许愿。', '一块石头被你挪开，下面全是好土。'}
+RARE_EVENTS = ['农场流星雨擦过天边，今晚适合收藏。', '隐藏鱼塘短暂开放，只有老农能看见路。', '神秘商人打了个折又消失了。', '黄金麦穗在阳光下闪了一下。', '铁血锦鲤跃出水面，像在点名。']
+
+FARM_EVENT_COIN_REWARD = 5
+FARM_RARE_EVENT_COIN_REWARD = 3
+LOGISTICS_REWARD_POOL = 1000
+LOGISTICS_PARTICIPATION_REWARD = 16
+LOGISTICS_TOP_REWARDS = (100, 60, 40)
+LOGISTICS_TARGET_POOL = [
+    ('小麦', 180), ('土豆', 150), ('番茄', 120), ('玉米', 100),
+    ('鲫鱼', 120), ('鲤鱼', 100), ('鲈鱼', 70), ('螺丝', 70), ('旧战报', 45), ('补给箱', 25),
+]
+LOGISTICS_VALUE = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
+LOGISTICS_VALUE.update(FISH_KING_VALUES)
+QUALITY_PREFIXES = ('极品', '精品', '优质')
+QUALITY_MULTIPLIER = {'普通': 1.0, '优质': 1.5, '精品': 2.2, '极品': 3.5}
+SKILL_EXP_PER_ACTION = 1
+SKILL_LEVEL_THRESHOLDS = (0, 20, 45, 75, 110, 150, 195, 245, 300, 360, 430)
+MAX_SKILL_LEVEL = len(SKILL_LEVEL_THRESHOLDS) - 1
+NON_SPECIALIZED_SKILL_LEVEL_CAP = 5
+SPECIALIZATION_BONUS_EVERY = 2
+PLANTING_GROWTH_REDUCTION_PER_LEVEL = 0.012
+MAX_GROWTH_REDUCTION_RATE = 0.35
+
+class _StateLock:
+    def __enter__(self):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self._fh = LOCK_PATH.open('a+', encoding='utf-8')
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        try: fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        finally: self._fh.close()
+
+
+class FarmStateError(RuntimeError):
+    pass
+
+
+def _empty() -> dict[str, Any]:
+    return {'version': 1, 'users': {}, 'global': {}}
+
+
+def _invalid_state_path() -> Path:
+    stamp = beijing_now().strftime('%Y%m%d-%H%M%S')
+    return STATE_PATH.with_name(f'{STATE_PATH.name}.invalid-{stamp}')
+
+
+def _load() -> dict[str, Any]:
+    if not STATE_PATH.exists():
+        return _empty()
+    try:
+        data = json.loads(STATE_PATH.read_text(encoding='utf-8'))
+    except Exception as exc:
+        try:
+            _invalid_state_path().write_bytes(STATE_PATH.read_bytes())
+        except Exception:
+            pass
+        raise FarmStateError('铁血农场状态文件读取失败，已停止本次写入以保护玩家数据。') from exc
+    if not isinstance(data, dict) or not isinstance(data.get('users'), dict) or not isinstance(data.get('global', {}), dict):
+        try:
+            _invalid_state_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        except Exception:
+            pass
+        raise FarmStateError('铁血农场状态文件结构异常，已停止本次写入以保护玩家数据。')
+    return data
+
+
+def _save(data: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='ironblood_farm.', suffix='.tmp', dir=str(STATE_DIR))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write('\n')
+        os.replace(tmp, STATE_PATH)
+    finally:
+        try:
+            if os.path.exists(tmp): os.unlink(tmp)
+        except Exception: pass
+
+
+def _rng_for(*parts: str) -> random.Random:
+    seed = hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()
+    return random.Random(int(seed[:16], 16))
+
+
+def _today() -> str:
+    return beijing_date_str()
+
+
+def _season_key(today: str | None = None) -> str:
+    month = int(str(today or _today())[5:7])
+    if month in {2, 3, 4}:
+        return 'spring'
+    if month in {5, 6, 7}:
+        return 'summer'
+    if month in {8, 9, 10}:
+        return 'autumn'
+    return 'winter'
+
+
+def _seasonal_fish_king(today: str | None = None) -> dict[str, Any]:
+    return dict(SEASONAL_FISH_KINGS[_season_key(today)])
+
+
+def _weather(today: str) -> tuple[str, str, int, int]:
+    rng = _rng_for('weather', today)
+    return rng.choice(WEATHERS)
+
+
+def _is_shipping_day(today: str | None = None) -> bool:
+    day = str(today or _today())
+    return day.endswith(f'-{MONTHLY_SHIPPING_DAY:02d}')
+
+
+def _farm_coin_settlement_multiplier(today: str | None = None) -> int:
+    return SHIPPING_DAY_FARM_COIN_MULTIPLIER if _is_shipping_day(today) else 1
+
+
+def _apply_farm_coin_settlement_multiplier(amount: int, today: str | None = None) -> tuple[int, int]:
+    base = max(0, int(amount or 0))
+    multiplier = _farm_coin_settlement_multiplier(today)
+    return base * multiplier, multiplier
+
+
+def _shipping_day_suffix(multiplier: int) -> str:
+    return f'（出货日×{multiplier}）' if int(multiplier or 1) > 1 else ''
+
+
+def _festival(today: str) -> str:
+    now = beijing_now()
+    md = today[5:]
+    if md in {'01-01', '10-01'}:
+        return '节日补给：随机事件更容易给小惊喜。'
+    if _is_shipping_day(today):
+        return '出货日：出售收成、每日订单和 NPC 委托农场币双倍结算。'
+    if now.weekday() >= 5:
+        return '周末摸鱼：钓鱼稀有感略升。'
+    if today.endswith('-01'):
+        return '月初军需：订单农场币更受重视。'
+    return '无特殊节日。'
+
+
+def _festival_for_date(day: datetime) -> str:
+    today = day.date().isoformat()
+    md = today[5:]
+    if md in {'01-01', '10-01'}:
+        return '节日补给：随机事件更容易给小惊喜。'
+    if _is_shipping_day(today):
+        return '出货日：出售收成、每日订单和 NPC 委托农场币双倍结算。'
+    if day.weekday() >= 5:
+        return '周末摸鱼：钓鱼稀有感略升。'
+    if today.endswith('-01'):
+        return '月初军需：订单农场币更受重视。'
+    return '无特殊节日。'
+
+
+def _bonus_text(crop_bonus: int, fish_bonus: int) -> str:
+    parts = []
+    if int(crop_bonus or 0):
+        parts.append(f'作物{int(crop_bonus):+d}')
+    if int(fish_bonus or 0):
+        parts.append(f'钓鱼{int(fish_bonus):+d}')
+    return '｜'.join(parts) if parts else '无加成'
+
+
+def _farm_tv(days: int = 7) -> str:
+    count = min(14, max(1, int(days or 7)))
+    start = beijing_now()
+    lines = ['【铁血农场电视】后勤频道正在播报喵']
+    for offset in range(count):
+        day = start + timedelta(days=offset)
+        date_key = day.date().isoformat()
+        weather, desc, crop_bonus, fish_bonus = _weather(date_key)
+        festival = _festival_for_date(day)
+        day_label = '今天' if offset == 0 else '明天' if offset == 1 else day.strftime('%m-%d')
+        lines.append(f'{day_label}｜{weather}｜{_bonus_text(crop_bonus, fish_bonus)}｜{festival}')
+        if offset == 0:
+            lines.append(f'  {desc}')
+    lines.append('提示：丰收日/丰收肥料都只基于原产量加成，不互相乘算。')
+    return '\n'.join(lines)[:1200]
+
+
+def _farm_tv_days(text: str) -> int:
+    m = re.search(r'(\d{1,2})', str(text or ''))
+    return int(m.group(1)) if m else 7
+
+
+def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
+    result = str(text or '').strip()
+    for seg in ctx.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        qq = str(data.get('qq') or '').strip()
+        if qq in BOT_QQ_IDS:
+            for token in (str(data.get('name') or ''), qq, str(data.get('display') or '')):
+                if token.strip():
+                    result = result.replace(f'@{token.strip()}', '').strip()
+    return result
+
+
+def _display_name(ctx: dict[str, Any], user_id: str) -> str:
+    return str(ctx.get('display_name') or ctx.get('sender_name') or user_id or '农场主')[:40]
+
+
+def _safe_positive_int(value: Any, default: int) -> int:
+    try:
+        parsed = int(value)
+        return parsed if parsed > 0 else int(default)
+    except Exception:
+        return int(default)
+
+
+def _safe_nonnegative_int(value: Any, default: int = 0) -> int:
+    try:
+        return max(0, int(value))
+    except Exception:
+        return max(0, int(default))
+
+
+def _starter_fields(count: int = INITIAL_FIELDS) -> list[dict[str, Any]]:
+    return [{'slot': idx, 'crop': '', 'seed': '', 'planted_at': '', 'ready_at': ''} for idx in range(1, max(1, int(count)) + 1)]
+
+
+def _normalize_buildings(u: dict[str, Any]) -> dict[str, int]:
+    raw = u.get('buildings') if isinstance(u.get('buildings'), dict) else {}
+    buildings: dict[str, int] = {}
+    for name, spec in BUILDINGS.items():
+        buildings[name] = max(0, min(int(spec.get('max', 0) or 0), _safe_nonnegative_int(raw.get(name), 0)))
+    u['buildings'] = buildings
+    return buildings
+
+
+def _building_level(u: dict[str, Any], name: str) -> int:
+    return int(_normalize_buildings(u).get(name, 0) or 0)
+
+
+def _normalize_house(u: dict[str, Any]) -> dict[str, Any]:
+    raw = u.get('house') if isinstance(u.get('house'), dict) else {}
+    raw_furniture = raw.get('furniture') if isinstance(raw.get('furniture'), dict) else {}
+    furniture = {}
+    for slot, item_name in raw_furniture.items():
+        name = str(item_name or '').strip()
+        spec = FURNITURE.get(name)
+        if spec and str(spec.get('slot')) == str(slot):
+            furniture[str(slot)] = name
+    house = {
+        'furniture': furniture,
+    }
+    u['house'] = house
+    return house
+
+
+def _house_furniture(u: dict[str, Any]) -> dict[str, str]:
+    furniture = _normalize_house(u).setdefault('furniture', {})
+    return furniture if isinstance(furniture, dict) else {}
+
+
+def _house_slot_capacity(u: dict[str, Any]) -> int:
+    return HOUSE_BASE_SLOTS + _building_level(u, '农场小屋')
+
+
+def _energy_recover_seconds(u: dict[str, Any]) -> int:
+    level = _building_level(u, '农场小屋')
+    rate = max(HOUSE_MIN_ENERGY_RECOVER_RATE, 1.0 - level * HOUSE_ENERGY_RECOVER_REDUCTION_RATE)
+    return max(1, int(ENERGY_RECOVER_SECONDS * rate))
+
+
+def _specialization(u: dict[str, Any]) -> str:
+    value = str(u.get('specialization') or '').strip()
+    value = SPECIALIZATION_ALIASES.get(value, value)
+    if value not in SPECIALIZATIONS:
+        value = ''
+    u['specialization'] = value
+    return value
+
+
+def _daily_disaster(uid: str, today: str | None = None) -> dict[str, str]:
+    date_key = today or _today()
+    weather_name = _weather(date_key)[0]
+    disaster_by_kind = {str(item.get('kind')): item for item in DISASTERS}
+    none = disaster_by_kind['none']
+    pools: dict[str, tuple[list[dict[str, str]], list[int]]] = {
+        '晴天': ([none, disaster_by_kind['growth_slow']], [45, 55]),
+        '小雨': ([none, disaster_by_kind['harvest_loss']], [80, 20]),
+        '暴雨': ([none, disaster_by_kind['fish_penalty']], [25, 75]),
+        '大风': ([none], [1]),
+        '丰收日': ([none, disaster_by_kind['harvest_loss']], [55, 45]),
+        '寒潮': ([none], [1]),
+    }
+    choices, weights = pools.get(weather_name, ([none], [1]))
+    rng = _rng_for('farm_disaster', str(uid or ''), date_key, weather_name)
+    disaster = dict(rng.choices(choices, weights=weights, k=1)[0])
+    disaster['weather'] = weather_name
+    return disaster
+
+
+def _has_insurance_today(u: dict[str, Any]) -> bool:
+    return str(u.get('insurance_date') or '') == _today()
+
+
+def _insurance_cost(u: dict[str, Any]) -> int:
+    return max(6, 12 - _building_level(u, '保险站') * 2)
+
+
+def _disaster_penalty_active(uid: str, u: dict[str, Any], kind: str) -> bool:
+    disaster = _daily_disaster(uid)
+    if str(disaster.get('kind') or '') != kind:
+        return False
+    if _has_insurance_today(u):
+        return False
+    if kind == 'growth_slow' and _building_level(u, '温室') >= 2:
+        return False
+    return True
+
+
+def _new_user(uid: str, name: str) -> dict[str, Any]:
+    return {
+        'user_id': uid, 'name': name, 'farm_coins': INITIAL_FARM_COINS, 'energy_date': '', 'energy': DAILY_ENERGY, 'energy_updated_at': beijing_iso(),
+        'inventory_migrated_to_warehouse': True, 'fields': _starter_fields(), 'dex': {}, 'stats': {}, 'buffs': {}, 'permanent': {},
+        'buildings': {}, 'house': {}, 'specialization': '', 'npc_commission': {}, 'insurance_date': '',
+        'title': '新手农夫', 'order': {}, 'withdraw_daily': {}, 'created_at': beijing_iso(), 'updated_at': beijing_iso(),
+    }
+
+
+def _normalize_fields(u: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = u.get('fields') if isinstance(u.get('fields'), list) else []
+    fields: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            item = {}
+        fields.append({
+            'slot': _safe_positive_int(item.get('slot'), idx),
+            'crop': str(item.get('crop') or ''),
+            'seed': str(item.get('seed') or ''),
+            'planted_at': str(item.get('planted_at') or ''),
+            'ready_at': str(item.get('ready_at') or ''),
+            'base_ready_at': str(item.get('base_ready_at') or ''),
+            'care_speedups': [str(v) for v in item.get('care_speedups', []) if str(v) in {'施肥', '浇水'}] if isinstance(item.get('care_speedups'), list) else [],
+        })
+    if not fields:
+        fields = _starter_fields()
+    fields = sorted(fields, key=lambda x: _safe_positive_int(x.get('slot'), 0))[:MAX_FIELDS]
+    for idx, field in enumerate(fields, start=1):
+        field['slot'] = idx
+    u['fields'] = fields
+    return fields
+
+
+def _user(data: dict[str, Any], uid: str, name: str) -> dict[str, Any]:
+    users = data.setdefault('users', {})
+    is_new = not isinstance(users.get(uid), dict)
+    u = users.get(uid) if isinstance(users.get(uid), dict) else _new_user(uid, name)
+    u['name'] = name or u.get('name') or uid
+    if is_new:
+        u['starter_seeds_granted'] = False
+    u['farm_coins'] = max(0, int(u.get('farm_coins', 0) or 0))
+    _migrate_inventory_to_warehouse(uid, u)
+    _normalize_fields(u)
+    _normalize_buildings(u)
+    _normalize_house(u)
+    _specialization(u)
+    _ensure_starter_seeds(uid, u)
+    _repair_dex_from_warehouse(uid, u)
+    _refresh_daily_and_recover_energy(u)
+    users[uid] = u
+    return u
+
+
+def _split_quality_name(name: str) -> tuple[str, str]:
+    text = str(name or '').strip()
+    for prefix in QUALITY_PREFIXES:
+        if text.startswith(prefix):
+            base = text[len(prefix):]
+            if base in CROP_BY_NAME or base in {str(x['name']) for x in FISH}:
+                return prefix, base
+    return '普通', text
+
+
+def _quality_item_name(base_name: str, quality: str) -> str:
+    q = str(quality or '普通')
+    return str(base_name or '') if q == '普通' else f'{q}{base_name}'
+
+
+def _farm_item_id(name: str) -> str:
+    text = str(name or '').strip()
+    quality, base = _split_quality_name(text)
+    if text in SEED_NAMES:
+        return f'farm:seed:{_seed_crop_name(text)}'
+    if base in CROP_BY_NAME:
+        return f'farm:crop:{base}' if quality == '普通' else f'farm:cropq:{quality}:{base}'
+    if base in {str(x['name']) for x in FISH}:
+        return f'farm:fish:{base}' if quality == '普通' else f'farm:fishq:{quality}:{base}'
+    if text in {str(x['name']) for x in JUNK}:
+        return f'farm:junk:{text}'
+    return f'farm:item:{text}'
+
+
+def _warehouse_count(user_id: str, name: str) -> int:
+    return warehouse_item_count(user_id, _farm_item_id(name))
+
+
+def _is_base_product_name(name: str) -> bool:
+    base = _split_quality_name(name)[1]
+    return base in CROP_BY_NAME or base in {str(x['name']) for x in FISH} or base in {str(x['name']) for x in JUNK} or base in PROCESSED_PRODUCTS
+
+
+def _dex_kind_for_product_name(name: str) -> str:
+    quality, base = _split_quality_name(name)
+    if base in CROP_BY_NAME:
+        return '作物'
+    if base in {str(x['name']) for x in FISH}:
+        return '鱼类'
+    if quality == '普通' and str(name or '').strip() in {str(x['name']) for x in JUNK}:
+        return '杂物'
+    if quality == '普通' and str(name or '').strip() in PROCESSED_PRODUCTS:
+        return '加工品'
+    return ''
+
+
+def _repair_dex_from_warehouse(user_id: str, u: dict[str, Any]) -> bool:
+    dex = u.setdefault('dex', {})
+    if not isinstance(dex, dict):
+        dex = {}
+        u['dex'] = dex
+    changed = False
+    for name, count in _farm_warehouse_items(user_id).items():
+        kind = _dex_kind_for_product_name(name)
+        if not kind:
+            continue
+        bucket = dex.setdefault(kind, {})
+        if not isinstance(bucket, dict):
+            bucket = {}
+            dex[kind] = bucket
+            changed = True
+        existing = int(bucket.get(name, 0) or 0)
+        if existing <= 0:
+            bucket[name] = max(1, int(count or 1))
+            changed = True
+    return changed
+
+
+def _warehouse_count_base(user_id: str, base_name: str) -> int:
+    base = _split_quality_name(base_name)[1]
+    if not _is_base_product_name(base):
+        return 0
+    return sum(count for name, count in _farm_warehouse_items(user_id).items() if _split_quality_name(name)[1] == base and _is_base_product_name(name))
+
+
+def _warehouse_base_remove_plan(user_id: str, base_amounts: dict[str, int]) -> dict[str, int]:
+    quality_order = {'普通': 0, '优质': 1, '精品': 2, '极品': 3}
+    available: dict[str, list[dict[str, Any]]] = {}
+    for name, count in _farm_warehouse_items(user_id).items():
+        quality, item_base = _split_quality_name(name)
+        if not _is_base_product_name(name) or int(count or 0) <= 0:
+            continue
+        available.setdefault(item_base, []).append({'quality': quality, 'name': name, 'count': int(count)})
+    for rows in available.values():
+        rows.sort(key=lambda row: (quality_order.get(str(row.get('quality') or ''), 9), str(row.get('name') or '')))
+    removes: dict[str, int] = {}
+    for requested_name, requested_amount in base_amounts.items():
+        need = max(0, int(requested_amount or 0))
+        if need <= 0:
+            continue
+        base = _split_quality_name(requested_name)[1]
+        if not _is_base_product_name(base):
+            raise WarehouseError('not a farm product')
+        for row in available.get(base, []):
+            count = max(0, int(row.get('count', 0) or 0))
+            take = min(need, count)
+            if take <= 0:
+                continue
+            item_id = _farm_item_id(str(row.get('name') or ''))
+            removes[item_id] = int(removes.get(item_id, 0) or 0) + take
+            row['count'] = count - take
+            need -= take
+            if need <= 0:
+                break
+        if need > 0:
+            raise WarehouseError('insufficient base items')
+    return removes
+
+
+def _warehouse_remove_bases(user_id: str, base_amounts: dict[str, int], *, reason: str = 'ironblood_farm') -> dict[str, int]:
+    removes = _warehouse_base_remove_plan(user_id, base_amounts)
+    if removes:
+        warehouse_apply_changes(user_id, removes=removes, reason=reason)
+    return removes
+
+
+def _warehouse_remove_base(user_id: str, base_name: str, amount: int, *, reason: str = 'ironblood_farm') -> dict[str, int]:
+    return _warehouse_remove_bases(user_id, {base_name: max(0, int(amount or 0))}, reason=reason)
+
+
+def _warehouse_add(user_id: str, name: str, amount: int, *, source: str = 'ironblood_farm') -> None:
+    if int(amount or 0) <= 0:
+        return
+    warehouse_apply_changes(user_id, adds={_farm_item_id(name): int(amount)}, source=source)
+
+
+def _warehouse_remove(user_id: str, name: str, amount: int, *, reason: str = 'ironblood_farm') -> bool:
+    if int(amount or 0) <= 0:
+        return True
+    try:
+        warehouse_apply_changes(user_id, removes={_farm_item_id(name): int(amount)}, reason=reason)
+        return True
+    except WarehouseError:
+        return False
+
+
+def _farm_warehouse_items(user_id: str) -> dict[str, int]:
+    try:
+        row = warehouse_get(user_id)
+    except WarehouseError:
+        return {}
+    items = row.get('items') if isinstance(row.get('items'), dict) else {}
+    out: dict[str, int] = {}
+    for rec in items.values():
+        if not isinstance(rec, dict) or str(rec.get('category') or '') != '铁血农场':
+            continue
+        count = int(rec.get('count', 0) or 0)
+        if count > 0:
+            out[str(rec.get('name') or '')] = count
+    return out
+
+
+def _migrate_inventory_to_warehouse(user_id: str, u: dict[str, Any]) -> None:
+    inv = u.get('inventory') if isinstance(u.get('inventory'), dict) else {}
+    if not inv and u.get('inventory_migrated_to_warehouse'):
+        return
+    for name, amount in list(inv.items()):
+        try:
+            count = int(amount or 0)
+        except Exception:
+            count = 0
+        if count > 0:
+            _warehouse_add(user_id, str(name), count, source='ironblood_farm_inventory_migration')
+    u['inventory'] = {}
+    u['inventory_migrated_to_warehouse'] = True
+
+
+def _has_planted_fields(u: dict[str, Any]) -> bool:
+    return any(str(field.get('crop') or '') for field in _normalize_fields(u))
+
+
+def _has_farm_activity(u: dict[str, Any]) -> bool:
+    stats = u.get('stats') if isinstance(u.get('stats'), dict) else {}
+    return any(int(v or 0) > 0 for v in stats.values() if isinstance(v, int | float)) or _has_planted_fields(u)
+
+
+def _ensure_starter_seeds(user_id: str, u: dict[str, Any]) -> None:
+    if not u.get('starter_seeds_granted'):
+        for name, count in STARTER_SEEDS.items():
+            _warehouse_add(user_id, name, count, source='ironblood_farm_starter_seeds')
+        u['starter_seeds_granted'] = True
+        return
+    if u.get('starter_seeds_remediated'):
+        return
+    has_any_seed = any(_warehouse_count(user_id, name) > 0 for name in STARTER_SEEDS)
+    has_any_farm_item = bool(_farm_warehouse_items(user_id))
+    if not has_any_seed and not has_any_farm_item and not _has_farm_activity(u):
+        for name, count in STARTER_SEEDS.items():
+            _warehouse_add(user_id, name, count, source='ironblood_farm_starter_seed_remediation')
+        u['starter_seeds_remediated'] = True
+
+
+def _stat(u: dict[str, Any], key: str, amount: int = 1) -> None:
+    stats = u.setdefault('stats', {})
+    stats[key] = int(stats.get(key, 0) or 0) + amount
+
+
+def _skill_exp(u: dict[str, Any], skill: str) -> int:
+    skills = u.setdefault('skills', {})
+    if skill == 'crafting' and 'crafting' not in skills and 'processing' in skills:
+        skills['crafting'] = skills.get('processing')
+    exp = _safe_nonnegative_int(skills.get(skill, 0), 0)
+    skills[skill] = exp
+    return exp
+
+
+def _skill_level_from_exp(exp: int) -> int:
+    value = max(0, int(exp or 0))
+    level = 0
+    for idx, threshold in enumerate(SKILL_LEVEL_THRESHOLDS):
+        if value >= int(threshold):
+            level = idx
+        else:
+            break
+    return min(MAX_SKILL_LEVEL, level)
+
+
+def _specialized_skill(u: dict[str, Any]) -> str:
+    return SPECIALIZATION_SKILL.get(_specialization(u), '')
+
+
+def _skill_level_cap(u: dict[str, Any], skill: str) -> int:
+    return MAX_SKILL_LEVEL if _specialized_skill(u) == skill else NON_SPECIALIZED_SKILL_LEVEL_CAP
+
+
+def _effective_skill_level(u: dict[str, Any], skill: str) -> int:
+    return min(_skill_level_from_exp(_skill_exp(u, skill)), _skill_level_cap(u, skill))
+
+
+def _skill_level(u: dict[str, Any], skill: str) -> int:
+    return _effective_skill_level(u, skill)
+
+
+def _gain_skill(u: dict[str, Any], skill: str, amount: int = SKILL_EXP_PER_ACTION) -> tuple[int, int]:
+    skills = u.setdefault('skills', {})
+    gained = max(0, int(amount or 0))
+    if gained and _specialized_skill(u) == skill:
+        progress = int(u.get('specialization_bonus_progress', 0) or 0) + gained
+        bonus = progress // SPECIALIZATION_BONUS_EVERY
+        u['specialization_bonus_progress'] = progress % SPECIALIZATION_BONUS_EVERY
+        gained += bonus
+    exp = _skill_exp(u, skill) + gained
+    skills[skill] = exp
+    return exp, _skill_level_from_exp(exp)
+
+
+def _skill_next_text(exp: int, cap: int = MAX_SKILL_LEVEL) -> str:
+    raw_level = _skill_level_from_exp(exp)
+    effective_level = min(raw_level, int(cap or 0))
+    if effective_level >= int(cap or 0):
+        return '已达当前上限' if int(cap or 0) < MAX_SKILL_LEVEL else '满级'
+    return f'距Lv{effective_level + 1}:{max(0, int(SKILL_LEVEL_THRESHOLDS[effective_level + 1]) - int(exp or 0))}'
+
+
+def _skill_text(u: dict[str, Any]) -> str:
+    parts: list[str] = []
+    focused = _specialized_skill(u)
+    for key in ('planting', 'fishing', 'logistics', 'crafting'):
+        exp = _skill_exp(u, key)
+        level = _skill_level(u, key)
+        mark = '*' if key == focused else ''
+        parts.append(f'{SKILL_LABELS[key]}Lv{level}{mark}({exp})')
+    return '｜'.join(parts)
+
+
+def _growth_reduction_rate(planting_level: int) -> float:
+    return min(MAX_GROWTH_REDUCTION_RATE, max(0, int(planting_level or 0)) * PLANTING_GROWTH_REDUCTION_PER_LEVEL)
+
+
+def _growth_minutes_for(crop_name: str, planting_level: int) -> int:
+    base = int(CROP_GROW_MINUTES.get(crop_name, 30))
+    return max(1, int(base * (1 - _growth_reduction_rate(planting_level))))
+
+
+def _growth_minutes_for_user(crop_name: str, planting_level: int, uid: str, u: dict[str, Any]) -> int:
+    minutes = _growth_minutes_for(crop_name, planting_level)
+    rate = 1.0 - _building_level(u, '温室') * 0.05
+    if _disaster_penalty_active(uid, u, 'growth_slow'):
+        rate += 0.10
+    return max(1, int(minutes * max(0.40, rate)))
+
+
+def _growth_speed_text(base_minutes: int, minutes: int, planting_level: int) -> str:
+    rate_percent = _growth_reduction_rate(planting_level) * 100
+    if rate_percent <= 0:
+        return f'成熟时间：{base_minutes}分钟。'
+    return f'成熟时间：-{rate_percent:.1f}%（{base_minutes}→{minutes}分钟）。'
+
+
+def _choose_quality(skill_level: int, bonus: int = 0) -> str:
+    level = max(0, int(skill_level or 0))
+    extra = max(0, int(bonus or 0))
+    weights = {
+        '普通': max(20, 84 - level * 2 - extra * 4),
+        '优质': 12 + level + extra * 2,
+        '精品': 3 + level // 2 + extra,
+        '极品': 1 + level // 5 + extra // 2,
+    }
+    return random.SystemRandom().choices(list(weights), weights=list(weights.values()), k=1)[0]
+
+
+def _quality_value(name: str, base_value: int) -> int:
+    quality, _ = _split_quality_name(name)
+    return max(1, int(round(int(base_value or 1) * float(QUALITY_MULTIPLIER.get(quality, 1.0)))))
+
+
+def _dex(u: dict[str, Any], kind: str, name: str) -> bool:
+    dex = u.setdefault('dex', {})
+    bucket = dex.setdefault(kind, {})
+    first = not bucket.get(name)
+    bucket[name] = int(bucket.get(name, 0) or 0) + 1
+    return first
+
+
+def _choose_weighted(items: list[dict[str, Any]], bonus: int = 0) -> dict[str, Any]:
+    weighted = []
+    for item in items:
+        w = int(item['weight'])
+        if w <= 4:
+            w += max(0, bonus)
+        weighted.append(max(1, w))
+    return random.SystemRandom().choices(items, weights=weighted, k=1)[0]
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    try:
+        text = str(value or '').strip()
+        if not text:
+            return None
+        return datetime.fromisoformat(text)
+    except Exception:
+        return None
+
+
+def _refresh_daily_and_recover_energy(u: dict[str, Any]) -> None:
+    now = beijing_now()
+    today = _today()
+    current = max(0, min(DAILY_ENERGY, int(u.get('energy', DAILY_ENERGY) or 0)))
+    if u.get('energy_date') != today:
+        u['energy_date'] = today
+        current = DAILY_ENERGY
+        buffs = u.setdefault('buffs', {})
+        buffs.pop('lucky_bucket', None)
+        buffs.pop('auto_care_used', None)
+        buffs.pop('auto_care_ready', None)
+        buffs.pop('auto_care_date', None)
+        buffs.pop('auto_care_uses_left', None)
+        u['energy_updated_at'] = now.isoformat(timespec='seconds')
+    else:
+        updated_at = _parse_dt(u.get('energy_updated_at')) or now
+        if current < DAILY_ENERGY:
+            elapsed = max(0, int((now - updated_at).total_seconds()))
+            gained = elapsed // _energy_recover_seconds(u)
+            if gained > 0:
+                current = min(DAILY_ENERGY, current + gained)
+                updated_at = updated_at + timedelta(seconds=gained * _energy_recover_seconds(u))
+        else:
+            updated_at = now
+        u['energy_updated_at'] = updated_at.isoformat(timespec='seconds')
+    u['energy'] = current
+
+
+def _add_energy(u: dict[str, Any], amount: int = 1) -> int:
+    _refresh_daily_and_recover_energy(u)
+    before = int(u.get('energy', 0) or 0)
+    u['energy'] = min(DAILY_ENERGY, before + max(0, int(amount or 0)))
+    if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
+        u['energy_updated_at'] = beijing_now().isoformat(timespec='seconds')
+    return int(u.get('energy', 0) or 0) - before
+
+
+def _energy_next_recover_text(u: dict[str, Any]) -> str:
+    current = int(u.get('energy', 0) or 0)
+    if current >= DAILY_ENERGY:
+        return '已满'
+    updated_at = _parse_dt(u.get('energy_updated_at')) or beijing_now()
+    next_at = updated_at + timedelta(seconds=_energy_recover_seconds(u))
+    seconds = max(0, int((next_at - beijing_now()).total_seconds()))
+    minutes = max(1, (seconds + 59) // 60)
+    return f'约 {minutes} 分钟后 +1'
+
+
+def _consume_energy(u: dict[str, Any], amount: int = 1) -> bool:
+    _refresh_daily_and_recover_energy(u)
+    before = int(u.get('energy', 0) or 0)
+    if before < amount:
+        return False
+    after = max(0, before - int(amount or 0))
+    u['energy'] = after
+    if before >= DAILY_ENERGY and after < DAILY_ENERGY:
+        u['energy_updated_at'] = beijing_now().isoformat(timespec='seconds')
+    return True
+
+
+def _title(u: dict[str, Any]) -> str:
+    s = u.setdefault('stats', {})
+    dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
+    title = '新手农夫'
+    if int(s.get('orders_done', 0)) >= 7: title = '后勤模范'
+    if int(s.get('legendary_fish', 0)) > 0: title = '铁血钓王'
+    if int(s.get('farm_coins_earned', 0)) >= 1000: title = '后勤富农'
+    if dex_count >= 20: title = '图鉴收藏家'
+    if int(s.get('golden_wheat', 0)) > 0: title = '黄金麦田主'
+    if int(s.get('building_upgrades', 0)) >= 5: title = '农场工程师'
+    if int(s.get('npc_commissions_done', 0)) >= 10: title = '剧情跑腿王'
+    u['title'] = title
+    return title
+
+
+def _daily_withdraw_left(u: dict[str, Any]) -> int:
+    today = _today()
+    daily = u.setdefault('withdraw_daily', {})
+    if daily.get('date') != today:
+        daily.clear(); daily['date'] = today; daily['withdrawn_merit'] = 0
+    return max(0, DAILY_WITHDRAW_MERIT_CAP - int(daily.get('withdrawn_merit', 0) or 0))
+
+
+def _farm_coin_balance(u: dict[str, Any]) -> int:
+    u['farm_coins'] = max(0, int(u.get('farm_coins', 0) or 0))
+    return int(u['farm_coins'])
+
+
+def _add_farm_coins(u: dict[str, Any], amount: int, *, count_as_earned: bool = True) -> int:
+    amt = max(0, int(amount or 0))
+    u['farm_coins'] = _farm_coin_balance(u) + amt
+    if amt and count_as_earned:
+        _stat(u, 'farm_coins_earned', amt)
+    return int(u['farm_coins'])
+
+
+def _spend_farm_coins(u: dict[str, Any], amount: int) -> bool:
+    amt = max(0, int(amount or 0))
+    if _farm_coin_balance(u) < amt:
+        return False
+    u['farm_coins'] = _farm_coin_balance(u) - amt
+    return True
+
+
+def _help() -> str:
+    return (
+        '【铁血农场｜新手教学】\n\n'
+        '怎么开始\n'
+        '1. 发送“我的农场”开垦并查看状态。\n'
+        '2. 发送“农场商店”买种子，例如“小麦种子”。\n'
+        '3. 发送“种植 小麦”，成熟后发送“收获”。\n'
+        '4. 没种子或等成熟时，可以发送“钓鱼”赚农场币。\n\n'
+        '常用指令\n'
+        '• 我的农场 / 农场：查看状态、天气、行动力、农场币\n'
+        '• 农场商店：查看道具和种子；农场家具：查看家具\n'
+        '• 农场购买 小麦种子：购买种子或道具\n'
+        '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
+        '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
+        '• 收获：收取成熟作物\n'
+        '• 钓鱼：获得鱼获/杂物\n'
+        '• 出售收成：出售全部作物/鱼获/杂物\n'
+        '• 出售作物 / 出售渔获 / 出售垃圾：按类别出售\n'
+        '• 农场出售 <物品名> [数量]：指定出售\n'
+        '• 使用道具 <道具名>：使用农场资产道具\n'
+        '• 购买农田：扩建农田\n'
+        '• 农场订单 / 后勤提交 <物品名> <数量>\n'
+        '• 农场建筑 / 升级建筑 <名称>：谷仓、温室、鱼塘、加工坊、保险站、农场小屋\n'
+        '• 农场加工 / 加工 <成品名>：把库存做成军需品\n'
+        '• 农场专精 / 选择专精 <路线>：种植户、渔夫、后勤官、工匠\n'
+        '• 农场委托：每日 NPC 剧情交付\n'
+        '• 农场灾害 / 购买保险：查看并抵消今日灾害\n'
+        '• 农场小屋：展示家具、成就、图鉴；升级增加展示位并提高体力恢复\n'
+        '• 农场图鉴 / 农场排行\n'
+        '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n\n'
+        '示例\n'
+        '• 我的农场\n'
+        '• 农场购买 小麦种子\n'
+        '• 种植 小麦\n'
+        '• 施肥浇水\n'
+        '• 收获\n'
+        '• 出售作物\n'
+        '• 出售渔获\n'
+        '• 出售垃圾\n'
+        '• 农场出售 小麦 1\n'
+        '• 升级建筑 加工坊\n'
+        '• 加工 军需面包\n'
+        '• 选择专精 种植户\n\n'
+        '发送“help 铁血农场 展开”查看完整指令列表。'
+    )[:1200]
+
+
+def _parse_beijing_iso(value: str):
+    try:
+        return datetime.fromisoformat(str(value or ''))
+    except Exception:
+        return None
+
+
+def _format_beijing_time(dt) -> str:
+    return dt.strftime('%m-%d %H:%M')
+
+
+def _wither_at(ready_at: datetime) -> datetime:
+    return ready_at + timedelta(seconds=WITHER_AFTER_READY_SECONDS)
+
+
+def _steal_expose_at(ready_at: datetime) -> datetime:
+    return ready_at + timedelta(seconds=STEAL_EXPOSE_SECONDS)
+
+
+def _wither_window_text(ready_at: datetime) -> str:
+    return _format_beijing_time(_wither_at(ready_at))
+
+
+def _clear_field(field: dict[str, Any]) -> None:
+    field.update({'crop': '', 'seed': '', 'planted_at': '', 'ready_at': '', 'base_ready_at': '', 'care_speedups': []})
+
+
+def _extract_mentioned_user_ids(context: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for seg in context.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        qq = str(data.get('qq') or data.get('user_id') or '').strip()
+        if qq and qq != '2267236706' and qq not in ids:
+            ids.append(qq)
+    return ids
+
+
+def _mentioned_user_display(context: dict[str, Any], user_id: str) -> str:
+    target = str(user_id or '').strip()
+    for seg in context.get('message_segments', []) or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        qq = str(data.get('qq') or data.get('user_id') or '').strip()
+        if qq != target:
+            continue
+        for key in ('display', 'name', 'card', 'nickname'):
+            value = str(data.get(key) or '').strip()
+            if value:
+                return value[:40]
+    return ''
+
+
+def _strip_mentions(text: str, context: dict[str, Any]) -> str:
+    result = str(text or '')
+    for seg in context.get('message_segments', []) or []:
+        if isinstance(seg, dict) and seg.get('type') == 'at':
+            data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+            for token in [str(data.get('name') or ''), str(data.get('qq') or ''), str(data.get('display') or '')]:
+                token = token.strip()
+                if token:
+                    result = result.replace(f'@{token}', '').strip()
+    return result.strip()
+
+
+def _clear_withered_fields(u: dict[str, Any], now: datetime | None = None) -> list[str]:
+    current = now or beijing_now()
+    withered: list[str] = []
+    for field in _normalize_fields(u):
+        crop = str(field.get('crop') or '')
+        if not crop:
+            continue
+        ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
+        if ready_at and current > _wither_at(ready_at):
+            withered.append(f'{field.get("slot")}.{crop}')
+            _clear_field(field)
+    if withered:
+        _stat(u, 'withered_crops', len(withered))
+        u['updated_at'] = beijing_iso()
+    return withered
+
+
+def _seed_crop_name(seed_name: str) -> str:
+    text = str(seed_name or '').strip()
+    return text[:-2] if text.endswith('种子') else text
+
+
+def _seed_name_for_crop(crop_name: str) -> str:
+    return f'{str(crop_name or "").strip()}种子'
+
+
+def _available_seeds(user_id: str) -> list[tuple[str, int]]:
+    rows = [(name, _warehouse_count(user_id, name)) for name in sorted(SEED_NAMES) if _warehouse_count(user_id, name) > 0]
+    return rows
+
+
+def _field_line(field: dict[str, Any], now: datetime | None = None) -> str:
+    current = now or beijing_now()
+    slot = _safe_positive_int(field.get('slot'), 0)
+    crop = str(field.get('crop') or '')
+    if not crop:
+        return f'{slot}号：空地'
+    ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
+    if ready_at and ready_at <= current:
+        return f'{slot}号：{crop}已成熟｜枯萎 {_wither_window_text(ready_at)}'
+    if ready_at:
+        return f'{slot}号：{crop}成熟 {_format_beijing_time(ready_at)}'
+    return f'{slot}号：{crop}生长中'
+
+
+def _field_summary(u: dict[str, Any]) -> str:
+    now = beijing_now()
+    _clear_withered_fields(u, now)
+    return '\n'.join(_field_line(field, now) for field in _normalize_fields(u))
+
+
+def _other_status_target_user_id(text: str, ctx: dict[str, Any]) -> str:
+    mentions = _extract_mentioned_user_ids(ctx)
+    if len(mentions) > 1:
+        return '__MULTI__'
+    if mentions:
+        return mentions[0]
+    raw = str(text or '').strip()
+    for prefix in OTHER_STATUS_COMMANDS:
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):].strip()
+            break
+    raw = _strip_mentions(raw, ctx)
+    digits = ''.join(ch for ch in raw if ch.isdigit())
+    return digits
+
+
+def _other_status(data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
+    target_uid = _other_status_target_user_id(text, ctx)
+    if target_uid == '__MULTI__':
+        return '一次只能查看一个人的农场喵。'
+    if not target_uid:
+        return '请 @一个农场主，例如：他的农场 @用户。'
+    users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
+    target = users.get(target_uid)
+    if not isinstance(target, dict):
+        return '对方还没有农场喵。'
+    display = _mentioned_user_display(ctx, target_uid)
+    if display and not str(target.get('name') or '').strip():
+        target['name'] = display
+    _normalize_fields(target)
+    _repair_dex_from_warehouse(target_uid, target)
+    _refresh_daily_and_recover_energy(target)
+    return _status(target_uid, target)
+
+
+def _status(user_id: str, u: dict[str, Any]) -> str:
+    today = _today(); weather, desc, _, _ = _weather(today)
+    wh = _farm_warehouse_items(user_id)
+    crops = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in CROP_BY_NAME)
+    fish = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in {str(x['name']) for x in FISH})
+    seeds = sum(int(wh.get(x, 0) or 0) for x in SEED_NAMES)
+    dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
+    scarecrow_count = min(SCARECROW_MAX_STACKS, max(0, int(u.setdefault('permanent', {}).get('稻草人', 0) or 0)))
+    defense_text = f'稻草人 {scarecrow_count}/{SCARECROW_MAX_STACKS}｜防偷 {int(scarecrow_count * SCARECROW_STEAL_BLOCK_RATE * 100)}%'
+    building_text = '｜'.join(f'{k}Lv{v}' for k, v in _normalize_buildings(u).items() if int(v or 0) > 0) or '暂无'
+    disaster = _daily_disaster(user_id, today)
+    spec_text = _specialization(u) or '未选择'
+    return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
+            f'天气：{weather}｜{desc}\n节日：{_festival(today)}\n'
+            f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}｜恢复间隔：{_energy_recover_seconds(u)//60}分钟\n'
+            f'农场币：{_farm_coin_balance(u)}｜今日可提现：{_daily_withdraw_left(u)} 功勋\n'
+            f'熟练度：{_skill_text(u)}｜专精：{spec_text}\n'
+            f'建筑：{building_text}\n'
+            f'灾害：{disaster["name"]}（随天气：{disaster.get("weather", weather)}）｜{"已投保" if _has_insurance_today(u) else "未投保"}\n'
+            f'防护：{defense_text}\n'
+            f'农田：\n{_field_summary(u)}\n'
+            f'资产：种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}\n'
+            '发送“种田 作物名”或“种植 作物名”播种；到点后发送“收获”。')[:1200]
+
+
+def _event_reward(uid: str, u: dict[str, Any], event: str, kind: str) -> str:
+    rewards: list[str] = []
+    adds: dict[str, int] = {}
+    coins = 0
+    energy = 0
+    if '鹿路过' in event or '丰收许可证' in event:
+        adds[_farm_item_id('小麦种子')] = adds.get(_farm_item_id('小麦种子'), 0) + 1
+    if '旧螺丝' in event or '螺丝' in event:
+        adds[_farm_item_id('螺丝')] = adds.get(_farm_item_id('螺丝'), 0) + 1
+    if '神秘商人留下' in event:
+        seed = random.SystemRandom().choice(['小麦种子', '土豆种子', '番茄种子', '玉米种子'])
+        adds[_farm_item_id(seed)] = adds.get(_farm_item_id(seed), 0) + 1
+    if '资产盘点' in event or '分团采购员' in event or '后勤账本' in event:
+        coins += FARM_EVENT_COIN_REWARD
+    if event in ENERGY_REWARD_EVENTS or '肥沃黑土' in event:
+        energy += 1
+    if '补给箱浮上' in event or '远征补给' in event:
+        adds[_farm_item_id('补给箱')] = adds.get(_farm_item_id('补给箱'), 0) + 1
+    if '旧靴子' in event:
+        adds[_farm_item_id('旧靴子')] = adds.get(_farm_item_id('旧靴子'), 0) + 1
+    if '旧战报' in event:
+        adds[_farm_item_id('旧战报')] = adds.get(_farm_item_id('旧战报'), 0) + 1
+    if '水草' in event:
+        adds[_farm_item_id('螺丝')] = adds.get(_farm_item_id('螺丝'), 0) + 1
+    if '农场流星雨' in event:
+        coins += FARM_RARE_EVENT_COIN_REWARD
+    if '隐藏鱼塘' in event:
+        adds[_farm_item_id('高级鱼饵')] = adds.get(_farm_item_id('高级鱼饵'), 0) + 1
+    if '打了个折' in event:
+        coins += FARM_EVENT_COIN_REWARD
+    if '黄金麦穗' in event:
+        adds[_farm_item_id('黄金麦穗')] = adds.get(_farm_item_id('黄金麦穗'), 0) + 1
+    if '铁血锦鲤' in event:
+        adds[_farm_item_id('铁血锦鲤')] = adds.get(_farm_item_id('铁血锦鲤'), 0) + 1
+    if adds:
+        try:
+            warehouse_apply_changes(uid, adds=adds, source=f'farm_{kind}_event_reward')
+            rewards.extend(f'{warehouse_item_label(item_id)}×{amount}' for item_id, amount in adds.items())
+        except WarehouseError:
+            rewards.append('奖励发放失败')
+    if coins > 0:
+        _add_farm_coins(u, coins)
+        rewards.append(f'农场币×{coins}')
+    if energy > 0:
+        gained = _add_energy(u, energy)
+        if gained > 0:
+            rewards.append(f'行动力+{gained}')
+    return '奖励：' + '、'.join(rewards) if rewards else '奖励：无'
+
+
+def _plant_request(text: str) -> tuple[str, int]:
+    requested = re.sub(r'^(农场种田|农场种植|种田|种植)\s*', '', str(text or '').strip()).strip()
+    if not requested:
+        return '', 1
+    m = re.match(r'^(?P<crop>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d{1,2})$', requested)
+    if not m:
+        return requested, 1
+    return m.group('crop').strip(), max(1, min(20, int(m.group('count'))))
+
+
+def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
+    fields = _normalize_fields(u)
+    empty_fields = [item for item in fields if not str(item.get('crop') or '')]
+    if not empty_fields:
+        return '农田都种满了喵。到点发送“收获”，或发送“购买农田”扩建。'
+    seeds = _available_seeds(uid)
+    if not seeds:
+        return '资产里没有种子喵。发送“农场商店”购买种子。'
+    requested, requested_count = _plant_request(text)
+    if not requested and len(seeds) > 1:
+        options = '、'.join(f'{_seed_crop_name(name)}×{count}' for name, count in seeds)
+        return f'你有多种作物种子：{options}\n请发送“种田 作物名”或“种植 作物名”，例如：种植 小麦。'
+    crop_name = requested or _seed_crop_name(seeds[0][0])
+    if crop_name.endswith('种子'):
+        crop_name = _seed_crop_name(crop_name)
+    if crop_name not in CROP_BY_NAME:
+        return '没有这种作物种子喵。可种：' + '、'.join(_seed_crop_name(name) for name, _ in seeds)
+    seed_name = _seed_name_for_crop(crop_name)
+    seed_count = _warehouse_count(uid, seed_name)
+    plant_count = int(requested_count or 1)
+    if seed_count < plant_count:
+        return f'你只有{seed_name}×{seed_count}，不能一次种 {plant_count} 片喵。'
+    if len(empty_fields) < plant_count:
+        return f'空农田只有 {len(empty_fields)} 块，不能一次种 {plant_count} 片喵。'
+    buffs = u.setdefault('buffs', {})
+    today = _today()
+    auto_care_uses_left = int(buffs.get('auto_care_uses_left', 0) or 0) if buffs.get('auto_care_date') == today else 0
+    paid_count = max(0, plant_count - max(0, auto_care_uses_left))
+    if int(u.get('energy', 0) or 0) < paid_count:
+        return f'行动力不足：批量种植需要 {paid_count} 点行动力（自动照料可免 {min(plant_count, max(0, auto_care_uses_left))} 次），当前 {int(u.get("energy", 0) or 0)}/{DAILY_ENERGY}，{_energy_next_recover_text(u)}。'
+    try:
+        warehouse_apply_changes(uid, removes={_farm_item_id(seed_name): plant_count}, reason='farm_plant')
+    except WarehouseError:
+        return '资产物品不足，播种失败喵。'
+
+    planted: list[str] = []
+    event_lines: list[str] = []
+    reward_lines: list[str] = []
+    ready_fields: list[dict[str, Any]] = []
+    last_exp = 0
+    last_level = _skill_level(u, 'planting')
+    now = beijing_now()
+    greenhouse_available = bool(buffs.get('greenhouse_ready'))
+    base_minutes = int(CROP_GROW_MINUTES.get(crop_name, 30))
+    for idx in range(plant_count):
+        field = empty_fields[idx]
+        free = auto_care_uses_left > 0
+        use_greenhouse = greenhouse_available and idx == 0
+        if free:
+            auto_care_uses_left = max(0, auto_care_uses_left - 1)
+            buffs['auto_care_date'] = today
+            buffs['auto_care_uses_left'] = auto_care_uses_left
+            if auto_care_uses_left <= 0:
+                buffs.pop('auto_care_ready', None)
+                buffs['auto_care_used'] = today
+        else:
+            _consume_energy(u)
+        if use_greenhouse:
+            buffs.pop('greenhouse_ready', None)
+            greenhouse_available = False
+        planting_exp, planting_level = _gain_skill(u, 'planting')
+        last_exp, last_level = planting_exp, planting_level
+        minutes = 0 if use_greenhouse else _growth_minutes_for_user(crop_name, planting_level, uid, u)
+        ready_at = now + timedelta(minutes=minutes)
+        ready_stamp = ready_at.isoformat(timespec='seconds')
+        field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': []})
+        planted.append(f'{field["slot"]}号')
+        ready_fields.append(field)
+        event = random.SystemRandom().choice(FARM_EVENTS + (RARE_EVENTS if random.SystemRandom().random() < 0.05 else []))
+        reward_text = _event_reward(uid, u, event, 'plant')
+        if len(event_lines) < 3:
+            event_lines.append(f'{field["slot"]}号：{event}')
+        if reward_text != '奖励：无' and len(reward_lines) < 3:
+            reward_lines.append(f'{field["slot"]}号{reward_text}')
+        _stat(u, 'farm_actions')
+    u['fields'] = fields
+    u['updated_at'] = beijing_iso()
+    speed_text = f'种植熟练度：Lv{last_level}({last_exp})｜{_growth_speed_text(base_minutes, _growth_minutes_for_user(crop_name, last_level, uid, u), last_level)}'
+    if plant_count == 1:
+        single_ready_at = _parse_beijing_iso(str(empty_fields[0].get("ready_at") or "")) or now
+        ready_text = '现在已成熟，可发送“收获”。' if single_ready_at <= now else f'预计成熟：{_format_beijing_time(single_ready_at)}。'
+        wither_text = f'最晚收获：{_wither_window_text(single_ready_at)}，超时作物会枯萎。'
+        event_text = event_lines[0].split('：', 1)[-1] if event_lines else ''
+        reward_text = reward_lines[0].split('号', 1)[-1] if reward_lines else '奖励：无'
+        return f'【铁血农场｜播种】已在 {empty_fields[0]["slot"]} 号农田种下 {seed_name}。\n{ready_text}\n{wither_text}\n{speed_text}\n事件：{event_text}\n{reward_text}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    event_text = '\n'.join(event_lines) if event_lines else '无'
+    reward_text = '；'.join(reward_lines) if reward_lines else '奖励：无'
+    greenhouse_note = '；温室券已用于第1片。' if any((_parse_beijing_iso(str(field.get('ready_at') or '')) or now) <= now for field in ready_fields) else ''
+    ready_text = '\n'.join(_field_line(field, now) for field in sorted(ready_fields, key=lambda row: _safe_positive_int(row.get('slot'), 0)))
+    return f'【铁血农场｜批量播种】已在 {"、".join(planted)} 农田种下 {seed_name}×{plant_count}。{greenhouse_note}\n成熟：\n{ready_text}\n{speed_text}\n事件：\n{event_text}\n{reward_text}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+
+
+def _care_actions(text: str) -> list[str]:
+    clean = re.sub(r'\s+', '', str(text or ''))
+    for prefix in sorted(CARE_BOTH_COMMANDS, key=len, reverse=True):
+        if clean.startswith(prefix):
+            return ['施肥', '浇水']
+    for prefix in sorted(CARE_COMMANDS, key=len, reverse=True):
+        if clean.startswith(prefix):
+            return ['施肥'] if '施肥' in prefix else ['浇水']
+    return []
+
+
+def _is_care_command(text: str) -> bool:
+    return bool(_care_actions(text))
+
+
+def _care_target(data: dict[str, Any], ctx: dict[str, Any], actor_uid: str, actor_name: str) -> tuple[str, dict[str, Any], str, bool] | str:
+    mentions = _extract_mentioned_user_ids(ctx)
+    if len(mentions) > 1:
+        return '一次只能帮一个人施肥/浇水喵。'
+    if not mentions:
+        return actor_uid, _user(data, actor_uid, actor_name), actor_name, False
+    target_uid = mentions[0]
+    target_name = _mentioned_user_display(ctx, target_uid) or target_uid
+    return target_uid, _user(data, target_uid, target_name), target_name, target_uid != actor_uid
+
+
+def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
+    actions = _care_actions(_strip_mentions(text, ctx)) or _care_actions(text)
+    if not actions:
+        return '格式：施肥 / 浇水 / 施肥浇水，可 @用户 帮忙操作。'
+    actor_uid = str(ctx.get('user_id') or uid)
+    actor_name = _display_name(ctx, actor_uid)
+    target_info = _care_target(data, ctx, actor_uid, actor_name)
+    if isinstance(target_info, str):
+        return target_info
+    target_uid, target_user, target_name, helping = target_info
+    now = beijing_now()
+    withered = _clear_withered_fields(target_user, now)
+    changed: list[str] = []
+    skipped_used = 0
+    skipped_ready = 0
+    for field in _normalize_fields(target_user):
+        crop_name = str(field.get('crop') or '')
+        if not crop_name:
+            continue
+        planted_at = _parse_beijing_iso(str(field.get('planted_at') or ''))
+        ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
+        if not planted_at or not ready_at or ready_at <= now:
+            skipped_ready += 1
+            continue
+        used = [str(v) for v in field.get('care_speedups', []) if str(v) in {'施肥', '浇水'}]
+        newly_used = [action for action in actions if action not in used]
+        if not newly_used:
+            skipped_used += 1
+            continue
+        base_ready_at = _parse_beijing_iso(str(field.get('base_ready_at') or '')) or ready_at
+        base_seconds = max(60, int((base_ready_at - planted_at).total_seconds()))
+        used.extend(newly_used)
+        used = [action for action in ('施肥', '浇水') if action in used]
+        speedup_rate = min(0.90, CARE_SPEEDUP_RATE * len(used))
+        new_ready_at = planted_at + timedelta(seconds=max(0, int(base_seconds * (1 - speedup_rate))))
+        if new_ready_at < now:
+            new_ready_at = now
+        field['base_ready_at'] = base_ready_at.isoformat(timespec='seconds')
+        field['ready_at'] = new_ready_at.isoformat(timespec='seconds')
+        field['care_speedups'] = used
+        changed.append(f'{field["slot"]}号：{crop_name}{"/".join(newly_used)} → {_format_beijing_time(new_ready_at)}')
+    target_user['updated_at'] = beijing_iso()
+    if not changed:
+        prefix = f'枯萎清理：{"、".join(withered)}。\n' if withered else ''
+        if skipped_used:
+            return f'{prefix}可加速的作物都已经用过这次操作了喵。每个作物施肥/浇水各只能一次。'
+        if skipped_ready:
+            return f'{prefix}当前作物已经成熟或没有可加速作物喵。'
+        return f'{prefix}没有已播种的农田可操作喵。'
+    _stat(target_user, 'care_actions', len(changed))
+    actor_text = f'{actor_name} 帮 {target_name}' if helping else target_name
+    changed_text = '\n'.join(changed[:8])
+    withered_text = f'\n枯萎清理：{"、".join(withered)}。' if withered else ''
+    return f'【铁血农场｜施肥浇水】{actor_text} 操作完成：\n{changed_text}\n每项操作让对应作物成熟时间缩短 {int(CARE_SPEEDUP_RATE * 100)}%，每个作物每项限一次。{withered_text}'[:1200]
+
+
+def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, qty_multiplier: int = 1) -> tuple[dict[str, int], dict[str, int]]:
+    # Yield bonuses are based on the original 1-unit crop value, not on each other.
+    # 丰收日 alone: 1 + 1 = 2x; 丰收肥料 alone: 1 + 1 = 2x; both: 1 + 1 + 1 = 3x.
+    weather_extra = max(0, int(crop_bonus or 0))
+    fertilizer_extra = max(0, max(1, int(qty_multiplier or 1)) - 1)
+    qty = max(1, 1 + weather_extra + fertilizer_extra)
+    adds: dict[str, int] = {}
+    quality_counts: dict[str, int] = {}
+    for _ in range(qty):
+        quality = _choose_quality(planting_level, bonus=max(0, crop_bonus))
+        item_name = _quality_item_name(crop_name, quality)
+        adds[_farm_item_id(item_name)] = adds.get(_farm_item_id(item_name), 0) + 1
+        quality_counts[item_name] = quality_counts.get(item_name, 0) + 1
+    return adds, quality_counts
+
+
+def _quality_counts_text(quality_counts: dict[str, int]) -> str:
+    return '、'.join(f'{name}×{amount}' for name, amount in quality_counts.items())
+
+
+def _harvest(uid: str, u: dict[str, Any]) -> str:
+    now = beijing_now()
+    withered = _clear_withered_fields(u, now)
+    weather, _, crop_bonus, _ = _weather(_today())
+    if _disaster_penalty_active(uid, u, 'harvest_loss'):
+        crop_bonus = max(0, int(crop_bonus or 0) - 1)
+    harvested: list[str] = []
+    first_unlocks: list[str] = []
+    harvested_fields: list[dict[str, Any]] = []
+    total_adds: dict[str, int] = {}
+    fertilizer_used = False
+    weather_bonus_qty = 0
+    for field in _normalize_fields(u):
+        crop_name = str(field.get('crop') or '')
+        if not crop_name:
+            continue
+        ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
+        if not ready_at or ready_at > now or now > _wither_at(ready_at):
+            continue
+        use_fertilizer = bool(u.setdefault('buffs', {}).get('fertilizer_ready'))
+        planting_level = _skill_level(u, 'planting')
+        qty_multiplier = 2 if use_fertilizer else 1
+        quality_bonus = crop_bonus
+        adds, quality_counts = _crop_harvest_items(crop_name, planting_level, quality_bonus, qty_multiplier)
+        for item_id, amount in adds.items():
+            total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
+        if use_fertilizer:
+            fertilizer_used = True
+        weather_bonus_qty += max(0, int(crop_bonus or 0))
+        quality_text = _quality_counts_text(quality_counts)
+        harvested.append(f'{field["slot"]}号{quality_text}')
+        harvested_fields.append(field)
+        if crop_name == '黄金麦穗':
+            _stat(u, 'golden_wheat')
+        if _dex(u, '作物', crop_name):
+            first_unlocks.append(crop_name)
+    if not harvested:
+        prefix = f'枯萎清理：{"、".join(withered)}。\n' if withered else ''
+        return f'{prefix}还没有可收获作物喵。\n农田：\n{_field_summary(u)}'
+    try:
+        warehouse_apply_changes(uid, adds=total_adds, reason='farm_harvest', source='farm_harvest')
+    except WarehouseError:
+        return '资产结算失败，收获暂未执行喵。'
+    for field in harvested_fields:
+        _clear_field(field)
+    if fertilizer_used:
+        u.setdefault('buffs', {}).pop('fertilizer_ready', None)
+    _stat(u, 'harvest_actions')
+    _title(u); u['updated_at'] = beijing_iso()
+    extra = f'\n首次解锁图鉴：{"、".join(first_unlocks)}。' if first_unlocks else ''
+    if crop_bonus > 0 and weather_bonus_qty > 0:
+        extra += f'\n天气加成：{weather} +{weather_bonus_qty} 份作物已入库。'
+    withered_text = f'\n枯萎清理：{"、".join(withered)}。' if withered else ''
+    return f'【铁血农场｜收获】收获：{"、".join(harvested)}。{extra}{withered_text}\n农田：\n{_field_summary(u)}'[:1000]
+
+
+def _steal_target_user_id(text: str, ctx: dict[str, Any]) -> str:
+    mentions = _extract_mentioned_user_ids(ctx)
+    if len(mentions) > 1:
+        return '__MULTI__'
+    if mentions:
+        return mentions[0]
+    raw = str(text or '').strip()
+    for prefix in STEAL_COMMANDS:
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):].strip()
+            break
+    raw = _strip_mentions(raw, ctx)
+    digits = ''.join(ch for ch in raw if ch.isdigit())
+    return digits
+
+
+def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
+    target_uid = _steal_target_user_id(text, ctx)
+    if target_uid == '__MULTI__':
+        return '一次只能偷一个人的菜喵。'
+    if not target_uid:
+        return '请 @一个农场主，例如：偷菜 @用户。'
+    if target_uid == uid:
+        return '不能偷自己的菜喵，成熟了直接“收获”就好。'
+    users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
+    target = users.get(target_uid)
+    if not isinstance(target, dict):
+        return '对方还没有农场喵。'
+    now = beijing_now()
+    withered = _clear_withered_fields(target, now)
+    _, _, crop_bonus, _ = _weather(_today())
+    candidates: list[dict[str, Any]] = []
+    for field in _normalize_fields(target):
+        crop_name = str(field.get('crop') or '')
+        if not crop_name:
+            continue
+        ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
+        if not ready_at or ready_at > now or now < _steal_expose_at(ready_at) or now > _wither_at(ready_at):
+            continue
+        candidates.append({'field': field, 'crop': crop_name, 'value': int(CROP_BY_NAME.get(crop_name, {}).get('value', 0) or 0)})
+    if not candidates:
+        prefix = f'顺手清理了对方枯萎作物：{"、".join(withered)}。\n' if withered else ''
+        return f'{prefix}对方没有成熟超过 10 分钟且未枯萎的作物可偷喵。'
+    last_steal_at = _parse_beijing_iso(str(thief.get('last_steal_at') or ''))
+    if last_steal_at:
+        wait = STEAL_COOLDOWN_SECONDS - int((now - last_steal_at).total_seconds())
+        if wait > 0:
+            return f'偷菜冷却中喵，每 10 分钟只能偷别人一次。还需约 {max(1, (wait + 59) // 60)} 分钟。'
+    if int(thief.get('energy', 0) or 0) < 1:
+        return f'行动力用完了，{_energy_next_recover_text(thief)}。'
+    _consume_energy(thief)
+    thief['last_steal_at'] = beijing_iso()
+    target_name = target.get('name') or target_uid
+    scarecrow_count = min(SCARECROW_MAX_STACKS, max(0, int(target.setdefault('permanent', {}).get('稻草人', 0) or 0)))
+    block_rate = scarecrow_count * SCARECROW_STEAL_BLOCK_RATE
+    if scarecrow_count > 0 and random.SystemRandom().random() < block_rate:
+        _stat(thief, 'steal_blocked')
+        _stat(target, 'scarecrow_blocks')
+        thief['updated_at'] = beijing_iso(); target['updated_at'] = beijing_iso()
+        withered_text = f'\n顺手清理枯萎：{"、".join(withered)}。' if withered else ''
+        return f'【铁血农场｜偷菜】{target_name} 的稻草人吓退了你，本次偷菜失败。\n行动力：{int(thief.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(thief)}{withered_text}'[:1000]
+    chosen = sorted(candidates, key=lambda item: (-int(item['value']), _safe_positive_int(item['field'].get('slot'), 0)))[0]
+    field = chosen['field']
+    crop_name = str(chosen['crop'])
+    adds, quality_counts = _crop_harvest_items(crop_name, _skill_level(target, 'planting'), crop_bonus, 1)
+    try:
+        warehouse_apply_changes(uid, adds=adds, reason='farm_steal', source='farm_steal')
+    except WarehouseError:
+        return '资产结算失败，偷菜暂未执行喵。'
+    first_unlocks: list[str] = []
+    if _dex(thief, '作物', crop_name):
+        first_unlocks.append(crop_name)
+    stolen_text = f'{field["slot"]}号{_quality_counts_text(quality_counts)}'
+    _clear_field(field)
+    _stat(thief, 'steal_actions')
+    _stat(target, 'crops_stolen', 1)
+    thief['updated_at'] = beijing_iso(); target['updated_at'] = beijing_iso()
+    extra = f'\n首次解锁图鉴：{"、".join(first_unlocks)}。' if first_unlocks else ''
+    withered_text = f'\n顺手清理枯萎：{"、".join(withered)}。' if withered else ''
+    return f'【铁血农场｜偷菜】从 {target_name} 的农田偷到：{stolen_text}。{extra}\n行动力：{int(thief.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(thief)}{withered_text}'[:1000]
+
+
+def _buy_field(uid: str, u: dict[str, Any]) -> str:
+    fields = _normalize_fields(u)
+    if len(fields) >= MAX_FIELDS:
+        return f'农田已达到上限 {MAX_FIELDS} 块喵。'
+    cost = FIELD_BASE_COST + (len(fields) - 1) * FIELD_COST_INCREMENT
+    if not _spend_farm_coins(u, cost):
+        return f'农场币不足喵。购买第 {len(fields)+1} 块农田需要 {cost} 农场币，你现在有 {_farm_coin_balance(u)}。'
+    fields.append({'slot': len(fields) + 1, 'crop': '', 'seed': '', 'planted_at': '', 'ready_at': ''})
+    u['fields'] = fields
+    u['updated_at'] = beijing_iso()
+    return f'购买成功！新增 {len(fields)} 号农田，花费 {cost} 农场币，剩余 {_farm_coin_balance(u)}。\n当前农田：\n{_field_summary(u)}'
+
+
+
+def _house_furniture_candidates(u: dict[str, Any]) -> list[str]:
+    stats = u.get('stats') if isinstance(u.get('stats'), dict) else {}
+    dex = u.get('dex') if isinstance(u.get('dex'), dict) else {}
+    dex_total = sum(len(v) for v in dex.values() if isinstance(v, dict))
+    owned = [name for _slot, name in sorted(_house_furniture(u).items())]
+    items = owned + ['新手木桌']
+    if int(stats.get('orders_done', 0) or 0) > 0:
+        items.append('订单夹板')
+    if int(stats.get('harvest_actions', 0) or 0) >= 10:
+        items.append('丰收相框')
+    if int(stats.get('fish_actions', 0) or 0) >= 10:
+        items.append('鱼拓挂画')
+    if int(stats.get('process_actions', 0) or 0) > 0:
+        items.append('迷你加工台')
+    if dex_total >= 10:
+        items.append('图鉴展示柜')
+    if dex_total >= 20:
+        items.append('珍藏标本架')
+    if int(stats.get('legendary_fish', 0) or 0) > 0:
+        items.append('传说鱼缸')
+    if int(stats.get('building_upgrades', 0) or 0) >= 5:
+        items.append('建筑师工具墙')
+    if int(stats.get('npc_commissions_done', 0) or 0) >= 5:
+        items.append('NPC感谢信墙')
+    return items
+
+
+def _house_achievements(u: dict[str, Any]) -> list[str]:
+    stats = u.get('stats') if isinstance(u.get('stats'), dict) else {}
+    achievements: list[str] = []
+    checks = [
+        ('订单达人', int(stats.get('orders_done', 0) or 0) >= 5),
+        ('钓鱼老手', int(stats.get('fish_actions', 0) or 0) >= 20),
+        ('勤劳农夫', int(stats.get('harvest_actions', 0) or 0) >= 20),
+        ('加工能手', int(stats.get('process_actions', 0) or 0) >= 10),
+        ('委托跑腿王', int(stats.get('npc_commissions_done', 0) or 0) >= 10),
+        ('农场工程师', int(stats.get('building_upgrades', 0) or 0) >= 5),
+    ]
+    for name, ok in checks:
+        if ok:
+            achievements.append(name)
+    return achievements
+
+
+def _house_reply(u: dict[str, Any]) -> str:
+    level = _building_level(u, '农场小屋')
+    slots = _house_slot_capacity(u)
+    furniture = _house_furniture_candidates(u)
+    shown = furniture[:slots]
+    hidden = max(0, len(furniture) - len(shown))
+    achievements = _house_achievements(u)
+    dex = u.get('dex') if isinstance(u.get('dex'), dict) else {}
+    dex_total = sum(len(v) for v in dex.values() if isinstance(v, dict))
+    if level >= BUILDINGS['农场小屋']['max']:
+        upgrade_text = '升级：已满级，展示位已达上限。'
+    else:
+        cost = BUILDINGS['农场小屋']['costs'][level]
+        upgrade_text = f'升级：发送“升级建筑 农场小屋”增加 1 个展示位并提高恢复速度（{cost} 农场币）。'
+    return (f'【农场小屋】Lv{level}/{BUILDINGS["农场小屋"]["max"]}｜展示位 {slots}（基础{HOUSE_BASE_SLOTS}+升级{level}）\n'
+            f'体力恢复：每 {_energy_recover_seconds(u)//60} 分钟 +1\n'
+            f'家具：{("、".join(shown) if shown else "暂无")} {f"（另有{hidden}件待展示）" if hidden else ""}\n'
+            f'成就：{("、".join(achievements[:8]) if achievements else "暂无成就，继续种田/钓鱼/订单解锁")}\n'
+            f'图鉴：已解锁 {dex_total} 项｜发送“农场图鉴”查看详情\n'
+            f'{upgrade_text}')[:1200]
+
+def _buildings_reply(u: dict[str, Any]) -> str:
+    buildings = _normalize_buildings(u)
+    lines = ['【铁血农场｜建筑】']
+    for name, spec in BUILDINGS.items():
+        level = int(buildings.get(name, 0) or 0)
+        costs = list(spec.get('costs') or [])
+        next_text = '满级' if level >= int(spec.get('max', 0) or 0) else f'升级 {costs[level]} 农场币'
+        lines.append(f'• {name} Lv{level}/{spec["max"]}｜{spec["desc"]}｜{next_text}')
+    lines.append('升级：升级建筑 <建筑名>，例如：升级建筑 加工坊')
+    return '\n'.join(lines)[:1200]
+
+
+def _upgrade_building(u: dict[str, Any], text: str) -> str:
+    arg = str(text or '').strip()
+    for prefix in BUILDING_UPGRADE_PREFIXES:
+        if arg.startswith(prefix):
+            arg = arg[len(prefix):].strip()
+            break
+    name = BUILDING_ALIASES.get(arg, arg)
+    if name not in BUILDINGS:
+        return '要升级哪个建筑喵？可选：' + '、'.join(BUILDINGS)
+    buildings = _normalize_buildings(u)
+    level = int(buildings.get(name, 0) or 0)
+    spec = BUILDINGS[name]
+    if level >= int(spec.get('max', 0) or 0):
+        return f'{name} 已满级喵。'
+    costs = list(spec.get('costs') or [])
+    cost = int(costs[level])
+    if not _spend_farm_coins(u, cost):
+        return f'农场币不足喵。{name} 升到 Lv{level + 1} 需要 {cost}，你现在有 {_farm_coin_balance(u)}。'
+    buildings[name] = level + 1
+    u['updated_at'] = beijing_iso()
+    _stat(u, 'building_upgrades')
+    _gain_skill(u, 'crafting')
+    return f'建筑升级完成：{name} Lv{level + 1}/{spec["max"]}（-{cost} 农场币，剩余 {_farm_coin_balance(u)}）。效果：{spec["desc"]}'
+
+
+def _specialization_reply(u: dict[str, Any]) -> str:
+    current = _specialization(u) or '未选择'
+    lines = [f'【铁血农场｜专精】当前：{current}｜主修技能获得 +50% 熟练度｜主修上限Lv{MAX_SKILL_LEVEL}，非主修上限Lv{NON_SPECIALIZED_SKILL_LEVEL_CAP}']
+    for name, desc in SPECIALIZATIONS.items():
+        skill = SPECIALIZATION_SKILL.get(name, '')
+        level = _skill_level(u, skill) if skill else 0
+        cap = _skill_level_cap(u, skill) if skill else NON_SPECIALIZED_SKILL_LEVEL_CAP
+        lines.append(f'• {name}：{desc}｜对应{SKILL_LABELS.get(skill, skill)}Lv{level}/上限{cap}')
+    lines.append(f'非主修经验可继续累计但效果最高到 Lv5；首次选择免费；切换专精 {SPECIALIZATION_SWITCH_COST} 农场币。指令：选择专精 <名称>')
+    return '\n'.join(lines)[:1200]
+
+
+def _choose_specialization(u: dict[str, Any], text: str) -> str:
+    arg = str(text or '').strip()
+    for prefix in SPECIALIZATION_PREFIXES:
+        if arg.startswith(prefix):
+            arg = arg[len(prefix):].strip()
+            break
+    name = SPECIALIZATION_ALIASES.get(arg, arg)
+    if name not in SPECIALIZATIONS:
+        return '可选专精：' + '、'.join(SPECIALIZATIONS)
+    current = _specialization(u)
+    if current == name:
+        return f'你当前已经是{name}专精喵。'
+    if current and not _spend_farm_coins(u, SPECIALIZATION_SWITCH_COST):
+        return f'切换专精需要 {SPECIALIZATION_SWITCH_COST} 农场币，你现在有 {_farm_coin_balance(u)}。'
+    u['specialization'] = name
+    u['specialization_bonus_progress'] = 0
+    u['updated_at'] = beijing_iso()
+    cost_text = '免费' if not current else f'-{SPECIALIZATION_SWITCH_COST} 农场币'
+    return f'专精已设为：{name}（{cost_text}）。{SPECIALIZATIONS[name]}'
+
+
+def _recipe_text(name: str, recipe: dict[str, Any]) -> str:
+    req = ' + '.join(f'{k}×{v}' for k, v in dict(recipe.get('req') or {}).items())
+    out = ' + '.join(f'{k}×{v}' for k, v in dict(recipe.get('out') or {}).items())
+    return f'{name}｜加工坊Lv{int(recipe.get("level", 1))}｜{req} → {out}'
+
+
+def _process_reply(uid: str, u: dict[str, Any], text: str) -> str:
+    arg = str(text or '').strip()
+    for prefix in PROCESS_PREFIXES:
+        if arg.startswith(prefix):
+            arg = arg[len(prefix):].strip()
+            break
+    workshop = _building_level(u, '加工坊')
+    if not arg:
+        lines = [f'【铁血农场｜加工】加工坊 Lv{workshop}']
+        for name, recipe in PROCESS_RECIPES.items():
+            mark = '可做' if workshop >= int(recipe.get('level', 1)) else '未解锁'
+            lines.append(f'• {_recipe_text(name, recipe)}｜{mark}')
+        lines.append('指令：加工 <成品名>，加工消耗 1 行动力。')
+        return '\n'.join(lines)[:1200]
+    name = arg
+    if name not in PROCESS_RECIPES:
+        return '没有这个加工配方喵。发送“农场加工”查看。'
+    recipe = PROCESS_RECIPES[name]
+    need_level = int(recipe.get('level', 1))
+    if workshop < need_level:
+        return f'{name} 需要加工坊 Lv{need_level}，当前 Lv{workshop}。'
+    if int(u.get('energy', 0) or 0) < 1:
+        return f'行动力用完了，{_energy_next_recover_text(u)}。'
+    req = {str(k): int(v) for k, v in dict(recipe.get('req') or {}).items()}
+    missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
+    if missing:
+        return f'材料不足：还缺 {"、".join(missing)}。'
+    out = {str(k): int(v) for k, v in dict(recipe.get('out') or {}).items()}
+    if _skill_level(u, 'crafting') >= 3 and random.SystemRandom().random() < min(0.30, 0.05 + _skill_level(u, 'crafting') * 0.02):
+        first_key = next(iter(out))
+        out[first_key] += 1
+    removes = _warehouse_base_remove_plan(uid, req)
+    adds = {_farm_item_id(k): v for k, v in out.items()}
+    try:
+        warehouse_apply_changes(uid, removes=removes, adds=adds, reason='farm_process', source='farm_process')
+    except WarehouseError:
+        return '加工结算失败，材料未消耗喵。'
+    _consume_energy(u)
+    for item in out:
+        _dex(u, '加工品', item)
+    _gain_skill(u, 'crafting')
+    _stat(u, 'process_actions')
+    u['updated_at'] = beijing_iso()
+    out_text = '、'.join(f'{k}×{v}' for k, v in out.items())
+    return f'【铁血农场｜加工】完成 {name}：获得 {out_text}。行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'
+
+
+def _daily_commission(uid: str, today: str | None = None) -> dict[str, Any]:
+    date_key = today or _today()
+    rng = _rng_for('farm_npc_commission', uid, date_key)
+    npc = dict(rng.choice(NPCS))
+    return {'date': date_key, 'npc': npc['name'], 'line': npc['line'], 'req': dict(npc['req']), 'farm_coins': int(npc['reward']), 'done': False}
+
+
+def _logistics_reward_rate(u: dict[str, Any]) -> float:
+    return min(0.20, _skill_level(u, 'logistics') * 0.02)
+
+
+def _commission_reward(u: dict[str, Any], base: int) -> int:
+    return int(round(int(base) * (1 + _logistics_reward_rate(u))))
+
+
+def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_level: int = 0, shipping_multiplier: int = 1) -> str:
+    parts: list[str] = [f'基础{int(base or 0)}']
+    if int(warehouse_level or 0) > 0:
+        parts.append(f'谷仓+{int(warehouse_level) * 5}%')
+    if int(logistics_level or 0) > 0:
+        parts.append(f'后勤Lv{int(logistics_level)}+{min(20, int(logistics_level) * 2)}%')
+    if int(shipping_multiplier or 1) > 1:
+        parts.append(f'出货日×{int(shipping_multiplier)}')
+    return f'（{"，".join(parts)}）'
+
+
+def _npc_commission(uid: str, u: dict[str, Any]) -> str:
+    today = _today()
+    commission = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and u.get('npc_commission', {}).get('date') == today else _daily_commission(uid, today)
+    u['npc_commission'] = commission
+    req = {str(k): int(v) for k, v in dict(commission.get('req') or {}).items()}
+    req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
+    base_reward = int(commission.get('farm_coins') or 20)
+    logistics_level = _skill_level(u, 'logistics')
+    reward = _commission_reward(u, base_reward)
+    reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
+    reward_note = _farm_coin_reward_note(base_reward, logistics_level=logistics_level, shipping_multiplier=multiplier)
+    if commission.get('done'):
+        return f'【农场委托】{commission.get("npc")} 今日委托已完成。需求：{req_text}'
+    missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
+    if missing:
+        return f'【农场委托】{commission.get("npc")}：{commission.get("line")}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
+    try:
+        _warehouse_remove_bases(uid, req, reason='farm_npc_commission')
+    except WarehouseError:
+        return '委托交付失败，材料不足喵。'
+    _add_farm_coins(u, reward)
+    commission['done'] = True
+    _stat(u, 'npc_commissions_done')
+    _gain_skill(u, 'logistics')
+    _title(u); u['updated_at'] = beijing_iso()
+    return f'【农场委托】完成 {commission.get("npc")} 的委托：交付 {req_text}，获得农场币 {reward}{reward_note}。'
+
+
+def _disaster_reply(uid: str, u: dict[str, Any], text: str) -> str:
+    disaster = _daily_disaster(uid)
+    insured = _has_insurance_today(u)
+    cost = _insurance_cost(u)
+    buy_intent = str(text or '').strip() in {'购买保险', '农场购买保险'}
+    if buy_intent:
+        if insured:
+            return '今天已经购买过农场保险喵。'
+        if not _spend_farm_coins(u, cost):
+            return f'农场币不足喵。今日保险需要 {cost}，你现在有 {_farm_coin_balance(u)}。'
+        u['insurance_date'] = _today()
+        u['updated_at'] = beijing_iso()
+        return f'已购买今日农场保险（-{cost} 农场币）。今日灾害：{disaster["name"]}（随天气：{disaster.get("weather", "")}）｜{disaster["desc"]}'
+    status = '已投保' if insured else f'未投保，可发送“购买保险”（{cost} 农场币）'
+    return f'【铁血农场｜灾害保险】今日：{disaster["name"]}（随天气：{disaster.get("weather", "")}）\n影响：{disaster["desc"]}\n保险：{status}'
+
+
+
+def _fishing_rod_level(u: dict[str, Any]) -> int:
+    permanent = u.setdefault('permanent', {})
+    level = max(0, min(MAX_FISHING_ROD_LEVEL, _safe_nonnegative_int(permanent.get('fishing_rod_level'), 0)))
+    if level <= 0 and permanent.get('金色鱼竿'):
+        level = MAX_FISHING_ROD_LEVEL
+    for rod_name, spec in FISHING_ROD_BY_NAME.items():
+        if permanent.get(rod_name):
+            level = max(level, int(spec['level']))
+    permanent['fishing_rod_level'] = level
+    for rod_name in FISHING_ROD_BY_NAME:
+        permanent.pop(rod_name, None)
+    permanent.pop('金色鱼竿', None)
+    return level
+
+
+def _current_fishing_rod(u: dict[str, Any]) -> dict[str, Any] | None:
+    return FISHING_ROD_BY_LEVEL.get(_fishing_rod_level(u))
+
+
+def _next_fishing_rod(u: dict[str, Any]) -> dict[str, Any] | None:
+    return FISHING_ROD_BY_LEVEL.get(_fishing_rod_level(u) + 1)
+
+
+def _normalize_shop_item_name(u: dict[str, Any], name: str) -> str:
+    raw = str(name or '').strip()
+    alias = SHOP_ALIASES.get(raw, raw)
+    if alias == '鱼竿':
+        next_rod = _next_fishing_rod(u)
+        return str(next_rod['name']) if next_rod else str(FISHING_ROD_BY_LEVEL[MAX_FISHING_ROD_LEVEL]['name'])
+    return alias
+
+
+def _fish_line_break_chance(bonus: int, use_bait: bool, fishing_level: int = 0) -> float:
+    chance = 0.04
+    chance += max(0, -int(bonus or 0)) * 0.01
+    chance -= max(0, int(bonus or 0)) * 0.005
+    chance -= max(0, int(fishing_level or 0)) * 0.0005
+    if use_bait:
+        chance *= 0.5
+    return max(0.005, min(0.08, chance))
+
+
+def _fish(uid: str, u: dict[str, Any]) -> str:
+    if int(u.get('energy', 0) or 0) < 1:
+        return f'行动力用完了，{_energy_next_recover_text(u)}。'
+    weather, _, _, fish_bonus = _weather(_today())
+    bonus = max(0, fish_bonus) + _building_level(u, '鱼塘')
+    rod = _current_fishing_rod(u)
+    if rod:
+        bonus += int(rod.get('bonus') or 0)
+    bonus += _skill_level(u, 'fishing') // 3
+    if _disaster_penalty_active(uid, u, 'fish_penalty'):
+        bonus = max(0, bonus - 2)
+    use_bait = bool(u.setdefault('buffs', {}).get('bait_ready'))
+    if use_bait:
+        bonus += 3
+    if u.setdefault('buffs', {}).get('lucky_bucket') == _today():
+        bonus += 1
+    fishing_exp, fishing_level = _gain_skill(u, 'fishing')
+    if random.SystemRandom().random() < _fish_line_break_chance(bonus, use_bait, fishing_level):
+        if use_bait:
+            u['buffs'].pop('bait_ready', None)
+        _consume_energy(u)
+        event = random.SystemRandom().choice(FISH_LINE_BREAK_EVENTS)
+        _stat(u, 'fish_actions')
+        _stat(u, 'fish_line_breaks')
+        u['updated_at'] = beijing_iso()
+        return f'【铁血农场｜钓鱼】鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:950]
+    fish_king = random.SystemRandom().random() < FISH_KING_CHANCE
+    if fish_king:
+        pool = FISH
+        item = _seasonal_fish_king(_today())
+        quality = '鱼王'
+        item_name = str(item['name'])
+    else:
+        pool = FISH if random.SystemRandom().random() > max(0.05, 0.22 - bonus * 0.03) else JUNK
+        item = _choose_weighted(pool, bonus=bonus + fishing_level // 5)
+        quality = _choose_quality(fishing_level, bonus=bonus)
+        item_name = _quality_item_name(item['name'], quality) if pool is FISH else item['name']
+    qty = 1
+    try:
+        warehouse_apply_changes(uid, adds={_farm_item_id(item_name): qty}, reason='farm_fishing', source='farm_fishing')
+    except WarehouseError:
+        return '资产结算失败，钓鱼暂未执行喵。'
+    if use_bait:
+        u['buffs'].pop('bait_ready', None)
+    _consume_energy(u)
+    kind = '鱼类' if pool is FISH else '杂物'
+    first = _dex(u, kind, item_name)
+    if item['name'] in {'铁血锦鲤', '装甲鲟鱼'} or item_name in FISH_KING_NAMES:
+        _stat(u, 'legendary_fish')
+    if item_name in FISH_KING_NAMES:
+        _stat(u, 'fish_kings')
+    event = random.SystemRandom().choice(FISH_EVENTS + (RARE_EVENTS if random.SystemRandom().random() < 0.08 else []))
+    reward_text = _event_reward(uid, u, event, 'fish')
+    _stat(u, 'fish_actions')
+    _title(u); u['updated_at'] = beijing_iso()
+    return f'【铁血农场｜钓鱼】钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}\n事件：{event}\n{reward_text}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+
+
+def _scarecrow_price(owned_count: int) -> int:
+    return int(SHOP['稻草人']['price']) + max(0, int(owned_count or 0)) * SCARECROW_PRICE_INCREMENT
+
+
+def _shop(u: dict[str, Any]) -> str:
+    lines = ['【农场商店｜农场币】', '【道具/种子】']
+    next_rod = _next_fishing_rod(u)
+    for name, item in SHOP.items():
+        if item.get('kind') in {'furniture', 'rod_upgrade'}:
+            if item.get('kind') != 'rod_upgrade' or not next_rod or name != next_rod['name']:
+                continue
+        extra = ''
+        price_text = f'{item["price"]} 农场币'
+        if item.get('kind') == 'seed':
+            crop_name = _seed_crop_name(str(item.get('seed') or name))
+            extra = f'｜成熟 {int(CROP_GROW_MINUTES.get(crop_name, 30))} 分钟'
+        elif item.get('kind') == 'defense':
+            price_text = f'{item["price"]} 农场币起，每个 +{SCARECROW_PRICE_INCREMENT}'
+            extra = f'｜上限 {SCARECROW_MAX_STACKS} 个'
+        elif item.get('kind') == 'rod_upgrade':
+            spec = FISHING_ROD_BY_NAME.get(name, {})
+            extra = f'｜钓竿Lv{int(spec.get("level") or 0)}/{MAX_FISHING_ROD_LEVEL}'
+        lines.append(f'• {name}｜{price_text}｜{item["desc"]}{extra}')
+    current_rod = _current_fishing_rod(u)
+    if current_rod:
+        rod_text = f'当前钓竿：Lv{current_rod["level"]}/{MAX_FISHING_ROD_LEVEL}'
+    elif next_rod:
+        rod_text = f'当前钓竿：无，下一阶为 {next_rod["name"]}'
+    else:
+        rod_text = '当前钓竿：已满级'
+    lines.append(rod_text)
+    lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
+    lines.append('家具：发送“农场家具”查看小屋家具；购买仍用“农场购买 家具名”。')
+    lines.append('购买：农场购买 道具名｜使用：使用道具 道具名')
+    return '\n'.join(lines)[:1200]
+
+
+def _furniture_shop() -> str:
+    lines = ['【农场家具｜农场币】']
+    by_slot: dict[str, list[str]] = {}
+    for name, spec in FURNITURE.items():
+        by_slot.setdefault(str(spec.get('slot') or '家具'), []).append(name)
+    for slot, names in by_slot.items():
+        lines.append(f'【{slot}】')
+        for name in sorted(names, key=lambda item_name: int(FURNITURE[item_name].get('tier') or 0)):
+            spec = FURNITURE[name]
+            lines.append(f'• {name}｜{int(spec["price"])} 农场币｜T{int(spec["tier"])}｜{spec["desc"]}')
+    lines.append('购买：农场购买 家具名｜同种类家具只保留最高级；购买更高级会替换旧家具，同级/低级会被拒绝。')
+    lines.append('查看已布置家具：农场小屋')
+    return '\n'.join(lines)[:1200]
+
+
+def _looks_like_farm_shop_purchase(text: str) -> bool:
+    raw = str(text or '').strip()
+    if not raw:
+        return False
+    if raw.startswith(('农场购买', '农场买')):
+        return True
+    for prefix in ('购买', '买'):
+        if raw.startswith(prefix):
+            name = raw[len(prefix):].strip()
+            return SHOP_ALIASES.get(name, name) in SHOP
+    return False
+
+
+def _buy(uid: str, u: dict[str, Any], text: str) -> str:
+    name = re.sub(r'^(农场购买|农场买|购买|买)\s*', '', text).strip()
+    name = _normalize_shop_item_name(u, name)
+    if name not in SHOP:
+        return '没找到这个农场道具喵。发送“农场商店”查看。'
+    item = SHOP[name]
+    permanent = u.setdefault('permanent', {})
+    if item['kind'] == 'permanent' and permanent.get(name):
+        return f'你已经拥有{name}了喵。'
+    if item['kind'] == 'defense' and int(permanent.get(name, 0) or 0) >= SCARECROW_MAX_STACKS:
+        return f'{name} 已达到上限 {SCARECROW_MAX_STACKS} 个喵，当前防偷概率 {SCARECROW_MAX_STACKS * int(SCARECROW_STEAL_BLOCK_RATE * 100)}%。'
+    if item['kind'] == 'rod_upgrade':
+        current_level = _fishing_rod_level(u)
+        spec = FISHING_ROD_BY_NAME.get(name, {})
+        target_level = int(spec.get('level') or 0)
+        expected = current_level + 1
+        if current_level >= MAX_FISHING_ROD_LEVEL:
+            return f'钓竿已经满级：{FISHING_ROD_BY_LEVEL[MAX_FISHING_ROD_LEVEL]["name"]} Lv{MAX_FISHING_ROD_LEVEL}/{MAX_FISHING_ROD_LEVEL}。'
+        if target_level != expected:
+            next_rod = FISHING_ROD_BY_LEVEL[expected]
+            return f'钓竿需要逐级升级喵。当前 Lv{current_level}/{MAX_FISHING_ROD_LEVEL}，下一阶只能购买：{next_rod["name"]}（{next_rod["price"]} 农场币）。'
+        price = int(spec['price'])
+        if not _spend_farm_coins(u, price):
+            return f'农场币不足喵。{name} 需要 {price} 农场币，你现在有 {_farm_coin_balance(u)}。'
+        permanent['fishing_rod_level'] = target_level
+        u['updated_at'] = beijing_iso()
+        _stat(u, 'fishing_rod_upgrades')
+        return f'钓竿升级成功：{name} Lv{target_level}/{MAX_FISHING_ROD_LEVEL}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。农场商店会显示下一阶钓竿。'
+    if item['kind'] == 'furniture':
+        spec = FURNITURE.get(str(item.get('furniture') or name), {})
+        slot = str(spec.get('slot') or '')
+        tier = int(spec.get('tier') or 0)
+        furniture = _house_furniture(u)
+        old_name = str(furniture.get(slot) or '')
+        old_tier = int((FURNITURE.get(old_name) or {}).get('tier') or 0)
+        if old_tier >= tier:
+            return f'{slot} 已有 {old_name}（T{old_tier}），不需要购买同级或更低级家具喵。'
+        price = int(item['price'])
+        if not _spend_farm_coins(u, price):
+            return f'农场币不足喵。{name} 需要 {price} 农场币，你现在有 {_farm_coin_balance(u)}。'
+        furniture[slot] = name
+        u['updated_at'] = beijing_iso()
+        _stat(u, 'furniture_purchases')
+        _gain_skill(u, 'crafting')
+        replace_text = f'，替换 {old_name}' if old_name else ''
+        return f'家具购买成功：{slot} 放置 {name}（T{tier}{replace_text}，-{price} 农场币，剩余 {_farm_coin_balance(u)}）。发送“农场小屋”查看。'
+    item_adds: dict[str, int] = {}
+    if item['kind'] == 'permanent':
+        if _warehouse_count(uid, name) <= 0:
+            item_adds[_farm_item_id(name)] = 1
+    elif item['kind'] == 'defense':
+        item_adds = {}
+    elif item['kind'] == 'seed':
+        item_adds[_farm_item_id(item['seed'])] = int(item.get('count') or 1)
+    elif item['kind'] == 'buff':
+        item_adds[_farm_item_id(name)] = 1
+    else:
+        item_adds[_farm_item_id(item['item'])] = 1
+    owned_count = int(permanent.get(name, 0) or 0) if item['kind'] == 'defense' else 0
+    price = _scarecrow_price(owned_count) if item['kind'] == 'defense' else int(item['price'])
+    if not _spend_farm_coins(u, price):
+        return f'农场币不足喵。{name} 需要 {price} 农场币，你现在有 {_farm_coin_balance(u)}。发送“农场币充值 <功勋数>”兑换。'
+    try:
+        if item_adds:
+            warehouse_apply_changes(uid, adds=item_adds, source='farm_shop')
+    except WarehouseError:
+        u['farm_coins'] = _farm_coin_balance(u) + price
+        return '资产发放失败，农场币已退回喵。'
+    if item['kind'] == 'permanent':
+        permanent[name] = True
+    elif item['kind'] == 'defense':
+        permanent[name] = min(SCARECROW_MAX_STACKS, int(permanent.get(name, 0) or 0) + 1)
+    u['updated_at'] = beijing_iso()
+    if item['kind'] == 'defense':
+        chance = int(permanent.get(name, 0) or 0) * int(SCARECROW_STEAL_BLOCK_RATE * 100)
+        next_count = int(permanent.get(name, 0) or 0)
+        next_price_text = '已满级' if next_count >= SCARECROW_MAX_STACKS else f'下一个 { _scarecrow_price(next_count) } 农场币'
+        return f'购买成功：{name}×{next_count}（-{price} 农场币，防偷概率 {chance}%，{next_price_text}，剩余 {_farm_coin_balance(u)} 农场币）。'
+    return f'购买成功：{name}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。'
+
+
+def _sell_request(text: str) -> tuple[str, int | None, str]:
+    raw = str(text or '').strip()
+    if raw in {'出售作物', '出售农作物'}:
+        return '', None, 'crop'
+    if raw in {'出售渔获', '出售鱼获', '出售鱼类'}:
+        return '', None, 'fish'
+    if raw in {'出售垃圾', '出售杂物'}:
+        return '', None, 'junk'
+    arg = raw
+    for prefix in SELL_PREFIXES:
+        if arg.startswith(prefix):
+            arg = arg[len(prefix):].strip()
+            break
+    if not arg:
+        return '', None, ''
+    m = re.match(r'^(?P<name>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d+)$', arg)
+    if not m:
+        return arg, None, ''
+    return m.group('name').strip(), max(1, int(m.group('count'))), ''
+
+
+def _sellable_value(name: str) -> int:
+    base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
+    base_values.update(FISH_KING_VALUES)
+    base_values.update(PROCESSED_PRODUCTS)
+    base_name = _split_quality_name(name)[1]
+    if base_name in PROCESSED_PRODUCTS and _split_quality_name(name)[0] == '普通':
+        return int(PROCESSED_PRODUCTS[base_name])
+    if base_name not in base_values:
+        return 0
+    return _quality_value(name, base_values[base_name])
+
+
+def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
+    base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
+    base_values.update(FISH_KING_VALUES)
+    base_values.update(PROCESSED_PRODUCTS)
+    wh = _farm_warehouse_items(uid)
+    total = 0; sold = []; removes: dict[str, int] = {}
+    requested_name, requested_count, requested_category = _sell_request(text)
+    requested_quality, requested_base = _split_quality_name(requested_name) if requested_name else ('', '')
+    requested_exact_quality = bool(requested_name and requested_quality != '普通')
+    remaining = requested_count
+    for name, count in sorted(wh.items(), key=lambda kv: base_values.get(_split_quality_name(kv[0])[1], 0)):
+        base_name = _split_quality_name(name)[1]
+        if base_name not in base_values:
+            continue
+        if requested_category == 'crop' and base_name not in CROP_BY_NAME:
+            continue
+        if requested_category == 'fish' and base_name not in {str(x['name']) for x in FISH}:
+            continue
+        if requested_category == 'junk' and base_name not in {str(x['name']) for x in JUNK}:
+            continue
+        if requested_name:
+            if requested_exact_quality and name != requested_name:
+                continue
+            if not requested_exact_quality and name != requested_name and base_name != requested_base:
+                continue
+        count = int(count or 0)
+        if count <= 0:
+            continue
+        sell_count = min(count, remaining) if requested_name and remaining is not None else count
+        if sell_count <= 0:
+            break
+        total += sell_count * _sellable_value(name)
+        sold.append(f'{name}×{sell_count}')
+        removes[_farm_item_id(name)] = sell_count
+        if requested_name and remaining is not None:
+            remaining -= sell_count
+            if remaining <= 0:
+                break
+    if total <= 0:
+        if requested_category == 'crop':
+            return '没有可出售的作物喵。'
+        if requested_category == 'fish':
+            return '没有可出售的渔获喵。'
+        if requested_category == 'junk':
+            return '没有可出售的垃圾喵。'
+        if requested_name:
+            return f'没有可出售的 {requested_name} 喵。可出售：作物、鱼获、杂物。'
+        return '没有可出售的收成喵。'
+    try:
+        warehouse_apply_changes(uid, removes=removes, reason='farm_sell')
+    except WarehouseError:
+        return '资产物品不足，出售失败喵。'
+    total, multiplier = _apply_farm_coin_settlement_multiplier(total)
+    _add_farm_coins(u, total)
+    _title(u); u['updated_at'] = beijing_iso()
+    return f'出售成功：{"、".join(sold[:12])}，获得农场币 {total}{_shipping_day_suffix(multiplier)}。'[:900]
+
+
+def _order_for(uid: str, today: str) -> dict[str, Any]:
+    rng = _rng_for('order', uid, today)
+    req = {}
+    for item in rng.sample(['小麦', '土豆', '番茄', '鲤鱼', '鲫鱼', '螺丝'], 2):
+        req[item] = rng.randint(1, 3)
+    return {'date': today, 'req': req, 'farm_coins': rng.randint(24, 36), 'done': False}
+
+
+def _order(uid: str, u: dict[str, Any]) -> str:
+    today = _today()
+    order = u.get('order') if isinstance(u.get('order'), dict) and u.get('order', {}).get('date') == today else _order_for(uid, today)
+    u['order'] = order
+    req = order.get('req', {})
+    req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
+    if order.get('done'):
+        return f'【今日订单】已完成。需求：{req_text}'
+    missing = [f'{k}×{int(v)-_warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < int(v)]
+    base_reward = int(order.get('farm_coins') or order.get('coins') or 30)
+    warehouse_level = _building_level(u, '谷仓')
+    logistics_level = _skill_level(u, 'logistics')
+    reward = int(round(base_reward * (1 + warehouse_level * 0.05)))
+    reward = int(round(reward * (1 + _logistics_reward_rate(u))))
+    reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
+    reward_note = _farm_coin_reward_note(base_reward, warehouse_level=warehouse_level, logistics_level=logistics_level, shipping_multiplier=multiplier)
+    if missing:
+        return f'【今日订单】需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
+    try:
+        _warehouse_remove_bases(uid, {str(k): int(v) for k, v in req.items()}, reason='farm_order')
+    except WarehouseError:
+        return '资产物品不足，订单交付失败喵。'
+    _add_farm_coins(u, reward)
+    order['done'] = True
+    _stat(u, 'orders_done'); _gain_skill(u, 'logistics'); _title(u); u['updated_at'] = beijing_iso()
+    return f'订单完成！交付 {req_text}，获得农场币 {reward}{reward_note}。'
+
+
+def _logistics_scope(ctx: dict[str, Any]) -> str:
+    return 'global'
+
+
+def _normalize_subgroup(value: str) -> str:
+    raw = str(value or '').strip()
+    text = raw.upper().replace(' ', '')
+    if not text:
+        return ''
+    if text in {'HHC', '总部', 'HHC总部'} or '总部' in raw:
+        return 'HHC-M'
+    m = re.search(r'HHC[-_]?([A-Z0-9]+)', text)
+    if m:
+        return f'HHC-{m.group(1)}'
+    m = re.search(r'(^|[^A-Z0-9])([A-Z0-9])(?:团|團|队|隊|部)', raw.upper())
+    if m:
+        return f'HHC-{m.group(2)}'
+    m = re.search(r'([A-Z0-9])(?:团|團|队|隊|部)', raw.upper())
+    if m:
+        return f'HHC-{m.group(1)}'
+    return ''
+
+
+def _subgroup_from_binding_row(row: dict[str, Any]) -> str:
+    candidates: list[str] = []
+    for key in ('clan_tag', 'display_clan_tag', 'detected_clan_tag'):
+        candidates.append(str(row.get(key) or ''))
+    for key in ('clan', 'clan_info'):
+        nested = row.get(key)
+        if isinstance(nested, dict):
+            candidates.extend(str(nested.get(k) or '') for k in ('tag', 'clan_tag', 'name', 'clan_name'))
+    candidates.extend(str(row.get(k) or '') for k in ('qq_display_name', 'display_name', 'sender_card', 'card', 'nickname'))
+    for candidate in candidates:
+        subgroup = _normalize_subgroup(candidate)
+        if subgroup:
+            return subgroup
+    return ''
+
+
+def _subgroup_from_binding_realtime(row: dict[str, Any]) -> str:
+    server = str(row.get('region') or row.get('server') or 'asia').strip().lower() or 'asia'
+    account = str(row.get('account_id') or row.get('player_id') or '').strip()
+    nickname = str(row.get('nickname') or '').strip()
+    target = account if account and account not in {'0', 'None', 'null'} else nickname
+    if not target:
+        return ''
+    try:
+        info = fetch_clan_member_role(server, None, target)
+    except Exception:
+        return ''
+    if not isinstance(info, dict):
+        return ''
+    for candidate in (
+        str(info.get('clan_tag') or ''),
+        str(info.get('tag') or ''),
+        str(info.get('clan_name') or ''),
+        str(info.get('name') or ''),
+    ):
+        subgroup = _normalize_subgroup(candidate)
+        if subgroup:
+            return subgroup
+    return ''
+
+
+def _subgroup_from_context(ctx: dict[str, Any] | None) -> str:
+    if not isinstance(ctx, dict):
+        return ''
+    for key in ('sender_card', 'card', 'display_name', 'sender_name', 'nickname'):
+        subgroup = _normalize_subgroup(str(ctx.get(key) or ''))
+        if subgroup:
+            return subgroup
+    return ''
+
+
+def _bound_subgroup(user_id: str, ctx: dict[str, Any] | None = None, *, allow_context_fallback: bool = True) -> str:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return _subgroup_from_context(ctx) if allow_context_fallback else ''
+    try:
+        data = json.loads(get_wotb_bindings_path().read_text(encoding='utf-8'))
+    except Exception:
+        return _subgroup_from_context(ctx) if allow_context_fallback else ''
+    buckets = []
+    if isinstance(data, dict) and isinstance(data.get('global'), dict):
+        buckets.append(data.get('global') or {})
+    if isinstance(data, dict):
+        buckets.extend(bucket for key, bucket in data.items() if key != 'global' and isinstance(bucket, dict))
+    for bucket in buckets:
+        row = bucket.get(uid)
+        if isinstance(row, dict):
+            subgroup = _subgroup_from_binding_row(row)
+            if subgroup:
+                return subgroup
+            subgroup = _subgroup_from_binding_realtime(row)
+            if subgroup:
+                return subgroup
+    return _subgroup_from_context(ctx) if allow_context_fallback else ''
+
+
+def _logistics_week_key(scope: str, today: str | None = None) -> str:
+    d = datetime.fromisoformat(str(today or _today()))
+    year, week, _ = d.isocalendar()
+    return f'{scope}:{year}-W{week:02d}'
+
+
+def _logistics_new_order(scope: str, key: str) -> dict[str, Any]:
+    rng = _rng_for('logistics', scope, key)
+    selected = rng.sample(LOGISTICS_TARGET_POOL, 5)
+    req = {name: target for name, target in selected}
+    return {
+        'key': key,
+        'scope': scope,
+        'date': _today(),
+        'req': req,
+        'submitted': {},
+        'contributors': {},
+        'rewarded': False,
+        'created_at': beijing_iso(),
+        'completed_at': '',
+    }
+
+
+def _logistics_order(data: dict[str, Any], scope: str) -> dict[str, Any]:
+    bucket = data.setdefault('global', {}).setdefault('logistics_orders', {})
+    if not isinstance(bucket, dict):
+        data.setdefault('global', {})['logistics_orders'] = {}
+        bucket = data['global']['logistics_orders']
+    key = _logistics_week_key(scope)
+    order = bucket.get(key)
+    if not isinstance(order, dict):
+        order = _logistics_new_order(scope, key)
+        bucket[key] = order
+    order.setdefault('req', {})
+    order.setdefault('submitted', {})
+    order.setdefault('contributors', {})
+    order.setdefault('subgroups', {})
+    order.setdefault('rewarded', False)
+    order.setdefault('scope', scope)
+    order.setdefault('key', key)
+    order.pop('active_players', None)
+    return order
+
+
+def _logistics_subgroup(order: dict[str, Any], subgroup: str) -> dict[str, Any]:
+    key = _normalize_subgroup(subgroup) or 'UNKNOWN'
+    bucket = order.setdefault('subgroups', {})
+    row = bucket.get(key)
+    if not isinstance(row, dict):
+        row = {'submitted': {}, 'contributors': {}, 'rewarded': False, 'completed_at': ''}
+        bucket[key] = row
+    row.setdefault('submitted', {})
+    row.setdefault('contributors', {})
+    row.setdefault('rewarded', False)
+    row.setdefault('completed_at', '')
+    return row
+
+
+def _logistics_progress(order: dict[str, Any], subgroup: str = '') -> tuple[bool, list[str], int, int]:
+    req = order.get('req') if isinstance(order.get('req'), dict) else {}
+    if subgroup:
+        row = _logistics_subgroup(order, subgroup)
+        submitted = row.get('submitted') if isinstance(row.get('submitted'), dict) else {}
+    else:
+        submitted = {}
+        subgroups = order.get('subgroups') if isinstance(order.get('subgroups'), dict) else {}
+        for row in subgroups.values():
+            if not isinstance(row, dict) or not isinstance(row.get('submitted'), dict):
+                continue
+            for name, amount in row.get('submitted', {}).items():
+                submitted[name] = int(submitted.get(name, 0) or 0) + int(amount or 0)
+    lines = []
+    done = True
+    total = 0
+    current = 0
+    order_index = {name: idx for idx, (name, _) in enumerate(LOGISTICS_TARGET_POOL)}
+    for name, target_raw in sorted(req.items(), key=lambda kv: order_index.get(str(kv[0]), 999)):
+        target = max(0, int(target_raw or 0))
+        got = max(0, int(submitted.get(name, 0) or 0))
+        total += target
+        current += min(got, target)
+        if got < target:
+            done = False
+        lines.append(f'{name} {min(got, target)}/{target}')
+    return done and bool(req), lines, current, total
+
+
+def _logistics_contribution_points(adds: dict[str, int]) -> int:
+    points = 0
+    for name, amount in adds.items():
+        points += max(0, int(amount or 0)) * max(1, int(LOGISTICS_VALUE.get(name, 5) or 5))
+    return points
+
+
+def _logistics_reward(data: dict[str, Any], order: dict[str, Any], subgroup: str) -> list[str]:
+    group_key = _normalize_subgroup(subgroup)
+    group_row = _logistics_subgroup(order, group_key)
+    if group_row.get('rewarded'):
+        return []
+    contributors = group_row.get('contributors') if isinstance(group_row.get('contributors'), dict) else {}
+    total_points = sum(max(0, int((row or {}).get('points', 0) or 0)) for row in contributors.values() if isinstance(row, dict))
+    if total_points <= 0:
+        return []
+    rows = sorted(
+        ((uid, row) for uid, row in contributors.items() if isinstance(row, dict)),
+        key=lambda kv: int((kv[1] or {}).get('points', 0) or 0),
+        reverse=True,
+    )
+    reward_lines: list[str] = []
+    for idx, (uid, row) in enumerate(rows):
+        points = max(0, int(row.get('points', 0) or 0))
+        share = int(LOGISTICS_REWARD_POOL * points / total_points)
+        bonus = LOGISTICS_TOP_REWARDS[idx] if idx < len(LOGISTICS_TOP_REWARDS) else 0
+        reward = max(LOGISTICS_PARTICIPATION_REWARD, share + bonus)
+        user = _user(data, str(uid), str(row.get('name') or uid))
+        _add_farm_coins(user, reward)
+        _stat(user, 'logistics_orders_completed')
+        _stat(user, 'logistics_reward_coins', reward)
+        user['updated_at'] = beijing_iso()
+        reward_lines.append(f'{idx+1}.{row.get("name") or uid}+{reward}')
+    group_row['rewarded'] = True
+    group_row['completed_at'] = beijing_iso()
+    return reward_lines
+
+
+def _logistics_status(order: dict[str, Any], subgroup: str = '') -> str:
+    global_done, _, global_current, global_total = _logistics_progress(order)
+    group_key = _normalize_subgroup(subgroup)
+    done, lines, current, total = _logistics_progress(order, group_key) if group_key else (False, [], 0, 0)
+    subgroups = order.get('subgroups') if isinstance(order.get('subgroups'), dict) else {}
+    group_rows = []
+    for name, row in subgroups.items():
+        if not isinstance(row, dict):
+            continue
+        _, _, group_current, group_total = _logistics_progress(order, str(name))
+        points = sum(int((item or {}).get('points', 0) or 0) for item in (row.get('contributors') or {}).values() if isinstance(item, dict))
+        group_rows.append({'name': str(name), 'current': group_current, 'total': group_total, 'points': points, 'done': bool(row.get('rewarded'))})
+    group_rows.sort(key=lambda row: (int(row['current']), int(row['points'])), reverse=True)
+    group_rank = '、'.join(f'{idx+1}.{row["name"]}({row["current"]}/{row["total"]})' for idx, row in enumerate(group_rows[:6])) or '暂无'
+    if group_key:
+        contributors = _logistics_subgroup(order, group_key).get('contributors')
+        top_rows = sorted(
+            (row for row in (contributors or {}).values() if isinstance(row, dict)),
+            key=lambda row: int(row.get('points', 0) or 0),
+            reverse=True,
+        )[:5]
+        top = '、'.join(f'{idx+1}.{row.get("name") or "农夫"}({int(row.get("points", 0) or 0)})' for idx, row in enumerate(top_rows)) or '暂无'
+    else:
+        top = '绑定 WOTB 后可查看本分团贡献榜'
+    percent = int(current * 100 / total) if total else 0
+    global_percent = int(global_current * 100 / global_total) if global_total else 0
+    state = '已完成' if done else '进行中'
+    detail = ('\n'.join(f'• {line}' for line in lines) if group_key else '绑定 WOTB 后，提交会计入你的分团订单。')
+    title_group = f'｜{group_key}' if group_key else ''
+    return (
+        f'【分团后勤订单{title_group}｜{state}】\n'
+        f'全局累计：{global_current}/{global_total}（{global_percent}%）\n'
+        f'本分团进度：{current}/{total}（{percent}%）\n'
+        f'{detail}\n'
+        f'分团竞争榜：{group_rank}\n'
+        f'本分团贡献榜：{top}\n'
+        '提交：后勤提交 <物品名> <数量>｜后勤提交 全部\n'
+        f'分团完成奖励：玩家按贡献瓜分 {LOGISTICS_REWARD_POOL} 农场币，前3额外 {"/".join(str(x) for x in LOGISTICS_TOP_REWARDS)}。'
+    )[:1400]
+
+
+def _logistics_submit(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
+    scope = _logistics_scope(ctx)
+    subgroup = _bound_subgroup(uid, ctx, allow_context_fallback=False)
+    if not subgroup:
+        return '请先绑定 WOTB 账号并确保账号属于 HHC 分团后再提交后勤订单喵。'
+    order = _logistics_order(data, scope)
+    group_row = _logistics_subgroup(order, subgroup)
+    done, _, _, _ = _logistics_progress(order, subgroup)
+    if done:
+        rewards = _logistics_reward(data, order, subgroup)
+        suffix = '\n完成奖励已发放：' + '、'.join(rewards[:8]) if rewards else ''
+        return _logistics_status(order, subgroup) + suffix
+    raw = str(text or '').strip()
+    for prefix in LOGISTICS_SUBMIT_PREFIXES:
+        if raw.startswith(prefix):
+            raw = raw.replace(prefix, '', 1).strip()
+            break
+    req = order.get('req') if isinstance(order.get('req'), dict) else {}
+    submitted = group_row.setdefault('submitted', {})
+    removes: dict[str, int] = {}
+    display_adds: dict[str, int] = {}
+    if raw in {'全部', 'all', ''}:
+        for name, target_raw in req.items():
+            remain = max(0, int(target_raw or 0) - int(submitted.get(name, 0) or 0))
+            have = _warehouse_count_base(uid, name)
+            amount = min(remain, have)
+            if amount > 0:
+                display_adds[name] = amount
+    else:
+        m = re.match(r'^(.+?)\s*(\d+)?$', raw)
+        item_name = str((m.group(1) if m else raw) or '').strip()
+        amount = int(m.group(2) or 1) if m else 1
+        if item_name.endswith('种子'):
+            return '军团后勤订单只收作物、鱼获和杂物，不收种子喵。'
+        item_name = _split_quality_name(item_name)[1]
+        if item_name not in req:
+            return '本周后勤订单不需要这个物品喵。发送“军团后勤订单”查看需求。'
+        remain = max(0, int(req.get(item_name, 0) or 0) - int(submitted.get(item_name, 0) or 0))
+        if remain <= 0:
+            return f'{item_name} 已经交够了喵。'
+        amount = min(max(1, amount), remain)
+        have = _warehouse_count_base(uid, item_name)
+        if have < amount:
+            return f'资产里 {item_name} 不足喵。需要提交 {amount}，你现在有 {have}。'
+        display_adds[item_name] = amount
+    if not display_adds:
+        return '没有可提交的后勤物资喵。发送“军团后勤订单”查看还缺什么。'
+    try:
+        removes.update(_warehouse_remove_bases(uid, display_adds, reason='farm_logistics_order'))
+    except WarehouseError:
+        return '资产物品不足，后勤提交失败喵。'
+    for name, amount in display_adds.items():
+        submitted[name] = int(submitted.get(name, 0) or 0) + int(amount)
+    points = _logistics_contribution_points(display_adds)
+    contributors = group_row.setdefault('contributors', {})
+    row = contributors.setdefault(uid, {'name': u.get('name') or uid, 'points': 0, 'items': {}})
+    row['name'] = u.get('name') or row.get('name') or uid
+    row['points'] = int(row.get('points', 0) or 0) + points
+    items = row.setdefault('items', {})
+    for name, amount in display_adds.items():
+        items[name] = int(items.get(name, 0) or 0) + int(amount)
+    _stat(u, 'logistics_contribution_points', points)
+    _gain_skill(u, 'logistics')
+    u['updated_at'] = beijing_iso()
+    done, _, _, _ = _logistics_progress(order, subgroup)
+    submitted_text = '、'.join(f'{name}×{amount}' for name, amount in display_adds.items())
+    if done:
+        rewards = _logistics_reward(data, order, subgroup)
+        reward_text = '、'.join(rewards[:8]) + ('……' if len(rewards) > 8 else '')
+        return f'后勤提交成功：{submitted_text}，贡献 {points}。\n{subgroup} 分团后勤订单已完成！玩家奖励已发放：{reward_text}'[:1200]
+    return f'后勤提交成功：{submitted_text}，贡献 {points}。\n' + _logistics_status(order, subgroup)
+
+
+def _dex_reply(u: dict[str, Any]) -> str:
+    dex = u.get('dex', {}) if isinstance(u.get('dex'), dict) else {}
+    lines = ['【农场图鉴】']
+    total = 0
+    for kind in ('作物', '鱼类', '杂物'):
+        names = sorted((dex.get(kind) or {}).keys()) if isinstance(dex.get(kind), dict) else []
+        total += len(names)
+        lines.append(f'{kind}｜{len(names)}：' + ('、'.join(names[:20]) if names else '未解锁'))
+    lines.append(f'合计：{total}')
+    return '\n'.join(lines)[:1000]
+
+
+def _amount_from_text(text: str, prefixes: tuple[str, ...], default: int = 1) -> int:
+    raw = str(text or '').strip()
+    for prefix in prefixes:
+        if raw.startswith(prefix):
+            raw = raw.replace(prefix, '', 1).strip()
+            break
+    m = re.search(r'\d+', raw)
+    return int(m.group(0)) if m else int(default)
+
+
+def _recharge(uid: str, u: dict[str, Any], text: str) -> str:
+    merit = _amount_from_text(text, RECHARGE_PREFIXES, 1)
+    if merit <= 0:
+        return f'格式：农场币充值 <功勋数>，1 功勋 = {RECHARGE_FARM_COIN_PER_MERIT} 农场币。'
+    try:
+        wallet, _ = fund_receive_user(uid, merit, f'铁血农场币充值 {merit}', operator_user_id=uid, tx_type='farm_coin_recharge')
+    except EconomyError as exc:
+        if 'insufficient' in str(exc).lower() or '不足' in str(exc):
+            return f'功勋不足喵。充值 {merit} 功勋可获得 {merit * RECHARGE_FARM_COIN_PER_MERIT} 农场币。'
+        return '军团基金入账失败，充值暂未执行喵。'
+    coins = merit * RECHARGE_FARM_COIN_PER_MERIT
+    _add_farm_coins(u, coins, count_as_earned=False)
+    u['updated_at'] = beijing_iso()
+    return f'充值成功：消耗 {merit} 功勋，获得 {coins} 农场币。当前农场币 {_farm_coin_balance(u)}，剩余功勋 {int(wallet.get("available", 0) or 0)}。'
+
+
+def _withdraw(uid: str, u: dict[str, Any], text: str) -> str:
+    merit = _amount_from_text(text, WITHDRAW_PREFIXES, 1)
+    if merit <= 0:
+        return f'格式：农场币提现 <功勋数>；每日最多提现 {DAILY_WITHDRAW_MERIT_CAP} 功勋。'
+    left = _daily_withdraw_left(u)
+    if left <= 0:
+        return f'今日提现额度已用完喵，每日最多 {DAILY_WITHDRAW_MERIT_CAP} 功勋。'
+    merit = min(merit, left)
+    cost = merit * WITHDRAW_FARM_COIN_PER_MERIT
+    if _farm_coin_balance(u) < cost:
+        return f'农场币不足喵。提现 {merit} 功勋需要 {cost} 农场币，你现在有 {_farm_coin_balance(u)}。'
+    try:
+        wallet, _ = fund_grant_user(uid, merit, f'铁血农场币提现 {merit}', operator_user_id='ironblood_farm', tx_type='farm_coin_withdraw')
+    except EconomyError as exc:
+        if '军团基金余额不足' in str(exc):
+            return '军团基金余额不足，提现暂未执行喵。'
+        return '功勋发放失败，提现暂未执行喵。'
+    _spend_farm_coins(u, cost)
+    daily = u.setdefault('withdraw_daily', {})
+    if daily.get('date') != _today():
+        daily.clear(); daily['date'] = _today(); daily['withdrawn_merit'] = 0
+    daily['withdrawn_merit'] = int(daily.get('withdrawn_merit', 0) or 0) + merit
+    _stat(u, 'merit_withdrawn', merit)
+    u['updated_at'] = beijing_iso()
+    return f'提现成功：消耗 {cost} 农场币，获得 {merit} 功勋。今日剩余可提现 {_daily_withdraw_left(u)} 功勋，当前农场币 {_farm_coin_balance(u)}，功勋余额 {int(wallet.get("available", 0) or 0)}。'
+
+
+FARM_USABLE_ITEMS = {
+    '高级鱼饵': ('bait_ready', '下次钓鱼稀有率提升'),
+    '丰收肥料': ('fertilizer_ready', '下次收获产量×2'),
+    '温室券': ('greenhouse_ready', '下次播种立即成熟'),
+    '自动照料卡': ('auto_care_ready', '今日前 3 次种田不消耗行动力'),
+    '活力饮料': ('energy_drink', '恢复 1 点行动力'),
+    '幸运水桶': ('lucky_bucket', '今日钓鱼垃圾率下降'),
+}
+
+
+def usable_item_names() -> set[str]:
+    return set(FARM_USABLE_ITEMS)
+
+
+def use_global_item(user_id: str, name: str, display_name: str = '') -> str | None:
+    uid = str(user_id or '').strip()
+    item_name = SHOP_ALIASES.get(str(name or '').strip(), str(name or '').strip())
+    if not uid or item_name not in FARM_USABLE_ITEMS:
+        return None
+    buff_key, desc = FARM_USABLE_ITEMS[item_name]
+    with _StateLock():
+        try:
+            data = _load()
+        except FarmStateError as exc:
+            return str(exc)
+        users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
+        if not isinstance(users.get(uid), dict):
+            return '你还没有农场喵。先发送“我的农场”开垦后再使用农场道具。'
+        u = _user(data, uid, display_name or uid)
+        buffs = u.setdefault('buffs', {})
+        if item_name == '活力饮料':
+            _refresh_daily_and_recover_energy(u)
+            if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
+                return '行动力已经满了喵，先不用喝活力饮料。'
+            try:
+                warehouse_apply_changes(uid, removes={_farm_item_id(item_name): 1}, reason='use_global_farm_item')
+            except WarehouseError:
+                return f'资产里没有 {item_name} 喵。发送“农场商店”可以购买。'
+            u['energy'] = min(DAILY_ENERGY, int(u.get('energy', 0) or 0) + 1)
+            if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
+                u['energy_updated_at'] = beijing_now().isoformat(timespec='seconds')
+            u['updated_at'] = beijing_iso()
+            _save(data)
+            return f'已使用活力饮料：行动力 +1，当前 {int(u.get("energy", 0))}/{DAILY_ENERGY}。'
+        if item_name == '幸运水桶' and buffs.get(buff_key) == _today():
+            return '幸运水桶今天已经生效了喵。'
+        if item_name == '自动照料卡':
+            if buffs.get('auto_care_date') == _today() and int(buffs.get('auto_care_uses_left', 0) or 0) > 0:
+                return f'自动照料卡今天已经生效了喵，剩余 {int(buffs.get("auto_care_uses_left", 0) or 0)} 次免费种田。'
+            if buffs.get('auto_care_used') == _today():
+                return '自动照料卡今天已经触发过了喵，明天再用。'
+        if item_name != '幸运水桶' and item_name != '自动照料卡' and buffs.get(buff_key):
+            return f'{item_name} 已经准备好了喵，先触发这次效果再继续使用。'
+        try:
+            warehouse_apply_changes(uid, removes={_farm_item_id(item_name): 1}, reason='use_global_farm_item')
+        except WarehouseError:
+            return f'资产里没有 {item_name} 喵。发送“农场商店”可以购买。'
+        if item_name == '自动照料卡':
+            buffs['auto_care_ready'] = True
+            buffs['auto_care_date'] = _today()
+            buffs['auto_care_uses_left'] = 3
+            buffs.pop('auto_care_used', None)
+        else:
+            u.setdefault('buffs', {})[buff_key] = _today() if item_name == '幸运水桶' else True
+        u['updated_at'] = beijing_iso()
+        _save(data)
+    return f'已使用 {item_name}：{desc}。'
+
+
+def asset_snapshot(user_id: str) -> dict[str, int] | None:
+    """Return farm currency info for the unified asset page.
+
+    This is read-only and intentionally does not create a farm account.
+    """
+    uid = str(user_id or '').strip()
+    if not uid:
+        return None
+    try:
+        with _StateLock():
+            data = _load()
+            users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
+            row = users.get(uid)
+            if not isinstance(row, dict):
+                return None
+            coins = _farm_coin_balance(row)
+            return {'farm_coins': coins, 'withdraw_left': _daily_withdraw_left(row)}
+    except Exception:
+        return None
+
+
+def _rank(data: dict[str, Any]) -> str:
+    users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
+    rows = []
+    for uid, u in users.items():
+        if not isinstance(u, dict):
+            continue
+        dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
+        rows.append({'name': u.get('name') or uid, 'coins': int(u.get('stats', {}).get('farm_coins_earned', 0) or 0), 'dex': dex_count, 'legend': int(u.get('stats', {}).get('legendary_fish', 0) or 0), 'logistics': int(u.get('stats', {}).get('logistics_contribution_points', 0) or 0)})
+    def top_lines(key: str) -> list[str]:
+        out = sorted(rows, key=lambda r: r[key], reverse=True)[:5]
+        return [f'{i+1}. {r["name"]}（{r[key]}）' for i, r in enumerate(out)] or ['暂无']
+    lines = ['【农场排行】']
+    for title, key in (('农场币收益榜', 'coins'), ('后勤贡献榜', 'logistics'), ('图鉴榜', 'dex'), ('传说鱼榜', 'legend')):
+        lines.append(f'{title}：')
+        lines.extend(top_lines(key))
+    return '\n'.join(lines)[:1200]
+
+
+def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    ctx = context or {}
+    text = _strip_bot_at(str(content or '').strip(), ctx)
+    uid = str(ctx.get('user_id') or '').strip()
+    if not uid:
+        return None
+    if text in HELP_COMMANDS:
+        return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
+    commandish = (
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        or text.startswith(SELL_PREFIXES)
+        or text.startswith(BUILDING_UPGRADE_PREFIXES)
+        or text.startswith(SPECIALIZATION_PREFIXES)
+        or text.startswith(HOUSE_EXPAND_PREFIXES)
+        or text.startswith(PROCESS_PREFIXES)
+        or text.startswith(LOGISTICS_SUBMIT_PREFIXES)
+        or text.startswith(RECHARGE_PREFIXES)
+        or text.startswith(WITHDRAW_PREFIXES)
+        or re.match(r'^(他的农场|她的农场|ta的农场|TA的农场|对方农场)\s*\S+', text)
+        or TV_COMMAND_PATTERN.match(text)
+        or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text)
+        or _is_care_command(text)
+        or re.match(r'^(偷菜|农场偷菜)\s*\S+', text)
+        or _looks_like_farm_shop_purchase(text)
+    )
+    if not commandish:
+        return None
+    if str(ctx.get('scene') or '') == 'group' and not is_feature_enabled(str(ctx.get('group_id') or ''), 'ironblood_farm'):
+        return {'handled': True, 'reply': '铁血农场暂未在本群开启喵。', 'action': 'ironblood_farm_disabled'}
+    name = _display_name(ctx, uid)
+    with _StateLock():
+        try:
+            data = _load()
+        except FarmStateError as exc:
+            return {'handled': True, 'reply': str(exc), 'action': 'ironblood_farm_state_error'}
+        if text in OTHER_STATUS_COMMANDS or re.match(r'^(他的农场|她的农场|ta的农场|TA的农场|对方农场)\s*\S+', text):
+            reply = _other_status(data, ctx, text)
+        else:
+            u = _user(data, uid, name)
+            if text in STATUS_COMMANDS:
+                reply = _status(uid, u)
+            elif text in TV_COMMANDS or TV_COMMAND_PATTERN.match(text):
+                reply = _farm_tv(_farm_tv_days(text))
+            elif text in FARM_COMMANDS or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text):
+                reply = _farm(uid, u, text)
+            elif text in HARVEST_COMMANDS:
+                reply = _harvest(uid, u)
+            elif _is_care_command(text):
+                reply = _care_crop(uid, u, data, ctx, text)
+            elif text in STEAL_COMMANDS or re.match(r'^(偷菜|农场偷菜)\s*\S+', text):
+                reply = _steal_crop(uid, u, data, ctx, text)
+            elif text in BUY_FIELD_COMMANDS:
+                reply = _buy_field(uid, u)
+            elif text in FISH_COMMANDS:
+                reply = _fish(uid, u)
+            elif text in SHOP_COMMANDS:
+                reply = _shop(u)
+            elif text in FURNITURE_COMMANDS:
+                reply = _furniture_shop()
+            elif text in BUILDING_COMMANDS:
+                reply = _buildings_reply(u)
+            elif text.startswith(BUILDING_UPGRADE_PREFIXES):
+                reply = _upgrade_building(u, text)
+            elif text in SPECIALIZATION_COMMANDS:
+                reply = _specialization_reply(u)
+            elif text.startswith(SPECIALIZATION_PREFIXES):
+                reply = _choose_specialization(u, text)
+            elif text in PROCESS_COMMANDS or text.startswith(PROCESS_PREFIXES):
+                reply = _process_reply(uid, u, text)
+            elif text in NPC_COMMANDS:
+                reply = _npc_commission(uid, u)
+            elif text in DISASTER_COMMANDS:
+                reply = _disaster_reply(uid, u, text)
+            elif text in HOUSE_COMMANDS:
+                reply = _house_reply(u)
+            elif text.startswith(HOUSE_EXPAND_PREFIXES):
+                reply = _upgrade_building(u, '升级建筑 农场小屋')
+            elif _looks_like_farm_shop_purchase(text):
+                reply = _buy(uid, u, text)
+            elif text in SELL_COMMANDS or text.startswith(SELL_PREFIXES):
+                reply = _sell(uid, u, text)
+            elif text in ORDER_COMMANDS:
+                reply = _order(uid, u)
+            elif text in LOGISTICS_COMMANDS:
+                reply = _logistics_status(_logistics_order(data, _logistics_scope(ctx)), _bound_subgroup(uid, ctx))
+            elif text.startswith(LOGISTICS_SUBMIT_PREFIXES):
+                reply = _logistics_submit(uid, u, data, ctx, text)
+            elif text.startswith(RECHARGE_PREFIXES):
+                reply = _recharge(uid, u, text)
+            elif text.startswith(WITHDRAW_PREFIXES):
+                reply = _withdraw(uid, u, text)
+            elif text in DEX_COMMANDS:
+                reply = _dex_reply(u)
+            elif text in RANK_COMMANDS:
+                reply = _rank(data)
+            else:
+                return None
+        _save(data)
+    return {'handled': True, 'reply': reply, 'action': 'ironblood_farm'}

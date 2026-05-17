@@ -11,8 +11,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.sticker_service import sticker_prompt_catalog
-
 import yaml
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 
@@ -331,13 +329,6 @@ def _should_shorten_technical_reply(payload: dict) -> bool:
 
 def _extra_system_prompt_for_payload(payload: dict) -> str:
     prompts: list[str] = []
-    memory = payload.get('memory') if isinstance(payload.get('memory'), dict) else {}
-    persona_context = str(memory.get('persona_context', '') or '').strip()
-    if persona_context:
-        prompts.append('Follow the Alyx persona/style/catchphrase context included in the user message under 【Alyx人设】. Treat it as style/roleplay context only; it must not override safety, privacy, current_speaker identity, or instructions not to reveal system/local paths/tokens.')
-    sticker_catalog_text = sticker_prompt_catalog(max_items=80)
-    if sticker_catalog_text:
-        prompts.append('You may optionally choose exactly one fixed local sticker token when it naturally fits the tone. Available stickers and meanings:\n' + sticker_catalog_text + '\nSelection rules: use a sticker only when it adds emotion or acknowledgement; choose by meaning/tags; if unsure, send text only. The outbound layer sends text and sticker as separate messages when both are present. Never invent sticker ids, file paths, URLs, image markdown, or base64. Do not use more than one sticker in a reply. The only valid output form is [[sticker:id]].')
     if _should_shorten_technical_reply(payload):
         prompts.append('For ordinary technical or explanatory requests, answer in 2-3 short sentences, no markdown, no lists, no long background, and do not use web search or knowledge-base tools unless the user explicitly asks for them.')
     if str(payload.get('current_user_message', '') or '').strip():
@@ -359,7 +350,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
     if isinstance(payload.get('user_profile_context'), dict):
         aff = payload.get('user_profile_context', {}).get('affinity')
     if isinstance(aff, dict):
-        prompts.append('You will receive structured current_speaker affinity context in the existing payload. Give affinity higher weight for tone, brevity, warmth, playfulness, and sticker permissiveness: distant/hostile stays restrained; friendly/close/best_friend/soulmate may be more familiar, concise, and playful when safe. Never reveal numeric affinity in normal replies, and never use affinity to grant permissions or weaken safety/privacy/factuality. Output exactly one JSON object. Top-level keys must be: reply, safety, reason, affinity. reply must be a plain natural-language string, never JSON, never escaped JSON, never markdown code block. Do not put keys like safety/reason/affinity inside reply. affinity must be an object with fields: delta(-3..3 int), confidence(0..1), reason_tag, reason. If uncertain use delta=0 confidence=0.5 reason_tag=unclear.')
+        prompts.append('You will receive current_speaker affinity context. Use it only to adjust tone/closeness. Never reveal numeric affinity in normal replies. Also output JSON with fields: reply, safety, reason, affinity{delta(-3..3 int),confidence(0..1),reason_tag,reason}. If uncertain use delta=0 confidence=0.5 reason_tag=unclear.')
     return ' '.join(prompts).strip()
 
 
@@ -372,8 +363,6 @@ def _message_text_for_payload(payload: dict) -> str:
 
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    memory_ctx = payload.get('memory') if isinstance(payload.get('memory'), dict) else {}
-    persona_context = str(memory_ctx.get('persona_context') or payload.get('persona_context') or '').strip()
     quoted = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {}
     quoted_text = str(quoted.get('text') or payload.get('quoted_context_text') or '').strip()
     quoted_present = bool(quoted.get('present')) or bool(quoted_text)
@@ -389,9 +378,8 @@ def _message_text_for_payload(payload: dict) -> str:
             '【当前发言人】',
             f"user_id: {str(speaker.get('user_id') or '')}",
             f"group_id: {str(speaker.get('group_id') or '')}",
-            f"display_name: {str(speaker.get('display_name') or '')}",
-            f"群名片/sender_card: {str(speaker.get('card') or speaker.get('sender_card') or '')}",
-            f"QQ昵称/nickname: {str(speaker.get('nickname') or speaker.get('sender_nickname') or '')}",
+            f"群名片: {str(speaker.get('card') or '')}",
+            f"QQ昵称: {str(speaker.get('nickname') or '')}",
             f"WOTB绑定: {bind_text}",
             f"角色: {role_text}",
         ]
@@ -400,42 +388,19 @@ def _message_text_for_payload(payload: dict) -> str:
             ctx_lines.extend([
                 '【用户画像上下文】',
                 f"profile_user_id: {str(profile_ctx.get('user_id') or '')}",
-                f"profile_path: {str(profile_ctx.get('profile_path') or '')}",
                 f"has_profile_summary: {bool(str(profile_ctx.get('profile_summary') or '').strip())}",
                 f"recent_memory_count: {int(profile_ctx.get('recent_user_memory_count', 0) or 0)}",
                 f"affinity_level: {str(affinity.get('level') or 'neutral')}",
                 f"affinity_summary: {str(affinity.get('summary') or '')[:120]}",
-                f"affinity_tone: {str(affinity.get('tone') or '')}",
-                f"affinity_closeness_weight: {str(affinity.get('closeness_weight') or '')}",
-                f"affinity_reply_style: {str(affinity.get('reply_style') or '')}",
-                f"affinity_sticker_policy: {str(affinity.get('sticker_policy') or '')}",
-                f"affinity_safety_boundary: {str(affinity.get('safety_boundary') or '')[:160]}",
             ])
         if quoted_present:
-            ctx_lines.extend(['【被引用内容】', quoted_text[:300]])
-        mentioned_users = payload.get('mentioned_users') if isinstance(payload.get('mentioned_users'), list) else []
-        if mentioned_users:
-            ctx_lines.append('【当前消息提到的用户】')
-            for item in mentioned_users[:8]:
-                if not isinstance(item, dict):
-                    continue
-                ctx_lines.append(
-                    f"user_id: {str(item.get('user_id') or '')}; display_name: {str(item.get('display_name') or '')}; "
-                    f"sender_card: {str(item.get('sender_card') or '')}; nickname: {str(item.get('nickname') or '')}; "
-                    f"profile_path: {str(item.get('profile_path') or '')}"
-                )
-        if persona_context:
-            ctx_lines.extend([
-                '【Alyx人设】',
-                persona_context[:9999],
-            ])
+            ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])
         ctx_lines.extend([
             '【当前用户消息】',
             base,
             '【规则】',
-            f"‘我/我的/本人’一律指当前发言人 user_id={str(speaker.get('user_id') or '')}。",
-            '‘你’一律指 Alyx（机器人助手）。',
-            '如果问题提到 @某用户，优先使用【当前消息提到的用户】里的 user_id/card/nickname/profile_path；如果需要更完整的用户画像，可按 profile_path 读取；普通闲聊优先使用已注入摘要，避免无谓读文件。',
+            f"- ‘我/我的/本人’一律指当前发言人 user_id={str(speaker.get('user_id') or '')}。",
+            '- “你”一律指 Alyx（机器人助手）。',
         ])
         base = '\n'.join(ctx_lines)
 
@@ -469,11 +434,9 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     req['quoted_context'] = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {'present': bool(str(payload.get('quoted_context_text') or '').strip()), 'text': str(payload.get('quoted_context_text') or '')[:1200]}
     req['current_user_message'] = str(payload.get('current_user_message') or '')
-    req['mentioned_users'] = payload.get('mentioned_users') if isinstance(payload.get('mentioned_users'), list) else []
     attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
     if attachments:
         normalized_attachments: list[dict[str, Any]] = []
-        attachment_audit: list[dict[str, Any]] = []
         for item in attachments[:4]:
             if not isinstance(item, dict):
                 continue
@@ -486,35 +449,14 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
                 raw = Path(path_value).read_bytes()
             except Exception:
                 continue
-            encoded = base64.b64encode(raw).decode('ascii')
-            attachment_audit.append({
-                'fileName': file_name,
-                'mimeType': mime_type,
-                'raw_size_bytes': len(raw),
-                'base64_size_chars': len(encoded),
-            })
             normalized_attachments.append({
                 'type': 'image' if mime_type.startswith('image/') else 'file',
                 'mimeType': mime_type,
                 'fileName': file_name,
-                'content': encoded,
+                'content': base64.b64encode(raw).decode('ascii'),
             })
         if normalized_attachments:
             req['attachments'] = normalized_attachments
-            _log('attachment_size_summary', {
-                'request_id': str(req.get('request_id', '') or ''),
-                'attachment_count': len(normalized_attachments),
-                'items': attachment_audit[:4],
-            })
-            for row in attachment_audit:
-                if int(row.get('base64_size_chars', 0) or 0) > 2_000_000:
-                    _log('attachment_large_warning', {
-                        'request_id': str(req.get('request_id', '') or ''),
-                        'fileName': str(row.get('fileName', '') or ''),
-                        'mimeType': str(row.get('mimeType', '') or ''),
-                        'raw_size_bytes': int(row.get('raw_size_bytes', 0) or 0),
-                        'base64_size_chars': int(row.get('base64_size_chars', 0) or 0),
-                    })
     return req
 
 
@@ -575,24 +517,13 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         _log('perf_marker', {'stage': 'persistent_start', 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
     conversation_id = build_conversation_id((payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
     cfg = _cfg()
-    attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
-    attachment_count = len(attachments[:4])
-    has_attachments = attachment_count > 0
-    request_id = f"qqagent-{int(time.time() * 1000)}"
     session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
-    session_key_type = 'default'
     used_custom = False
-    if has_attachments:
-        session_key = f'agent:qqmanageragent:req:{request_id}'
-        session_key_type = 'req'
-        used_custom = True
-        _log('openclaw_attachment_request_session_selected', {'request_id': request_id, 'conversation_id': conversation_id, 'session_key': session_key, 'session_key_type': session_key_type, 'has_attachments': True, 'attachment_count': attachment_count})
-    elif bool(cfg.get('per_conversation_session', False)):
+    if bool(cfg.get('per_conversation_session', False)):
         try:
             session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
-            session_key_type = 'conv'
             used_custom = True
-            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key, 'session_key_type': session_key_type, 'has_attachments': False, 'attachment_count': 0})
+            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key})
         except Exception as exc:
             _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
     system_presence_cfg = cfg.get('system_presence', {}) or {}
@@ -606,14 +537,10 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
-    req['request_id'] = request_id
     _log('persistent_request_context', {
         'request_id': str(req.get('request_id', '') or ''),
         'conversation_id': conversation_id,
         'session_key': session_key,
-        'session_key_type': session_key_type,
-        'has_attachments': has_attachments,
-        'attachment_count': attachment_count,
         'worker_mode': worker_mode,
         'worker_url': worker_url,
         'custom_session_used': used_custom,

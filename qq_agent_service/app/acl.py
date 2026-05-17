@@ -227,8 +227,9 @@ def extract_acl_target_from_segments(message_segments: list[dict] | None, self_i
 
 def parse_acl_command(content: str) -> tuple[str | None, str | None, str | None]:
     text = (content or '').strip()
-    if text == '列表':
-        return 'list', None, None
+    parts = text.split()
+    if parts and parts[0] in {'干部列表', '干部天团'}:
+        return 'list', (parts[1] if len(parts) > 1 else None), None
     if text == '授权团长':
         return 'grant_leader', None, None
     if text.startswith('授权团长 '):
@@ -365,23 +366,111 @@ def revoke_role(user_id: str, role: str) -> None:
     save_acl(acl)
 
 
-def acl_summary() -> str:
+def _load_global_wotb_bindings() -> dict[str, Any]:
+    try:
+        from qq_agent_service.app.config_service import get_wotb_bindings_path
+        data = json.loads(get_wotb_bindings_path().read_text(encoding='utf-8'))
+        global_bucket = data.get('global') if isinstance(data, dict) else {}
+        return global_bucket if isinstance(global_bucket, dict) else {}
+    except Exception:
+        return {}
+
+
+def _binding_for_user(bindings: dict[str, Any], user_id: str) -> dict[str, Any] | None:
+    row = bindings.get(str(user_id))
+    return row if isinstance(row, dict) else None
+
+
+def _division_alias(value: str | None) -> str | None:
+    key = str(value or '').strip().upper()
+    if not key:
+        return None
+    aliases = {
+        '总部': 'HHC',
+        'HHC': 'HHC',
+        'A团': 'HHC-A', 'A': 'HHC-A', 'HHC-A': 'HHC-A',
+        'B团': 'HHC-B', 'B': 'HHC-B', 'HHC-B': 'HHC-B',
+        'C团': 'HHC-C', 'C': 'HHC-C', 'HHC-C': 'HHC-C',
+        'K团': 'HHC-K', 'K': 'HHC-K', 'HHC-K': 'HHC-K',
+        'L团': 'HHC-L', 'L': 'HHC-L', 'HHC-L': 'HHC-L',
+        'M团': 'HHC-M', 'M': 'HHC-M', 'HHC-M': 'HHC-M',
+        'R团': 'HHC-R', 'R': 'HHC-R', 'HHC-R': 'HHC-R',
+        'S团': 'HHC-S', 'S': 'HHC-S', 'HHC-S': 'HHC-S',
+        'U团': 'HHC-U', 'U': 'HHC-U', 'HHC-U': 'HHC-U',
+        'V团': 'HHC-V', 'V': 'HHC-V', 'HHC-V': 'HHC-V',
+        'HCSR': 'HCSR',
+    }
+    return aliases.get(key)
+
+
+def _clan_from_binding(row: dict[str, Any] | None) -> str:
+    if not isinstance(row, dict):
+        return ''
+    clan = row.get('clan') if isinstance(row.get('clan'), dict) else {}
+    for value in (clan.get('clan_tag'), row.get('clan_tag'), row.get('division'), row.get('qq_display_name')):
+        text = str(value or '').strip()
+        if not text:
+            continue
+        if text.upper().startswith(('HHC', 'HCSR')):
+            return text.upper().split()[0]
+        mapped = _division_alias(text.split()[0])
+        if mapped:
+            return mapped
+    return '暂无分团'
+
+
+def _display_name(row: dict[str, Any] | None, user_id: str) -> str:
+    if isinstance(row, dict):
+        for key in ('nickname', 'game_id', 'account_name', 'name'):
+            value = str(row.get(key) or '').strip()
+            if value:
+                return value
+    return f'未绑定｜QQ {user_id}'
+
+
+def acl_summary(filter_key: str | None = None) -> str:
     acl = load_acl()
     master = str(acl.get('master', '') or '未设置')
     roles = acl.get('roles', {}) if isinstance(acl.get('roles'), dict) else {}
     leaders = [str(x) for x in roles.get('leaders', []) or []]
     deputies = [str(x) for x in roles.get('deputies', []) or []]
     users = [str(x) for x in acl.get('users', []) or []]
+    bindings = _load_global_wotb_bindings()
+    wanted_clan = _division_alias(filter_key)
 
-    def _fmt(values: list[str]) -> str:
-        if not values:
-            return '无'
-        return '\n'.join(f'• {value}' for value in values)
+    def _fmt(values: list[str]) -> tuple[str, int]:
+        rows: list[str] = []
+        seen_accounts: set[str] = set()
+        for value in values:
+            row = _binding_for_user(bindings, value)
+            clan = _clan_from_binding(row)
+            if wanted_clan and clan != wanted_clan:
+                continue
+            if isinstance(row, dict):
+                server = str(row.get('region') or row.get('server') or '').strip().lower()
+                account_id = str(row.get('account_id') or '').strip()
+                account_key = f'{server}:{account_id}' if server and account_id else ''
+                if account_key and account_key in seen_accounts:
+                    continue
+                if account_key:
+                    seen_accounts.add(account_key)
+            rows.append(f'• {_display_name(row, value)}｜{clan}' if isinstance(row, dict) else f'• 未绑定｜QQ {value}')
+        if not rows:
+            return '无', 0
+        return '\n'.join(rows), len(rows)
+
+    master_text, master_count = _fmt([master] if master else [])
+    leader_text, leader_count = _fmt(leaders)
+    deputy_text, deputy_count = _fmt(deputies)
+    user_text, user_count = _fmt(users)
+    suffix = f'｜{wanted_clan}' if wanted_clan else ''
+    if filter_key and not wanted_clan:
+        suffix = f'｜筛选未识别:{str(filter_key).strip()}'
 
     return (
-        'QQA 权限列表喵：\n\n'
-        f'【System Master】\n• {master}\n\n'
-        f'【团长｜{len(leaders)}】\n{_fmt(leaders)}\n\n'
-        f'【副团长｜{len(deputies)}】\n{_fmt(deputies)}\n\n'
-        f'【群员｜{len(users)}】\n{_fmt(users)}'
+        f'QQA 权限列表喵{suffix}：\n\n'
+        f'【System Master｜{master_count}】\n{master_text}\n\n'
+        f'【团长｜{leader_count}】\n{leader_text}\n\n'
+        f'【副团长｜{deputy_count}】\n{deputy_text}\n\n'
+        f'【群员｜{user_count}】\n{user_text}'
     )[:1400]

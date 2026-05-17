@@ -28,7 +28,6 @@ from qq_agent_service.app import wotb_pending
 from qq_agent_service.app import wotb_resolver
 from qq_agent_service.app import wotb_binding
 from qq_agent_service.app.wotb_frontend_realtime import fetch_frontend_last_battle_quick
-from qq_agent_service.app.time_service import beijing_date_str
 from qq_agent_service.skills.group_card_audit import parse_group_card
 from qq_agent_service.app.wotb_blitzstars_client import (
     BlitzStarsClient,
@@ -264,7 +263,7 @@ _ensure_wotb_storage_migrated()
 
 
 def _today_str() -> str:
-    return beijing_date_str()
+    return _utc_now().date().isoformat()
 
 
 def _fmt_date(ts: int | float | None) -> str:
@@ -1629,11 +1628,6 @@ def _selection_compact(text: str) -> str:
 
 
 
-def _is_bare_selection_token(text: str) -> bool:
-    compact = _selection_compact(text)
-    return bool(re.fullmatch(r'(\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)', compact, re.I))
-
-
 def _looks_like_query_selection(text: str) -> bool:
     compact = _selection_compact(text)
     if re.match(r'^(查战绩|查询战绩|查wotb|查WOTB|查坦闪|查询坦闪|查闪击战|查询闪击战|查玩家|选择|选)?第?(\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)个?$', compact, re.I):
@@ -1641,17 +1635,9 @@ def _looks_like_query_selection(text: str) -> bool:
     return bool(re.match(r'^(查战绩|查询战绩|查wotb|查WOTB|查坦闪|查询坦闪|查闪击战|查询闪击战|查玩家).+第\d+个?$', compact, re.I))
 
 
-def _looks_like_explicit_query_selection(text: str) -> bool:
-    return _looks_like_query_selection(text) and not _is_bare_selection_token(text)
-
-
 def _looks_like_bind_selection(text: str) -> bool:
     compact = _selection_compact(text)
     return bool(re.match(r'^(确认绑定|替他确认绑定|确认给他绑定|帮他绑定这个|代绑|绑定|选择|选)?第?(\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)个?$', compact, re.I))
-
-
-def _looks_like_explicit_bind_selection(text: str) -> bool:
-    return _looks_like_bind_selection(text) and not _is_bare_selection_token(text)
 
 
 def _is_proxy_bind_selection(text: str) -> bool:
@@ -2709,10 +2695,6 @@ def _looks_like_clan_selection(text: str) -> bool:
     return bool(re.match(r'^(查军团|查询军团|查战队|查询战队|查clan|clan|选择|选|查)?第?(\d+)个?$', compact, re.I))
 
 
-def _looks_like_explicit_clan_selection(text: str) -> bool:
-    return _looks_like_clan_selection(text) and not _is_bare_selection_token(text)
-
-
 def _extract_clan_query_args(raw: str) -> tuple[str | None, str, bool]:
     return wotb_resolver.extract_clan_query_args(raw, clan_query_prefixes=CLAN_QUERY_PREFIXES, parse_server_and_name=_parse_server_and_name)
 
@@ -3199,7 +3181,7 @@ def _looks_like_wotb_command(text: str, context: dict[str, Any]) -> bool:
         return True
     if text in (MY_STATS_COMMANDS | DETAIL_STATS_COMMANDS | UNBIND_COMMANDS | LIST_BOUND_COMMANDS | INACTIVE_COMMANDS | CLAN_CHANGE_COMMANDS | SUMMARY_COMMANDS):
         return True
-    if _looks_like_compare_command(text, context) or _looks_like_explicit_query_selection(text) or _looks_like_explicit_bind_selection(text) or _looks_like_explicit_clan_selection(text):
+    if _looks_like_compare_command(text, context) or _looks_like_query_selection(text) or _looks_like_bind_selection(text) or _looks_like_clan_selection(text):
         return True
     if _parse_generic_query_command(text):
         return True
@@ -3274,7 +3256,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         or text.startswith('刷新我的WOTB')
     )
     if scene == 'group' and needs_identity_gate:
-        gate = identity_gate_check(group_id, user_id, text, explicit_query=explicit_query, sender_card=str(ctx.get('sender_card') or ''))
+        gate = identity_gate_check(group_id, user_id, text, explicit_query=explicit_query)
         if not gate.get('allowed', True):
             return {'handled': True, 'reply': str(gate.get('reply') or '身份校验未通过喵。')}
         if gate.get('action') == 'warn' and gate.get('warn'):
@@ -3302,9 +3284,6 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
 
     if _looks_like_bind_selection(text):
         if not bind_pending:
-            if _is_bare_selection_token(text):
-                _log('wotb_bare_bind_selection_ignored_without_pending', {'group_id': str(ctx.get('group_id') or ''), 'user_id': user_id, 'text': text[:40]})
-                return None
             if bind_expired:
                 return '绑定候选已过期喵，请重新发送昵称。'
             if _is_proxy_bind_selection(text):
@@ -3579,21 +3558,12 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             return 'BlitzStars 暂时查不到这个账号喵，稍后再试。'
 
     if _looks_like_query_selection(text) and not query_pending:
-        if _is_bare_selection_token(text):
-            _log('wotb_bare_selection_ignored_without_pending', {'group_id': str(ctx.get('group_id') or ''), 'user_id': user_id, 'text': text[:40], 'kind': 'query'})
-            return None
         return '上一次查询候选已经过期喵，请重新输入昵称。' if query_expired or True else None
 
     if _looks_like_clan_selection(text) and not clan_pending:
-        if _is_bare_selection_token(text):
-            _log('wotb_bare_selection_ignored_without_pending', {'group_id': str(ctx.get('group_id') or ''), 'user_id': user_id, 'text': text[:40], 'kind': 'clan'})
-            return None
         return '上一次军团候选已经过期喵，请重新输入军团名。' if clan_expired or True else None
 
     if _looks_like_bind_selection(text) and not bind_pending:
-        if _is_bare_selection_token(text):
-            _log('wotb_bare_selection_ignored_without_pending', {'group_id': str(ctx.get('group_id') or ''), 'user_id': user_id, 'text': text[:40], 'kind': 'bind'})
-            return None
         return '没有可继续绑定的候选喵，请先发昵称。' if bind_expired or True else None
 
     if text in LIST_BOUND_COMMANDS:

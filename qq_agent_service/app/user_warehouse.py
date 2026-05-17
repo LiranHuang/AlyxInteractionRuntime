@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from qq_agent_service.app import asset_service
+
+WAREHOUSE_PATH = asset_service.LEGACY_WAREHOUSE_PATH
+LOCK_PATH = asset_service.LOCK_PATH
+
+ITEM_CATALOG: dict[str, dict[str, str]] = {
+    'niuniu:magnifier': {'name': '放大镜', 'category': '牛牛决斗'},
+    'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗'},
+    'niuniu:reflect': {'name': '反弹卡', 'category': '牛牛决斗'},
+    'niuniu:lock': {'name': '锁长卡', 'category': '牛牛决斗'},
+    'niuniu:steal': {'name': '偷牛卡', 'category': '牛牛决斗'},
+    'arsenal:voucher': {'name': '军火库代金券', 'category': '铁血军火库'},
+    'qqa:event_signup_ticket': {'name': '活动报名券', 'category': 'Alyx 道具'},
+    'qqa:group_card_decoration_ticket': {'name': '群名片装饰券', 'category': 'Alyx 道具'},
+}
+
+for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁血辣椒', '银叶白菜', '黄金麦穗'):
+    ITEM_CATALOG[f'farm:seed:{_name}'] = {'name': f'{_name}种子', 'category': '铁血农场'}
+    ITEM_CATALOG[f'farm:crop:{_name}'] = {'name': _name, 'category': '铁血农场'}
+    for _quality in ('优质', '精品', '极品'):
+        ITEM_CATALOG[f'farm:cropq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': '铁血农场'}
+for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'):
+    ITEM_CATALOG[f'farm:fish:{_name}'] = {'name': _name, 'category': '铁血农场'}
+    for _quality in ('优质', '精品', '极品'):
+        ITEM_CATALOG[f'farm:fishq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': '铁血农场'}
+for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
+    ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': '铁血农场'}
+for _name in ('高级鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
+    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': '铁血农场'}
+for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包'):
+    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': '铁血农场'}
+
+
+class WarehouseError(ValueError):
+    pass
+
+
+WarehouseLock = asset_service.AssetLock
+
+
+def _convert_error(exc: Exception) -> WarehouseError:
+    return WarehouseError(str(exc))
+
+
+def _empty() -> dict[str, Any]:
+    return {'version': 1, 'users': {}}
+
+
+def item_label(item_id: str) -> str:
+    item = ITEM_CATALOG.get(str(item_id or '').strip()) or {}
+    return str(item.get('name') or item_id)
+
+
+def item_category(item_id: str) -> str:
+    item = ITEM_CATALOG.get(str(item_id or '').strip()) or {}
+    return str(item.get('category') or '其他')
+
+
+def _normalize_item_record(item_id: str, rec: Any) -> dict[str, Any]:
+    return asset_service._normalize_item(item_id, rec, label_fn=item_label, category_fn=item_category)
+
+
+def load_unlocked() -> dict[str, Any]:
+    data = asset_service.load_unlocked()
+    users = {}
+    for uid, row in (data.get('users') or {}).items():
+        if isinstance(row, dict):
+            users[str(uid)] = {'items': row.get('items') or {}, 'created_at': row.get('created_at'), 'updated_at': row.get('updated_at')}
+    return {'version': 1, 'users': users}
+
+
+def save_unlocked(data: dict[str, Any]) -> None:
+    assets = asset_service.load_unlocked()
+    for uid, row in (data.get('users') or {}).items() if isinstance(data.get('users'), dict) else []:
+        asset_row = asset_service._normalize_user(assets, str(uid), label_fn=item_label, category_fn=item_category)
+        asset_row['items'] = {}
+        for iid, rec in ((row.get('items') or {}).items() if isinstance(row, dict) and isinstance(row.get('items'), dict) else []):
+            normalized = _normalize_item_record(str(iid), rec)
+            if int(normalized.get('count', 0) or 0) > 0:
+                asset_row['items'][str(iid)] = normalized
+    asset_service.save_unlocked(assets)
+
+
+def add_item(user_id: str, item_id: str, amount: int = 1, *, source: str = '', meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        row = asset_service.apply_item_changes(user_id, adds={str(item_id or '').strip(): int(amount or 0)}, source=source, meta=meta, label_fn=item_label, category_fn=item_category)
+        return json.loads(json.dumps((row.get('items') or {}).get(str(item_id or '').strip(), {}), ensure_ascii=False))
+    except asset_service.AssetError as exc:
+        raise _convert_error(exc)
+
+
+def remove_item(user_id: str, item_id: str, amount: int = 1, *, reason: str = '') -> dict[str, Any]:
+    try:
+        asset_service.apply_item_changes(user_id, removes={str(item_id or '').strip(): int(amount or 0)}, reason=reason, label_fn=item_label, category_fn=item_category)
+        return get_warehouse(user_id)
+    except asset_service.AssetError as exc:
+        raise _convert_error(exc)
+
+
+def apply_changes(
+    user_id: str,
+    *,
+    adds: dict[str, int] | None = None,
+    removes: dict[str, int] | None = None,
+    source: str = '',
+    reason: str = '',
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    try:
+        return asset_service.apply_item_changes(user_id, adds=adds, removes=removes, source=source, reason=reason, meta=meta, label_fn=item_label, category_fn=item_category)
+    except asset_service.AssetError as exc:
+        raise _convert_error(exc)
+
+
+def get_warehouse(user_id: str) -> dict[str, Any]:
+    try:
+        return asset_service.get_items(user_id, label_fn=item_label, category_fn=item_category)
+    except asset_service.AssetError as exc:
+        raise _convert_error(exc)
+
+
+def item_count(user_id: str, item_id: str) -> int:
+    try:
+        row = get_warehouse(user_id)
+        rec = (row.get('items') or {}).get(str(item_id or '').strip())
+        return int((rec or {}).get('count', 0) or 0) if isinstance(rec, dict) else 0
+    except WarehouseError:
+        return 0
+
+
+def summary(user_id: str, *, category: str | None = None) -> str:
+    row = get_warehouse(user_id)
+    items = row.get('items') if isinstance(row.get('items'), dict) else {}
+    groups: dict[str, list[str]] = {}
+    for iid, rec in sorted(items.items(), key=lambda kv: (item_category(str(kv[0] or '')), item_label(str(kv[0] or '')))):
+        item_id = str(iid or '')
+        normalized = _normalize_item_record(item_id, rec)
+        count = int(normalized.get('count', 0) or 0)
+        if count <= 0:
+            continue
+        cat = item_category(item_id)
+        if category and cat != category:
+            continue
+        groups.setdefault(cat, []).append(f'{item_label(item_id)}×{count}')
+    if not groups:
+        return '暂无道具'
+    if category:
+        return '、'.join(groups.get(str(category), [])) or '暂无道具'
+    order = ['牛牛决斗', '铁血农场', '铁血军火库', 'Alyx 道具', '其他']
+    lines = []
+    for cat in order + sorted(x for x in groups if x not in order):
+        if cat in groups:
+            lines.append(f'【{cat}】' + '、'.join(groups[cat]))
+    return '\n'.join(lines)[:1200]

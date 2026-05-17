@@ -46,69 +46,6 @@ acl:
   - '894271601'
   private_allowed_users:
   - '534612161'
-  - '999001'
-  - '1040395659'
-  - '1132806680'
-  - '1149413828'
-  - '1174708123'
-  - '1210673119'
-  - '1218763392'
-  - '1239258344'
-  - '1246517695'
-  - '1265623748'
-  - '1379027574'
-  - '1396503124'
-  - '1429500349'
-  - '1446381779'
-  - '1541506549'
-  - '1621673973'
-  - '1656669426'
-  - '1736651719'
-  - '1769993005'
-  - '1828971346'
-  - '184329826'
-  - '1844718750'
-  - '1850376526'
-  - '1905877197'
-  - '1975618493'
-  - '2105272244'
-  - '2267236706'
-  - '2272287492'
-  - '2316835012'
-  - '2369269769'
-  - '2380690479'
-  - '2397221229'
-  - '2445152448'
-  - '2456534022'
-  - '2560391662'
-  - '2589877284'
-  - '2609875625'
-  - '2654020146'
-  - '2729217808'
-  - '2804582876'
-  - '291347091'
-  - '3102067763'
-  - '3147251097'
-  - '3151028639'
-  - '3153406324'
-  - '3206276342'
-  - '3234387608'
-  - '3281691075'
-  - '3317320360'
-  - '3327834149'
-  - '3361944662'
-  - '3387930052'
-  - '3400874471'
-  - '3502714160'
-  - '3565666211'
-  - '389465980'
-  - '395586158'
-  - '404113280'
-  - '526210265'
-  - '549211185'
-  - '916965198'
-  - '943616820'
-  - '952235380'
 groups:
   registry:
     '1072756612':
@@ -135,9 +72,12 @@ groups:
         join_request_review: true
         join_card_rename: true
         join_welcome: true
+        ironblood_farm: true
+        zombie_base: true
         deer_checkin: true
+        niuniu_duel: false
     '469117293':
-      name: HHC干部委员会
+      name: 正式群
       type: official
       enabled: true
       features:
@@ -161,8 +101,12 @@ groups:
         join_request_review: true
         join_card_rename: true
         join_welcome: true
+        ironblood_farm: false
+        zombie_base: false
+        deer_checkin: false
+        niuniu_duel: false
     '111840729':
-      name: HHC欧气冶炼厂
+      name: 历史正式群
       type: official_or_legacy
       enabled: true
       features:
@@ -185,7 +129,10 @@ groups:
         join_request_review: true
         join_card_rename: true
         join_welcome: true
+        ironblood_farm: true
+        zombie_base: true
         deer_checkin: true
+        niuniu_duel: false
     '766842021':
       name: 允许聊天群
       type: unknown
@@ -207,6 +154,13 @@ groups:
         local_docs: false
         knowledge: false
         startup_wake_notice: false
+        ironblood_farm: false
+        zombie_base: false
+        deer_checkin: false
+        join_request_review: false
+        join_card_rename: false
+        join_welcome: false
+        niuniu_duel: false
     '321734968':
       name: 允许聊天群
       type: unknown
@@ -216,18 +170,25 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: true
-        chat_gate: true
-        group_card_audit: true
-        team_match: true
-        all_members_counter: true
-        group_level: true
+        tank_stats: false
+        chat_gate: false
+        group_card_audit: false
+        team_match: false
+        all_members_counter: false
+        group_level: false
         weekly_report: false
         join_request_auto_approve: true
         random_reply: true
         local_docs: true
         knowledge: true
         startup_wake_notice: false
+        ironblood_farm: true
+        zombie_base: true
+        deer_checkin: true
+        join_request_review: false
+        join_card_rename: false
+        join_welcome: false
+        niuniu_duel: true
     '894271601':
       name: 允许聊天群
       type: unknown
@@ -252,6 +213,10 @@ groups:
         join_request_review: true
         join_card_rename: false
         join_welcome: true
+        ironblood_farm: false
+        zombie_base: false
+        deer_checkin: false
+        niuniu_duel: false
 roles:
   leaders: []
   deputies: []

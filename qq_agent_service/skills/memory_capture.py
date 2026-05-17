@@ -7,14 +7,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.acl import is_leader_or_above, is_system_master
-from qq_agent_service.app.time_service import BEIJING_TZ
 from qq_agent_service.app.user_memory_service import append_user_memory, build_user_memory_context, clear_user_memory
 from qq_agent_service.app.user_profile_service import add_user_fact, clear_user_profile, load_user_profile, summarize_user_profile
 
 BASE = Path('/home/leon/OpenClawWorkspaces')
 LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 MEMORY_DIR = BASE / 'QQManagerAgent/memory'
-TZ = BEIJING_TZ
+TZ = ZoneInfo('Europe/Berlin')
 TRIGGERS = ('记忆', '记住')
 RESERVED_COMMANDS = {
     '记忆清理预览',

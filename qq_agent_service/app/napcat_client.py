@@ -70,9 +70,6 @@ class NapCatClientService:
     def send_private_msg(self, user_id: str | int, message: str) -> dict[str, Any]:
         return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': str(message or '')})
 
-    def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
-        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': list(segments or [])})
-
     def send_group_segments(self, group_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
         return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': list(segments or [])})
 

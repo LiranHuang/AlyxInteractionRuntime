@@ -1,11 +1,6 @@
 from __future__ import annotations
 
-import json
-import re
-from collections import deque
 from typing import Any
-
-from qq_agent_service.app.audit_logger import AUDIT_PATH
 
 _ENV: dict[str, Any] = {}
 _OWN_NAMES = {
@@ -56,63 +51,6 @@ def has_user_binding(context: dict[str, Any] | None, user_id: str | None) -> boo
     bucket = _get_scope_bindings(context or {})
     return isinstance(bucket.get(uid), dict)
 
-def _quoted_auto_bind_target_user_id(context: dict[str, Any], group_items: dict[str, Any]) -> str:
-    quoted_id = str(context.get('quoted_message_id') or '').strip()
-    group_id = str(context.get('group_id') or '').strip()
-    actor_user_id = str(context.get('user_id') or '').strip()
-    pending_targets = {str((v or {}).get('target_user_id') or '') for v in group_items.values() if isinstance(v, dict)}
-    pending_targets.discard('')
-    quoted = context.get('quoted_message') if isinstance(context.get('quoted_message'), dict) else {}
-    if quoted:
-        quoted_text = str(quoted.get('text') or '')
-        for uid in re.findall(r'@([0-9]{5,12})', quoted_text):
-            if uid in pending_targets:
-                return uid
-        quoted_segments = quoted.get('message_segments') if isinstance(quoted.get('message_segments'), list) else []
-        for seg in quoted_segments:
-            if not isinstance(seg, dict) or str(seg.get('type') or '').lower() != 'at':
-                continue
-            data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-            uid = str(data.get('qq') or '').strip()
-            if uid and uid not in {actor_user_id, '2267236706'} and uid in pending_targets:
-                return uid
-    if not quoted_id or not group_id or not AUDIT_PATH.exists():
-        return ''
-    try:
-        with AUDIT_PATH.open('r', encoding='utf-8', errors='replace') as f:
-            recent = deque(f, maxlen=2500)
-    except OSError:
-        return ''
-    for line in reversed(recent):
-        if 'outbound_send_result' not in line or quoted_id not in line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        payload = rec.get('payload') if isinstance(rec, dict) else {}
-        if not isinstance(payload, dict) or str(payload.get('target_id') or '') != group_id:
-            continue
-        body = payload.get('body') if isinstance(payload.get('body'), dict) else {}
-        data = body.get('data') if isinstance(body.get('data'), dict) else {}
-        if str(data.get('message_id') or '') != quoted_id:
-            continue
-        request = payload.get('request_payload') if isinstance(payload.get('request_payload'), dict) else {}
-        message = request.get('message') if isinstance(request.get('message'), list) else []
-        text = ''.join(str(((seg.get('data') or {}) if isinstance(seg, dict) else {}).get('text') or '') for seg in message)
-        for uid in re.findall(r'@([0-9]{5,12})', text):
-            if uid in pending_targets:
-                return uid
-        for seg in message:
-            if not isinstance(seg, dict) or str(seg.get('type') or '').lower() != 'at':
-                continue
-            uid = str(((seg.get('data') or {}) if isinstance(seg.get('data'), dict) else {}).get('qq') or '').strip()
-            if uid and uid not in {actor_user_id, '2267236706'} and uid in pending_targets:
-                return uid
-        break
-    return ''
-
-
 def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
     _inject()
     text = str(content or '').strip()
@@ -146,17 +84,10 @@ def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -
             candidate_key = _auto_key(group_id, target_user_id)
             if candidate_key in group_items:
                 selected_key = candidate_key
-        else:
-            quoted_target = _quoted_auto_bind_target_user_id(context, group_items)
-            if quoted_target:
-                candidate_key = _auto_key(group_id, quoted_target)
-                if candidate_key in group_items:
-                    selected_key = candidate_key
-                    target_user_id = quoted_target
-        if not selected_key and len(group_items) == 1:
+        elif len(group_items) == 1:
             selected_key = next(iter(group_items.keys()))
             target_user_id = str((group_items[selected_key] or {}).get('target_user_id') or '')
-        elif not selected_key:
+        else:
             return {'handled': True, 'reply': '当前有多个待确认绑定，请回复：替 @用户 确认绑定第1个。'}
 
     if not selected_key:

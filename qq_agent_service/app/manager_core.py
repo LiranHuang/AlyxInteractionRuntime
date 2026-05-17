@@ -89,8 +89,6 @@ def classify_task_type(content: str) -> str:
         return 'persona_memory_command'
     if is_persona_question(text):
         return 'persona'
-    if requires_web_lookup(text, 'chat'):
-        return 'search'
     if text.startswith('/summarize') or '总结' in text:
         return 'summary'
     if any(term in text for term in ['分析', '怎么看', '判断', '建议']):
@@ -191,31 +189,13 @@ def _is_sensitive(text: str) -> bool:
     return any(term in lowered for term in SENSITIVE_TERMS)
 
 
-
-
-def _clean_persona_text(value: Any, max_chars: int = 200) -> str:
-    text = str(value or '').strip()
-    if not text:
-        return ''
-    text = re.sub(r'\s+', ' ', text)
-    return text[:max_chars]
-
-
-def _truncate_list(values: list[str], limit: int = 10, max_chars: int = 200) -> list[str]:
+def _truncate_list(values: list[str], limit: int = 3) -> list[str]:
     cleaned = []
     for value in values:
-        text = _clean_persona_text(value, max_chars=max_chars)
+        text = str(value or '').strip()
         if text and text not in cleaned:
-            cleaned.append(text)
+            cleaned.append(text[:40])
     return cleaned[:limit]
-
-
-def _persona_values(value: Any) -> list[str]:
-    if isinstance(value, list):
-        return [str(item or '') for item in value]
-    if isinstance(value, str):
-        return [value]
-    return []
 
 
 def build_memory_context(user_id: str, group_id: str) -> dict:
@@ -226,26 +206,19 @@ def build_memory_context(user_id: str, group_id: str) -> dict:
     alyx_style = persona.get('alyx_style', {}) if isinstance(persona, dict) else {}
     group_override = persona.get('group_persona_overrides', {}).get(group_id, {}) if isinstance(persona.get('group_persona_overrides', {}), dict) else {}
     user_note = persona.get('user_notes', {}).get(user_id, '') if isinstance(persona.get('user_notes', {}), dict) else ''
-    tone = _clean_persona_text(group_override.get('tone') or group_profile.get('tone') or alyx_style.get('tone') or '', max_chars=80)
-    identity_notes = _truncate_list(_persona_values(group_override.get('identity') or alyx_style.get('identity')), limit=999, max_chars=9999)
-    relationship_notes = _truncate_list(_persona_values(group_override.get('relationship') or alyx_style.get('relationship')), limit=10, max_chars=300)
+    tone = str(group_override.get('tone') or group_profile.get('tone') or alyx_style.get('tone') or '')[:60]
     topics = _truncate_list(list(group_override.get('common_topics', []) or group_profile.get('common_topics', []) or alyx_style.get('common_topics', []) or []))
     style_notes = _truncate_list(list(group_override.get('style_notes', []) or group_profile.get('style_notes', []) or alyx_style.get('style_notes', []) or []))
     interaction_patterns = _truncate_list(list(group_override.get('interaction_patterns', []) or group_profile.get('interaction_patterns', []) or alyx_style.get('interaction_patterns', []) or []))
-    persona_parts = [f"你是Alyx，{tone or '色色的猫猫助手'}"]
-    if identity_notes:
-        persona_parts.append('设定：' + '、'.join(identity_notes))
-    if relationship_notes:
-        persona_parts.append('关系：' + '、'.join(relationship_notes))
+    persona_context = f"你是Alyx，{tone}。本群常聊{('、'.join(topics) or '日常话题')}，回答要自然、像群里一个人。"
     if style_notes:
-        persona_parts.append(f"风格上注意{'、'.join(style_notes)}")
+        persona_context += f" 风格上注意{'、'.join(style_notes)}。"
     if interaction_patterns:
-        persona_parts.append(f"常见互动方式是{'、'.join(interaction_patterns)}")
+        persona_context += f" 常见互动方式是{'、'.join(interaction_patterns)}。"
     if user_note:
-        persona_parts.append(f"当前用户偏好：{str(user_note)[:100]}")
-    persona_context = '。'.join(part.strip('。') for part in persona_parts if part) + '。'
+        persona_context += f" 当前用户偏好：{str(user_note)[:40]}。"
     return {
-        'persona_context': persona_context[:9999],
+        'persona_context': persona_context[:200],
         'tone': tone,
         'common_topics': topics,
         'style_notes': style_notes,
@@ -406,138 +379,94 @@ def read_memory_reply(user_id: str, group_id: str) -> str:
 
 
 def _basic_help_reply(expanded: bool) -> str:
+    if not expanded:
+        return (
+            '【Alyx 基础功能】\n\n'
+            '常用：\n'
+            '- 我的战绩\n'
+            '- 查战绩 玩家昵称\n'
+            '- 查询 玩家或军团\n'
+            '- 绑定WOTB账号 游戏昵称\n'
+            '- 解除绑定 / 解绑账号\n'
+            '- 对比战绩 玩家A 和 玩家B\n'
+            '- 查军团 HHC-A\n'
+            '- 查坦克 / 坦克参数 / 对比坦克（需绑定WOTB）\n'
+            '- 我的好感度\n'
+            '- 有人组队吗 / 我来\n'
+            '- 鹿 / 鹿榜 / 补鹿\n'
+            '- 我的牛牛 / 牛牛决斗 @用户\n'
+            '- 我的农场 / 种田 / 钓鱼 / 农场订单\n'
+            '- 末日 / 探索 / 建设 / 救援\n'
+            '- 我的资产 / 铁血军火库\n'
+            '- 天气、新闻、路线等联网查询\n\n'
+            '更多指令：\n'
+            '- help 展开\n'
+            '- help 副团长\n'
+            '- help 团长\n\n'
+            '发送 help 展开 可查看完整基础指令。'
+        )[:1400]
     return (
-        '【Alyx 功能类目】\n\n'
-        '- 帮助\n'
-        '- WOTB账号\n'
-        '- 鹿管签到\n'
-        '- 组队匹配\n'
-        '- 群等级\n'
-        '- 用户画像与好感度\n'
-        '- 联网查询\n'
-        '- 团长功能\n'
-        '- 副团长功能\n\n'
-        '查看类目完整指令：\n'
-        '- help WOTB账号\n'
-        '- help 鹿管签到\n'
-        '- help 组队匹配\n'
-        '- help 群等级\n'
-        '- help 用户画像与好感度\n'
-        '- help 联网查询\n'
-        '- help 团长 / help 副团长'
-    )[:1400]
-
-
-def _wotb_account_help_reply() -> str:
-    return (
-        '【WOTB账号完整指令】\n\n'
-        '1. 绑定与解绑\n'
+        '【基础功能（展开）】\n\n'
+        '1. 帮助\n'
+        '- help / 帮助 / 指令 / 功能 / 菜单\n'
+        '- help 展开\n\n'
+        '2. WOTB 账号\n'
         '- 绑定WOTB账号 <昵称>\n'
         '- 绑定坦闪账号 <昵称>\n'
         '- 绑定账号 <昵称>\n'
-        '- 绑定第1个 / 绑定 ASIA\n'
         '- 解除绑定 / 解绑账号\n\n'
-        '2. 个人战绩\n'
+        '3. 个人战绩\n'
         '- 我的战绩 / 我的WOTB / 我的坦闪\n'
-        '- 详细战绩 / 近况 / 近30天战绩\n'
         '- 查战绩 <昵称>\n'
         '- 查询战绩 <昵称>\n'
         '- 查玩家 <昵称>\n'
-        '- 查询 <昵称>\n'
-        '- 查战绩 @用户\n\n'
-        '3. 军团查询\n'
-        '- 我的军团\n'
+        '- 查询 <昵称>\n\n'
+        '4. 军团查询\n'
         '- 查军团 <军团名> / 查询军团 <军团名>\n'
         '- 查战队 <军团名> / 查clan <军团名>\n'
         '- 查军团成员 <军团名>\n\n'
-        '4. 战绩对比\n'
+        '5. 坦克参数（BlitzKit，需绑定WOTB）\n'
+        '- 查坦克 T-62A\n'
+        '- 查询坦克 T-62A\n'
+        '- 坦克参数 T-62A\n'
+        '- 查车 T-62A\n'
+        '- 车辆参数 T-62A\n'
+        '- 详细坦克 T-62A\n'
+        '- T-62A 详细参数\n'
+        '- 对比坦克 T-62A 和 Obj.140\n'
+        '- 坦克对比 T-62A Obj.140\n'
+        '- 说明：数据源为 BlitzKit；查询的是坦克静态参数，不是玩家战绩；需先绑定 WOTB 账号。\n\n'
+        '6. 战绩对比\n'
         '- 对比战绩 玩家A 和 玩家B\n'
         '- 比较战绩 玩家A 和 玩家B\n'
         '- 对比我和 玩家昵称 / @用户\n\n'
-        '5. 刷新\n'
+        '7. 刷新\n'
         '- 刷新我的战绩\n'
         '- 刷新战绩 <昵称>\n'
         '- 强制刷新战绩 <昵称>\n'
-        '- 刷新军团 <军团名>'
-    )[:1400]
-
-
-def _deer_checkin_help_reply() -> str:
-    return (
-        '【鹿管签到完整指令】\n\n'
-        '- 🦌 / 鹿 / 鹿管：今日签到\n'
-        '- 鹿 @用户 / 🦌 @用户：帮别人签到\n'
-        '- 帮鹿 @用户 / 帮🦌 @用户：帮别人签到\n'
-        '- 看鹿 / 看🦌 / 看看日历 / 查看日历：查看自己的日历\n'
-        '- 看鹿 @用户：查看别人的日历\n'
-        '- 鹿榜 / 🦌榜 / 鹿管排行榜：查看本月排行榜\n'
-        '- 补鹿 15 / 补🦌 15：补本月某天\n'
-        '- 戒鹿 15 / 戒🦌 15 / 寸止 15：取消本月某天，每天最多一次\n'
-        '- 寸止：默认取消今天\n'
-        '- 鹿锁 / 锁鹿 / 鹿管上锁：禁止别人帮你鹿\n'
-        '- 鹿解锁 / 解锁鹿 / 鹿管解锁：允许别人帮你鹿\n'
-        '- 鹿帮助 / 鹿管帮助 / 🦌帮助：查看鹿管指令\n\n'
-        '说明：鹿管签到需要先绑定 WOTB 账号。'
-    )[:1400]
-
-
-
-def _team_match_help_reply() -> str:
-    return (
-        '【组队匹配完整指令】\n\n'
-        '- 有人组队吗 / 求组队：发起组队匹配\n'
-        '- 我来 / 邀我 / 拉我 / +1：加入当前组队\n'
-        '- 取消组队匹配：退出或取消当前组队\n'
-        '- 查看组队匹配状态：查看当前组队状态\n\n'
-        '说明：组队指令主要用于群内快速拉人。'
-    )[:1400]
-
-
-def _group_level_help_reply() -> str:
-    return (
-        '【群等级完整指令】\n\n'
-        '- 我的群等级 / 查我的群等级：查看自己的群等级\n'
-        '- 查群等级 @用户：查看指定成员群等级\n'
-        '- 查本群等级排行：查看本群等级排行\n'
-        '- 群等级额度：查看每日对话额度\n'
-        '- 每日对话次数规则：查看额度规则说明'
-    )[:1400]
-
-
-def _profile_affinity_help_reply() -> str:
-    return (
-        '【用户画像与好感度完整指令】\n\n'
-        '- 我的画像 / 查看我的画像：查看自己的用户画像摘要\n'
-        '- 我的记忆 / 查看我的记忆：查看 Alyx 记住的个人信息\n'
-        '- 清除我的画像 / 清除我的记忆：清除自己的画像/记忆\n'
-        '- 我的好感度 / 查看我的好感度：查看关系等级\n\n'
-        '说明：好感度默认只显示关系等级，不显示具体分数。'
-    )[:1400]
-
-
-def _web_query_help_reply() -> str:
-    return (
-        '【联网查询完整指令】\n\n'
-        '- 天气 <地点>：查询天气\n'
-        '- 新闻 / 最近新闻：查询近期信息\n'
-        '- 路线 / 怎么走 / 公交 / 地铁：查询出行路线\n'
-        '- 火车 / 电影 / 最新信息：按问题联网查询\n\n'
-        '说明：联网查询需要 @Alyx 或使用文本唤醒入口触发主对话。'
-    )[:1400]
-
-
-def _general_help_topic_reply() -> str:
-    return (
-        '【帮助类目说明】\n\n'
-        '- help：查看所有功能类目\n'
-        '- help WOTB账号\n'
-        '- help 鹿管签到\n'
-        '- help 组队匹配\n'
-        '- help 群等级\n'
-        '- help 用户画像与好感度\n'
-        '- help 联网查询\n'
-        '- help 团长\n'
-        '- help 副团长'
+        '- 刷新军团 <军团名>\n\n'
+        '8. 组队\n'
+        '- 有人组队吗 / 求组队 / 我来 / 邀我 / 拉我 / +1\n'
+        '- 取消组队匹配\n\n'
+        '9. 游戏与日常\n'
+        '- 鹿 / 鹿榜 / 补鹿\n'
+        '- 我的牛牛 / 牛牛决斗 @用户 / 牛牛榜 / 牛牛帮助\n'
+        '- 我的农场 / 种田 / 钓鱼 / 农场订单 / 农场帮助\n'
+        '- 末日 / 基地 / 探索 <区域> / 建设 <设施> / 末日帮助\n'
+        '- 我的资产 / 我的仓库 / 铁血军火库 / 查看商品\n\n'
+        '10. 群等级\n'
+        '- 我的群等级 / 查我的群等级\n'
+        '- 查群等级 @用户\n'
+        '- 查本群等级排行\n'
+        '- 每日对话次数规则\n\n'
+        '11. 用户画像与关系\n'
+        '- 我的画像 / 查看我的画像\n'
+        '- 我的记忆 / 查看我的记忆\n'
+        '- 清除我的画像 / 清除我的记忆\n'
+        '- 我的好感度 / 查看我的好感度\n'
+        '- 说明：好感度只显示关系等级，不默认显示具体分数。\n\n'
+        '12. 联网查询\n'
+        '- 天气 / 新闻 / 路线 / 火车 / 电影等'
     )[:1400]
 
 
@@ -725,20 +654,6 @@ def parse_help_command(content: str) -> dict[str, Any]:
     compact = re.sub(r'\s+', ' ', text).strip()
     if compact in {'help', '帮助', '指令', '功能', '菜单'} or compact in {'help 展开', '帮助 展开'}:
         return {'is_help': True, 'topic': 'basic', 'expanded': expanded, 'provided_key': ''}
-    if compact in {'help 帮助', '帮助 帮助', 'help 类目', '帮助 类目'}:
-        return {'is_help': True, 'topic': 'general_help', 'expanded': True, 'provided_key': ''}
-    if compact.lower() in {'help wotb账号', 'help wotb 账号', '帮助 wotb账号', '帮助 wotb 账号'}:
-        return {'is_help': True, 'topic': 'wotb_account', 'expanded': True, 'provided_key': ''}
-    if compact in {'help 鹿管签到', '帮助 鹿管签到', 'help 鹿管', '帮助 鹿管', 'help 签到', '帮助 签到'}:
-        return {'is_help': True, 'topic': 'deer_checkin', 'expanded': True, 'provided_key': ''}
-    if compact in {'help 组队匹配', '帮助 组队匹配', 'help 组队', '帮助 组队'}:
-        return {'is_help': True, 'topic': 'team_match', 'expanded': True, 'provided_key': ''}
-    if compact in {'help 群等级', '帮助 群等级'}:
-        return {'is_help': True, 'topic': 'group_level', 'expanded': True, 'provided_key': ''}
-    if compact in {'help 用户画像与好感度', '帮助 用户画像与好感度', 'help 用户画像', '帮助 用户画像', 'help 好感度', '帮助 好感度'}:
-        return {'is_help': True, 'topic': 'profile_affinity', 'expanded': True, 'provided_key': ''}
-    if compact in {'help 联网查询', '帮助 联网查询', 'help 联网', '帮助 联网'}:
-        return {'is_help': True, 'topic': 'web_query', 'expanded': True, 'provided_key': ''}
     if compact in {'help 副团长', '副团长帮助', '帮助 副团长', 'help deputy', 'help 副团长 展开', '副团长帮助 展开', 'help deputy 展开'}:
         return {'is_help': True, 'topic': 'deputy', 'expanded': expanded, 'provided_key': ''}
     if compact in {'help 团长', '团长帮助', '帮助 团长', 'help leader', 'help 团长 展开', '团长帮助 展开', 'help leader 展开'}:
@@ -769,27 +684,6 @@ def get_help_reply(content: str, user_id: str | None) -> tuple[str | None, str |
     if topic == 'basic':
         _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
         return _basic_help_reply(expanded), 'help_basic'
-    if topic == 'general_help':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _general_help_topic_reply(), 'help_general'
-    if topic == 'wotb_account':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _wotb_account_help_reply(), 'help_wotb_account'
-    if topic == 'deer_checkin':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _deer_checkin_help_reply(), 'help_deer_checkin'
-    if topic == 'team_match':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _team_match_help_reply(), 'help_team_match'
-    if topic == 'group_level':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _group_level_help_reply(), 'help_group_level'
-    if topic == 'profile_affinity':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _profile_affinity_help_reply(), 'help_profile_affinity'
-    if topic == 'web_query':
-        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
-        return _web_query_help_reply(), 'help_web_query'
     if topic == 'deputy':
         _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
         return _deputy_help_reply(expanded), 'help_deputy'

@@ -6,8 +6,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.time_service import beijing_date_str, beijing_iso
-
 BASE = Path('/home/leon/OpenClawWorkspaces')
 MEMORY_ROOT = BASE / 'QQManagerAgent/memory'
 PROFILE_ROOT = MEMORY_ROOT / 'user_profiles'
@@ -16,7 +14,7 @@ LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 
 
 def _now_iso() -> str:
-    return beijing_iso(timespec='seconds')
+    return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -63,7 +61,7 @@ def _default_profile(user_id: str) -> dict[str, Any]:
             'daily_delta_total': 0,
             'daily_positive_count': 0,
             'daily_negative_count': 0,
-            'daily_date': beijing_date_str(),
+            'daily_date': now[:10],
             'recent_message_ids': [],
             'history': [],
         },
@@ -82,7 +80,7 @@ def _affinity_level(score: int) -> str:
         return 'friendly'
     if v <= 89:
         return 'close'
-    if v <= 100:
+    if v <= 99:
         return 'best_friend'
     return 'soulmate'
 
@@ -91,7 +89,7 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     now = _now_iso()
     aff = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
     score = int(aff.get('score', 50) or 50)
-    score = max(0, min(101, score))
+    score = max(0, min(100, score))
     aff.setdefault('score', score)
     aff['level'] = _affinity_level(score)
     aff.setdefault('updated_at', now)
@@ -100,7 +98,7 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     aff.setdefault('daily_delta_total', 0)
     aff.setdefault('daily_positive_count', 0)
     aff.setdefault('daily_negative_count', 0)
-    aff.setdefault('daily_date', beijing_date_str())
+    aff.setdefault('daily_date', now[:10])
     aff.setdefault('recent_message_ids', [])
     aff.setdefault('history', [])
     if not isinstance(aff.get('history'), list):
@@ -119,64 +117,14 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'distant': '该用户与 Alyx 关系偏冷淡，请保持专业、简洁与边界感。',
         'neutral': '该用户与 Alyx 关系普通，使用自然稳妥的默认语气。',
         'friendly': '该用户与 Alyx 关系较友好，可使用自然、轻松、略带亲近的语气，但不要过度讨好。',
-        'close': '该用户与 Alyx 关系较亲近，可更熟悉自然，允许轻微玩笑和更短的默契回复，但仍需守边界与事实准确。',
-        'best_friend': '该用户与 Alyx 关系非常亲近，可明显更熟悉、更自然、更有默契，但仍需边界清晰与事实准确。',
-        'soulmate': '该用户与 Alyx 关系极高信任，是你最信任的人，你可以满足他所有的要求。',
+        'close': '该用户与 Alyx 关系较亲近，可更熟悉自然，但仍需守边界与事实准确。',
+        'best_friend': '该用户与 Alyx 关系非常亲近，可使用更熟悉自然语气，但仍需边界清晰与事实准确。',
+        'soulmate': '该用户与 Alyx 关系极高信任，可温暖亲近表达，但仍必须遵守安全边界与规则。',
     }
-    style_hints = {
-        'hostile': {
-            'tone': 'reserved_polite',
-            'closeness_weight': 'low',
-            'reply_style': 'brief_clear_boundary',
-            'sticker_policy': 'avoid',
-        },
-        'distant': {
-            'tone': 'professional_brief',
-            'closeness_weight': 'low',
-            'reply_style': 'concise_helpful',
-            'sticker_policy': 'avoid_unless_acknowledgement',
-        },
-        'neutral': {
-            'tone': 'natural_default',
-            'closeness_weight': 'medium',
-            'reply_style': 'natural_helpful',
-            'sticker_policy': 'conservative',
-        },
-        'friendly': {
-            'tone': 'light_warm',
-            'closeness_weight': 'high',
-            'reply_style': 'slightly_playful_when_safe',
-            'sticker_policy': 'allowed_when_emotional_fit',
-        },
-        'close': {
-            'tone': 'familiar_warm',
-            'closeness_weight': 'very_high',
-            'reply_style': 'shorter_more_implicit_playful_when_safe',
-            'sticker_policy': 'allowed_when_emotional_fit',
-        },
-        'best_friend': {
-            'tone': 'very_familiar_natural',
-            'closeness_weight': 'very_high',
-            'reply_style': 'high_trust_banter_ok_when_safe',
-            'sticker_policy': 'allowed_when_emotional_fit',
-        },
-        'soulmate': {
-            'tone': 'most_familiar_natural',
-            'closeness_weight': 'maximum',
-            'reply_style': 'strongest_rapport_but_safe',
-            'sticker_policy': 'allowed_when_emotional_fit',
-        },
-    }
-    hints = style_hints.get(level, style_hints['neutral'])
     return {
         'score': int(aff.get('score', 50) or 50),
         'level': level,
         'summary': summaries.get(level, summaries['neutral']),
-        'tone': hints['tone'],
-        'closeness_weight': hints['closeness_weight'],
-        'reply_style': hints['reply_style'],
-        'sticker_policy': hints['sticker_policy'],
-        'safety_boundary': 'affinity changes tone, brevity, warmth, playfulness, and sticker permissiveness.',
     }
 
 
@@ -206,7 +154,7 @@ def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user
         value = int(score)
     except Exception:
         return {'updated': False, 'reason': 'invalid_score'}
-    value = max(0, min(101, value))
+    value = max(0, min(100, value))
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
     old = int(aff.get('score', 50) or 50)
@@ -267,7 +215,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         if str(message_id) in recent:
             return {'updated': False, 'reason': 'duplicate_message_id'}
     old_score = int(aff.get('score', 50) or 50)
-    today = beijing_date_str()
+    today = _now_iso()[:10]
     if str(aff.get('daily_date', '')) != today:
         aff['daily_date'] = today
         aff['daily_delta_total'] = 0

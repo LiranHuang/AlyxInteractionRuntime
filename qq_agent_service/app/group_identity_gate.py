@@ -126,59 +126,17 @@ def _find_user_record(index_payload: dict[str, Any], user_id: str) -> tuple[str,
     return '', None, []
 
 
-
-def _game_id_from_sender_card(sender_card: str) -> str:
-    raw = str(sender_card or '').strip()
-    if not raw:
-        return ''
-    candidates = [raw]
-    for sep in ('｜', '|'):
-        if sep in raw:
-            candidates.append(raw.rsplit(sep, 1)[-1].strip())
-    for cand in candidates:
-        parsed = parse_group_card(cand)
-        if isinstance(parsed, dict) and parsed.get('valid'):
-            gid = str(parsed.get('game_id') or '').strip()
-            if gid:
-                return gid
-        # Some QQ cards carry badges/title prefixes and emoji suffixes, e.g.
-        # "LV100 总缝补师｜M团动员兵 LeonYellow 🔥".  Only use the relaxed
-        # token fallback when the candidate still looks like a regiment card.
-        if '团' in cand:
-            tokens = re.findall(r'[A-Za-z][A-Za-z0-9_.-]{2,31}|[0-9]{5,12}', cand)
-            if tokens:
-                return str(tokens[-1]).strip()
-    return ''
-
-
 def _is_identity_related_text(text: str) -> bool:
     s = str(text or '').strip()
     keys = ('我的战绩', '我的WOTB', '我的坦闪', '我的闪击战', '我的账号', '查看我的账号', '查看我的战绩', '对比我', '比较我', '和我')
     return any(k in s for k in keys)
 
 
-def identity_gate_check(group_id: str, user_id: str, text: str, *, force_refresh: bool = False, explicit_query: bool = False, sender_card: str = '') -> dict[str, Any]:
+def identity_gate_check(group_id: str, user_id: str, text: str, *, force_refresh: bool = False, explicit_query: bool = False) -> dict[str, Any]:
     if explicit_query:
         return {'allowed': True, 'action': 'allow', 'reason': 'explicit_query'}
     if not _is_identity_related_text(text):
         return {'allowed': True, 'action': 'allow', 'reason': 'non_identity_feature'}
-
-    uid = str(user_id or '').strip()
-    bound = (_load_bindings_bucket().get(uid) if uid else None)
-    if isinstance(bound, dict):
-        card_game_id = _game_id_from_sender_card(sender_card)
-        if card_game_id:
-            card_norm = normalize_game_id_for_uniqueness(card_game_id)
-            bound_nickname = str(bound.get('nickname') or '').strip()
-            bound_norm = normalize_game_id_for_uniqueness(bound_nickname)
-            if card_norm and bound_norm:
-                if card_norm == bound_norm:
-                    _log('group_identity_gate_bound_card_match_fast_path', {'group_id': group_id, 'user_id': uid, 'card_game_id': card_game_id, 'bound_game_id': bound_nickname, 'action': 'allow', 'reason': 'bound_card_match'})
-                    return {'allowed': True, 'action': 'allow', 'reason': 'bound_card_match', 'identity_source': 'bound_account'}
-                msg = '你的群名片游戏ID和已绑定账号不一致喵，请先修改群名片或重新绑定账号。'
-                _log('group_identity_binding_mismatch', {'group_id': group_id, 'user_id': uid, 'normalized_id': card_norm, 'duplicate_count': 0, 'bound_match': False, 'action': 'deny', 'reason': 'bound_card_mismatch_fast_path'})
-                _log('group_identity_gate_denied', {'group_id': group_id, 'user_id': uid, 'normalized_id': card_norm, 'duplicate_count': 0, 'bound_match': False, 'action': 'deny', 'reason': 'bound_card_mismatch_fast_path'})
-                return {'allowed': False, 'action': 'deny', 'reason': 'binding_card_mismatch', 'reply': msg}
 
     payload = build_group_card_identity_index(group_id, force_refresh=force_refresh)
     norm, me, dup_members = _find_user_record(payload, user_id)

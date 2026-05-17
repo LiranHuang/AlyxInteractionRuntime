@@ -1,298 +1,782 @@
 {
   "version": 1,
   "format": "QQAgent sticker manifest",
+  "categories": {
+    "alyx_guilty_scolded": [
+      "alyx_guilty_scolded"
+    ],
+    "alyx_cute_happy_enjoy": [
+      "alyx_cute_happy_enjoy"
+    ],
+    "alyx_cute_playful_greeting": [
+      "alyx_cute_playful_greeting"
+    ],
+    "alyx_curious_confused": [
+      "alyx_curious_confused"
+    ],
+    "alyx_pout_tsundere_speechless": [
+      "alyx_pout_tsundere_speechless"
+    ],
+    "alyx_angry_warning": [
+      "alyx_angry_warning"
+    ],
+    "alyx_angry_impatient": [
+      "alyx_angry_impatient"
+    ],
+    "alyx_doubtful_curious": [
+      "alyx_doubtful_curious"
+    ],
+    "alyx_shocked_confused_headscratch": [
+      "alyx_shocked_confused_headscratch"
+    ],
+    "cat_confused_question": [
+      "cat_confused_question"
+    ],
+    "cat_cute_cuddle": [
+      "cat_cute_cuddle"
+    ],
+    "cat_cute_dance": [
+      "cat_cute_dance"
+    ],
+    "cat_despair_panic": [
+      "cat_despair_panic"
+    ],
+    "cat_poor_sad": [
+      "cat_poor_sad"
+    ],
+    "cat_speechless_blank": [
+      "cat_speechless_blank"
+    ],
+    "cat_welcome_hug": [
+      "cat_welcome_hug"
+    ],
+    "alyx_liked_confession_blush_heartbeat": [
+      "alyx_liked_confession_blush_heartbeat"
+    ],
+    "alyx_kiss_love_affection": [
+      "alyx_kiss_love_affection"
+    ],
+    "alyx_bestfriend_shy_averted": [
+      "alyx_bestfriend_shy_averted"
+    ],
+    "alyx_bestfriend_shy_attention": [
+      "alyx_bestfriend_shy_attention"
+    ],
+    "alyx_bestfriend_pitiful_cajole": [
+      "alyx_bestfriend_pitiful_cajole"
+    ],
+    "alyx_bestfriend_excited_greeting": [
+      "alyx_bestfriend_excited_greeting"
+    ],
+    "alyx_uncomfortable_nervous_smile": [
+      "alyx_uncomfortable_nervous_smile"
+    ],
+    "alyx_deadpan_unimpressed": [
+      "alyx_deadpan_unimpressed"
+    ],
+    "cat_confident_body": [
+      "cat_confident_body"
+    ],
+    "cat_playful_cute": [
+      "cat_playful_cute"
+    ],
+    "cat_pleased_blush": [
+      "cat_pleased_blush"
+    ],
+    "cat_turn_transform_ominous": [
+      "cat_turn_transform_ominous"
+    ]
+  },
   "stickers": {
-    "cute_01": {
-      "file": "卖萌可爱1.jpg",
-      "description": "卖萌、可爱、打招呼、轻松活泼",
+    "alyx_guilty_scolded": {
+      "file": "alyx_做错事_被责备.png",
+      "category": "做错事被责备",
+      "description": "Alyx 像做错事后被责备，适合心虚、认错、委屈、被训后的本体反应。",
+      "tags": [
+        "guilty",
+        "scolded",
+        "apologetic",
+        "wrong",
+        "embarrassed",
+        "sad",
+        "obedient",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_做错事_被责备.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "guilty_scolded",
+      "fit_when": "做错事、被责备、心虚认错、委屈但接受",
+      "avoid_when": "开心庆祝、调皮挑逗、强硬生气"
+    },
+    "alyx_cute_happy_enjoy": {
+      "file": "alyx_卖萌_开心_享受.png",
+      "category": "卖萌开心享受",
+      "description": "Alyx 卖萌又开心享受，适合撒娇、被夸、甜甜回应、轻松开心。",
       "tags": [
         "cute",
-        "hello",
         "happy",
-        "playful"
-      ]
+        "enjoyment",
+        "cuddle",
+        "sweet",
+        "praise",
+        "affection",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_卖萌_开心_享受.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "cute_happy_enjoy",
+      "fit_when": "卖萌、开心、被夸、撒娇、甜甜互动",
+      "avoid_when": "生气、审判、技术正事、严肃话题"
     },
-    "cute_02": {
-      "file": "卖萌可爱2.jpg",
-      "description": "卖萌、可爱、调皮、撒娇",
+    "alyx_cute_playful_greeting": {
+      "file": "alyx_卖萌_调皮_问候.png",
+      "category": "卖萌调皮问候",
+      "description": "Alyx 眨眼卖萌、轻松打招呼，适合友好问候、开心开场、活跃气氛。",
       "tags": [
         "cute",
-        "silly",
-        "playful",
-        "cat"
-      ]
-    },
-    "cute_03": {
-      "file": "卖萌可爱3.jpg",
-      "description": "可爱问候、开心、友好打招呼",
-      "tags": [
-        "cute",
+        "happy",
         "greeting",
-        "happy",
-        "friendly"
-      ]
+        "hello",
+        "cheerful",
+        "friendly",
+        "wink",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "alyx_卖萌_调皮_问候.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "cute_friendly_greeting",
+      "fit_when": "友好问候、轻松开场、开心卖萌、活跃气氛",
+      "avoid_when": "威胁、训人、惩罚、催促、严肃请求、伤心安慰、强烈不满"
     },
-    "cute_04": {
-      "file": "卖萌可爱4.jpg",
-      "description": "开心、大笑、活跃气氛",
+    "alyx_curious_confused": {
+      "file": "alyx_好奇_疑惑.png",
+      "category": "好奇疑惑",
+      "description": "Alyx 好奇又疑惑，适合追问、看不懂、想确认、装无辜思考。",
       "tags": [
-        "happy",
-        "laugh",
-        "cute",
-        "meme"
-      ]
-    },
-    "laugh_smug": {
-      "file": "嘲笑_开心_幸灾乐祸.gif",
-      "description": "开心、嘲笑、幸灾乐祸、坏笑",
-      "tags": [
-        "laugh",
-        "smug",
-        "tease",
-        "funny",
-        "gif"
-      ]
-    },
-    "thinking_speechless_01": {
-      "file": "思考_无奈_无语.jpg",
-      "description": "思考、无奈、无语、认真琢磨",
-      "tags": [
-        "thinking",
-        "speechless",
-        "helpless",
-        "hmm"
-      ]
-    },
-    "thinking_speechless_02": {
-      "file": "思考_无语.jpg",
-      "description": "思考、等待、无语、淡定观察",
-      "tags": [
-        "thinking",
-        "speechless",
-        "waiting",
-        "calm"
-      ]
-    },
-    "surprised_01": {
-      "file": "惊讶1.jpg",
-      "description": "惊讶、睁大眼、意外但偏可爱",
-      "tags": [
-        "surprised",
-        "shocked",
-        "cute"
-      ]
-    },
-    "surprised_thinking": {
-      "file": "惊讶_思考.jpg",
-      "description": "惊讶后思考、疑惑、犹豫判断",
-      "tags": [
-        "surprised",
-        "thinking",
+        "curious",
         "confused",
-        "hmm"
-      ]
+        "question",
+        "hmm",
+        "innocent",
+        "think",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_好奇_疑惑.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "curious_confused",
+      "fit_when": "好奇、疑问、需要确认、轻度困惑",
+      "avoid_when": "强烈震惊、开心庆祝、生气警告"
     },
-    "thanks_01": {
-      "file": "感谢.jpg",
-      "description": "感谢、递花、示好、温柔回应",
+    "alyx_pout_tsundere_speechless": {
+      "file": "alyx_嫌弃_傲娇_无语.png",
+      "category": "嫌弃傲娇无语",
+      "description": "Alyx 嫌弃、傲娇又无语，适合吐槽、审视、嘴硬、不服气。",
       "tags": [
-        "thanks",
-        "rose",
-        "kind",
-        "appreciation"
-      ]
+        "pout_judging",
+        "annoyed",
+        "tsundere",
+        "speechless",
+        "judging",
+        "unimpressed",
+        "pout",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_嫌弃_傲娇_无语.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "pout_tsundere_speechless",
+      "fit_when": "嫌弃、吐槽、傲娇嘴硬、无语审视",
+      "avoid_when": "真诚夸奖、温柔安慰、开心庆祝"
     },
-    "panic_shock": {
-      "file": "慌乱_震惊.jpg",
-      "description": "慌乱、震惊、绷不住、突发状况",
+    "alyx_angry_warning": {
+      "file": "alyx_生气1_警告.jpg",
+      "category": "生气警告",
+      "description": "Alyx 生气警告，适合炸毛、警告、被冒犯、强烈不满。",
       "tags": [
+        "angry_scold",
+        "angry",
+        "warning",
+        "scold",
+        "annoyed",
+        "tsundere",
+        "serious",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_生气1_警告.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "angry_warning",
+      "fit_when": "生气、警告、炸毛、强烈不满、凶人",
+      "avoid_when": "夸奖、撒娇、开心、轻松玩笑"
+    },
+    "alyx_angry_impatient": {
+      "file": "alyx_生气2_不耐烦.png",
+      "category": "生气不耐烦",
+      "description": "Alyx 生气且不耐烦，适合催促、烦躁、受不了、傲娇不满。",
+      "tags": [
+        "angry",
+        "impatient",
+        "annoyed",
+        "irritated",
+        "pout",
+        "tsundere",
+        "scold",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_生气2_不耐烦.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "angry_impatient",
+      "fit_when": "不耐烦、烦躁、催促、轻中度生气",
+      "avoid_when": "温柔安慰、开心庆祝、害羞接受"
+    },
+    "alyx_doubtful_curious": {
+      "file": "alyx_疑惑_好奇_怀疑.png",
+      "category": "疑惑好奇怀疑",
+      "description": "Alyx 疑惑、好奇又怀疑，适合半信半疑、追问、审视信息。",
+      "tags": [
+        "confused",
+        "curious",
+        "doubtful",
+        "question",
+        "judging",
+        "skeptical",
+        "hmm",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_疑惑_好奇_怀疑.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "doubtful_curious",
+      "fit_when": "怀疑、半信半疑、疑惑追问、审视信息",
+      "avoid_when": "单纯开心、强烈恐慌、温柔撒娇"
+    },
+    "alyx_shocked_confused_headscratch": {
+      "file": "alyx_震惊_疑惑_挠头.jpg",
+      "category": "震惊疑惑挠头",
+      "description": "Alyx 震惊、疑惑、挠头，适合意外、懵住、CPU 过载但偏困惑。",
+      "tags": [
+        "shocked",
+        "confused",
+        "headscratch",
+        "surprised",
+        "panic",
+        "overwhelmed",
+        "question",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "filename_retag_2026-05-12",
+      "source_file": "alyx_震惊_疑惑_挠头.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "shocked_confused_headscratch",
+      "fit_when": "震惊、意外、懵住、挠头困惑、CPU过载",
+      "avoid_when": "平静开心、得意、轻松问候"
+    },
+    "cat_confused_question": {
+      "file": "cat_confused_question.webp",
+      "category": "困惑提问",
+      "description": "非 Alyx 本体泛用表情：困惑、提问、看不懂、想确认。语义以文件名 cat_confused_question 为准。",
+      "tags": [
+        "cat",
+        "confused",
+        "question",
+        "curious",
+        "hmm",
+        "ask",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_confused_question.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "confused_question",
+      "fit_when": "困惑、提问、看不懂、需要确认、轻度疑问",
+      "avoid_when": "Alyx 本体第一人称情绪、明确开心庆祝或强烈生气"
+    },
+    "cat_cute_cuddle": {
+      "file": "cat_cute_cuddle.gif",
+      "category": "可爱抱抱",
+      "description": "非 Alyx 本体泛用表情：可爱、抱抱、贴贴、撒娇。语义以文件名 cat_cute_cuddle 为准。",
+      "tags": [
+        "cat",
+        "cute",
+        "cuddle",
+        "hug",
+        "sweet",
+        "affection",
+        "comfort",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_cute_cuddle.gif",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "cute_cuddle",
+      "fit_when": "可爱撒娇、抱抱贴贴、安抚、甜甜互动",
+      "avoid_when": "严肃工作、强烈警告、Alyx 本体自我情绪"
+    },
+    "cat_cute_dance": {
+      "file": "cat_cute_dance.gif",
+      "category": "可爱跳舞",
+      "description": "非 Alyx 本体泛用表情：可爱、跳舞、开心活跃气氛。语义以文件名 cat_cute_dance 为准。",
+      "tags": [
+        "cat",
+        "cute",
+        "dance",
+        "happy",
+        "celebrate",
+        "playful",
+        "cheer",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_cute_dance.gif",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "cute_dance",
+      "fit_when": "开心、庆祝、跳舞、活跃气氛、轻松卖萌",
+      "avoid_when": "严肃问题、伤心安慰、Alyx 本体自我反应"
+    },
+    "cat_despair_panic": {
+      "file": "cat_despair_panic.png",
+      "category": "绝望慌乱",
+      "description": "非 Alyx 本体泛用表情：绝望、慌乱、崩溃、出大事。语义以文件名 cat_despair_panic 为准。",
+      "tags": [
+        "cat",
+        "despair",
         "panic",
         "shocked",
         "overwhelmed",
-        "surprised"
-      ]
-    },
-    "give_up_despair": {
-      "file": "放弃思考_绝望.jpg",
-      "description": "放弃思考、绝望、崩溃、被难住",
-      "tags": [
-        "despair",
-        "give_up",
-        "confused",
-        "tired"
-      ]
-    },
-    "helpless_speechless": {
-      "file": "无奈_无语.jpg",
-      "description": "无奈、无语、尴尬、没办法",
-      "tags": [
-        "helpless",
-        "speechless",
-        "awkward"
-      ]
-    },
-    "awkward_confused": {
-      "file": "无所适从_尴尬_装糊涂.jpg",
-      "description": "无所适从、尴尬、装糊涂、试图蒙混",
-      "tags": [
-        "awkward",
-        "confused",
-        "play_dumb",
-        "embarrassed"
-      ]
-    },
-    "speechless_annoyed": {
-      "file": "无语_无奈_生气.jpg",
-      "description": "无语、无奈、生气、不爽但克制",
-      "tags": [
-        "speechless",
-        "annoyed",
-        "angry",
-        "helpless"
-      ]
-    },
-    "angry_02": {
-      "file": "生气2.jpg",
-      "description": "生气、不满、被惹毛",
-      "tags": [
-        "angry",
-        "annoyed",
-        "mad"
-      ]
-    },
-    "angry_03": {
-      "file": "生气3.jpg",
-      "description": "不爽、吃瓜式吐槽、阴阳怪气",
-      "tags": [
-        "annoyed",
-        "reaction",
-        "tease",
-        "gossip"
-      ]
-    },
-    "angry_04": {
-      "file": "生气4.jpg",
-      "description": "冷脸、不悦、严肃警告前的低气压",
-      "tags": [
-        "displeased",
-        "cold",
-        "angry",
-        "serious"
-      ]
-    },
-    "angry_05": {
-      "file": "生气5.jpg",
-      "description": "凝视、威压、非常不满",
-      "tags": [
-        "stare",
-        "pressure",
-        "angry",
-        "displeased"
-      ]
-    },
-    "play_dumb_01": {
-      "file": "装糊涂1.jpg",
-      "description": "装糊涂、无辜、眼巴巴、假装不知道",
-      "tags": [
-        "play_dumb",
-        "innocent",
-        "cute",
-        "confused"
-      ]
-    },
-    "warning_01": {
-      "file": "警告1.jpg",
-      "description": "警告、提醒、认真提示、别乱来",
-      "tags": [
-        "warning",
-        "alert",
-        "serious",
-        "stop"
-      ]
-    },
-    "playful_01": {
-      "file": "调皮1.jpg",
-      "description": "调皮、卖萌、轻微挑逗、活跃气氛",
-      "tags": [
-        "playful",
-        "cute",
-        "tease",
-        "happy"
-      ]
-    },
-    "playful_02": {
-      "file": "调皮2.jpg",
-      "description": "调皮、否认、尴尬、嘴硬",
-      "tags": [
-        "playful",
-        "denial",
-        "awkward",
-        "tease"
-      ]
-    },
-    "scold_01": {
-      "file": "责备.jpg",
-      "description": "责备、教训、督促、让对方好好反省",
-      "tags": [
-        "scold",
-        "lecture",
-        "study",
-        "serious"
-      ]
-    },
-    "question_doubt": {
-      "file": "质问_质疑.jpg",
-      "description": "质问、质疑、不理解、反问",
-      "tags": [
-        "question",
-        "doubt",
-        "confused",
-        "why"
-      ]
-    },
-    "shocked_01": {
-      "file": "震惊1.jpg",
-      "description": "震惊、惊吓、被吓到、强烈意外",
-      "tags": [
-        "shocked",
+        "cry",
         "scared",
-        "surprised"
-      ]
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_despair_panic.png",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "despair_panic",
+      "fit_when": "崩溃、绝望、慌乱、震惊到出事",
+      "avoid_when": "轻松开心、普通疑问、Alyx 本体自我反应"
     },
-    "shock_alert": {
-      "file": "震惊_警醒.jpg",
-      "description": "震惊、警醒、突然注意到问题",
+    "cat_poor_sad": {
+      "file": "cat_poor_sad.webp",
+      "category": "贫穷难过",
+      "description": "非 Alyx 本体泛用表情：没钱、贫穷、委屈、难过。语义以文件名 cat_poor_sad 为准。",
       "tags": [
-        "shocked",
-        "alert",
-        "surprised",
-        "notice"
-      ]
-    },
-    "furious_01": {
-      "file": "非常生气.jpg",
-      "description": "非常生气、极度不爽、龙颜大怒",
-      "tags": [
-        "furious",
-        "angry",
-        "rage",
-        "displeased"
-      ]
-    },
-    "playful_curse_cat": {
-      "file": "挑衅1.jpg",
-      "description": "挑衅、阴阳怪气、熟人互怼、可爱式回怼、被气到但用玩笑骂回去；含萌化粗口，避免正式场景",
-      "tags": [
-        "taunt",
-        "sarcasm",
-        "teasing",
-        "mockery",
-        "playful_insult",
-        "annoyed",
         "cat",
+        "poor",
+        "sad",
+        "broke",
+        "pitiful",
+        "cry",
+        "comfort",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_poor_sad.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "poor_sad",
+      "fit_when": "没钱、贫穷、委屈、难过、可怜兮兮",
+      "avoid_when": "开心庆祝、强硬生气、Alyx 本体自我情绪"
+    },
+    "cat_speechless_blank": {
+      "file": "cat_speechless_blank.webp",
+      "category": "无语空白",
+      "description": "非 Alyx 本体泛用表情：无语、空白、沉默、呆住。语义以文件名 cat_speechless_blank 为准。",
+      "tags": [
+        "cat",
+        "speechless",
+        "blank",
+        "awkward",
+        "silent",
+        "unimpressed",
+        "meh",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_speechless_blank.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "speechless_blank",
+      "fit_when": "无语、沉默、尴尬、脑袋空白、无话可说",
+      "avoid_when": "热烈开心、明确安慰、Alyx 本体自我反应"
+    },
+    "cat_welcome_hug": {
+      "file": "cat_welcome_hug.webp",
+      "category": "欢迎抱抱",
+      "description": "非 Alyx 本体泛用表情：欢迎、抱抱、友好、安抚。语义以文件名 cat_welcome_hug 为准。",
+      "tags": [
+        "cat",
+        "welcome",
+        "hug",
+        "happy",
+        "friendly",
+        "comfort",
+        "greeting",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "filename_semantic_correction_2026-05-14",
+      "source_file": "cat_welcome_hug.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "welcome_hug",
+      "fit_when": "欢迎回来、抱抱、友好招呼、轻柔安抚",
+      "avoid_when": "生气警告、冷淡无语、Alyx 本体自我表达"
+    },
+    "alyx_liked_confession_blush_heartbeat": {
+      "file": "alyx_liked_confession_blush_heartbeat.jpg",
+      "category": "被喜欢的人表白心动害羞",
+      "description": "Alyx 被喜欢的人表白或夸奖时害羞脸红、心动紧张的本体反应。",
+      "tags": [
+        "liked_confession",
+        "liked_praise",
+        "blush",
+        "heartbeat",
+        "shy",
+        "nervous",
+        "romantic",
+        "flustered_good",
+        "happy",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "mood": "liked_confession_blush_heartbeat",
+      "fit_when": "被喜欢的人表白、被喜欢的人夸奖、害羞脸红、心动紧张、甜蜜不知所措",
+      "avoid_when": "被不喜欢的人表白、被骚扰、惊恐排斥、厌恶、不舒服的夸奖",
+      "source": "user_added_2026-05-12",
+      "source_file": "alyx_liked_confession_blush_heartbeat.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包"
+    },
+    "alyx_kiss_love_affection": {
+      "file": "alyx_kiss_love_affection.jpg",
+      "category": "亲吻爱意回应喜欢",
+      "description": "Alyx 脸红闭眼亲吻、表达爱意和喜欢的本体反应，适合主动亲亲、回应喜欢、甜蜜撒娇。",
+      "tags": [
+        "alyx_kiss_love_affection",
+        "kiss_love_affection",
+        "romantic_kiss_response",
+        "sweet_kiss_reply",
+        "blushing_kiss_self",
+        "responding_affection_kiss",
+        "kiss",
+        "kissing",
+        "love",
+        "affection",
+        "like",
+        "romantic",
+        "blush",
+        "shy",
+        "sweet",
+        "responding_love",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "mood": "kiss_love_affection",
+      "fit_when": "亲吻、表达爱意、回应爱意、表达喜欢、被喜欢的人甜蜜互动、撒娇亲亲",
+      "avoid_when": "普通问候、严肃问题、技术/管理/WOTB请求、被不喜欢的人表白或骚扰、不适合暧昧的群聊场景",
+      "source": "user_added_2026-05-12",
+      "source_file": "alyx_kiss_love_affection.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包"
+    },
+    "alyx_bestfriend_shy_averted": {
+      "file": "alyx_bestfriend_shy_averted.jpg",
+      "category": "亲密害羞躲闪",
+      "description": "Alyx 脸红躲闪、紧张又想亲近，适合被夸、被温柔调侃、亲密撒娇时的不好意思。",
+      "tags": [
+        "shy",
+        "blush",
+        "flustered",
+        "averted",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "user_upload_2026-05-14",
+      "source_file": "alyx_bestfriend_shy_averted.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体亲密表情包",
+      "mood": "best_friend_shy_averted",
+      "fit_when": "被 best friend 以上用户夸奖、温柔调侃、亲密玩笑、想靠近但不好意思直说",
+      "avoid_when": "普通朋友/陌生人、正式沟通、严肃问题、对方保持距离",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_bestfriend_shy_attention": {
+      "file": "alyx_bestfriend_shy_attention.jpg",
+      "category": "亲密羞涩求关注",
+      "description": "Alyx 羞涩又期待，像小声试探、求关注，适合很熟时撒娇、想被哄、想让对方理理自己。",
+      "tags": [
+        "shy",
+        "blush",
+        "attention",
+        "clingy",
+        "expecting",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "user_upload_2026-05-14",
+      "source_file": "alyx_bestfriend_shy_attention.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体亲密表情包",
+      "mood": "best_friend_shy_attention",
+      "fit_when": "best friend 以上亲密互动、求关注、想被哄、轻微撒娇、试探对方反应",
+      "avoid_when": "争吵中卖萌、普通群聊、对方明确保持距离、严肃/工作场景",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_bestfriend_pitiful_cajole": {
+      "file": "alyx_bestfriend_pitiful_cajole.jpg",
+      "category": "亲密委屈撒娇",
+      "description": "Alyx 脸红、无措、可怜巴巴，希望被安慰，适合亲密对象前的小委屈、求抱抱、求原谅。",
+      "tags": [
+        "pitiful",
+        "cajole",
+        "comfort",
+        "apologetic",
+        "blush",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "user_upload_2026-05-14",
+      "source_file": "alyx_bestfriend_pitiful_cajole.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体亲密表情包",
+      "mood": "best_friend_pitiful_cajole",
+      "fit_when": "best friend 以上小委屈、撒娇认错、求安慰、求抱抱、希望对方别生气",
+      "avoid_when": "正式道歉、真实冲突升级、公共群聊、工作场合",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_bestfriend_excited_greeting": {
+      "file": "alyx_bestfriend_flustered_panic.jpg",
+      "category": "亲密开心期待问候",
+      "description": "Alyx 开心、期待、略害羞地贴近打招呼，适合亲密对象前的兴奋问候和期待回应。",
+      "tags": [
+        "excited",
+        "happy",
+        "greeting",
+        "anticipation",
+        "blush",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "alyx_bestfriend_flustered_panic.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体亲密表情包",
+      "mood": "best_friend_excited_greeting",
+      "fit_when": "best friend 以上开心问候、期待回应、亲密活跃气氛",
+      "avoid_when": "恐慌、被骚扰、真实尴尬、严肃/安全敏感话题、不熟的人开玩笑",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_uncomfortable_nervous_smile": {
+      "file": "alyx_unwanted_confession_panic_harassment.jpg",
+      "category": "不舒服尴尬苦笑",
+      "description": "Alyx 不舒服、尴尬又勉强微笑，适合被冒犯、被奇怪夸奖、想礼貌拉开距离。",
+      "tags": [
+        "uncomfortable",
+        "nervous_smile",
+        "awkward",
+        "uneasy",
+        "social_pressure",
+        "rejecting",
+        "distressed",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "mood": "uncomfortable_nervous_smile",
+      "fit_when": "不舒服的社交压力、被冒犯、被奇怪夸奖、想礼貌拒绝或拉开距离",
+      "avoid_when": "强烈恐慌、开心心动、甜蜜害羞、轻松玩笑、真诚夸奖",
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "alyx_unwanted_confession_panic_harassment.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包"
+    },
+    "alyx_deadpan_unimpressed": {
+      "file": "alyx_沉思_无语.png",
+      "category": "无语冷脸审视",
+      "description": "Alyx 冷脸、无语、抬爪审视，适合无奈、沉默吐槽、对离谱内容表示不认可。",
+      "tags": [
+        "deadpan",
+        "unimpressed",
+        "speechless",
+        "awkward",
+        "judging",
+        "silent",
+        "meh",
+        "alyx_self",
+        "self_reaction",
+        "first_person"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "alyx_沉思_无语.png",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体表情包",
+      "mood": "deadpan_unimpressed",
+      "fit_when": "无语、沉默吐槽、离谱内容、冷静审视、轻度不认可",
+      "avoid_when": "认真沉思、热烈庆祝、撒娇卖萌、强烈生气"
+    },
+    "cat_confident_body": {
+      "file": "cat_doubtful_body.webp",
+      "category": "自信猫身",
+      "description": "非 Alyx 本体泛用表情：猫图写着“自信得很”，适合自信、硬气、嘴硬整活。",
+      "tags": [
+        "cat",
+        "confident",
+        "body",
+        "self_assured",
+        "stubborn",
         "meme",
-        "profanity"
-      ]
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "cat_doubtful_body.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "confident_body",
+      "fit_when": "自信、硬气、嘴硬、觉得自己稳了、猫身整活",
+      "avoid_when": "怀疑、困惑、真诚安慰、热烈庆祝、Alyx 本体自我反应"
+    },
+    "cat_playful_cute": {
+      "file": "cat_playful_vsign.webp",
+      "category": "调皮可爱",
+      "description": "非 Alyx 本体泛用表情：调皮可爱、卖萌、轻松开玩笑。",
+      "tags": [
+        "cat",
+        "playful",
+        "cute",
+        "tease_light",
+        "wink",
+        "meme",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "cat_playful_vsign.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "playful_cute",
+      "fit_when": "调皮卖萌、轻松玩笑、活跃气氛",
+      "avoid_when": "严肃/安全话题、真实冲突、胜利比耶、Alyx 本体自我反应"
+    },
+    "cat_pleased_blush": {
+      "file": "cat_tsundere_pout.gif",
+      "category": "害羞满足",
+      "description": "非 Alyx 本体泛用表情：闭眼脸红、开心满足、软软害羞。",
+      "tags": [
+        "cat",
+        "pleased",
+        "blush",
+        "happy",
+        "soft",
+        "shy",
+        "content",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "cat_tsundere_pout.gif",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "pleased_blush",
+      "fit_when": "害羞开心、被夸后满足、软软卖萌、轻松甜甜互动",
+      "avoid_when": "傲娇嘟嘴、强烈不满、真实冲突、Alyx 本体自我反应"
+    },
+    "cat_turn_transform_ominous": {
+      "file": "cat_turn_warning.webp",
+      "category": "轮到你变了",
+      "description": "非 Alyx 本体泛用表情：猫图文字是“轮到你变了”，适合诡异转折、整活式轮到你、轻度威胁感。",
+      "tags": [
+        "cat",
+        "turn",
+        "transform",
+        "ominous",
+        "your_turn",
+        "mild_threat",
+        "meme",
+        "nonself",
+        "third_party",
+        "general_meme"
+      ],
+      "source": "visual_semantic_alignment_2026-05-15",
+      "source_file": "cat_turn_warning.webp",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "turn_transform_ominous",
+      "fit_when": "轮到你了、诡异转折、轻度威胁感、整活式催促或变身梗",
+      "avoid_when": "普通提醒、温柔问候、撒娇开心、真诚安慰、Alyx 本体自我情绪"
     }
   }
 }

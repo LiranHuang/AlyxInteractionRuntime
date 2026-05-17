@@ -11,7 +11,6 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
-from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
@@ -77,18 +76,15 @@ def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = N
     s = str(text or '').strip()
     if not s:
         return s, False
-    # Strip exact display-name prefixes before the generic no-space form. QQ
-    # display names/cards may contain spaces, e.g. "Wait What？"; using the
-    # generic regex first would strip only "@Wait " and leak "What？".
+    # strip only leading plain @xxx prefix; keep body @ mentions untouched
+    m = re.match(r'^@[^\s]{1,40}\s+', s)
+    if m:
+        return s[m.end():].lstrip(), True
     if display_names:
         for d in display_names:
             dn = str(d or '').strip()
             if dn and s.startswith(f'@{dn} '):
                 return s[len(dn) + 2:].lstrip(), True
-    # strip only leading plain @xxx prefix; keep body @ mentions untouched
-    m = re.match(r'^@[^\s]{1,40}\s+', s)
-    if m:
-        return s[m.end():].lstrip(), True
     return s, False
 
 
@@ -159,127 +155,6 @@ def build_image_segment(image_url_or_path: str, *, source: str = '', log_event: 
     }
 
 
-
-def reply_has_sticker_tokens(text: str) -> bool:
-    return has_sticker_token(text)
-
-
-def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any] | None = None, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> list[dict[str, Any]]:
-    segments: list[dict[str, Any]] = []
-    for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
-        segments.append({'type': 'at', 'data': {'qq': str(uid)}})
-        segments.append({'type': 'text', 'data': {'text': ' '}})
-    sticker_count = 0
-    text_count = 0
-    for part in split_text_and_stickers(text):
-        if part.get('type') == 'sticker':
-            image_seg, _ = build_image_segment(str(part.get('path') or ''), source=source or 'sticker_reply', log_event='outbound_sticker_segment_normalized')
-            segments.append(image_seg)
-            sticker_count += 1
-        else:
-            value = str(part.get('text') or '')
-            if value:
-                segments.append({'type': 'text', 'data': {'text': value}})
-                text_count += 1
-    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20])
-    return segments
-
-
-def _split_reply_text_and_stickers(text: str) -> tuple[str, list[str]]:
-    text_parts: list[str] = []
-    sticker_paths: list[str] = []
-    for part in split_text_and_stickers(text):
-        if part.get('type') == 'sticker':
-            path = str(part.get('path') or '').strip()
-            if path:
-                sticker_paths.append(path)
-        else:
-            value = str(part.get('text') or '').strip()
-            if value:
-                text_parts.append(value)
-    joined_text = re.sub(r'\s+', ' ', ' '.join(text_parts)).strip()
-    return joined_text, sticker_paths
-
-
-def _aggregate_send_results(results: list[dict[str, Any]], *, source: str, target_id: str, is_group: bool, message: str) -> dict[str, Any]:
-    if not results:
-        return {'success': False, 'skipped': True, 'reason': 'empty'}
-    success = all(bool(r.get('success', False)) or bool(r.get('skipped', False)) for r in results)
-    status_codes = [int(r.get('status_code') or 0) for r in results if int(r.get('status_code') or 0)]
-    payload = _result_payload(source, success, {}, status_codes[-1] if status_codes else 0, target_id, is_group, message)
-    payload.update({'parts': len(results), 'part_successes': [bool(r.get('success', False)) for r in results], 'split_sticker_reply': True})
-    audit('outbound_split_sticker_reply_result' if success else 'outbound_split_sticker_reply_failed', **payload)
-    return payload
-
-
-def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
-    if not reply_has_sticker_tokens(text):
-        return send_group_text(group_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
-    prepared = _prepare_text(str(text or ''), source)
-    if not str(prepared or '').strip():
-        return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
-    if suppress:
-        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
-        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    text_part, sticker_paths = _split_reply_text_and_stickers(prepared)
-    if not text_part and not sticker_paths:
-        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
-    results: list[dict[str, Any]] = []
-    if text_part:
-        results.append(send_group_text(group_id, text_part, source=source or 'group_sticker_reply_text', context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender))
-    for path in sticker_paths:
-        image_seg, _ = build_image_segment(path, source=source or 'group_sticker_reply_image', log_event='outbound_sticker_segment_normalized')
-        results.append(send_group_segments(group_id, [image_seg], source=source or 'group_sticker_reply_image', context=context))
-    audit('outbound_split_sticker_reply_sent', source=str(source or ''), group_id=safe_group_id(group_id), has_text=bool(text_part), sticker_count=len(sticker_paths), parts=len(results))
-    return _aggregate_send_results(results, source=source or 'group_sticker_reply', target_id=str(group_id or ''), is_group=True, message=prepared)
-
-
-def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
-    normalized: list[dict[str, Any]] = []
-    for seg in list(segments or []):
-        if not isinstance(seg, dict):
-            continue
-        st = str(seg.get('type') or '').strip().lower()
-        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-        if st == 'image':
-            image_input = str(data.get('file') or '')
-            img_seg, _ = build_image_segment(image_input, source=source or 'private_segments', log_event='outbound_private_image_segment_normalized')
-            normalized.append(img_seg)
-        elif st != 'at':
-            normalized.append(seg)
-    audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
-    res = get_napcat_client().send_private_segments(user_id, normalized)
-    ok = bool(res.get('ok'))
-    body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]')
-    audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
-    return payload
-
-
-def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
-    if not reply_has_sticker_tokens(text):
-        return send_private_text(user_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
-    prepared = _prepare_text(str(text or ''), source)
-    if not str(prepared or '').strip():
-        return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
-    if suppress:
-        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
-        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    text_part, sticker_paths = _split_reply_text_and_stickers(prepared)
-    if not text_part and not sticker_paths:
-        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
-    results: list[dict[str, Any]] = []
-    if text_part:
-        results.append(send_private_text(user_id, text_part, source=source or 'private_sticker_reply_text', context=context, dedupe_ttl_seconds=dedupe_ttl_seconds))
-    for path in sticker_paths:
-        image_seg, _ = build_image_segment(path, source=source or 'private_sticker_reply_image', log_event='outbound_private_sticker_segment_normalized')
-        results.append(send_private_segments(user_id, [image_seg], source=source or 'private_sticker_reply_image', context=context))
-    audit('outbound_private_split_sticker_reply_sent', source=str(source or ''), user_id=safe_user_id(user_id), has_text=bool(text_part), sticker_count=len(sticker_paths), parts=len(results))
-    return _aggregate_send_results(results, source=source or 'private_sticker_reply', target_id=str(user_id or ''), is_group=False, message=prepared)
-
-
 def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
@@ -292,19 +167,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     resolved_mentions = _resolve_mentions(context, mention_user_ids, mention_sender)
-    ctx = context or {}
-    display_names = [
-        ctx.get('display_name'),
-        ctx.get('sender_card'),
-        ctx.get('nickname'),
-    ]
-    current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
-    display_names.extend([
-        current_speaker.get('display_name'),
-        current_speaker.get('card'),
-        current_speaker.get('nickname'),
-    ])
-    prepared, stripped = strip_leading_plain_at_prefix(prepared, display_names=display_names)
+    prepared, stripped = strip_leading_plain_at_prefix(prepared)
     if stripped:
         audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(prepared, 120))
     audit('outbound_mentions_resolved', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120))

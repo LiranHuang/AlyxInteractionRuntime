@@ -8,7 +8,6 @@ from typing import Any
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_mixed_text_image
-from qq_agent_service.app.time_service import beijing_date_str
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state/join_request'
@@ -60,7 +59,7 @@ def _enabled(group_id: str) -> bool:
 def _dedupe_key(group_id: str, user_id: str, notice_id: str) -> str:
     if notice_id:
         return f'{group_id}:{user_id}:{notice_id}'
-    day = beijing_date_str()
+    day = datetime.now().strftime('%Y-%m-%d')
     return f'{group_id}:{user_id}:{day}'
 
 

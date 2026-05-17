@@ -4,19 +4,22 @@ import calendar
 import fcntl
 import json
 import os
+import random
 import re
 import tempfile
 import urllib.request
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
+from qq_agent_service.app.merit_wallet import MeritError
 from qq_agent_service.app.outbound_service import send_group_image
 from qq_agent_service.app.time_service import beijing_now
 
@@ -27,6 +30,7 @@ LOCK_PATH = STATE_DIR / 'deer_checkin.lock'
 IMAGE_DIR = STATE_DIR / 'deer_checkin_images'
 AVATAR_DIR = STATE_DIR / 'deer_checkin_avatars'
 ASSET_DIR = SERVICE_ROOT / 'assets' / 'deer_checkin'
+STICKER_DIR = SERVICE_ROOT / 'assets' / 'stickers'
 
 BOT_QQ_IDS = {'2267236706'}
 FEATURE_NAME = 'deer_checkin'
@@ -44,6 +48,9 @@ MAX_SELF_CHECKIN_PER_DAY = 1
 MAX_HELP_CHECKIN_PER_DAY = 5
 LEADERBOARD_LIMIT = 10
 MAX_CANCEL_PER_DAY = 1
+MERIT_BASE_REWARD = 1
+MERIT_STREAK_BONUS_5 = 5
+MERIT_STREAK_BONUS_10 = 10
 ALYX_SIGNED_TIPS = [
     '今天也有好好鹿呢，哼。',
     '明天也要加油鹿哦，臭杂鱼。',
@@ -76,7 +83,7 @@ def _month_key(dt: datetime | None = None) -> str:
 
 
 def _empty_state() -> dict[str, Any]:
-    return {'version': 1, 'groups': {}}
+    return {'version': 2, 'users': {}}
 
 
 def _load_unlocked() -> dict[str, Any]:
@@ -86,11 +93,7 @@ def _load_unlocked() -> dict[str, Any]:
         data = json.loads(STATE_PATH.read_text(encoding='utf-8'))
         if not isinstance(data, dict):
             return _empty_state()
-        data.setdefault('version', 1)
-        data.setdefault('groups', {})
-        if not isinstance(data.get('groups'), dict):
-            data['groups'] = {}
-        return data
+        return _normalize_state(data)
     except Exception as exc:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         corrupt = STATE_PATH.with_name(f'deer_checkin.json.corrupt.{int(_now().timestamp())}')
@@ -133,16 +136,50 @@ class _StateLock:
             self._fh.close()
 
 
-def _group(data: dict[str, Any], group_id: str) -> dict[str, Any]:
-    groups = data.setdefault('groups', {})
-    group = groups.setdefault(group_id, {'users': {}})
-    group.setdefault('users', {})
-    return group
+def _merge_user_state(dst: dict[str, Any], src: dict[str, Any]) -> None:
+    if not isinstance(src, dict):
+        return
+    if str(src.get('name') or '').strip():
+        dst['name'] = str(src.get('name')).strip()
+    for key in ('first_seen_at', 'last_seen_at'):
+        value = str(src.get(key) or '').strip()
+        if value and (not str(dst.get(key) or '').strip() or (key == 'last_seen_at' and value > str(dst.get(key) or '')) or (key == 'first_seen_at' and value < str(dst.get(key) or value))):
+            dst[key] = value
+    if src.get('allow_help') is False:
+        dst['allow_help'] = False
+    for item in list(src.get('items') or []):
+        if item not in dst.setdefault('items', []):
+            dst['items'].append(item)
+    months = dst.setdefault('months', {})
+    for month_key, src_month in (src.get('months') or {}).items():
+        if not isinstance(src_month, dict):
+            continue
+        month = months.setdefault(str(month_key), {'days': {}, 'total': 0})
+        days = month.setdefault('days', {})
+        for day_key, src_rec in (src_month.get('days') or {}).items():
+            if not isinstance(src_rec, dict):
+                continue
+            rec = days.setdefault(str(day_key), {'count': 0, 'by': [], 'updated_at': _iso()})
+            rec['count'] = max(1, int(rec.get('count') or 0), int(src_rec.get('count') or 0))
+            by = rec.setdefault('by', [])
+            for actor in list(src_rec.get('by') or []):
+                if actor not in by:
+                    by.append(actor)
+            updated = str(src_rec.get('updated_at') or '')
+            if updated and updated > str(rec.get('updated_at') or ''):
+                rec['updated_at'] = updated
+    for map_key in ('help_given', 'cancel_used'):
+        target = dst.setdefault(map_key, {})
+        for key, value in (src.get(map_key) or {}).items():
+            try:
+                target[str(key)] = max(int(target.get(str(key)) or 0), int(value or 0))
+            except Exception:
+                continue
+    _recount_user(dst)
 
 
-def _user(group: dict[str, Any], user_id: str, name: str = '') -> dict[str, Any]:
-    users = group.setdefault('users', {})
-    user = users.setdefault(user_id, {
+def _normalize_user_row(user_id: str, name: str = '') -> dict[str, Any]:
+    return {
         'name': name or user_id,
         'first_seen_at': _iso(),
         'last_seen_at': _iso(),
@@ -152,7 +189,46 @@ def _user(group: dict[str, Any], user_id: str, name: str = '') -> dict[str, Any]
         'total_all_time': 0,
         'help_given': {},
         'cancel_used': {},
-    })
+    }
+
+
+def _normalize_state(data: dict[str, Any]) -> dict[str, Any]:
+    normalized = {'version': 2, 'users': {}}
+    users = normalized['users']
+    for uid, src in (data.get('users') or {}).items():
+        user_id = str(uid or '').strip()
+        if not user_id:
+            continue
+        dst = users.setdefault(user_id, _normalize_user_row(user_id))
+        _merge_user_state(dst, src)
+    for group in (data.get('groups') or {}).values():
+        if not isinstance(group, dict):
+            continue
+        for uid, src in (group.get('users') or {}).items():
+            user_id = str(uid or '').strip()
+            if not user_id:
+                continue
+            dst = users.setdefault(user_id, _normalize_user_row(user_id))
+            _merge_user_state(dst, src)
+    return normalized
+
+
+def _users(data: dict[str, Any]) -> dict[str, Any]:
+    data.setdefault('version', 2)
+    users = data.setdefault('users', {})
+    if not isinstance(users, dict):
+        users = {}
+        data['users'] = users
+    data.pop('groups', None)
+    return users
+
+
+def _user(data: dict[str, Any], user_id: str, name: str = '') -> dict[str, Any]:
+    users = _users(data)
+    user = users.setdefault(user_id, _normalize_user_row(user_id, name))
+    if not isinstance(user, dict):
+        user = _normalize_user_row(user_id, name)
+        users[user_id] = user
     if name:
         user['name'] = name
     user.setdefault('name', name or user_id)
@@ -189,6 +265,47 @@ def _recount_user(user: dict[str, Any]) -> None:
         month['total'] = total
         total_all += total
     user['total_all_time'] = total_all
+
+
+def _month_entry_for_date(user: dict[str, Any], date_value) -> dict[str, Any]:
+    key = f'{date_value.year:04d}-{date_value.month:02d}'
+    month = (user.get('months') or {}).get(key)
+    return month if isinstance(month, dict) else {}
+
+
+def _has_signed_on_date(user: dict[str, Any], date_value) -> bool:
+    month = _month_entry_for_date(user, date_value)
+    rec = (month.get('days') or {}).get(str(date_value.day)) if isinstance(month.get('days'), dict) else None
+    return isinstance(rec, dict) and int(rec.get('count') or 0) > 0
+
+
+def _current_streak_days(user: dict[str, Any], today_date) -> int:
+    streak = 0
+    cursor = today_date
+    while _has_signed_on_date(user, cursor):
+        streak += 1
+        cursor = cursor - timedelta(days=1)
+        if streak >= 366:
+            break
+    return streak
+
+
+def _merit_reward_for_streak(streak: int) -> tuple[int, int]:
+    bonus = 0
+    if streak > 0 and streak % 10 == 0:
+        bonus = MERIT_STREAK_BONUS_10
+    elif streak > 0 and streak % 5 == 0:
+        bonus = MERIT_STREAK_BONUS_5
+    return MERIT_BASE_REWARD + bonus, bonus
+
+
+def _grant_deer_merit(user_id: str, streak: int) -> tuple[int, int, int | None]:
+    amount, bonus = _merit_reward_for_streak(streak)
+    reason = f'鹿管每日签到：连续 {streak} 天'
+    if bonus:
+        reason += f'，含连续签到额外奖励 {bonus} 功勋'
+    wallet, _tx = fund_grant_user(user_id, amount, reason, user_id, tx_type='checkin')
+    return amount, bonus, int(wallet.get('available', 0) or 0)
 
 
 def _display_name(ctx: dict[str, Any], fallback: str = '') -> str:
@@ -350,6 +467,16 @@ def _rounded(draw: ImageDraw.ImageDraw, xy: tuple[int, int, int, int], radius: i
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
 
 
+def _rounded_overlay(base: Image.Image, xy: tuple[int, int, int, int], radius: int, fill, outline=None, width: int = 1) -> None:
+    # Draw translucent rounded blocks by compositing an overlay onto the already-rendered background.
+    # Direct ImageDraw RGBA fills can leave flat pale rectangles after RGB export; alpha_composite keeps
+    # the Alyx meme visible underneath the calendar date cells.
+    overlay = Image.new('RGBA', base.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    od.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+    base.alpha_composite(overlay)
+
+
 
 def _avatar_cache_path(user_id: str) -> Path:
     safe = re.sub(r'[^0-9A-Za-z_-]+', '_', str(user_id or '').strip() or 'unknown')
@@ -442,6 +569,37 @@ def _paste_asset(base: Image.Image, name: str, box: tuple[int, int, int, int], a
         return False
 
 
+def _alyx_meme_paths() -> list[Path]:
+    if not STICKER_DIR.exists():
+        return []
+    exts = {'.png', '.jpg', '.jpeg', '.webp'}
+    return sorted(
+        p for p in STICKER_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in exts and p.name.lower().startswith('alyx_')
+    )
+
+
+def _paste_random_alyx_meme_background(base: Image.Image, box: tuple[int, int, int, int], *, alpha: int = 120, radius: int = 34) -> Path | None:
+    paths = _alyx_meme_paths()
+    if not paths:
+        return None
+    chosen = random.SystemRandom().choice(paths)
+    try:
+        img = Image.open(chosen).convert('RGBA')
+        target_size = (max(1, box[2] - box[0]), max(1, box[3] - box[1]))
+        bg = ImageOps.fit(img, target_size, method=Image.LANCZOS, centering=(0.5, 0.42))
+        bg_alpha = bg.getchannel('A').point(lambda p: int(p * alpha / 255))
+        mask = Image.new('L', target_size, 0)
+        mask_draw = ImageDraw.Draw(mask)
+        mask_draw.rounded_rectangle((0, 0, target_size[0] - 1, target_size[1] - 1), radius=radius, fill=255)
+        bg.putalpha(Image.composite(bg_alpha, Image.new('L', target_size, 0), mask))
+        base.alpha_composite(bg, (box[0], box[1]))
+        return chosen
+    except Exception as exc:
+        audit('deer_alyx_meme_background_failed', path=str(chosen), error=preview_text(str(exc), 180))
+        return None
+
+
 def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_month: str | None = None) -> Path:
     now = _now()
     key = target_month or _month_key(now)
@@ -466,7 +624,15 @@ def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_m
         draw.line([(0, y), (w, y)], fill=(r, g, b, 255))
     _paste_asset(img, 'background.png', (0, 0, w, h), alpha=120)
 
-    _rounded(draw, (42, 36, 918, 684), 34, (255, 255, 255, 218), (235, 184, 145, 255), 3)
+    draw = ImageDraw.Draw(img)
+
+    # Two-layer rounded frame: the Alyx meme background is clipped to the inner rounded card.
+    _rounded(draw, (24, 22, 936, 704), 42, (255, 255, 255, 58), (216, 158, 112, 235), 3)
+    _rounded(draw, (42, 36, 918, 684), 34, (255, 255, 255, 130), (235, 184, 145, 255), 3)
+    alyx_bg = _paste_random_alyx_meme_background(img, (42, 36, 918, 684), alpha=124, radius=34)
+    draw = ImageDraw.Draw(img)
+    _rounded(draw, (24, 22, 936, 704), 42, None, (216, 158, 112, 235), 3)
+    _rounded(draw, (42, 36, 918, 684), 34, None, (235, 184, 145, 255), 3)
     _rounded(draw, (70, 70, 890, 166), 26, (255, 248, 238, 238), None)
 
     name = str(user.get('name') or user_id)[:24]
@@ -510,12 +676,13 @@ def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_m
             is_weekend = c >= 5
             signed = day in days
             is_today = day == today
-            fill = (255, 250, 244, 238) if not is_weekend else (255, 244, 233, 238)
+            fill = (255, 250, 244, 146) if not is_weekend else (255, 244, 233, 138)
             outline = (246, 196, 123, 255) if is_today else (233, 205, 178, 255)
             width = 4 if is_today else 1
             if signed:
-                fill = (255, 236, 220, 246)
-            _rounded(draw, (x, y, x + cell_w, y + cell_h), 18, fill, outline, width)
+                fill = (255, 236, 220, 168)
+            _rounded_overlay(img, (x, y, x + cell_w, y + cell_h), 18, fill, outline, width)
+            draw = ImageDraw.Draw(img)
             num_fill = (126, 76, 48, 255) if signed else ((152, 105, 82, 255) if day <= now.day or key != today_key else (190, 172, 156, 255))
             draw.text((x + 14, y + 14), str(day), fill=num_fill, font=num_font)
             if signed:
@@ -556,7 +723,7 @@ def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_m
             draw.text((812, 586), '鹿', fill=(160, 92, 54, 255), font=_font(48, True))
 
     img.convert('RGB').save(out, 'PNG', optimize=True)
-    audit('deer_calendar_render_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), path=str(out), month=key)
+    audit('deer_calendar_render_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), path=str(out), month=key, alyx_background=str(alyx_bg) if alyx_bg else '')
     return out
 
 
@@ -565,15 +732,29 @@ def _mention(user_id: str, fallback: str = '') -> str:
     return f'@{uid}' if uid else (str(fallback or '').strip() or '你')
 
 
+def _build_duplicate_deer_niuniu_text(group_id: str, target_id: str, name: str) -> str:
+    if not is_feature_enabled(group_id, 'niuniu_duel'):
+        return ''
+    try:
+        from qq_agent_service.skills.niuniu_duel import build_deer_checkin_niuniu_text
+        text = build_deer_checkin_niuniu_text(group_id, target_id, name)
+        audit('deer_duplicate_niuniu_exercise_success', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id))
+        return text
+    except Exception as exc:
+        audit('deer_duplicate_niuniu_exercise_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
+        return '【牛牛锻炼】暂时失败，已记录待查。'
+
+
 def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str, *, is_help: bool) -> str:
     today = _now().day
     month_key = _month_key()
     day_key = str(today)
+    duplicate_prefix = ''
+    niuniu_name = target_name if is_help else actor_name
     with _StateLock():
         data = _load_unlocked()
-        group = _group(data, group_id)
-        actor = _user(group, actor_id, actor_name)
-        target = _user(group, target_id, target_name)
+        actor = _user(data, actor_id, actor_name)
+        target = _user(data, target_id, target_name)
         if is_help and not bool(target.get('allow_help', True)):
             return f'{_mention(target_id, target.get("name") or target_id)} 戴着锁，不让别人帮鹿喵。'
         if is_help:
@@ -587,26 +768,50 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
         if isinstance(rec, dict) and int(rec.get('count') or 0) >= MAX_SELF_CHECKIN_PER_DAY:
             prefix = _mention(target_id, target_name) if is_help else _mention(actor_id, actor_name)
             who = 'TA今天' if is_help else '你今天'
-            return f'{prefix} {who}已经鹿过了喵。'
-        if not isinstance(rec, dict):
-            rec = {'count': 0, 'by': [], 'updated_at': _iso()}
-        rec['count'] = int(rec.get('count') or 0) + 1
-        by = rec.setdefault('by', [])
-        if actor_id not in by:
-            by.append(actor_id)
-        rec['updated_at'] = _iso()
-        days[day_key] = rec
-        if is_help:
-            help_key = f'{month_key}-{today:02d}'
-            actor.setdefault('help_given', {})[help_key] = int(actor.get('help_given', {}).get(help_key) or 0) + 1
-        _recount_user(target)
-        if actor_id != target_id:
-            _recount_user(actor)
-        _save_unlocked(data)
+            duplicate_prefix = f'{prefix} {who}已经鹿过了喵。'
+        else:
+            if not isinstance(rec, dict):
+                rec = {'count': 0, 'by': [], 'updated_at': _iso()}
+            rec['count'] = int(rec.get('count') or 0) + 1
+            by = rec.setdefault('by', [])
+            if actor_id not in by:
+                by.append(actor_id)
+            rec['updated_at'] = _iso()
+            days[day_key] = rec
+            if is_help:
+                help_key = f'{month_key}-{today:02d}'
+                actor.setdefault('help_given', {})[help_key] = int(actor.get('help_given', {}).get(help_key) or 0) + 1
+            _recount_user(target)
+            if actor_id != target_id:
+                _recount_user(actor)
+            today_date = _now().date()
+            streak = _current_streak_days(target, today_date)
+            _save_unlocked(data)
+    if duplicate_prefix:
+        niuniu_text = _build_duplicate_deer_niuniu_text(group_id, target_id, niuniu_name)
+        if niuniu_text:
+            return niuniu_text
+        return duplicate_prefix
     audit('deer_checkin_success', group_id=safe_group_id(group_id), actor_id=safe_user_id(actor_id), target_id=safe_user_id(target_id), is_help=bool(is_help))
+    try:
+        merit_amount, merit_bonus, merit_available = _grant_deer_merit(target_id, streak)
+        merit_text = f'功勋 +{merit_amount}' + (f'（含连签奖励 +{merit_bonus}）' if merit_bonus else '') + f'，当前可用 {merit_available}。'
+    except (MeritError, EconomyError) as exc:
+        audit('deer_merit_grant_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
+        merit_text = '功勋发放暂时失败，已记录待查。'
+    niuniu_text = ''
+    if is_feature_enabled(group_id, 'niuniu_duel'):
+        try:
+            from qq_agent_service.skills.niuniu_duel import build_deer_checkin_niuniu_text
+            niuniu_text = build_deer_checkin_niuniu_text(group_id, target_id, niuniu_name)
+        except Exception as exc:
+            audit('deer_niuniu_exercise_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
+            niuniu_text = '【牛牛锻炼】暂时失败，已记录待查。'
     if is_help:
-        return f'{_mention(target_id, target_name)} 已帮你鹿了一下喵。'
-    return f'{_mention(actor_id, actor_name)} 今日鹿管签到成功喵。'
+        base = f'{_mention(target_id, target_name)} 已帮你鹿了一下喵。连续鹿管签到 {streak} 天，{merit_text}'
+        return f'{base}\n\n{niuniu_text}' if niuniu_text else base
+    base = f'{_mention(actor_id, actor_name)} 今日鹿管签到成功喵。连续 {streak} 天，{merit_text}'
+    return f'{base}\n\n{niuniu_text}' if niuniu_text else base
 
 
 def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
@@ -618,8 +823,7 @@ def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
     month_key = _month_key(now)
     with _StateLock():
         data = _load_unlocked()
-        group = _group(data, group_id)
-        user = _user(group, user_id, name)
+        user = _user(data, user_id, name)
         month = _month(user, month_key)
         days = month.setdefault('days', {})
         key = str(day)
@@ -641,8 +845,7 @@ def _cancel(group_id: str, user_id: str, name: str, day: int) -> str:
     month_key = _month_key(now)
     with _StateLock():
         data = _load_unlocked()
-        group = _group(data, group_id)
-        user = _user(group, user_id, name)
+        user = _user(data, user_id, name)
         cancel_key = now.strftime('%Y-%m-%d')
         cancel_used = user.setdefault('cancel_used', {})
         if int(cancel_used.get(cancel_key) or 0) >= MAX_CANCEL_PER_DAY:
@@ -663,8 +866,7 @@ def _cancel(group_id: str, user_id: str, name: str, day: int) -> str:
 def _set_help_lock(group_id: str, user_id: str, name: str, *, allow_help: bool) -> str:
     with _StateLock():
         data = _load_unlocked()
-        group = _group(data, group_id)
-        user = _user(group, user_id, name)
+        user = _user(data, user_id, name)
         user['allow_help'] = bool(allow_help)
         _save_unlocked(data)
     audit('deer_help_lock_changed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), allow_help=bool(allow_help))
@@ -675,14 +877,27 @@ def _set_help_lock(group_id: str, user_id: str, name: str, *, allow_help: bool) 
 
 def _help_text() -> str:
     return '\n'.join([
-        '鹿管签到指令：',
-        '🦌 / 鹿 / 鹿管：今日签到',
-        '鹿 @用户 / 帮鹿 @用户：帮别人签到',
-        '看鹿 / 看鹿 @用户：查看日历',
-        '鹿榜：查看本月排行榜',
-        '补鹿 15：补本月某天',
-        '戒鹿 15 / 寸止 15：取消本月某天，每天最多一次',
-        '鹿锁 / 鹿解锁：禁止或允许别人帮你鹿',
+        '【鹿管签到｜新手教学】',
+        '',
+        '怎么开始',
+        '1. 发送“鹿”或“🦌”完成今日签到。',
+        '2. 发送“看鹿”查看自己的签到日历。',
+        '3. 发送“鹿榜”查看本月排行榜。',
+        '',
+        '常用指令',
+        '• 鹿 / 🦌 / 鹿管：今日签到；同时触发牛牛锻炼/每日道具',
+        '• 鹿 @用户 / 帮鹿 @用户：帮别人签到',
+        '• 看鹿 / 看鹿 @用户：查看自己或他人的日历',
+        '• 鹿榜：查看本月排行榜',
+        '• 补鹿 15：补本月某天',
+        '• 戒鹿 15 / 寸止 15：取消本月某天，每天最多一次',
+        '• 鹿锁 / 鹿解锁：禁止或允许别人帮你鹿',
+        '',
+        '示例',
+        '• 鹿',
+        '• 看鹿',
+        '• 补鹿 15',
+        '• 鹿 @张三',
     ])
 
 
@@ -690,7 +905,7 @@ def _rank(group_id: str) -> str:
     key = _month_key()
     with _StateLock():
         data = _load_unlocked()
-        users = (_group(data, group_id).get('users') or {}).items()
+        users = (_users(data) or {}).items()
         rows = []
         for uid, user in users:
             month = ((user or {}).get('months') or {}).get(key) or {}
@@ -711,8 +926,7 @@ def _rank(group_id: str) -> str:
 def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool) -> dict[str, Any]:
     with _StateLock():
         data = _load_unlocked()
-        group = _group(data, group_id)
-        user = _user(group, target_id, target_name)
+        user = _user(data, target_id, target_name)
         _recount_user(user)
         _save_unlocked(data)
         # copy through JSON to detach from locked state before rendering
