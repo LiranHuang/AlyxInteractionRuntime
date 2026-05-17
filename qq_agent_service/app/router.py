@@ -18,7 +18,6 @@ from qq_agent_service.app.manager_client import build_manager_payload, call_mana
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
-from qq_agent_service.app.security import refusal_reply, should_refuse
 from qq_agent_service.app.random_reply import maybe_random_reply
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -502,9 +501,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(content or '')[:200], 'mention_source': 'none', 'matched_prefix': ''}})
 
     audit_events.append({'event_type': 'router_entry', 'payload': {'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'message_id': str(message_id or '')}})
-
-    if should_refuse(content):
-        return refusal_reply(), audit_events
 
     action, target, code = parse_acl_command(content)
     if action and not target:
