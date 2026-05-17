@@ -280,13 +280,12 @@ def validate_command_permission_detail(user_id: str | None, action: str, code: s
     deputy_ops = {'grant_deputy', 'revoke_deputy'}
     if action_key not in leader_ops and action_key not in deputy_ops:
         return False, 'permission_denied'
-    if not provided:
-        return False, 'code_missing'
 
     if action_key in leader_ops:
-        if not leader_code:
-            return False, 'code_not_configured'
-        return (provided == leader_code, 'ok' if provided == leader_code else 'code_invalid')
+        return False, 'system_master_required'
+
+    if not provided:
+        return False, 'code_missing'
 
     # deputy ops: deputy_code OR leader_code
     candidates = [x for x in (deputy_code, leader_code) if x]

@@ -528,6 +528,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': evt, 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'code_valid': bool(ok), 'actor_is_system_master': bool(is_system_master(user_id))}})
         if not ok:
             audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'code_valid': False, 'actor_is_system_master': bool(is_system_master(user_id)), 'reason': reason}})
+            if reason == 'system_master_required':
+                return '授权/撤销团长只能由系统维护者执行喵。', audit_events
             if reason == 'code_not_configured':
                 return '该授权口令尚未配置喵。', audit_events
             if reason in {'code_missing'}:
