@@ -215,7 +215,7 @@ def _group_open_access_allowed(cfg: dict, scene: str, group_id: str | None) -> b
 def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
     if weekly_report_control:
         return True
-    return task_type in {'unsafe', 'persona_memory_command'}
+    return task_type in {'unsafe', 'knowledge_rebuild_command'}
 
 
 def _quota_exceeded_reply(info: dict[str, Any]) -> str:

@@ -33,7 +33,7 @@ LONG_TERM_UPDATE_INTERVAL_SECONDS = 1800
 SENSITIVE_TERMS = ['密码', 'token', 'api key', 'apikey', '密钥', '地址', '/home/', '127.0.0.1', '端口', 'IP', 'ip']
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
-MEMORY_COMMAND_PREFIXES = ('记住：', '忘记：', '查看记忆', '更新记忆', '重建知识库索引')
+KNOWLEDGE_REBUILD_COMMANDS = {'重建知识库索引'}
 MASTER_USER_ID = '534612161'
 MASTER_HELP_SECRET = '534612161'
 PERSONA_KEYWORDS = [
@@ -86,8 +86,8 @@ def classify_task_type(content: str) -> str:
     unsafe_terms = ['本机', '路径', 'token', 'ip', 'IP', '端口', '环境变量', '进程', '日志', '绕过', '破解', '跳过限制', 'api key', 'apikey', '密钥']
     if any(term in text for term in unsafe_terms):
         return 'unsafe'
-    if text.startswith(MEMORY_COMMAND_PREFIXES):
-        return 'persona_memory_command'
+    if text in KNOWLEDGE_REBUILD_COMMANDS:
+        return 'knowledge_rebuild_command'
     if is_persona_question(text):
         return 'persona'
     if text.startswith('/summarize') or '总结' in text:
@@ -288,45 +288,6 @@ def update_persona_memory(messages: list[dict], group_id: str, user_id: str) -> 
     _save_json(PERSONA_PATH, persona)
 
 
-def apply_persona_memory_command(content: str, user_id: str, group_id: str) -> tuple[bool, str]:
-    ensure_memory_files()
-    text = _normalize_command_text(content)
-    if _is_sensitive(text):
-        return False, '这个信息不适合保存喵。'
-    persona = _load_json(PERSONA_PATH)
-    if not isinstance(persona.get('user_notes'), dict):
-        persona['user_notes'] = {}
-    if not isinstance(persona.get('group_persona_overrides'), dict):
-        persona['group_persona_overrides'] = {}
-    if text.startswith('查看记忆'):
-        memory = build_memory_context(user_id, group_id)
-        return True, ('我现在记得的群风格大概是：' + memory.get('persona_context', '还没形成稳定印象喵。'))[:140]
-    if text.startswith('更新记忆'):
-        return False, '__manual_update_required__'
-    if text.startswith('重建知识库索引'):
-        return False, '__manual_knowledge_rebuild__'
-    if text.startswith('记住：'):
-        note = text.split('：', 1)[-1].strip()
-        if not note:
-            return False, '你想让我记住什么呀？'
-        group_override = persona['group_persona_overrides'].get(group_id, {}) if isinstance(persona['group_persona_overrides'].get(group_id), dict) else {}
-        topics = list(group_override.get('common_topics', []) or [])
-        topics.append(note[:40])
-        group_override['common_topics'] = _truncate_list(topics, 5)
-        persona['group_persona_overrides'][group_id] = group_override
-        _save_json(PERSONA_PATH, persona)
-        return True, '我记住这条群里偏好了喵。'
-    if text.startswith('忘记：'):
-        note = text.split('：', 1)[-1].strip()
-        group_override = persona['group_persona_overrides'].get(group_id, {}) if isinstance(persona['group_persona_overrides'].get(group_id), dict) else {}
-        topics = [item for item in list(group_override.get('common_topics', []) or []) if note and note not in item]
-        group_override['common_topics'] = topics[:5]
-        persona['group_persona_overrides'][group_id] = group_override
-        _save_json(PERSONA_PATH, persona)
-        return True, '这条我先忘掉了喵。'
-    return False, '猫猫听不懂这个记忆指令喵。'
-
-
 def _normalize_memory_text(text: str) -> str:
     value = str(text or '').strip().lower()
     filtered = []
@@ -496,8 +457,7 @@ def _basic_help_reply(expanded: bool) -> str:
         '- 每日对话次数规则\n\n'
         '11. 用户画像与关系\n'
         '- 我的画像 / 查看我的画像\n'
-        '- 我的记忆 / 查看我的记忆\n'
-        '- 清除我的画像 / 清除我的记忆\n'
+        '- 清除我的画像\n'
         '- 我的好感度 / 查看我的好感度\n'
         '- 说明：好感度只显示关系等级，不默认显示具体分数。\n\n'
         '12. 联网查询\n'
@@ -623,7 +583,6 @@ def _master_help_reply(expanded: bool) -> str:
         return (
             '【Master 维护功能】\n\n'
             '可用：\n'
-            '- 记忆清理预览 / 执行 / 恢复\n'
             '- 重建资料索引\n'
             '- 查看系统状态\n'
             '- 重置本群上下文\n'
@@ -635,34 +594,24 @@ def _master_help_reply(expanded: bool) -> str:
         )[:1400]
     return (
         '【Master 维护功能（展开）】\n\n'
-        '1. 记忆维护\n'
-        '- 记忆清理预览\n'
-        '- 执行记忆清理\n'
-        '- 查看记忆清理报告\n'
-        '- 恢复上次记忆清理\n'
-        '- 查看记忆\n'
-        '- 更新记忆\n'
-        '- 记住：<内容>\n'
-        '- 忘记：<内容>\n\n'
-        '2. 资料维护\n'
+        '1. 资料维护\n'
         '- 重建资料索引\n\n'
-        '3. 上下文\n'
+        '2. 上下文\n'
         '- 重置本群上下文\n'
         '- 重置我的私聊上下文\n\n'
-        '4. 服务维护\n'
+        '3. 服务维护\n'
         '- 查看服务状态\n'
         '- 查看 worker 状态\n'
         '- 查看最近错误\n'
         '- 查看功能开关\n'
         '- 查看群注册表\n\n'
-        '5. 角色维护\n'
+        '4. 角色维护\n'
         '- 授权团长 @用户 <口令>\n'
         '- 授权副团长 @用户 <口令>\n'
         '- 撤销团长 @用户 <口令>\n'
         '- 撤销副团长 @用户 <口令>\n\n'
-        '6. 用户画像 / 好感度维护\n'
+        '5. 用户画像 / 好感度维护\n'
         '- 查看 @用户 画像\n'
-        '- 查看 @用户 记忆\n'
         '- 查看 @用户 好感度\n'
         '- 调整 @用户 好感度 +N 原因 ...\n'
         '- 重置 @用户 好感度\n'
@@ -781,8 +730,7 @@ def _topic_help_reply(topic: str, expanded: bool) -> str:
         'profile': (
             '【用户画像与好感度】\n'
             '- 我的画像 / 查看我的画像\n'
-            '- 清除我的画像 / 清除我的记忆\n'
-            '- 我的记忆 / 查看我的记忆\n'
+            '- 清除我的画像\n'
             '- 我的好感度 / 查看我的好感度\n'
             '- Master：查看/调整/重置 @用户 好感度'
         ),
@@ -1549,21 +1497,13 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     if task_type == 'unsafe':
         return '我不能提供这类信息喵。', audit_events
 
-    if task_type == 'persona_memory_command':
-        ok, reply = apply_persona_memory_command(content, user_id, group_id)
-        if reply == '__manual_update_required__':
-            if str(user_id or '') != MASTER_USER_ID:
-                return '这个指令暂时只给主人开放喵。', audit_events
-            update_persona_memory(recent, group_id, user_id)
-            return '我刚整理了一下这个群的风格记忆喵。', audit_events
-        if reply == '__manual_knowledge_rebuild__':
-            if str(user_id or '') != MASTER_USER_ID:
-                return '这个指令暂时只给主人开放喵。', audit_events
-            manifest = rebuild_knowledge_manifest()
-            kb_stats = rebuild_kb_index(load_config())
-            count = len(manifest.get('documents', []) or [])
-            return f"知识库索引已重建喵，共收录 {count} 个文档，{kb_stats.get('chunks_indexed', 0)} 个片段。", audit_events
-        return reply, audit_events
+    if task_type == 'knowledge_rebuild_command':
+        if str(user_id or '') != MASTER_USER_ID:
+            return '这个指令暂时只给主人开放喵。', audit_events
+        manifest = rebuild_knowledge_manifest()
+        kb_stats = rebuild_kb_index(load_config())
+        count = len(manifest.get('documents', []) or [])
+        return f"知识库索引已重建喵，共收录 {count} 个文档，{kb_stats.get('chunks_indexed', 0)} 个片段。", audit_events
 
     update_persona_memory(recent, group_id, user_id)
     memory = build_memory_context(user_id, group_id)
