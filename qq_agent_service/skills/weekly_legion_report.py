@@ -2518,6 +2518,17 @@ def _resend_weekly_report_long_image(group_id: str, requested_by: str) -> tuple[
     return False, err or 'send_failed'
 
 
+def _has_weekly_generation_material(group_id: str, week_id: str) -> tuple[bool, dict[str, Any]]:
+    resolved = _resolve_pending_images(week_id, group_id, force_revalidate=False)
+    items = list(resolved.get('items', []) or [])
+    usable = [item for item in items if _valid_submission(item) and str(item.get('image_path', '') or '') and Path(str(item.get('image_path'))).exists()]
+    return bool(usable), {
+        'item_count': len(items),
+        'usable_count': len(usable),
+        'pending_download_count': int(resolved.get('pending_download_count', 0) or 0),
+    }
+
+
 def _start_async_generation(group_id: str, requested_by: str, trigger_reason: str, *, allow_regenerate: bool = True) -> tuple[bool, str]:
     wid = current_week_id()
     key = f'{_normalized_group_id(group_id)}:{wid}'
@@ -2530,6 +2541,25 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 _log('weekly_report_generate_already_running', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                 return False, 'already_running'
             _log('weekly_report_generation_stale_lock', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+
+        has_material, material_state = _has_weekly_generation_material(group_id, wid)
+        if not has_material:
+            _write_generation_status(group_id, wid, {
+                'group_id': _normalized_group_id(group_id),
+                'week_id': wid,
+                'status': 'blocked_no_images',
+                'requested_by': str(requested_by or ''),
+                'started_at': '',
+                'finished_at': now.isoformat(),
+                'message': '',
+                'result_summary': '',
+                'output_files': [],
+                'error': 'no_image_outputs',
+                'error_type': 'business_no_image_outputs',
+                'image_send_status': 'no_outputs',
+            })
+            _log('weekly_report_generation_blocked_no_images_preflight', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), **material_state})
+            return False, 'no_image_outputs'
 
         _write_generation_status(group_id, wid, {
             'group_id': _normalized_group_id(group_id),
@@ -2826,6 +2856,8 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         req_uid = str(ctx.get('user_id', '') or '')
         _log('weekly_report_generate_requested', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'requested'})
         started, reason = _start_async_generation(group_id, req_uid, 'manual', allow_regenerate=True)
+        if not started and reason == 'no_image_outputs':
+            return f"@{req_uid} 本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。"
         if not started and reason == 'already_running':
             _log('weekly_report_generate_already_running', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid})
             ack = f"@{req_uid} 本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
@@ -2849,6 +2881,8 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         req_uid = str(ctx.get('user_id', '') or '')
         _log('weekly_report_generate_requested', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'requested', 'mode': 'auto'})
         started, reason = _start_async_generation(group_id, req_uid, 'deadline', allow_regenerate=True)
+        if not started and reason == 'no_image_outputs':
+            return f"@{req_uid} 本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。"
         if not started and reason == 'already_running':
             _log('weekly_report_generate_already_running', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'mode': 'auto'})
             ack = f"@{req_uid} 本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
