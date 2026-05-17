@@ -443,16 +443,18 @@ def acl_summary(filter_key: str | None = None) -> str:
             return '无', 0
         return '\n'.join(rows), len(rows)
 
-    master_text, master_count = _fmt([master] if master else [])
     leader_text, leader_count = _fmt(leaders)
     deputy_text, deputy_count = _fmt(deputies)
     suffix = f'｜{wanted_clan}' if wanted_clan else ''
     if filter_key and not wanted_clan:
         suffix = f'｜筛选未识别:{str(filter_key).strip()}'
 
-    return (
-        f'Alyx 权限列表喵{suffix}：\n\n'
-        f'【System Master｜{master_count}】\n{master_text}\n\n'
-        f'【团长｜{leader_count}】\n{leader_text}\n\n'
-        f'【副团长｜{deputy_count}】\n{deputy_text}'
-    )[:1400]
+    sections: list[str] = []
+    if not wanted_clan:
+        master_text, master_count = _fmt([master] if master else [])
+        sections.append(f'【System Master｜{master_count}】\n{master_text}')
+    sections.extend([
+        f'【团长｜{leader_count}】\n{leader_text}',
+        f'【副团长｜{deputy_count}】\n{deputy_text}',
+    ])
+    return (f'Alyx 权限列表喵{suffix}：\n\n' + '\n\n'.join(sections))[:1400]
