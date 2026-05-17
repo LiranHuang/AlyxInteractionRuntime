@@ -3,6 +3,7 @@ import { collectAssistantOutputs, extractReply, runFlow } from '../qq_agent_serv
 const interimAssistantWithToolCall = {
   messages: [{
     role: 'assistant',
+    timestamp: Date.now() - 1000,
     content: [
       { type: 'thinking', thinking: 'internal working notes' },
       { type: 'text', text: '好的主人，猫猫开始动工！' },
@@ -45,7 +46,7 @@ if (!extractReply(mixedTranscript).includes('审计流失败主人')) {
 }
 
 const outputs = collectAssistantOutputs(mixedTranscript, 0);
-if (outputs.length !== 1 || !outputs[0].text.includes('审计流失败主人')) {
+if (outputs.length !== 2 || !outputs[0].text.includes('猫猫开始动工') || !outputs[1].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
 }
 

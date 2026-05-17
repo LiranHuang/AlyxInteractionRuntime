@@ -134,6 +134,11 @@ function messageHasToolCall(msg) {
 
 function extractAssistantMessageText(msg) {
   if (!msg || typeof msg !== 'object' || messageHasToolCall(msg)) return '';
+  return extractAssistantVisibleText(msg);
+}
+
+function extractAssistantVisibleText(msg) {
+  if (!msg || typeof msg !== 'object') return '';
   const direct = extractAssistantTextFromValue(msg);
   if (direct) return direct;
   if (typeof msg.content === 'string') return looksUserEcho(msg.content) ? '' : msg.content;
@@ -183,9 +188,9 @@ function normalizeOutputTimestamp(value) {
 }
 
 function stableOutputId(msg, text, timestampMs, index) {
-  const explicit = msg?.id || msg?.messageId || msg?.message_id || msg?.runId || msg?.run_id;
+  const explicit = msg?.id || msg?.messageId || msg?.message_id || msg?.responseId || msg?.response_id || msg?.runId || msg?.run_id || msg?.__openclaw?.id || msg?.__openclaw?.seq;
   if (explicit) return String(explicit);
-  return createHash('sha256').update(JSON.stringify({ text, timestampMs, index })).digest('hex').slice(0, 24);
+  return createHash('sha256').update(JSON.stringify({ text, timestampMs })).digest('hex').slice(0, 24);
 }
 
 export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
@@ -194,8 +199,8 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
-    if (!authorOk || messageHasToolCall(msg)) continue;
-    const text = extractCleanReply(extractAssistantMessageText(msg)).trim();
+    if (!authorOk) continue;
+    const text = extractCleanReply(extractAssistantVisibleText(msg)).trim();
     if (!text) continue;
     const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
     if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;

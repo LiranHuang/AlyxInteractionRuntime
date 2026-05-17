@@ -49,7 +49,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
         session_id = str(route.get('session_id') or '').strip()
         if not route_key or not session_id:
             continue
-        after_ts = max(0, int(route.get('last_seen_timestamp_ms') or 0) - 1)
+        after_ts = int(route.get('last_seen_timestamp_ms') or 0)
         seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
         try:
             payload = _post_json(
