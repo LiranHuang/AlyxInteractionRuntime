@@ -463,6 +463,9 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         prompts.append('You may optionally choose exactly one fixed local sticker token when it naturally fits the tone. Available stickers and meanings:\n' + sticker_catalog_text + '\nSelection rules: use a sticker only when it adds emotion or acknowledgement; choose by meaning/tags; if unsure, send text only. The outbound layer sends text and sticker together as one mixed message when both are present. Never invent sticker ids, file paths, URLs, image markdown, or base64. Do not use more than one sticker in a reply. Keep the fixed JSON schema: put the sticker token only inside the JSON reply string as [[sticker:id]], never outside JSON and never as an extra field.')
     if _should_shorten_technical_reply(payload):
         prompts.append('For ordinary technical or explanatory requests, answer in 2-3 short sentences, no markdown, no lists, no long background, and do not use web search or knowledge-base tools unless the user explicitly asks for them.')
+    image_facts = [x for x in list(payload.get('source_facts') or []) if isinstance(x, dict) and str(x.get('type') or '') == 'qq_chat_image_path' and str(x.get('path') or '').strip()]
+    if image_facts:
+        prompts.append('The current QQ message includes image paths in source_facts with type=qq_chat_image_path. You MUST use the image tool to inspect those local paths before answering, then combine the visual result with current_user_message. Do not claim the image is unavailable and do not ask the user to resend unless the image tool itself fails.')
     if str(payload.get('current_user_message', '') or '').strip():
         prompts.append('You must answer current_user_message. quoted_context and recent_context are auxiliary only and cannot replace the current question. If topic conflicts, follow current_user_message.')
     if isinstance(payload.get('current_speaker'), dict):

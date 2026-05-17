@@ -383,7 +383,7 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     raw_message = data.get('message', [])
     quoted_segments = raw_message if isinstance(raw_message, list) else ([{'type': 'text', 'data': {'text': str(raw_message or '')}}] if raw_message else [])
     quoted_media = _extract_media_from_segments(quoted_segments)
-    quoted_attachments, attachment_audit = _prepare_image_attachments(quoted_media, quoted_segments, f'{message_id}-quoted')
+    quoted_attachments, attachment_audit = _prepare_image_tool_sources(quoted_media, quoted_segments, f'{message_id}-quoted')
     text = _segments_to_text(quoted_segments)
     sender = data.get('sender', {}) if isinstance(data.get('sender'), dict) else {}
     summary = {
@@ -446,8 +446,8 @@ def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str,
     return str(out_path), out_path.name
 
 
-def _prepare_image_attachments(media: dict | None, message_segments: list[dict] | None, message_id: str) -> tuple[list[dict], list[dict]]:
-    attachments: list[dict] = []
+def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict] | None, message_id: str) -> tuple[list[dict], list[dict]]:
+    image_sources: list[dict] = []
     audit: list[dict] = []
     for idx, item in enumerate(_iter_image_candidates(media, message_segments)):
         raw_url = str(item.get('url', '') or '').strip()
@@ -471,16 +471,19 @@ def _prepare_image_attachments(media: dict | None, message_segments: list[dict] 
                 note = exc.__class__.__name__ if exc.__class__.__name__ != 'ValueError' else str(exc)
         if chosen_path:
             path_obj = Path(chosen_path)
-            attachments.append({
-                'type': 'image',
+            mime_type = _guess_image_mime(path_obj.name)
+            image_sources.append({
+                'type': 'qq_chat_image_path',
+                'index': idx,
                 'path': chosen_path,
                 'name': path_obj.name,
-                'mimeType': _guess_image_mime(path_obj.name),
+                'mime_type': mime_type,
+                'source': source,
             })
-            audit.append({'source': source, 'name': path_obj.name, 'mime_type': _guess_image_mime(path_obj.name), 'file_id_present': bool(raw_file_id)})
+            audit.append({'source': source, 'name': path_obj.name, 'mime_type': mime_type, 'file_id_present': bool(raw_file_id)})
         else:
             audit.append({'source': source or 'unresolved', 'name': Path(raw_path or raw_url).name[:120], 'mime_type': '', 'file_id_present': bool(raw_file_id), 'note': note or ('file_id_only' if raw_file_id else 'no_usable_image_ref')})
-    return attachments[:4], audit
+    return image_sources[:4], audit
 
 
 def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '') -> tuple[str, list[dict]]:
@@ -1118,16 +1121,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'sender_card': quoted_message.get('sender_card', ''),
                 'image_count': quoted_message.get('image_count', 0),
             }
-        inbound_attachments, attachment_audit = _prepare_image_attachments(media, message_segments, message_id)
+        inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id)
         if attachment_audit:
-            audit_events.append({'event_type': 'image_attachment_collected', 'payload': {'attachment_count': len(inbound_attachments), 'items': attachment_audit[:4]}})
+            audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments), 'items': attachment_audit[:4]}})
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_resolved', 'payload': {
                 'quoted_message_id': quoted_message.get('quoted_message_id', ''),
                 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200],
                 'quoted_image_count': int(quoted_message.get('image_count', 0) or 0),
-                'quoted_attachment_count': len(quoted_attachments),
-                'quoted_attachment_items': quoted_attachment_audit[:4],
+                'quoted_image_source_count': len(quoted_attachments),
+                'quoted_image_source_items': quoted_attachment_audit[:4],
             }})
         if direct_fact:
             audit_events.append({'event_type': 'direct_memory_fact_found', 'payload': {'fact_preview': direct_fact[:120], 'current_text': current_text[:120]}})
@@ -1139,10 +1142,19 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'local_memory_no_direct_match', 'payload': {'current_text': current_text[:120]}})
                 audit_events.append({'event_type': 'answer_no_direct_record', 'payload': {'current_text': current_text[:120]}})
                 return '我目前没有找到“水母陆战队”来源的明确记录喵。你可以补充一条来源，我可以帮你记下来。', audit_events
-        combined_attachments = (inbound_attachments + quoted_attachments)[:4]
-        if combined_attachments:
-            payload['attachments'] = combined_attachments
-        audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'attachment_count': len(combined_attachments), 'quoted_message_attached': bool(quoted_message)}})
+        image_tool_sources = (inbound_attachments + quoted_attachments)[:4]
+        if image_tool_sources:
+            source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+            source_facts.extend(image_tool_sources)
+            payload['source_facts'] = source_facts
+            image_lines = ['本轮用户发送了图片。不要要求用户重发，也不要说你看不到图；请调用 image 工具读取这些本地图片路径，并结合当前文字作答：']
+            for item in image_tool_sources:
+                image_lines.append(f"- image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
+            payload['current_user_message'] = f"{current_text}\n\n" + '\n'.join(image_lines)
+            payload['content'] = str(payload.get('current_user_message') or current_text)
+            payload['raw_content'] = str(payload.get('current_user_message') or current_text)
+            payload['image_tool_required'] = True
+        audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'image_source_count': len(image_tool_sources), 'quoted_message_attached': bool(quoted_message)}})
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
