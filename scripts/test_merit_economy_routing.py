@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from qq_agent_service.app import manager_core
+from qq_agent_service.skills import non_at_group_commands, router
+
+merit_system = router.merit_system
+
+
+def _ctx() -> dict:
+    return {
+        'scene': 'group',
+        'group_id': '1072756612',
+        'user_id': '534612161',
+        'message_segments': [],
+    }
+
+
+def test_direct_mention_router_handles_legion_economy():
+    original_is_leader = merit_system.is_leader_or_above
+    original_summary = merit_system.get_economy_summary
+    try:
+        merit_system.is_leader_or_above = lambda _user_id: True
+        merit_system.get_economy_summary = lambda: 'ECONOMY_OK'
+        result = router.route('查看军团经济', _ctx())
+    finally:
+        merit_system.is_leader_or_above = original_is_leader
+        merit_system.get_economy_summary = original_summary
+    assert isinstance(result, dict)
+    assert result.get('handled') is True
+    assert result.get('reply') == 'ECONOMY_OK'
+
+
+def test_non_at_router_handles_legion_fund_flow():
+    non_at_merit = non_at_group_commands.merit_system
+    original_is_leader = non_at_merit.is_leader_or_above
+    original_flow = non_at_merit.get_fund_monthly_flow
+    try:
+        non_at_merit.is_leader_or_above = lambda _user_id: True
+        non_at_merit.get_fund_monthly_flow = lambda: 'FLOW_OK'
+        result = non_at_group_commands.route('军团基金流水', _ctx())
+    finally:
+        non_at_merit.is_leader_or_above = original_is_leader
+        non_at_merit.get_fund_monthly_flow = original_flow
+    assert isinstance(result, dict)
+    assert result.get('handled') is True
+    assert result.get('reply') == 'FLOW_OK'
+    assert result.get('non_at_handler') == 'merit_self_service'
+
+
+def test_leader_help_lists_legion_economy_commands():
+    reply, kind = manager_core.get_help_reply('help 团长', '534612161')
+    assert kind == 'help_leader'
+    assert reply and '查看军团经济' in reply
+    assert '军团基金流水' in reply
+
+    expanded, expanded_kind = manager_core.get_help_reply('help 团长 展开', '534612161')
+    assert expanded_kind == 'help_leader'
+    assert expanded and '8. 军团经济' in expanded
+    assert '查看军团基金' in expanded
+
+
+if __name__ == '__main__':
+    test_direct_mention_router_handles_legion_economy()
+    test_non_at_router_handles_legion_fund_flow()
+    test_leader_help_lists_legion_economy_commands()
+    print('OK: merit economy routing/help verified')
