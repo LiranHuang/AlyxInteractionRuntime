@@ -16,6 +16,7 @@ import hashlib
 import os
 import threading
 import time
+import urllib.request
 from functools import lru_cache
 
 import httpx
@@ -43,6 +44,7 @@ WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
 WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '周报', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
 WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
+WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision'
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
 SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部)', re.IGNORECASE)
 SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
@@ -1327,6 +1329,59 @@ def _parse_qqma_weekly_json(reply: str) -> dict[str, Any]:
     return {}
 
 
+def _weekly_persistent_worker_url() -> str:
+    cfg = get_feature_config('persistent_backend')
+    return str(cfg.get('worker_url') or 'http://127.0.0.1:18916').strip() or 'http://127.0.0.1:18916'
+
+
+def _post_worker_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> dict[str, Any]:
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
+        data = json.loads(resp.read().decode('utf-8', errors='replace'))
+    return data if isinstance(data, dict) else {}
+
+
+def _resolve_qqma_json_reply(result: dict[str, Any], *, submitted_after_ms: int, timeout_seconds: int, event_prefix: str) -> str:
+    direct = str((result or {}).get('reply', '') or '').strip() if isinstance(result, dict) else ''
+    if _parse_qqma_weekly_json(direct):
+        return direct
+    if not isinstance(result, dict) or not bool(result.get('reply_suppressed', False)):
+        return direct
+    session_key = str(result.get('session_key') or '').strip()
+    if not session_key:
+        return ''
+    worker_url = _weekly_persistent_worker_url().rstrip('/')
+    after_ms = max(0, int(submitted_after_ms or 0) - 250)
+    deadline = time.time() + max(1, int(timeout_seconds))
+    last_text = ''
+    _log(f'{event_prefix}_wait_started', {'session_key': session_key, 'after_timestamp_ms': after_ms, 'timeout_seconds': int(timeout_seconds)})
+    while time.time() < deadline:
+        try:
+            payload = _post_worker_json(
+                f'{worker_url}/session-outputs',
+                {'session_key': session_key, 'after_timestamp_ms': after_ms, 'limit': 20},
+                timeout_seconds=min(20, max(2, int(deadline - time.time()) + 1)),
+            )
+            outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
+            for output in outputs:
+                if not isinstance(output, dict):
+                    continue
+                text = str(output.get('text') or output.get('reply') or '').strip()
+                if not text:
+                    continue
+                last_text = text
+                if _parse_qqma_weekly_json(text):
+                    _log(f'{event_prefix}_wait_finished', {'session_key': session_key, 'output_id': str(output.get('id') or '')[:80]})
+                    return text
+            time.sleep(0.5)
+        except Exception as exc:
+            _log(f'{event_prefix}_wait_error', {'session_key': session_key, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240]})
+            time.sleep(0.5)
+    _log(f'{event_prefix}_wait_timeout', {'session_key': session_key, 'last_text_preview': last_text[:160]})
+    return last_text
+
+
 def _normalize_progress_value(value: Any, completed_value: Any = None, total_value: Any = None) -> tuple[str, int | None, int, str]:
     # Legion weekly task total is a fixed 10. If QQMA sees an in-image 7 as a denominator,
     # treat that denominator as a visual-layout signal and keep only the completed count.
@@ -1375,6 +1430,7 @@ def _normalize_qqma_ranking_members(value: Any) -> list[dict]:
 
 def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgroup_hint: str = '') -> dict[str, Any]:
     started = time.time()
+    submitted_after_ms = int(started * 1000)
     candidate = Path(str(image_path or '')).resolve()
     _log('weekly_qqma_image_parse_started', {'image_path': str(candidate)[:200], 'subgroup_hint': str(subgroup_hint or '')[:80]})
     if not candidate.exists() or not candidate.is_file():
@@ -1403,6 +1459,7 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'memory': {'persona_context': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
+        'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
         'source_facts': [{'type': 'weekly_report_raw_image_path', 'path': str(candidate), 'name': candidate.name}],
         'knowledge_context': [],
     }
@@ -1412,7 +1469,7 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         result = _empty_validation(str(exc)[:120], 'qqma_parse_failed')
         _log('weekly_qqma_image_parse_failed', {'image_path': str(candidate)[:200], 'reason': exc.__class__.__name__, 'elapsed_ms': int((time.time() - started) * 1000)})
         return result
-    reply = str(raw_result.get('reply', '') or '').strip() if isinstance(raw_result, dict) else str(raw_result or '').strip()
+    reply = _resolve_qqma_json_reply(raw_result if isinstance(raw_result, dict) else {}, submitted_after_ms=submitted_after_ms, timeout_seconds=90, event_prefix='weekly_qqma_image_parse') if isinstance(raw_result, dict) else str(raw_result or '').strip()
     parsed = _parse_qqma_weekly_json(reply)
     progress, completed, total, status = _normalize_progress_value(parsed.get('progress') or parsed.get('detected_progress'), parsed.get('completed_rewards'), parsed.get('total_rewards'))
     ranking_members = _normalize_qqma_ranking_members(parsed.get('top_contributors') or parsed.get('ranking_members') or parsed.get('members'))
@@ -1520,6 +1577,9 @@ def _validation_cache_matches(item: dict, image_path_value: str, force_revalidat
         return False, 'missing_validation'
     if not cache:
         return False, 'missing_cache'
+    status = str(validation.get('image_validation_status') or '').strip()
+    if status in QQMA_PARSE_PENDING_STATUSES:
+        return False, f'pending_validation_status:{status}'
     current = _image_stat_signature(image_path_value)
     if str(cache.get('image_path', '') or '') != str(current.get('image_path', '') or ''):
         return False, 'path_changed'
@@ -2186,6 +2246,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         'memory': {'persona_context': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
+        'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
         'source_facts': [
             {'type': 'weekly_report_structured_payload', 'data': structured},
             {'type': 'group_memory_previous_week_files', 'data': memory_window},
@@ -2199,8 +2260,9 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
             'status': 'previous_week_window',
         },
     }
-    result = generate_model_reply(payload, 60)
-    reply = str(result.get('reply', '') or '').strip()
+    submitted_after_ms = int(time.time() * 1000)
+    result = generate_model_reply(payload, 180)
+    reply = _resolve_qqma_json_reply(result if isinstance(result, dict) else {}, submitted_after_ms=submitted_after_ms, timeout_seconds=180, event_prefix='weekly_qqma_summary') if isinstance(result, dict) else str(result or '').strip()
     return {'ok': bool(reply), 'reply': reply, 'summary_text': _qqma_weekly_summary_text(reply), 'raw': result, 'structured': structured}
 
 

@@ -17,6 +17,7 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                 calls.append(payload)
                 assert timeout_seconds == 90
                 assert payload['task_type'] == 'weekly_report_image_parse'
+                assert payload['persistent_session_key'] == weekly.WEEKLY_QQMA_SESSION_KEY
                 assert 'attachments' not in payload
                 assert payload['source_facts'][0]['path'] == str(image.resolve())
                 assert f'raw_image_path: {image.resolve()}' in payload['content']
@@ -54,6 +55,43 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
         assert result['subgroup_from_image'] == 'HHC-B'
         assert result['ocr_backend'] == 'qqma_vision'
         assert [x['name'] for x in result['ranking_members']] == ['GZ_Kyson', 'djrm', 'ConquerorFv215bAndBpLol']
+
+
+def test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'weekly.jpg'
+        image.write_bytes(b'raw weekly screenshot')
+        original_generate = weekly.generate_model_reply
+        original_post = weekly._post_worker_json
+        try:
+            weekly.generate_model_reply = lambda _payload, _timeout: {
+                'reply_suppressed': True,
+                'reply': '',
+                'session_key': weekly.WEEKLY_QQMA_SESSION_KEY,
+                'reason': 'submitted_to_qqma_session',
+            }
+            weekly._post_worker_json = lambda _url, _payload, timeout_seconds=20: {'outputs': [{
+                'id': 'out-1',
+                'text': json.dumps({
+                    'is_valid': True,
+                    'subgroup': 'HHC-A',
+                    'progress': '7/10',
+                    'completed_rewards': 7,
+                    'total_rewards': 10,
+                    'top_contributors': [{'rank': 1, 'name': 'Ace', 'score': '88'}],
+                    'confidence': 0.9,
+                    'reason': '',
+                }, ensure_ascii=False),
+                'timestamp_ms': 1,
+            }]}
+            result = weekly.validate_weekly_report_image(str(image), raw_text='A团进度', subgroup_hint='HHC-A')
+        finally:
+            weekly.generate_model_reply = original_generate
+            weekly._post_worker_json = original_post
+        assert result['is_valid'] is True
+        assert result['detected_progress'] == '7/10'
+        assert result['subgroup_from_image'] == 'HHC-A'
+        assert result['ranking_members'][0]['name'] == 'Ace'
 
 
 def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
@@ -213,7 +251,7 @@ def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
             weekly.PROCESSED_MESSAGES_PATH = original_processed_path
         assert result['ok'] is True
         assert '上周热点' in result['summary_text']
-        assert captured['timeout_seconds'] == 60
+        assert captured['timeout_seconds'] == 180
 
 
 def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
@@ -259,6 +297,7 @@ def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
 
 if __name__ == '__main__':
     test_validate_weekly_report_image_delegates_to_qqma_raw_image()
+    test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output()
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
     test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup()
     test_direct_subgroup_missing_image_mentions_requested_subgroup()

@@ -88,7 +88,11 @@ export function extractCleanReply(value, maxDepth = 5) {
   let depth = 0;
   while (depth < maxDepth) {
     if (current && typeof current === 'object' && !Array.isArray(current)) {
-      current = current.reply ?? current.text ?? current.result ?? current;
+      if ('reply' in current || 'text' in current || 'result' in current) {
+        current = current.reply ?? current.text ?? current.result ?? '';
+      } else {
+        return JSON.stringify(current);
+      }
       depth += 1;
       continue;
     }
@@ -98,6 +102,7 @@ export function extractCleanReply(value, maxDepth = 5) {
       if (s.startsWith('{') || s.startsWith('[')) {
         const parsed = parseJson(s);
         if (parsed && typeof parsed === 'object') {
+          if (!Array.isArray(parsed) && !('reply' in parsed) && !('text' in parsed) && !('result' in parsed)) return s;
           current = parsed;
           depth += 1;
           continue;

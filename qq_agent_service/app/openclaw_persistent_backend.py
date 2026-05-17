@@ -666,7 +666,12 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     cfg = _cfg()
     session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
     used_custom = False
-    if bool(cfg.get('per_conversation_session', False)):
+    session_key_override = str(payload.get('persistent_session_key') or '').strip()
+    if session_key_override:
+        session_key = session_key_override
+        used_custom = True
+        _log('openclaw_session_key_overridden', {'conversation_id': conversation_id, 'session_key': session_key})
+    elif bool(cfg.get('per_conversation_session', False)):
         try:
             session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
             used_custom = True
