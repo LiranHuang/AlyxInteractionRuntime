@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.request
+from typing import Any
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
+from qq_agent_service.app.qqma_session_routes import all_routes, turn_for_run, update_route_cursor
+
+STOP = threading.Event()
+THREAD: threading.Thread | None = None
+
+SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
+
+
+def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> dict[str, Any]:
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
+        data = json.loads(resp.read().decode('utf-8', errors='replace'))
+    return data if isinstance(data, dict) else {}
+
+
+def _output_text(output: dict[str, Any]) -> str:
+    text = str(output.get('text') or output.get('reply') or '').strip()
+    if text in SILENCE_TOKENS:
+        return ''
+    return text
+
+
+def _mention_user_ids(output: dict[str, Any], route: dict[str, Any]) -> list[str]:
+    run_id = str(output.get('run_id') or '').strip()
+    turn = turn_for_run(run_id) if run_id else {}
+    if not turn:
+        return []
+    if str(turn.get('session_id') or '') != str(route.get('session_id') or ''):
+        return []
+    uid = str(turn.get('speaker_user_id') or '').strip()
+    return [uid] if uid else []
+
+
+def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
+    delivered = 0
+    for route in all_routes():
+        route_key = str(route.get('route_key') or '').strip()
+        session_id = str(route.get('session_id') or '').strip()
+        if not route_key or not session_id:
+            continue
+        after_ts = max(0, int(route.get('last_seen_timestamp_ms') or 0) - 1)
+        seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
+        try:
+            payload = _post_json(
+                f"{worker_url.rstrip('/')}/session-outputs",
+                {'session_key': session_id, 'after_timestamp_ms': after_ts, 'limit': 20},
+                timeout_seconds=20,
+            )
+            outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
+        except Exception as exc:
+            audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+            continue
+        for output in outputs:
+            if not isinstance(output, dict):
+                continue
+            output_id = str(output.get('id') or '').strip()
+            ts = int(output.get('timestamp_ms') or 0)
+            if output_id and output_id in seen_ids:
+                continue
+            text = _output_text(output)
+            if not text:
+                update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+                audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
+                continue
+            scene = str(route.get('scene') or '').strip()
+            if dry_run:
+                sent = {'success': True, 'dry_run': True}
+            elif scene == 'group':
+                group_id = str(route.get('group_id') or '').strip()
+                sent = send_group_reply(
+                    group_id,
+                    text,
+                    source='qqma_session_mirror',
+                    context={'session_id': session_id, 'output_id': output_id},
+                    dedupe_ttl_seconds=3600,
+                    mention_user_ids=_mention_user_ids(output, route),
+                    mention_sender=False,
+                )
+            else:
+                user_id = str(route.get('user_id') or '').strip()
+                sent = send_private_reply(
+                    user_id,
+                    text,
+                    source='qqma_session_mirror',
+                    context={'session_id': session_id, 'output_id': output_id},
+                    dedupe_ttl_seconds=3600,
+                )
+            success = bool(sent.get('success', False))
+            if success or bool(sent.get('skipped', False)):
+                update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+                delivered += 1
+            audit(
+                'qqma_mirror_output_handled',
+                route_key=route_key,
+                scene=scene,
+                group_id=safe_group_id(route.get('group_id', '')),
+                user_id=safe_user_id(route.get('user_id', '')),
+                session_id=session_id,
+                output_id=output_id,
+                timestamp_ms=ts,
+                reply_preview=preview_text(text, 160),
+                send_success=success,
+                dry_run=bool(dry_run),
+            )
+    return delivered
+
+
+def _loop(worker_url: str, interval_seconds: float, dry_run: bool) -> None:
+    audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=interval_seconds, dry_run=bool(dry_run))
+    while not STOP.is_set():
+        try:
+            scan_once(worker_url=worker_url, dry_run=dry_run)
+        except Exception as exc:
+            audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        STOP.wait(max(0.5, float(interval_seconds)))
+    audit('qqma_mirror_listener_stopped')
+
+
+def start_listener(*, worker_url: str, interval_seconds: float = 2.0, dry_run: bool = False) -> None:
+    global THREAD
+    if THREAD and THREAD.is_alive():
+        return
+    STOP.clear()
+    THREAD = threading.Thread(target=_loop, args=(worker_url, interval_seconds, dry_run), name='qqma-session-mirror', daemon=True)
+    THREAD.start()
+
+
+def stop_listener() -> None:
+    STOP.set()

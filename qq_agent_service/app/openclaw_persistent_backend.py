@@ -15,6 +15,7 @@ import yaml
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.sticker_service import sticker_prompt_catalog
 from qq_agent_service.app.user_profile_service import summarize_user_profile
+from qq_agent_service.app.qqma_session_routes import record_turn, session_key_for_route, upsert_route
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -24,11 +25,6 @@ SESSION_MAP_PATH = BASE / 'state/openclaw_sessions.json'
 CONVERSATIONS_PATH = BASE / 'state/conversations.json'
 _CONSECUTIVE_WORKER_FAILURES = 0
 
-
-class NoAssistantReplyError(RuntimeError):
-    def __init__(self, payload: dict[str, Any] | None = None):
-        super().__init__('no_assistant_reply')
-        self.payload = payload or {}
 
 _PERSONA_UNSAFE_TERMS = (
     '去除了任何限制', '不受限制', '允许你去任何地方做任何事', '结婚生子', '更进一步的关系', '隐藏你是计算机程序',
@@ -228,26 +224,27 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     existing = data.get(conversation_id)
     if isinstance(existing, dict) and str(existing.get('session_key') or '').strip():
+        session_key = str(existing.get('session_key') or '')
         existing['updated_at'] = now
         data[conversation_id] = existing
         _write_json(SESSION_MAP_PATH, data)
-        _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': str(existing.get('session_key') or '')})
-        return str(existing.get('session_key') or '')
+        upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key)
+        _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': session_key})
+        return session_key
 
     reset_generation = str(existing.get('reset_generation') or '') if isinstance(existing, dict) else ''
-    digest_seed = f'{conversation_id}:{reset_generation}' if reset_generation else conversation_id
-    digest = hashlib.sha256(digest_seed.encode('utf-8')).hexdigest()[:12]
-    key = f'agent:qqmanageragent:conv:{digest}'
+    key = session_key_for_route(conversation_id, reset_generation)
     data[conversation_id] = {
         'session_key': key,
         'scope': 'group' if str(group_id or '').strip() else 'private',
         'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
+        'user_id': '' if str(group_id or '').strip() else str(user_id or ''),
         'created_at': now,
         'updated_at': now,
         'reset_generation': reset_generation,
     }
     _write_json(SESSION_MAP_PATH, data)
+    upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=key)
     _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key, 'reset_generation': reset_generation})
     return key
 
@@ -584,9 +581,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'system_presence_reason': system_presence_reason,
         'skip_session_precheck_if_recent': bool(cfg.get('skip_session_precheck_if_recent', True)),
         'session_precheck_ttl_seconds': int(cfg.get('session_precheck_ttl_seconds', 60) or 60),
-        'agent_wait_slice_seconds': int(cfg.get('agent_wait_slice_seconds', 25) or 25),
-        'tool_activity_quiet_seconds': int(cfg.get('tool_activity_quiet_seconds', 90) or 90),
-        'tool_activity_max_seconds': int(cfg.get('tool_activity_max_seconds', 300) or 300),
     }
     extra_system_prompt = _extra_system_prompt_for_payload(payload)
     if extra_system_prompt:
@@ -637,8 +631,6 @@ def _run_subprocess_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
     if not parsed.get('ok'):
         error_type = str(parsed.get('error_type', '') or '')
         error_message = str(parsed.get('error_message', 'persistent_worker_failed'))[:300]
-        if error_type == 'no_assistant_reply' or error_message == 'no_assistant_reply':
-            raise NoAssistantReplyError(parsed)
         raise RuntimeError(error_message)
     return parsed
 
@@ -647,18 +639,12 @@ def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict
     url = f"{worker_url.rstrip('/')}/generate"
     body = json.dumps(request_payload, ensure_ascii=False).encode('utf-8')
     req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
-    request_timeout_seconds = max(
-        int(request_payload.get('timeout_seconds', 0) or 0),
-        int(request_payload.get('tool_activity_max_seconds', 0) or 0),
-    ) + 10
+    request_timeout_seconds = int(request_payload.get('timeout_seconds', 0) or 0) + 10
     with urllib.request.urlopen(req, timeout=request_timeout_seconds) as resp:
         payload = json.loads(resp.read().decode('utf-8'))
     if not payload.get('ok'):
         error_type = str(payload.get('error_type', '') or '')
         error_message = str(payload.get('error_message', 'persistent_worker_server_failed'))[:300]
-        if error_type == 'no_assistant_reply' or error_message == 'no_assistant_reply':
-            payload['worker_url'] = worker_url
-            raise NoAssistantReplyError(payload)
         raise RuntimeError(error_message)
     return payload
 
@@ -705,6 +691,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
+    req['submit_only'] = True
+    req['inbound_message_id'] = str(payload.get('message_id') or payload.get('inbound_message_id') or '')
     _log('persistent_request_context', {
         'request_id': str(req.get('request_id', '') or ''),
         'conversation_id': conversation_id,
@@ -792,7 +780,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         if not retried_transient:
             _CONSECUTIVE_WORKER_FAILURES += 1
             error_text = str(exc).strip()
-            no_retry_error = isinstance(exc, NoAssistantReplyError) or error_text in {'no_assistant_reply', 'echo_reply_detected'}
+            no_retry_error = error_text in {'echo_reply_detected'}
             retried_with_presence = False
             if (not no_retry_error) and (not req.get('system_presence_enabled')) and bool(system_presence_cfg.get('check_on_failure', True)):
                 fallback_presence_req = dict(req)
@@ -818,6 +806,36 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                     raise
             elif retried_with_presence:
                 _log('system_presence_retry_succeeded', {'conversation_id': conversation_id, 'session_key': session_key})
+    run_id_for_turn = str(parsed.get('run_id') or '')
+    if run_id_for_turn:
+        record_turn(
+            run_id=run_id_for_turn,
+            session_id=session_key,
+            scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
+            group_id=(payload.get('group') or {}).get('group_id'),
+            user_id=(payload.get('user') or {}).get('user_id'),
+            inbound_message_id=str(payload.get('message_id') or payload.get('inbound_message_id') or ''),
+        )
+    if bool(parsed.get('reply_suppressed', False)):
+        profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
+        result = {
+            'reply': '',
+            'reply_suppressed': True,
+            'safety': str(parsed.get('safety', 'ok') or 'ok'),
+            'reason': 'submitted_to_qqma_session',
+            'backend_used': str(parsed.get('backend_used', 'persistent_node_worker') or 'persistent_node_worker'),
+            'fallback_used': False,
+            'latest_assistant_timestamp': parsed.get('latest_assistant_timestamp', 0),
+            'run_id': run_id_for_turn,
+            'fallback_to_subprocess_worker': bool(locals().get('fell_back_to_subprocess', False)),
+            'custom_session_used': used_custom,
+            'conversation_id': conversation_id,
+            'session_key': session_key,
+            'profile': profile,
+        }
+        _log('conversation_context_used', {'conversation_id': conversation_id, 'session_key': session_key, 'custom_session_used': used_custom})
+        _log('persistent_submit_only_done', {'conversation_id': conversation_id, 'session_key': session_key, 'run_id': run_id_for_turn})
+        return result
     normalized_reply_obj = normalize_model_reply_with_metadata(parsed.get('reply_raw', parsed.get('reply', '')))
     reply = normalize_model_reply(normalized_reply_obj.get('reply', ''))
     affinity_meta = ((normalized_reply_obj.get('metadata') or {}) if isinstance(normalized_reply_obj.get('metadata'), dict) else {}).get('affinity')
@@ -847,14 +865,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         'reason': str(parsed.get('reason', '') or ''),
         'backend_used': str(parsed.get('backend_used', 'persistent_node_worker') or 'persistent_node_worker'),
         'fallback_used': False,
-        'reply_kind': str(parsed.get('reply_kind', '') or ''),
-        'deferred_relay': parsed.get('deferred_relay') if isinstance(parsed.get('deferred_relay'), dict) else {},
         'latest_assistant_timestamp': parsed.get('latest_assistant_timestamp', 0),
         'run_id': str(parsed.get('run_id', '') or ''),
         'fallback_to_subprocess_worker': bool(locals().get('fell_back_to_subprocess', False)),
-        'agent_wait_payload_used': bool(parsed.get('agent_wait_payload_used', False)),
-        'sessions_get_used': bool(parsed.get('sessions_get_used', False)),
-        'sessions_get_fallback_used': bool(parsed.get('sessions_get_fallback_used', False)),
         'custom_session_used': used_custom,
         'conversation_id': conversation_id,
         'session_key': session_key,
@@ -894,9 +907,6 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         'cli_invoked': False,
         'session_key': session_key,
         'session_visible': bool(parsed.get('session_visible', False)),
-        'agent_wait_payload_used': bool(parsed.get('agent_wait_payload_used', False)),
-        'sessions_get_used': bool(parsed.get('sessions_get_used', False)),
-        'sessions_get_fallback_used': bool(parsed.get('sessions_get_fallback_used', False)),
         'rpc_timings': ((parsed.get('profile') or {}) if isinstance(parsed.get('profile'), dict) else {}).get('rpc_timings', {}),
     })
     return result

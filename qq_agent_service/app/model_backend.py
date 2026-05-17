@@ -6,7 +6,7 @@ from typing import Any
 
 import yaml
 
-from .openclaw_persistent_backend import NoAssistantReplyError, generate_reply_via_persistent_session
+from .openclaw_persistent_backend import generate_reply_via_persistent_session
 from .reply_normalizer import final_outbound_text_guard, normalize_model_reply
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -86,21 +86,22 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
         reply = generate_reply_via_persistent_session(payload, timeout_seconds)
         if not isinstance(reply, dict):
             return dict(FALLBACK_REPLY)
+        if bool(reply.get('reply_suppressed', False)):
+            ret = dict(FALLBACK_REPLY)
+            ret['reason'] = str(reply.get('reason') or 'submitted_to_qqma_session')
+            for key in ['backend_used', 'fallback_used', 'profile', 'reply_raw', 'session_key', 'latest_assistant_timestamp', 'run_id']:
+                if key in reply:
+                    ret[key] = reply.get(key)
+            return ret
         if isinstance(reply.get('reply'), str):
             normalized = _normalize_reply(str(reply.get('reply') or ''), str(reply.get('safety', 'ok') or 'ok'), str(reply.get('reason', '') or ''))
-            for key in ['backend_used', 'fallback_used', 'tool_search_called', 'tool_fetch_called', 'urls_found', 'evidence_summary', 'profile', 'reply_raw', 'reply_kind', 'deferred_relay', 'session_key', 'latest_assistant_timestamp', 'run_id']:
+            for key in ['backend_used', 'fallback_used', 'tool_search_called', 'tool_fetch_called', 'urls_found', 'evidence_summary', 'profile', 'reply_raw', 'session_key', 'latest_assistant_timestamp', 'run_id']:
                 if key in reply:
                     normalized[key] = reply.get(key)
             normalized.setdefault('backend_used', 'persistent_session')
             normalized.setdefault('fallback_used', False)
             return normalized
         return dict(FALLBACK_REPLY)
-    except NoAssistantReplyError as exc:
-        _log('llm_call_no_assistant_reply', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error': str(exc)[:300]})
-        ret = dict(FALLBACK_REPLY)
-        ret['reason'] = 'no_assistant_reply'
-        ret['deferred_relay'] = exc.payload if isinstance(exc.payload, dict) else {}
-        return ret
     except Exception as exc:
         _log('llm_call_failed', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error': str(exc)[:300]})
         return dict(FALLBACK_REPLY)

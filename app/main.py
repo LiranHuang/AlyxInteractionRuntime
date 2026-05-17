@@ -45,6 +45,7 @@ from qq_agent_service.skills.non_at_group_commands import route as non_at_group_
 from qq_agent_service.skills import join_request_review, join_card_rename, join_welcome  # type: ignore
 from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
+from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -68,6 +69,14 @@ async def _startup_weekly_auto_finalize() -> None:
     WEEKLY_AUTO_THREAD.start()
     audit('weekly_auto_finalize_started', {'enabled': True})
     wake_cfg = _startup_notice_cfg()
+    mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
+    persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
+    if bool(mirror_cfg.get('enabled', True)):
+        start_qqma_mirror_listener(
+            worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
+            interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
+            dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
+        )
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -76,6 +85,7 @@ async def _startup_weekly_auto_finalize() -> None:
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
     WEEKLY_AUTO_STOP.set()
+    stop_qqma_mirror_listener()
     audit('weekly_auto_finalize_stopped', {})
 WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
 AUDIT_PATH = BASE / 'logs/audit.jsonl'

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import http from 'node:http';
-import { callInternalGateway, extractCleanReply, extractReply, replyLooksNonFinal, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { callInternalGateway, collectAssistantOutputs, runFlow, safeErr } from './openclaw_gateway_worker.js';
 
 const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
 const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
@@ -104,55 +104,6 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function normalizeEventTimestamp(value) {
-  const n = Number(value || 0);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return n < 10_000_000_000 ? n * 1000 : n;
-}
-
-function roleLooksAssistant(value) {
-  return ['assistant', 'agent', 'model'].includes(String(value || '').toLowerCase());
-}
-
-function typeLooksAssistant(value) {
-  return ['assistant', 'message_output', 'final'].includes(String(value || '').toLowerCase());
-}
-
-function sessionAfterTimestamp(sess, minTimestamp) {
-  const minTs = Number(minTimestamp || 0);
-  if (!minTs || !sess || typeof sess !== 'object' || !Array.isArray(sess.messages)) return sess;
-  return {
-    ...sess,
-    messages: sess.messages.filter((msg) => {
-      const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
-      if (!authorOk) return true;
-      const ts = normalizeEventTimestamp(msg?.timestamp || msg?.createdAt || msg?.time || msg?.date);
-      return ts > minTs;
-    }),
-  };
-}
-
-async function pollFinalReply(body) {
-  const sessionKey = String(body?.session_key || DEFAULT_SESSION_KEY);
-  const timeoutSeconds = Math.max(1, Math.min(900, Number(body?.timeout_seconds || 240)));
-  const intervalMs = Math.max(500, Math.min(10000, Number(body?.poll_interval_ms || 2500)));
-  const minTimestamp = Number(body?.min_assistant_timestamp || 0);
-  const deadline = Date.now() + timeoutSeconds * 1000;
-  let attempts = 0;
-  let latestSession = null;
-  while (Date.now() < deadline) {
-    attempts += 1;
-    const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit: 8 }, false, 15000);
-    latestSession = sess;
-    const scoped = sessionAfterTimestamp(sess, minTimestamp);
-    const rawReply = extractReply(scoped);
-    if (rawReply && !replyLooksNonFinal(rawReply)) {
-      return { ok: true, reply: extractCleanReply(rawReply), reply_raw: rawReply, session_key: sessionKey, attempts };
-    }
-    await sleep(Math.min(intervalMs, Math.max(1, deadline - Date.now())));
-  }
-  return { ok: false, reply: '', reply_suppressed: true, error_type: 'no_assistant_reply', error_message: 'no_assistant_reply', session_key: sessionKey, attempts, session_visible: !!latestSession };
-}
 
 async function warmupGatewayClient() {
   try {
@@ -214,11 +165,15 @@ const server = http.createServer(async (req, res) => {
       await resetGatewayClient(reason);
       return json(res, 200, { ok: true, gateway_client_ready: gatewayClientReady, reason });
     }
-    if (req.method === 'POST' && req.url === '/poll-final') {
+    if (req.method === 'POST' && req.url === '/session-outputs') {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
-      const payload = await pollFinalReply(body);
-      return json(res, 200, payload);
+      const sessionKey = String(body.session_key || DEFAULT_SESSION_KEY);
+      const afterTimestampMs = Number(body.after_timestamp_ms || 0);
+      const limit = Math.max(1, Math.min(50, Number(body.limit || 20)));
+      const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit }, false, 15000);
+      const outputs = collectAssistantOutputs(sess, afterTimestampMs);
+      return json(res, 200, { ok: true, session_key: sessionKey, outputs });
     }
     if (req.method === 'POST' && req.url === '/generate') {
       const traceId = `trace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -259,19 +214,15 @@ const server = http.createServer(async (req, res) => {
           ok: true,
           reply: normalizeReply(flow.reply),
           reply_raw: flow.reply_raw,
+          reply_suppressed: !!flow.replySuppressed,
           safety: 'ok',
           reason: '',
           backend_used: 'persistent_worker_server',
           elapsed_ms: Date.now() - started,
-          reply_kind: flow.replyKind,
-          deferred_relay: flow.deferredRelay,
           session_key: flow.sessionKey,
           run_id: flow.runId,
           latest_assistant_timestamp: flow.latestAssistantTimestamp,
           session_visible: flow.sessionVisible,
-          agent_wait_payload_used: flow.agentWaitPayloadUsed,
-          sessions_get_used: flow.sessionsGetUsed,
-          sessions_get_fallback_used: flow.sessionsGetUsed,
           profile: flow.profile,
           rpc_timings: (flow.profile && flow.profile.rpc_timings) || {},
           manager_tools: (flow.profile && flow.profile.manager_tools) || {},

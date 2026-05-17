@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -173,6 +174,41 @@ export function extractReply(obj) {
     }
   }
   return '';
+}
+
+function normalizeOutputTimestamp(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 10_000_000_000 ? Math.floor(n * 1000) : Math.floor(n);
+}
+
+function stableOutputId(msg, text, timestampMs, index) {
+  const explicit = msg?.id || msg?.messageId || msg?.message_id || msg?.runId || msg?.run_id;
+  if (explicit) return String(explicit);
+  return createHash('sha256').update(JSON.stringify({ text, timestampMs, index })).digest('hex').slice(0, 24);
+}
+
+export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
+  const messages = Array.isArray(sess?.messages) ? sess.messages : [];
+  const out = [];
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
+    if (!authorOk || messageHasToolCall(msg)) continue;
+    const text = extractCleanReply(extractAssistantMessageText(msg)).trim();
+    if (!text) continue;
+    const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
+    if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;
+    out.push({
+      id: stableOutputId(msg, text, timestampMs, i),
+      text,
+      timestamp_ms: timestampMs,
+      run_id: String(msg?.runId || msg?.run_id || ''),
+      role: String(msg?.role || msg?.author || msg?.sender || ''),
+    });
+  }
+  out.sort((a, b) => (a.timestamp_ms - b.timestamp_ms) || String(a.id).localeCompare(String(b.id)));
+  return out;
 }
 
 const OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw';
@@ -498,46 +534,6 @@ function buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId =
   };
 }
 
-function toolActivitySnapshot(sess, sinceMs) {
-  const recent = recentSessionSlice(sess, sinceMs);
-  const observation = extractManagerToolObservation(recent);
-  const toolActive = !!(
-    observation.execution_trace_present ||
-    observation.tool_summary_present ||
-    observation.system_tools_visible ||
-    Number(observation.tool_call_count || 0) > 0 ||
-    (Array.isArray(observation.tool_names) && observation.tool_names.length > 0)
-  );
-  const signature = JSON.stringify({
-    tool_names: observation.tool_names || [],
-    tool_call_count: Number(observation.tool_call_count || 0),
-    execution_trace_present: !!observation.execution_trace_present,
-    tool_summary_present: !!observation.tool_summary_present,
-    system_tools_visible: !!observation.system_tools_visible,
-    tool_arguments: observation.tool_arguments || [],
-  });
-  return { toolActive, signature, observation };
-}
-
-
-export function replyLooksNonFinal(value) {
-  const text = extractCleanReply(value).trim();
-  if (!text) return false;
-  if (text.length > 120) return false;
-  if (/^(好的|好嘞|收到|明白|可以|没问题|稍等|等我|正在|我来|先看|开始|猫猫开始|马上|处理中)/i.test(text)) return true;
-  if (/(开始|稍等|等我|处理中|马上|正在).{0,20}(看|识别|解析|处理|生成|动工|检查)/.test(text)) return true;
-  if (/(还在|正在).{0,20}(跑|处理|生成|识别|解析)/.test(text)) return true;
-  return false;
-}
-
-export function agentWaitIsTerminal(waited) {
-  const status = String(waited?.status || waited?.result?.status || '').toLowerCase();
-  const liveness = String(waited?.livenessState || waited?.result?.livenessState || waited?.state || '').toLowerCase();
-  if (['working', 'running', 'processing', 'pending', 'tool_running'].includes(liveness)) return false;
-  if (!status) return false;
-  return status !== 'timeout' && status !== 'running' && status !== 'processing' && status !== 'pending';
-}
-
 export async function runFlow(caller, req) {
   const started = Date.now();
   const timeoutMs = Number(req.timeout_seconds || 45) * 1000;
@@ -673,150 +669,22 @@ export async function runFlow(caller, req) {
   }
   const runId = agentResp?.runId || agentResp?.result?.runId || agentResp?.payload?.runId;
   if (!runId) throw phaseError('agent_submit', new Error('missing_run_id'));
-  t0 = Date.now();
-  let waited;
-  let reply = '';
-  let replyKind = 'final';
-  let deferredRelay = null;
-  let profile = extractProfile({}, Date.now() - started);
-  const waitStartedAt = Date.now();
-  const assistantReplyCutoffMs = Math.max(0, agentSubmitStartedAt - 2000);
-  let latestAssistantTimestamp = assistantReplyCutoffMs;
-  const toolQuietMs = Math.max(timeoutMs, Number(req.tool_activity_quiet_seconds || 90) * 1000);
-  const toolMaxMs = Math.max(timeoutMs, Number(req.tool_activity_max_seconds || 300) * 1000);
-  const waitSliceMs = shortRequest ? Math.min(timeoutMs, 6000) : Math.min(timeoutMs, Number(req.agent_wait_slice_seconds || 25) * 1000);
-  let waitDeadline = waitStartedAt + (shortRequest ? Math.min(timeoutMs, 6000) : timeoutMs);
-  const hardDeadline = waitStartedAt + toolMaxMs;
-  let lastToolSignature = '';
-  let lastToolActivityAt = 0;
-  let waitIteration = 0;
-  try {
-    while (!reply && Date.now() < waitDeadline) {
-      waitIteration += 1;
-      const remainingMs = Math.max(1, Math.min(waitSliceMs, waitDeadline - Date.now()));
-      emitPhase('worker_agent_wait_started', { wait_iteration: waitIteration, wait_slice_ms: remainingMs, wait_deadline_ms: waitDeadline - waitStartedAt });
-      waited = await caller('agent.wait', { runId, timeoutMs: remainingMs }, true, remainingMs + 5000);
-      timings.agent_wait_ms = Date.now() - t0;
-      timings.agent_wait_timeout_ms = (timings.agent_wait_timeout_ms || 0) + remainingMs;
-      emitPhase('worker_agent_wait_success', { wait_iteration: waitIteration, agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: timings.agent_wait_timeout_ms, status: String(waited?.status || '') });
-      writeDebugArtifact(`agent-wait-${waitIteration}`, waited);
-      reply = extractReply(waited);
-      if (reply && replyLooksNonFinal(reply) && !agentWaitIsTerminal(waited)) {
-        latestAssistantTimestamp = latestAssistantTimestampInReplySource(waited, assistantReplyCutoffMs);
-        if (latestAssistantTimestamp <= assistantReplyCutoffMs) latestAssistantTimestamp = Date.now();
-        replyKind = 'interim';
-        deferredRelay = buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId);
-        emitPhase('worker_interim_reply_captured', { wait_iteration: waitIteration, reply_preview: extractCleanReply(reply).slice(0, 80), latest_assistant_timestamp: latestAssistantTimestamp });
-      }
-      if (reply || agentWaitIsTerminal(waited)) break;
-      if (!shortRequest) {
-        try {
-          const toolSess = await caller('sessions.get', { key: sessionKey, limit: 8 }, false, 15000);
-          const activity = toolActivitySnapshot(toolSess, waitStartedAt - 5000);
-          if (activity.toolActive) {
-            const changed = activity.signature !== lastToolSignature;
-            if (changed) {
-              lastToolSignature = activity.signature;
-              lastToolActivityAt = Date.now();
-            }
-            const nextDeadline = Math.min(hardDeadline, (lastToolActivityAt || Date.now()) + toolQuietMs);
-            if (nextDeadline > waitDeadline) {
-              waitDeadline = nextDeadline;
-              timings.tool_activity_wait_extended = true;
-              timings.tool_activity_deadline_ms = waitDeadline - waitStartedAt;
-              emitPhase('worker_tool_activity_wait_extended', {
-                wait_iteration: waitIteration,
-                changed,
-                tool_names: activity.observation.tool_names || [],
-                tool_call_count: Number(activity.observation.tool_call_count || 0),
-                wait_deadline_ms: waitDeadline - waitStartedAt,
-                hard_deadline_ms: hardDeadline - waitStartedAt,
-              });
-            }
-          }
-        } catch (err) {
-          emitPhase('worker_tool_activity_probe_failed', { wait_iteration: waitIteration, error_name: String(err?.name || 'Error'), error_message: safeErr(err) });
-        }
-      }
-    }
-  } catch (err) {
-    throw phaseError('agent_wait', err);
-  }
-  timings.agent_wait_iterations = waitIteration;
-  timings.tool_activity_last_seen_ms = lastToolActivityAt ? lastToolActivityAt - waitStartedAt : 0;
-  timings.tool_activity_hard_deadline_ms = hardDeadline - waitStartedAt;
-  agentWaitPayloadUsed = !!reply;
-  profile = extractProfile(waited, Date.now() - started);
-  if (!reply) {
-    try {
-      emitPhase('worker_gateway_session_get_started', { step: 'fallback' });
-      t0 = Date.now();
-      let sess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
-      timings.sessions_get_fallback_ms = Date.now() - t0;
-      writeDebugArtifact('sessions-get', sess);
-      sessionsGetUsed = true;
-      latestAssistantTimestamp = latestAssistantTimestampInSession(sess, latestAssistantTimestamp);
-      const scopedSess = sessionAssistantAfterTimestamp(sess, assistantReplyCutoffMs);
-      reply = extractReply(scopedSess);
-      if (reply && replyLooksNonFinal(reply)) {
-        if (latestAssistantTimestamp <= assistantReplyCutoffMs) latestAssistantTimestamp = Date.now();
-        replyKind = 'interim';
-        deferredRelay = buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId);
-        emitPhase('worker_interim_reply_captured', { step: 'fallback', reply_preview: extractCleanReply(reply).slice(0, 80), latest_assistant_timestamp: latestAssistantTimestamp });
-      }
-      profile = extractProfile(scopedSess, Date.now() - started);
-      emitPhase('worker_gateway_session_get_success', { step: 'fallback', sessions_get_fallback_ms: timings.sessions_get_fallback_ms });
-      if (!reply) {
-        const pollIntervalsMs = [1200, 1800, 2500];
-        timings.sessions_get_retry_count = 0;
-        for (const waitMs of pollIntervalsMs) {
-          await sleep(waitMs);
-          timings.sessions_get_retry_count += 1;
-          const retrySess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
-          writeDebugArtifact(`sessions-get-retry-${timings.sessions_get_retry_count}`, retrySess);
-          latestAssistantTimestamp = latestAssistantTimestampInSession(retrySess, latestAssistantTimestamp);
-          const scopedRetrySess = sessionAssistantAfterTimestamp(retrySess, assistantReplyCutoffMs);
-          reply = extractReply(scopedRetrySess);
-          if (reply && replyLooksNonFinal(reply)) {
-            if (latestAssistantTimestamp <= assistantReplyCutoffMs) latestAssistantTimestamp = Date.now();
-            replyKind = 'interim';
-            deferredRelay = buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId);
-            emitPhase('worker_interim_reply_captured', { step: `fallback_retry_${timings.sessions_get_retry_count}`, reply_preview: extractCleanReply(reply).slice(0, 80), latest_assistant_timestamp: latestAssistantTimestamp });
-          }
-          profile = extractProfile(scopedRetrySess, Date.now() - started);
-          if (reply) break;
-        }
-      }
-    } catch (err) {
-      timings.sessions_get_fallback_ms = -1;
-      throw phaseError('sessions.get', err);
-    }
-  } else {
-    timings.sessions_get_fallback_ms = 0;
-  }
-  timings.agent_wait_payload_used = agentWaitPayloadUsed;
-  timings.sessions_get_fallback_used = sessionsGetUsed;
-  if (!reply) {
-    const err = new Error('no_assistant_reply');
-    err.code = 'no_assistant_reply';
-    err.runId = runId;
-    err.sessionKey = sessionKey;
-    err.latestAssistantTimestamp = latestAssistantTimestamp;
-    err.timings = timings;
-    throw phaseError('normalize_reply', err);
-  }
-  profile.rpc_timings = timings;
-  let cleanReply;
-  try {
-    cleanReply = extractCleanReply(reply);
-  } catch (err) {
-    throw phaseError('normalize_reply', err);
-  }
-  emitPhase('worker_runflow_success');
-  return { reply: cleanReply, reply_raw: reply, replyKind, deferredRelay, latestAssistantTimestamp, runId, sessionKey, sessionVisible, sessionsGetUsed, agentWaitPayloadUsed, profile };
+  emitPhase('worker_submit_only_success', { run_id: String(runId || ''), session_key: sessionKey });
+  return {
+    reply: '',
+    reply_raw: '',
+    replySuppressed: true,
+    latestAssistantTimestamp: Date.now(),
+    runId,
+    sessionKey,
+    sessionVisible,
+    sessionsGetUsed,
+    agentWaitPayloadUsed: false,
+    profile: { rpc_timings: timings },
+  };
+
 }
 
-import os from 'node:os';
 
 export function writeDebugArtifact(name, value) {
   try {
@@ -850,15 +718,11 @@ async function main() {
       reason: '',
       backend_used: mode,
       elapsed_ms: Date.now() - started,
-      reply_kind: flow.replyKind,
-      deferred_relay: flow.deferredRelay,
+      reply_suppressed: !!flow.replySuppressed,
       session_key: flow.sessionKey,
       run_id: flow.runId,
       latest_assistant_timestamp: flow.latestAssistantTimestamp,
       session_visible: flow.sessionVisible,
-      agent_wait_payload_used: flow.agentWaitPayloadUsed,
-      sessions_get_used: flow.sessionsGetUsed,
-      sessions_get_fallback_used: flow.sessionsGetUsed,
       profile: flow.profile,
     }));
   } catch (err) {
