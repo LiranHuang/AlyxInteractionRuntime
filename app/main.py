@@ -1112,37 +1112,15 @@ async def napcat_webhook(request: Request):
     if scene == 'group':
         qq_at_segment_hit = any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')) == self_id for seg in message_segments)
         if qq_at_segment_hit:
-            kept_parts: list[str] = []
-            for seg in message_segments:
-                if not isinstance(seg, dict):
-                    continue
-                seg_type = seg.get('type')
-                data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-                if seg_type == 'text':
-                    kept_parts.append(str(data.get('text', '')))
-                    continue
-                if seg_type == 'at':
-                    qq = str(data.get('qq', '') or '').strip()
-                    if qq and qq != self_id:
-                        name = str(data.get('name') or data.get('display') or qq).strip() or qq
-                        kept_parts.append(f' @{name} ')
-            clean_content = ''.join(kept_parts).strip()
             mention_source = 'qq_at_segment'
         else:
             textual_hit, textual_source, matched_prefix, textual_clean = _extract_textual_bot_mention(raw_text)
             textual_bot_mention_hit = bool(textual_hit)
             if textual_bot_mention_hit:
-                clean_content = str(textual_clean or '').strip()
                 mention_source = textual_source
                 audit('textual_bot_mention_detected', {
                     'raw_content': str(raw_text or '')[:500],
-                    'clean_content': str(clean_content or '')[:500],
-                    'mention_source': mention_source,
-                    'matched_prefix': str(matched_prefix or '')[:80],
-                })
-                audit('bot_mention_normalized', {
-                    'raw_content': str(raw_text or '')[:500],
-                    'clean_content': str(clean_content or '')[:500],
+                    'content_forwarded': str(clean_content or '')[:500],
                     'mention_source': mention_source,
                     'matched_prefix': str(matched_prefix or '')[:80],
                 })
@@ -1165,7 +1143,7 @@ async def napcat_webhook(request: Request):
         'raw_content': str(raw_text or '')[:500],
         'content': str(((envelope.get('content') or {}) if isinstance(envelope.get('content'), dict) else {}).get('text', '') or '')[:500],
         'clean_content': str(clean_content or '')[:500],
-        'message_text_after_at_removed': str(clean_content or '')[:500],
+        'message_text_forwarded_without_entry_filter': str(clean_content or '')[:500],
         'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
         'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
         'message_id': str(envelope.get('message_id', '') or ''),

@@ -73,35 +73,19 @@ def build_inbound_turn(envelope: dict[str, Any], body: dict[str, Any], bridge_cf
             for seg in message_segments
         )
         if qq_at_segment_hit:
-            kept_parts: list[str] = []
-            for seg in message_segments:
-                if not isinstance(seg, dict):
-                    continue
-                seg_type = seg.get('type')
-                data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-                if seg_type == 'text':
-                    kept_parts.append(str(data.get('text', '')))
-                elif seg_type == 'at':
-                    qq = str(data.get('qq', '') or '').strip()
-                    if qq and qq != self_id:
-                        name = str(data.get('name') or data.get('display') or qq).strip() or qq
-                        kept_parts.append(f' @{name} ')
-            clean_content = ''.join(kept_parts).strip()
             mention_source = 'qq_at_segment'
         else:
             textual_hit, textual_source, matched_prefix, textual_clean = extract_textual_bot_mention(raw_text)
             textual_bot_mention_hit = bool(textual_hit)
             if textual_bot_mention_hit:
-                clean_content = str(textual_clean or '').strip()
                 mention_source = textual_source
                 payload = {
                     'raw_content': str(raw_text or '')[:500],
-                    'clean_content': str(clean_content or '')[:500],
+                    'content_forwarded': str(clean_content or '')[:500],
                     'mention_source': mention_source,
                     'matched_prefix': str(matched_prefix or '')[:80],
                 }
                 audit_events.append({'event_type': 'textual_bot_mention_detected', 'payload': payload})
-                audit_events.append({'event_type': 'bot_mention_normalized', 'payload': payload})
             elif re.search(r'alyx', str(raw_text or ''), flags=re.I):
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {
                     'raw_content': str(raw_text or '')[:500],
