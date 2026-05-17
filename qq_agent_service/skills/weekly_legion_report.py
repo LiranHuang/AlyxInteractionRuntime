@@ -21,7 +21,7 @@ from functools import lru_cache
 import httpx
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, user_role
-from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_memory_knowledge_root
+from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
@@ -2053,6 +2053,33 @@ def _progress_for_summary(item: dict) -> str:
     return str(validation.get('detected_progress', '') or '').strip()
 
 
+def _weekly_group_memory_window(week_id: str, group_id: str, *, days: int = 7) -> dict[str, Any]:
+    root = get_qqmanager_group_memory_root()
+    gid = _normalized_group_id(group_id)
+    today = datetime.now(timezone.utc).date()
+    try:
+        year_text, week_text = str(week_id or '').split('-W', 1)
+        week_start = datetime.fromisocalendar(int(year_text), int(week_text), 1).date()
+        end_date = week_start - timedelta(days=1)
+    except Exception:
+        end_date = today - timedelta(days=1)
+    start_date = end_date - timedelta(days=max(1, int(days)) - 1)
+    files: list[str] = []
+    day = start_date
+    while day <= end_date:
+        p = root / f'group_memory_{gid}_{day.isoformat()}.md'
+        if p.exists():
+            files.append(str(p))
+        day += timedelta(days=1)
+    return {
+        'group_id': gid,
+        'root': str(root),
+        'start_date': start_date.isoformat(),
+        'end_date': end_date.isoformat(),
+        'files': files,
+    }
+
+
 def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     meta = _ensure_metadata_shape(_load_json(metadata_path(week_id, group_id), {}), week_id, group_id)
     items = [x for x in list(meta.get('items', []) or []) if _valid_submission(x)]
@@ -2075,34 +2102,88 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
             'total_rewards': validation.get('total_rewards', 10),
             'top_contributors': list(validation.get('ranking_members', []) or [])[:3],
         }
+    memory_window = _weekly_group_memory_window(week_id, group_id)
     return {
         'type': 'weekly_report_collage',
-        'request_type': 'ocr_collage_and_summarize_top_members',
+        'request_type': 'weekly_report_with_hot_events_v1',
         'week_id': week_id,
         'source_group_id': group_id,
         'subgroups': list(grouped.values()),
+        'hot_events': {
+            'scope': 'previous_week_group_memory',
+            'group_memory_root': memory_window['root'],
+            'start_date': memory_window['start_date'],
+            'end_date': memory_window['end_date'],
+            'candidate_files': memory_window['files'],
+            'required': True,
+        },
     }
+
+
+def _qqma_weekly_summary_text(reply: str) -> str:
+    parsed = _parse_qqma_weekly_json(reply)
+    if not parsed:
+        return str(reply or '').strip()
+    for key in ('report_text', 'weekly_report_text', 'summary_text', 'message'):
+        text = str(parsed.get(key) or '').strip()
+        if text:
+            return text
+    lines: list[str] = []
+    overview = str(parsed.get('overview') or parsed.get('summary') or '').strip()
+    if overview:
+        lines.append(overview)
+    hot = parsed.get('hot_events_summary') or parsed.get('hot_events') or []
+    if isinstance(hot, list) and hot:
+        lines.append('上周热点：')
+        for item in hot[:5]:
+            if isinstance(item, dict):
+                title = str(item.get('title') or item.get('event') or item.get('summary') or '').strip()
+                detail = str(item.get('detail') or item.get('description') or '').strip()
+                text = f'{title}：{detail}' if title and detail else (title or detail)
+            else:
+                text = str(item or '').strip()
+            if text:
+                lines.append(f'- {text}')
+    return '\n'.join(lines).strip()
 
 
 def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
     structured = _structured_weekly_report_payload(week_id, group_id)
-    content = '你会收到一张周报长图附件。请优先基于附件自己OCR识别每个分团的第一贡献，并结合这份最小结构元数据里的分团名和进度，生成适合发回QQ群的简洁汇报。只返回JSON。' + json.dumps(structured, ensure_ascii=False)
+    memory_window = structured.get('hot_events') if isinstance(structured.get('hot_events'), dict) else {}
+    content = (
+        '你会收到一张周报长图附件。请基于附件和结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
+        '热点事件必须由 QQMA 基于 group memory 候选文件/路径自行读取、归纳；QQA 不负责内容总结。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
+        '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
+        '{"report_text":"适合直接发到QQ群的完整周报文本，必须包含上周热点事件段落",'
+        '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
+        '"hot_events_summary":[{"title":"热点标题","detail":"一句话总结","participants":["可选"],"evidence_date":"YYYY-MM-DD"}],"confidence":0.0,"reason":""}\n'
+        f'结构元数据：{json.dumps(structured, ensure_ascii=False)}'
+    )
     payload = {
         'content': content,
-        'task_type': 'summary',
+        'task_type': 'weekly_report_summary',
         'user': {'user_id': MASTER_USER_ID, 'role': 'master'},
         'group': {'group_id': group_id, 'allowed': True},
         'conversation_context': {'recent': [], 'summary': ''},
         'memory': {'persona_context': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
-        'source_facts': [],
+        'source_facts': [
+            {'type': 'weekly_report_structured_payload', 'data': structured},
+            {'type': 'group_memory_previous_week_files', 'data': memory_window},
+        ],
         'knowledge_context': [],
+        'group_memory_context': {
+            'group_id': _normalized_group_id(group_id),
+            'path': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
+            'address': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
+            'status': 'previous_week_window',
+        },
         'attachments': [{'path': str(collage_path_value), 'mimeType': 'image/jpeg', 'name': Path(str(collage_path_value)).name}],
     }
     result = generate_model_reply(payload, 60)
     reply = str(result.get('reply', '') or '').strip()
-    return {'ok': bool(reply), 'reply': reply, 'raw': result}
+    return {'ok': bool(reply), 'reply': reply, 'summary_text': _qqma_weekly_summary_text(reply), 'raw': result, 'structured': structured}
 
 
 def _short_error_text(value: Any) -> str:
@@ -2376,7 +2457,8 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                     _log('weekly_report_long_image_generated', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'long_image_generated': True, 'image_files_found': [Path(x).name for x in output_files[:10]], 'expected_output_dir': str(week_dir(wid, group_id))})
                 else:
                     _log('weekly_report_long_image_generated', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'long_image_generated': False, 'image_files_found': [], 'expected_output_dir': str(week_dir(wid, group_id))})
-                summary_text = f"本周汇报已生成完成喵。\n{summary}"
+                qqma_text = str(result.get('qqma_summary_text') or '').strip()
+                summary_text = qqma_text or f"本周汇报已生成完成喵。\n{summary}"
                 image_ok, image_err = _send_weekly_images(group_id, wid, requested_by, output_files, summary_text=summary_text)
                 result['explicit_image_sent'] = bool(image_ok)
                 result['image_send_success'] = bool(image_ok)
@@ -2510,6 +2592,8 @@ def run_weekly_report_job(week_id: str | None = None, dry_run: bool = False, gro
         result['qqma_weekly_summary_elapsed_ms'] = int((time.time() - qqma_started) * 1000)
         result['qqma_summary_ok'] = bool(summary_result.get('ok', False))
         result['qqma_summary_reply'] = str(summary_result.get('reply', '') or '')
+        result['qqma_summary_text'] = str(summary_result.get('summary_text', '') or '')
+        result['qqma_summary_structured'] = summary_result.get('structured') if isinstance(summary_result.get('structured'), dict) else {}
         if result['qqma_summary_ok']:
             result['mixed_text_sent'] = False
             result['mixed_image_attempted'] = False

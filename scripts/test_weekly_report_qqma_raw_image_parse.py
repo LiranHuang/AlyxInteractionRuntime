@@ -95,7 +95,53 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
         assert item['image_validation']['ranking_members'][0]['name'] == 'Ace'
 
 
+def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        collage = root / 'weekly_report_collage.jpg'
+        collage.write_bytes(b'fake collage')
+        memory_root = root / 'group_memory'
+        memory_root.mkdir()
+        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
+        original_state = weekly.STATE_BASE
+        original_memory_root = weekly.get_qqmanager_group_memory_root
+        original_generate = weekly.generate_model_reply
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly.get_qqmanager_group_memory_root = lambda: memory_root
+            captured = {}
+            def fake_generate(payload, timeout_seconds):
+                captured['payload'] = payload
+                captured['timeout_seconds'] = timeout_seconds
+                assert payload['task_type'] == 'weekly_report_summary'
+                assert payload['attachments'][0]['path'] == str(collage)
+                assert '上周热点事件总结' in payload['content']
+                assert 'hot_events_summary' in payload['content']
+                assert payload['group_memory_context']['path'] == str(memory_root)
+                structured = payload['source_facts'][0]['data']
+                assert structured['request_type'] == 'weekly_report_with_hot_events_v1'
+                assert structured['hot_events']['required'] is True
+                assert str(memory_root) == structured['hot_events']['group_memory_root']
+                return {'reply': json.dumps({
+                    'report_text': '本周汇报：各分团进度如下。\n上周热点：群里完成了战术复盘。',
+                    'subgroups': [],
+                    'hot_events_summary': [{'title': '战术复盘', 'detail': '群内围绕打法做了讨论', 'evidence_date': '2026-05-10'}],
+                    'confidence': 0.88,
+                    'reason': '',
+                }, ensure_ascii=False)}
+            weekly.generate_model_reply = fake_generate
+            result = weekly._request_qqma_weekly_summary('2026-W20', '111840729', str(collage))
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly.get_qqmanager_group_memory_root = original_memory_root
+            weekly.generate_model_reply = original_generate
+        assert result['ok'] is True
+        assert '上周热点' in result['summary_text']
+        assert captured['timeout_seconds'] == 60
+
+
 if __name__ == '__main__':
     test_validate_weekly_report_image_delegates_to_qqma_raw_image()
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
+    test_weekly_summary_requests_qqma_hot_events_from_group_memory()
     print('OK: weekly report raw-image QQMA workflow verified')
