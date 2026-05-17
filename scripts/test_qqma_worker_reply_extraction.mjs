@@ -1,4 +1,4 @@
-import { extractReply, agentWaitIsTerminal } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { extractReply, agentWaitIsTerminal, replyLooksNonFinal } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
 
 const interimAssistantWithToolCall = {
   messages: [{
@@ -48,6 +48,16 @@ if (agentWaitIsTerminal({ status: 'ok', livenessState: 'working' })) {
 
 if (!agentWaitIsTerminal({ status: 'ok', livenessState: 'completed' })) {
   throw new Error('completed agent.wait response was not treated as terminal');
+}
+
+
+
+if (!replyLooksNonFinal('好的主人，猫猫开始动工！')) {
+  throw new Error('known non-final working acknowledgement was not classified as non-final');
+}
+
+if (replyLooksNonFinal('{"is_valid":true,"subgroup":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10}')) {
+  throw new Error('final JSON parse result was incorrectly classified as non-final');
 }
 
 console.log('OK: QQMA worker reply extraction verified');

@@ -146,7 +146,7 @@ async function pollFinalReply(body) {
     latestSession = sess;
     const scoped = sessionAfterTimestamp(sess, minTimestamp);
     const rawReply = extractReply(scoped);
-    if (rawReply) {
+    if (rawReply && !replyLooksNonFinal(rawReply)) {
       return { ok: true, reply: extractCleanReply(rawReply), reply_raw: rawReply, session_key: sessionKey, attempts };
     }
     await sleep(Math.min(intervalMs, Math.max(1, deadline - Date.now())));

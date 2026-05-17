@@ -452,6 +452,32 @@ function recentSessionSlice(sess, sinceMs) {
   return { ...sess, messages: recentMessages };
 }
 
+function sessionAssistantAfterTimestamp(sess, minTimestamp) {
+  const minTs = Number(minTimestamp || 0);
+  if (!minTs || !sess || typeof sess !== 'object' || !Array.isArray(sess.messages)) return sess;
+  return {
+    ...sess,
+    messages: sess.messages.filter((msg) => {
+      const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
+      if (!authorOk) return true;
+      const ts = normalizeEventTimestamp(msg?.timestamp || msg?.createdAt || msg?.time || msg?.date);
+      return ts > minTs;
+    }),
+  };
+}
+
+function latestAssistantTimestampInSession(sess, current = 0) {
+  let latest = Number(current || 0);
+  if (!sess || typeof sess !== 'object' || !Array.isArray(sess.messages)) return latest;
+  for (const msg of sess.messages) {
+    const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
+    if (!authorOk) continue;
+    const ts = normalizeEventTimestamp(msg?.timestamp || msg?.createdAt || msg?.time || msg?.date);
+    if (ts > latest) latest = ts;
+  }
+  return latest;
+}
+
 function toolActivitySnapshot(sess, sinceMs) {
   const recent = recentSessionSlice(sess, sinceMs);
   const observation = extractManagerToolObservation(recent);
@@ -471,6 +497,17 @@ function toolActivitySnapshot(sess, sinceMs) {
     tool_arguments: observation.tool_arguments || [],
   });
   return { toolActive, signature, observation };
+}
+
+
+export function replyLooksNonFinal(value) {
+  const text = extractCleanReply(value).trim();
+  if (!text) return false;
+  if (text.length > 120) return false;
+  if (/^(好的|收到|明白|可以|没问题|稍等|等我|正在|我来|先看|开始|猫猫开始|马上|处理中)/i.test(text)) return true;
+  if (/(开始|稍等|等我|处理中|马上|正在).{0,20}(看|识别|解析|处理|生成|动工|检查)/.test(text)) return true;
+  if (/(还在|正在).{0,20}(跑|处理|生成|识别|解析)/.test(text)) return true;
+  return false;
 }
 
 export function agentWaitIsTerminal(waited) {
@@ -603,7 +640,8 @@ export async function runFlow(caller, req) {
       process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')) })) } })}\n`);
     } catch {}
   }
-  t0 = Date.now();
+  const agentSubmitStartedAt = Date.now();
+  t0 = agentSubmitStartedAt;
   let agentResp;
   try {
     emitPhase('worker_agent_submit_started');
@@ -620,6 +658,7 @@ export async function runFlow(caller, req) {
   let reply = '';
   let profile = extractProfile({}, Date.now() - started);
   const waitStartedAt = Date.now();
+  const assistantReplyCutoffMs = Math.max(0, agentSubmitStartedAt - 2000);
   const toolQuietMs = Math.max(timeoutMs, Number(req.tool_activity_quiet_seconds || 90) * 1000);
   const toolMaxMs = Math.max(timeoutMs, Number(req.tool_activity_max_seconds || 300) * 1000);
   const waitSliceMs = shortRequest ? Math.min(timeoutMs, 6000) : Math.min(timeoutMs, Number(req.agent_wait_slice_seconds || 25) * 1000);
@@ -639,6 +678,10 @@ export async function runFlow(caller, req) {
       emitPhase('worker_agent_wait_success', { wait_iteration: waitIteration, agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: timings.agent_wait_timeout_ms, status: String(waited?.status || '') });
       writeDebugArtifact(`agent-wait-${waitIteration}`, waited);
       reply = extractReply(waited);
+      if (reply && replyLooksNonFinal(reply) && !agentWaitIsTerminal(waited)) {
+        emitPhase('worker_non_final_reply_ignored', { wait_iteration: waitIteration, reply_preview: extractCleanReply(reply).slice(0, 80) });
+        reply = '';
+      }
       if (reply || agentWaitIsTerminal(waited)) break;
       if (!shortRequest) {
         try {
@@ -678,7 +721,7 @@ export async function runFlow(caller, req) {
   timings.tool_activity_hard_deadline_ms = hardDeadline - waitStartedAt;
   agentWaitPayloadUsed = !!reply;
   profile = extractProfile(waited, Date.now() - started);
-  let latestAssistantTimestamp = 0;
+  let latestAssistantTimestamp = assistantReplyCutoffMs;
   if (!reply) {
     try {
       emitPhase('worker_gateway_session_get_started', { step: 'fallback' });
@@ -687,16 +730,14 @@ export async function runFlow(caller, req) {
       timings.sessions_get_fallback_ms = Date.now() - t0;
       writeDebugArtifact('sessions-get', sess);
       sessionsGetUsed = true;
-      if (Array.isArray(sess?.messages)) {
-        for (const msg of sess.messages) {
-          const role = String(msg?.role || msg?.author || msg?.sender || msg?.type || '').toLowerCase();
-          const authorOk = roleLooksAssistant(role) || typeLooksAssistant(role) || roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
-          const ts = Number(msg?.timestamp || 0);
-          if (authorOk && ts > latestAssistantTimestamp) latestAssistantTimestamp = ts;
-        }
+      latestAssistantTimestamp = latestAssistantTimestampInSession(sess, latestAssistantTimestamp);
+      const scopedSess = sessionAssistantAfterTimestamp(sess, assistantReplyCutoffMs);
+      reply = extractReply(scopedSess);
+      if (reply && replyLooksNonFinal(reply)) {
+        emitPhase('worker_non_final_reply_ignored', { step: 'fallback', reply_preview: extractCleanReply(reply).slice(0, 80) });
+        reply = '';
       }
-      reply = extractReply(sess);
-      profile = extractProfile(sess, Date.now() - started);
+      profile = extractProfile(scopedSess, Date.now() - started);
       emitPhase('worker_gateway_session_get_success', { step: 'fallback', sessions_get_fallback_ms: timings.sessions_get_fallback_ms });
       if (!reply) {
         const pollIntervalsMs = [1200, 1800, 2500];
@@ -706,16 +747,14 @@ export async function runFlow(caller, req) {
           timings.sessions_get_retry_count += 1;
           const retrySess = await caller('sessions.get', { key: sessionKey, limit: 6 }, false, 15000);
           writeDebugArtifact(`sessions-get-retry-${timings.sessions_get_retry_count}`, retrySess);
-          if (Array.isArray(retrySess?.messages)) {
-            for (const msg of retrySess.messages) {
-              const role = String(msg?.role || msg?.author || msg?.sender || msg?.type || '').toLowerCase();
-              const authorOk = roleLooksAssistant(role) || typeLooksAssistant(role) || roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
-              const ts = Number(msg?.timestamp || 0);
-              if (authorOk && ts > latestAssistantTimestamp) latestAssistantTimestamp = ts;
-            }
+          latestAssistantTimestamp = latestAssistantTimestampInSession(retrySess, latestAssistantTimestamp);
+          const scopedRetrySess = sessionAssistantAfterTimestamp(retrySess, assistantReplyCutoffMs);
+          reply = extractReply(scopedRetrySess);
+          if (reply && replyLooksNonFinal(reply)) {
+            emitPhase('worker_non_final_reply_ignored', { step: `fallback_retry_${timings.sessions_get_retry_count}`, reply_preview: extractCleanReply(reply).slice(0, 80) });
+            reply = '';
           }
-          reply = extractReply(retrySess);
-          profile = extractProfile(retrySess, Date.now() - started);
+          profile = extractProfile(scopedRetrySess, Date.now() - started);
           if (reply) break;
         }
       }
