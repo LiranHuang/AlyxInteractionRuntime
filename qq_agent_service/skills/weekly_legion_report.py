@@ -397,6 +397,22 @@ def normalize_weekly_subgroup(text: str) -> str:
     return _canonical_weekly_subgroup_token(text)
 
 
+def _weekly_subgroup_is_specific(subgroup: str) -> bool:
+    return bool(re.fullmatch(r'HHC-[A-Z]', str(subgroup or '').strip(), re.IGNORECASE))
+
+
+def _reconcile_weekly_subgroup(current: str, parsed_from_image: str) -> tuple[str, bool]:
+    current_norm = normalize_weekly_subgroup(current)
+    image_norm = normalize_weekly_subgroup(parsed_from_image)
+    if image_norm == 'unknown':
+        return current_norm, False
+    if current_norm == 'unknown':
+        return image_norm, True
+    if current_norm == 'HHC' and _weekly_subgroup_is_specific(image_norm):
+        return image_norm, True
+    return current_norm, False
+
+
 def _detect_direct_subgroup_upload(context: dict | None) -> dict:
     ctx = context or {}
     group_id = str(ctx.get('group_id', '') or '').strip()
@@ -1674,9 +1690,11 @@ def _store_item(context: dict) -> dict:
     if download_status == 'downloaded' and image_path_value:
         validation = validate_weekly_report_image(image_path_value, raw_text=str(context.get('raw_text', '') or context.get('content', '') or ''), subgroup_hint=subgroup)
         qqma_subgroup = normalize_weekly_subgroup(str(validation.get('subgroup_from_image', '') or ''))
-        if subgroup == 'unknown' and qqma_subgroup != 'unknown':
-            subgroup = qqma_subgroup
-            subgroup_source = 'qqma_image_parse'
+        reconciled_subgroup, changed_by_image = _reconcile_weekly_subgroup(subgroup, qqma_subgroup)
+        if changed_by_image:
+            _log('weekly_report_subgroup_reconciled_from_image', {'message_id': str(context.get('message_id', '') or ''), 'text_subgroup': subgroup, 'image_subgroup': qqma_subgroup, 'resolved_subgroup': reconciled_subgroup})
+            subgroup = reconciled_subgroup
+            subgroup_source = 'qqma_image_parse' if subgroup_source == 'unknown' else f'{subgroup_source}+qqma_image_parse'
         progress = validation.get('detected_progress', '')
         if validation.get('is_valid') and progress:
             _log('weekly_report_progress_detected', {'message_id': str(context.get('message_id', '') or ''), 'progress': progress})
@@ -2761,7 +2779,8 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     if report_group and direct.get('mention_ok') and str(direct.get('subgroup') or '') != 'unknown':
         if not bool(direct.get('has_image')):
             _log('weekly_direct_subgroup_upload_missing_image', direct)
-            return '请同时发送 A团进度截图喵。'
+            subgroup_prompt = str(direct.get('subgroup') or '').strip() or '对应分团'
+            return f'请同时发送 {subgroup_prompt} 进度截图喵。'
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'upload', group_id)
         if not allowed:
             _log('weekly_direct_subgroup_upload_permission_denied', direct)

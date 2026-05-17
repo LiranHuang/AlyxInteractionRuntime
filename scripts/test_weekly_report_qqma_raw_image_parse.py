@@ -102,6 +102,70 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
         assert item['image_validation']['ranking_members'][0]['name'] == 'Ace'
 
 
+def test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        source = root / 'source.jpg'
+        source.write_bytes(b'raw weekly screenshot')
+        original_state = weekly.STATE_BASE
+        original_is_report = weekly._is_report_group
+        original_week = weekly.current_week_id
+        original_generate = weekly.generate_model_reply
+        original_processed_path = weekly.PROCESSED_MESSAGES_PATH
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
+            weekly._is_report_group = lambda _group_id: True
+            weekly.current_week_id = lambda: '2026-W20'
+            weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
+                'is_valid': True,
+                'subgroup': 'HHC-B',
+                'progress': '7/10',
+                'completed_rewards': 7,
+                'total_rewards': 10,
+                'top_contributors': [{'rank': 1, 'name': 'Ace', 'score': '99'}],
+                'confidence': 0.95,
+                'reason': '',
+            }, ensure_ascii=False)}
+            item = weekly._store_item({
+                'group_id': '111840729',
+                'user_id': '534612161',
+                'message_id': 'weekly-broad-hhc-msg',
+                'content': 'HHC进度',
+                'raw_text': 'HHC进度',
+                'media': {'images': [{'path': str(source)}]},
+                'message_segments': [],
+            })
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly._is_report_group = original_is_report
+            weekly.current_week_id = original_week
+            weekly.generate_model_reply = original_generate
+            weekly.PROCESSED_MESSAGES_PATH = original_processed_path
+        assert item['subgroup'] == 'HHC-B'
+        assert item['subgroup_source'] == 'text+qqma_image_parse'
+        assert item['image_validation']['subgroup_from_image'] == 'HHC-B'
+
+
+def test_direct_subgroup_missing_image_mentions_requested_subgroup():
+    original_is_report = weekly._is_report_group
+    try:
+        weekly._is_report_group = lambda _group_id: True
+        result = weekly.try_handle('B团', {
+            'group_id': '111840729',
+            'user_id': '534612161',
+            'message_id': 'weekly-missing-image-msg',
+            'content': 'B团',
+            'raw_text': '@Alyx B团',
+            'media': {'images': []},
+            'message_segments': [{'type': 'at', 'data': {'qq': '2267236706'}}],
+            'has_bot_mention': True,
+        })
+    finally:
+        weekly._is_report_group = original_is_report
+    assert result == '请同时发送 HHC-B 进度截图喵。'
+
+
 def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -196,6 +260,8 @@ def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
 if __name__ == '__main__':
     test_validate_weekly_report_image_delegates_to_qqma_raw_image()
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
+    test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup()
+    test_direct_subgroup_missing_image_mentions_requested_subgroup()
     test_weekly_summary_requests_qqma_hot_events_from_group_memory()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     print('OK: weekly report raw-image QQMA workflow verified')
