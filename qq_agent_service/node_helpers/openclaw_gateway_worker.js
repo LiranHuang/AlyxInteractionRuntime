@@ -3,9 +3,26 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { r as callGateway } from '/home/leon/.npm-global/lib/node_modules/openclaw/dist/call-BA3do6C0.js';
 
 const __filename = fileURLToPath(import.meta.url);
+
+const OPENCLAW_DIST = '/home/leon/.npm-global/lib/node_modules/openclaw/dist';
+
+async function resolveCallGateway() {
+  const entries = fs.readdirSync(OPENCLAW_DIST)
+    .filter((name) => /^call-[A-Za-z0-9_-]+\.js$/.test(name))
+    .sort();
+  for (const name of entries) {
+    const modulePath = path.join(OPENCLAW_DIST, name);
+    const source = fs.readFileSync(modulePath, 'utf8');
+    if (!source.includes('callGateway')) continue;
+    const mod = await import(`file://${modulePath}`);
+    if (typeof mod.callGateway === 'function') return mod.callGateway;
+  }
+  throw new Error('Unable to locate current OpenClaw callGateway export');
+}
+
+const callGateway = await resolveCallGateway();
 const RECENT_SESSION_PRECHECK = new Map();
 
 function readStdin() {
