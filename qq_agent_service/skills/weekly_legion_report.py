@@ -1371,14 +1371,15 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         return result
     content = (
         '你是 QQAgent 的军团周报截图识别器。本轮 QQA 只负责保存原图、用户原文和分团线索；所有图片内容识别必须由你完成。\n'
-        '请读取附件中的军团任务周报截图，识别：分团、任务进度、已完成奖励格数量、总奖励格数量、前三贡献者。\n'
+        '请使用可用图片分析能力读取 raw_image_path 指向的原始截图，识别：分团、任务进度、已完成奖励格数量、总奖励格数量、前三贡献者。\n'
         '进度优先读取可见数字如 7/10；如果没有明确数字，用绿色/已完成奖励格数量推断。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"is_valid":true,"subgroup":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10,'
         '"top_contributors":[{"rank":1,"name":"player","score":""},{"rank":2,"name":"player2","score":""},{"rank":3,"name":"player3","score":""}],'
         '"confidence":0.0,"reason":""}\n'
         f'用户原文：{str(raw_text or "")[:500]}\n'
-        f'QQA已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}'
+        f'QQA已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}\n'
+        f'raw_image_path: {candidate}'
     )
     payload = {
         'content': content,
@@ -1389,9 +1390,8 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'memory': {'persona_context': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
-        'source_facts': [],
+        'source_facts': [{'type': 'weekly_report_raw_image_path', 'path': str(candidate), 'name': candidate.name}],
         'knowledge_context': [],
-        'attachments': [{'path': str(candidate), 'mimeType': 'image/jpeg', 'name': candidate.name}],
     }
     try:
         raw_result = generate_model_reply(payload, 90)
@@ -1537,6 +1537,7 @@ def _validate_and_cache_item(item: dict, image_path_value: str, counters: dict[s
         item['subgroup_source'] = 'qqma_image_parse'
     cache = _image_stat_signature(image_path_value)
     cache['validated_at'] = datetime.now(timezone.utc).isoformat()
+    cache['validator_version'] = VALIDATOR_VERSION
     item['image_validation'] = validation
     item['image_validation_cache'] = cache
     return validation, True
@@ -1713,6 +1714,7 @@ def _store_item(context: dict) -> dict:
         item['image_validation_cache'] = {
             **_image_stat_signature(image_path_value),
             'validated_at': datetime.now(timezone.utc).isoformat(),
+            'validator_version': VALIDATOR_VERSION,
         }
         _log('weekly_report_upload_image_persisted', {'group_id': group_id, 'week_id': week_id, 'message_id': item['message_id'], 'image_path': image_path_value, 'file_size': file_size})
     metadata['items'] = [x for x in metadata.get('items', []) if str(x.get('submission_id', '') or '') != submission_id]
@@ -2151,13 +2153,14 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
     structured = _structured_weekly_report_payload(week_id, group_id)
     memory_window = structured.get('hot_events') if isinstance(structured.get('hot_events'), dict) else {}
     content = (
-        '你会收到一张周报长图附件。请基于附件和结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
+        '请使用可用图片分析能力读取 weekly_collage_path 指向的周报长图，并结合结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
         '热点事件必须由 QQMA 基于 group memory 候选文件/路径自行读取、归纳；QQA 不负责内容总结。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"report_text":"适合直接发到QQ群的完整周报文本，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
         '"hot_events_summary":[{"title":"热点标题","detail":"一句话总结","participants":["可选"],"evidence_date":"YYYY-MM-DD"}],"confidence":0.0,"reason":""}\n'
-        f'结构元数据：{json.dumps(structured, ensure_ascii=False)}'
+        f'结构元数据：{json.dumps(structured, ensure_ascii=False)}\n'
+        f'weekly_collage_path: {Path(str(collage_path_value)).resolve()}'
     )
     payload = {
         'content': content,
@@ -2171,6 +2174,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         'source_facts': [
             {'type': 'weekly_report_structured_payload', 'data': structured},
             {'type': 'group_memory_previous_week_files', 'data': memory_window},
+            {'type': 'weekly_report_collage_path', 'path': str(Path(str(collage_path_value)).resolve())},
         ],
         'knowledge_context': [],
         'group_memory_context': {
@@ -2179,7 +2183,6 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
             'address': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
             'status': 'previous_week_window',
         },
-        'attachments': [{'path': str(collage_path_value), 'mimeType': 'image/jpeg', 'name': Path(str(collage_path_value)).name}],
     }
     result = generate_model_reply(payload, 60)
     reply = str(result.get('reply', '') or '').strip()

@@ -17,7 +17,9 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                 calls.append(payload)
                 assert timeout_seconds == 90
                 assert payload['task_type'] == 'weekly_report_image_parse'
-                assert payload['attachments'][0]['path'] == str(image.resolve())
+                assert 'attachments' not in payload
+                assert payload['source_facts'][0]['path'] == str(image.resolve())
+                assert f'raw_image_path: {image.resolve()}' in payload['content']
                 assert '只返回严格 JSON' in payload['content']
                 assert 'QQA 只负责保存原图' in payload['content']
                 return {'reply': json.dumps({
@@ -114,7 +116,9 @@ def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
                 captured['payload'] = payload
                 captured['timeout_seconds'] = timeout_seconds
                 assert payload['task_type'] == 'weekly_report_summary'
-                assert payload['attachments'][0]['path'] == str(collage)
+                assert 'attachments' not in payload
+                assert payload['source_facts'][2]['path'] == str(collage.resolve())
+                assert f'weekly_collage_path: {collage.resolve()}' in payload['content']
                 assert '上周热点事件总结' in payload['content']
                 assert 'hot_events_summary' in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
