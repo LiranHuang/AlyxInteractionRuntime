@@ -204,6 +204,51 @@ def test_direct_subgroup_missing_image_mentions_requested_subgroup():
     assert result == '请同时发送 HHC-B 进度截图喵。'
 
 
+def test_weekly_chat_about_weekly_session_does_not_trigger_upload_prompt():
+    original_is_report = weekly._is_report_group
+    try:
+        weekly._is_report_group = lambda _group_id: True
+        ctx = {
+            'group_id': '111840729',
+            'user_id': '534612161',
+            'message_id': 'weekly-chat-about-session',
+            'content': '负责生成周报的session有读到最新的要求吗',
+            'raw_text': '@Alyx 负责生成周报的session有读到最新的要求吗',
+            'media': {'images': []},
+            'message_segments': [
+                {'type': 'at', 'data': {'qq': '2267236706'}},
+                {'type': 'text', 'data': {'text': ' 负责生成周报的session有读到最新的要求吗'}},
+            ],
+            'has_bot_mention': True,
+        }
+        trigger = weekly.weekly_trigger_check(ctx)
+        result = weekly.try_handle(ctx['content'], ctx)
+    finally:
+        weekly._is_report_group = original_is_report
+    assert trigger['mention_ok'] is True
+    assert trigger['keyword_ok'] is False
+    assert result is None
+
+
+def test_weekly_explicit_upload_still_prompts_for_missing_image():
+    original_is_report = weekly._is_report_group
+    try:
+        weekly._is_report_group = lambda _group_id: True
+        result = weekly.try_handle('上传本周汇报', {
+            'group_id': '111840729',
+            'user_id': '534612161',
+            'message_id': 'weekly-explicit-upload-missing-image',
+            'content': '上传本周汇报',
+            'raw_text': '@Alyx 上传本周汇报',
+            'media': {'images': []},
+            'message_segments': [{'type': 'at', 'data': {'qq': '2267236706'}}],
+            'has_bot_mention': True,
+        })
+    finally:
+        weekly._is_report_group = original_is_report
+    assert result == '请同时发送军团任务进度截图喵。'
+
+
 def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -306,6 +351,8 @@ if __name__ == '__main__':
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
     test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup()
     test_direct_subgroup_missing_image_mentions_requested_subgroup()
+    test_weekly_chat_about_weekly_session_does_not_trigger_upload_prompt()
+    test_weekly_explicit_upload_still_prompts_for_missing_image()
     test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     print('OK: weekly report raw-image QQMA workflow verified')

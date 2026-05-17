@@ -41,8 +41,9 @@ ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '生成周报', '自动生成本周汇报', '转发周报到主群')
 WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
-WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '周报', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
+WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
 WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
+WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', '上传周报', '提交周报', '上传本周汇报', '提交本周汇报')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
@@ -309,10 +310,28 @@ def _has_weekly_mention(raw_text: str, segments: list[dict] | None) -> bool:
     return any(isinstance(seg, dict) and seg.get('type') == 'at' for seg in (segments or []))
 
 
-def _has_weekly_keywords(raw_text: str, clean_content: str) -> bool:
-    combined = f'{raw_text} {clean_content}'.strip()
+def _strip_weekly_mentions(text: str, segments: list[dict] | None = None) -> str:
+    value = str(text or '')
+    for seg in list(segments or []):
+        if isinstance(seg, dict) and str(seg.get('type') or '') == 'at':
+            data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+            qq = str(data.get('qq') or data.get('user_id') or '').strip()
+            if qq:
+                value = value.replace(f'[CQ:at,qq={qq}]', ' ')
+    value = re.sub(r'[@＠]\s*(?:Alyx|alyx|2267236706|bot|Bot)\b', ' ', value)
+    return re.sub(r'\s+', ' ', value).strip()
+
+
+def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> bool:
+    raw_clean = _strip_weekly_mentions(raw_text, segments)
+    content_clean = _strip_weekly_mentions(clean_content, segments)
+    combined = f'{raw_clean} {content_clean}'.strip()
     if not combined:
         return False
+    if combined in WEEKLY_CONTROL_KEYWORDS:
+        return True
+    if any(keyword in combined for keyword in WEEKLY_EXPLICIT_UPLOAD_TERMS):
+        return True
     if any(keyword in combined for keyword in WEEKLY_TRIGGER_KEYWORDS):
         return True
     has_progress_phrase = any(keyword in combined for keyword in ('进度', '完成情况', '军团任务'))
@@ -1683,7 +1702,7 @@ def weekly_trigger_check(context: dict | None) -> dict:
     images = _extract_images(ctx.get('media'), segments)
     mention_ok = _has_weekly_mention(raw_text, segments)
     group_ok = _is_report_group(group_id)
-    keyword_ok = _has_weekly_keywords(raw_text, content)
+    keyword_ok = _has_weekly_keywords(raw_text, content, segments)
     image_ok = len(images) > 0
     result = {
         'group_ok': group_ok,
