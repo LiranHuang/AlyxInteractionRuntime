@@ -492,7 +492,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     mention_source = 'qq_at_segment' if qq_at_segment_hit else (textual_source if textual_hit else 'none')
     if scene == 'group' and not qq_at_segment_hit:
         if textual_hit:
-            audit_events.append({'event_type': 'textual_bot_mention_detected', 'payload': {'raw_content': str(content or '')[:200], 'content_forwarded': str(content or '')[:200], 'mention_source': mention_source, 'matched_prefix': matched_prefix[:40]}})
+            audit_events.append({'event_type': 'textual_bot_mention_detected', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(clean_content or '')[:200], 'mention_source': mention_source, 'matched_prefix': matched_prefix[:40]}})
+            audit_events.append({'event_type': 'bot_mention_normalized', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(clean_content or '')[:200], 'mention_source': mention_source, 'matched_prefix': matched_prefix[:40]}})
+            content = clean_content or ''
+            if not str(content or '').strip():
+                content = 'help'
         else:
             if re.search(r'alyx', str(content or ''), flags=re.I):
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(content or '')[:200], 'mention_source': 'none', 'matched_prefix': ''}})
