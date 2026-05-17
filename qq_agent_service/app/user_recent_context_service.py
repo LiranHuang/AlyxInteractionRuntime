@@ -10,6 +10,7 @@ from qq_agent_service.app.config_service import get_qqmanager_memory_root
 MAX_TEXT_CHARS = 320
 MAX_ENTRIES = 80
 RECENT_KEEP = 8
+SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
 
 
 def _safe_user_id(user_id: str | None) -> str:
@@ -26,6 +27,11 @@ def _path(user_id: str | None) -> Path | None:
 
 def _trim_text(text: str | None) -> str:
     value = ' '.join(str(text or '').split())
+    lowered = value.lower()
+    if str(value).strip() in {'NO_REPLY', '__NO_REPLY__'}:
+        return ''
+    if any(marker.lower() in lowered for marker in SENSITIVE_MARKERS):
+        return ''
     if len(value) > MAX_TEXT_CHARS:
         return value[: MAX_TEXT_CHARS - 1].rstrip() + '…'
     return value

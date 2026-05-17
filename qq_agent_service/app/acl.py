@@ -14,7 +14,6 @@ DEFAULT_MASTER = '534612161'
 ROLE_SYSTEM_MASTER = 'system_master'
 ROLE_LEADER = 'leader'
 ROLE_DEPUTY = 'deputy'
-ROLE_USER = 'user'
 ROLE_NORMAL_MEMBER = 'normal_member'
 
 
@@ -37,14 +36,11 @@ def normalize_acl(data: dict | None) -> dict:
     if master not in masters:
         masters.insert(0, master)
     roles = raw.get('roles', {}) if isinstance(raw.get('roles'), dict) else {}
-    legacy_admins = _unique_ids(list(raw.get('admins', []) or []))
-    leaders = _unique_ids(list(roles.get('leaders', []) or []) + legacy_admins)
+    leaders = _unique_ids(list(roles.get('leaders', []) or []))
     deputies = _unique_ids(list(roles.get('deputies', []) or []))
-    users = _unique_ids(list(raw.get('users', []) or []))
 
     leaders = [uid for uid in leaders if uid not in masters]
     deputies = [uid for uid in deputies if uid not in masters and uid not in leaders]
-    users = [uid for uid in users if uid not in masters and uid not in leaders and uid not in deputies]
 
     return {
         'master': master,
@@ -53,8 +49,6 @@ def normalize_acl(data: dict | None) -> dict:
             'leaders': leaders,
             'deputies': deputies,
         },
-        'admins': list(leaders),
-        'users': users,
     }
 
 
@@ -71,21 +65,20 @@ def save_acl(data: dict) -> None:
     ACL_PATH.write_text(json.dumps(normalize_acl(data), ensure_ascii=False, indent=2), encoding='utf-8')
 
 
-def _role_sets(acl: dict | None = None) -> tuple[set[str], set[str], set[str], set[str]]:
+def _role_sets(acl: dict | None = None) -> tuple[set[str], set[str], set[str]]:
     current = normalize_acl(acl or load_acl())
     masters = {str(x) for x in current.get('masters', []) or []}
     roles = current.get('roles', {}) if isinstance(current.get('roles'), dict) else {}
     leaders = {str(x) for x in roles.get('leaders', []) or []}
     deputies = {str(x) for x in roles.get('deputies', []) or []}
-    users = {str(x) for x in current.get('users', []) or []}
-    return masters, leaders, deputies, users
+    return masters, leaders, deputies
 
 
 def is_system_master(user_id: str | None) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
         return False
-    masters, _, _, _ = _role_sets()
+    masters, _, _ = _role_sets()
     return uid in masters
 
 
@@ -97,7 +90,7 @@ def is_leader_or_above(user_id: str | None) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
         return False
-    masters, leaders, _, _ = _role_sets()
+    masters, leaders, _ = _role_sets()
     return uid in masters or uid in leaders
 
 
@@ -105,7 +98,7 @@ def is_deputy_or_above(user_id: str | None) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
         return False
-    masters, leaders, deputies, _ = _role_sets()
+    masters, leaders, deputies = _role_sets()
     return uid in masters or uid in leaders or uid in deputies
 
 
@@ -117,12 +110,12 @@ def has_role(user_id: str | None, role: str | None) -> bool:
         return is_leader_or_above(user_id)
     if key == ROLE_DEPUTY:
         return is_deputy_or_above(user_id)
-    if key in {ROLE_USER, ROLE_NORMAL_MEMBER, 'member'}:
+    if key in {ROLE_NORMAL_MEMBER, 'member'}:
         uid = str(user_id or '').strip()
         if not uid:
             return False
-        masters, leaders, deputies, users = _role_sets()
-        return uid in masters or uid in leaders or uid in deputies or uid in users
+        masters, leaders, deputies = _role_sets()
+        return uid in masters or uid in leaders or uid in deputies
     return False
 
 
@@ -132,13 +125,11 @@ def user_role(user_id: str | None) -> str:
         return ROLE_NORMAL_MEMBER
     if is_system_master(uid):
         return ROLE_SYSTEM_MASTER
-    masters, leaders, deputies, users = _role_sets()
+    masters, leaders, deputies = _role_sets()
     if uid in leaders:
         return ROLE_LEADER
     if uid in deputies:
         return ROLE_DEPUTY
-    if uid in users:
-        return ROLE_USER
     return ROLE_NORMAL_MEMBER
 
 
@@ -154,33 +145,30 @@ def visible_role_name(user_id: str | None) -> str:
 
 
 def has_access(user_id: str | None) -> bool:
-    return has_role(user_id, ROLE_USER)
+    return is_deputy_or_above(user_id)
 
 
-def grant(user_id: str, role: str = ROLE_USER) -> None:
+def grant(user_id: str, role: str = ROLE_DEPUTY) -> None:
     acl = load_acl()
     uid = str(user_id or '').strip()
     if not uid:
         return
     acl = normalize_acl(acl)
-    masters, leaders, deputies, users = _role_sets(acl)
+    masters, leaders, deputies = _role_sets(acl)
     if uid in masters:
         save_acl(acl)
         return
     leaders.discard(uid)
     deputies.discard(uid)
-    users.discard(uid)
-    role_key = str(role or ROLE_USER).strip().lower()
+    role_key = str(role or ROLE_DEPUTY).strip().lower()
     if role_key in {'admin', ROLE_LEADER}:
         leaders.add(uid)
     elif role_key == ROLE_DEPUTY:
         deputies.add(uid)
-    else:
-        users.add(uid)
+    elif role_key in {ROLE_NORMAL_MEMBER, 'member', 'user'}:
+        return
     acl['roles']['leaders'] = sorted(leaders)
     acl['roles']['deputies'] = sorted(deputies)
-    acl['admins'] = sorted(leaders)
-    acl['users'] = sorted(users)
     save_acl(acl)
 
 
@@ -190,8 +178,6 @@ def revoke(user_id: str) -> None:
     acl = normalize_acl(acl)
     acl['roles']['leaders'] = [str(x) for x in acl.get('roles', {}).get('leaders', []) if str(x) != uid]
     acl['roles']['deputies'] = [str(x) for x in acl.get('roles', {}).get('deputies', []) if str(x) != uid]
-    acl['admins'] = [str(x) for x in acl.get('admins', []) if str(x) != uid]
-    acl['users'] = [str(x) for x in acl.get('users', []) if str(x) != uid]
     save_acl(acl)
 
 
@@ -362,7 +348,6 @@ def revoke_role(user_id: str, role: str) -> None:
     elif role == 'deputy':
         roles['deputies'] = [str(x) for x in roles.get('deputies', []) if str(x) != uid]
     acl['roles'] = roles
-    acl['admins'] = [str(x) for x in roles.get('leaders', [])]
     save_acl(acl)
 
 
@@ -434,7 +419,6 @@ def acl_summary(filter_key: str | None = None) -> str:
     roles = acl.get('roles', {}) if isinstance(acl.get('roles'), dict) else {}
     leaders = [str(x) for x in roles.get('leaders', []) or []]
     deputies = [str(x) for x in roles.get('deputies', []) or []]
-    users = [str(x) for x in acl.get('users', []) or []]
     bindings = _load_global_wotb_bindings()
     wanted_clan = _division_alias(filter_key)
 
@@ -462,7 +446,6 @@ def acl_summary(filter_key: str | None = None) -> str:
     master_text, master_count = _fmt([master] if master else [])
     leader_text, leader_count = _fmt(leaders)
     deputy_text, deputy_count = _fmt(deputies)
-    user_text, user_count = _fmt(users)
     suffix = f'｜{wanted_clan}' if wanted_clan else ''
     if filter_key and not wanted_clan:
         suffix = f'｜筛选未识别:{str(filter_key).strip()}'
@@ -471,6 +454,5 @@ def acl_summary(filter_key: str | None = None) -> str:
         f'QQA 权限列表喵{suffix}：\n\n'
         f'【System Master｜{master_count}】\n{master_text}\n\n'
         f'【团长｜{leader_count}】\n{leader_text}\n\n'
-        f'【副团长｜{deputy_count}】\n{deputy_text}\n\n'
-        f'【群员｜{user_count}】\n{user_text}'
+        f'【副团长｜{deputy_count}】\n{deputy_text}'
     )[:1400]

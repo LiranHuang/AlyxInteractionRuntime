@@ -7,6 +7,7 @@ _OWN_NAMES = {
     'configure', '_inject', '_ENV', '_OWN_NAMES',
     '_load_bindings', '_save_bindings', 'has_user_binding', '_bind_account',
     '_unbind_self', '_unbind_target', '_finalize_bind_candidate',
+    '_clear_auto_pending_for_user',
     '_parse_delegate_bind_command', '_handle_delegate_bind_command',
     '_admin_bind_other', '_admin_unbind_other', 'maybe_handle_unbind_command',
     'maybe_handle_auto_bind_confirmation', 'suggest_auto_bind_for_unbound',
@@ -50,6 +51,25 @@ def has_user_binding(context: dict[str, Any] | None, user_id: str | None) -> boo
         return False
     bucket = _get_scope_bindings(context or {})
     return isinstance(bucket.get(uid), dict)
+
+def _clear_auto_pending_for_user(target_user_id: str) -> int:
+    _inject()
+    uid = str(target_user_id or '').strip()
+    if not uid:
+        return 0
+    pending_all = _load_pending_auto_bindings()
+    if not isinstance(pending_all, dict) or not pending_all:
+        return 0
+    remove_keys = [
+        key for key, item in pending_all.items()
+        if isinstance(item, dict) and str(item.get('target_user_id') or '').strip() == uid
+    ]
+    if not remove_keys:
+        return 0
+    for key in remove_keys:
+        pending_all.pop(key, None)
+    _save_pending_auto_bindings(pending_all)
+    return len(remove_keys)
 
 def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
     _inject()
@@ -111,6 +131,9 @@ def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -
     if has_user_binding(context, target_user_id):
         pending_all.pop(selected_key, None)
         _save_pending_auto_bindings(pending_all)
+        cleared = _clear_auto_pending_for_user(target_user_id)
+        if cleared:
+            _log('wotb_auto_bind_pending_cleared_after_existing_binding', {'group_id': group_id, 'target_user_id': target_user_id, 'actor_user_id': actor_user_id, 'cleared_count': cleared})
         return {'handled': True, 'reply': '该用户已经绑定账号喵。'}
 
     reply = _finalize_bind_candidate(
@@ -123,6 +146,7 @@ def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -
     )
     pending_all.pop(selected_key, None)
     _save_pending_auto_bindings(pending_all)
+    cleared = _clear_auto_pending_for_user(target_user_id)
     _log('wotb_auto_bind_confirmed', {
         'group_id': group_id,
         'target_user_id': target_user_id,
@@ -132,6 +156,7 @@ def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -
         'server': _region_label(str(chosen.get('server') or chosen.get('region') or '')),
         'card_game_id': str(item.get('card_game_id') or ''),
         'candidate_count': len(candidates),
+        'cleared_pending_count': cleared,
         'confirmed': True,
     })
     return {'handled': True, 'reply': f'已为 @{target_user_id} {reply.split("：",1)[-1] if "：" in reply else reply}'}
@@ -142,6 +167,12 @@ def suggest_auto_bind_for_unbound(context: dict[str, Any], content: str = '', pr
     user_id = str(context.get('user_id') or '').strip()
     if not group_id or not user_id:
         return '你还没有绑定游戏ID喵。请先发送：@Alyx 绑定WOTB账号 你的游戏昵称。'
+
+    if has_user_binding(context, user_id):
+        cleared = _clear_auto_pending_for_user(user_id)
+        if cleared:
+            _log('wotb_auto_bind_pending_cleared_for_bound_user', {'group_id': group_id, 'target_user_id': user_id, 'actor_user_id': user_id, 'cleared_count': cleared})
+        return '你已经绑定 WOTB 账号喵，不需要重复绑定。'
 
     key = _auto_key(group_id, user_id)
     pending_all = _purge_expired_auto_pending(_load_pending_auto_bindings())
@@ -358,6 +389,9 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
     }
     _update_binding_snapshot(context, bucket[user_id], profile, bundle)
     _save_bindings(bindings)
+    cleared = _clear_auto_pending_for_user(user_id)
+    if cleared:
+        _log('wotb_auto_bind_pending_cleared_after_bind', {'group_id': str(context.get('group_id') or ''), 'target_user_id': user_id, 'actor_user_id': str(context.get('user_id') or ''), 'cleared_count': cleared})
     try:
         from qq_agent_service.app.user_profile_service import update_user_wotb_binding
         from qq_agent_service.app.user_memory_service import append_user_memory

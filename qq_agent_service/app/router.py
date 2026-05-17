@@ -15,15 +15,16 @@ from qq_agent_service.app.async_reply import release, send_deferred_result, shou
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
-from qq_agent_service.app.manager_core import classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
+from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.security import refusal_reply, should_refuse
 from qq_agent_service.app.random_reply import maybe_random_reply
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
-from qq_agent_service.app.user_memory_service import append_user_memory
+from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
+from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
+from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from qq_agent_service.skills.group_card_audit import is_group_card_compliant
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
@@ -36,6 +37,14 @@ INBOUND_IMAGE_DIR = SERVICE_ROOT / 'state/inbound_images'
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
+
+
+def _append_conversation_turn(user_id: str | None, group_id: str | None, role: str, text: str | None, *, scene: str | None = None) -> None:
+    append_turn(user_id, group_id, role, text)
+    try:
+        record_user_recent_context(user_id, group_id=group_id, scene=scene or ('group' if str(group_id or '').strip() else 'private'), role=role, text=text)
+    except Exception:
+        pass
 
 
 def is_textual_bot_mention(content: str) -> bool:
@@ -502,7 +511,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         target = extract_acl_target_from_segments(message_segments, self_id='2267236706')
     if action:
         code = code or extract_acl_code(content, action, target)
-        role = 'leader' if action in {'grant_leader', 'revoke_leader'} else ('deputy' if action in {'grant_deputy', 'revoke_deputy'} else 'user')
+        role = 'leader' if action in {'grant_leader', 'revoke_leader'} else ('deputy' if action in {'grant_deputy', 'revoke_deputy'} else 'elevated')
         auth_action = 'grant' if action.startswith('grant') else ('revoke' if action.startswith('revoke') else action)
         audit_events.append({'event_type': 'role_auth_command_received', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'actor_is_system_master': bool(is_system_master(user_id))}})
 
@@ -526,13 +535,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 return '请附带授权口令喵。', audit_events
             return '授权口令不正确喵。', audit_events
 
-        if action in {'grant', 'revoke'} and not target:
+        if action == 'grant':
+            audit_events.append({"event_type": "acl_legacy_grant_rejected", "payload": {"operator": user_id, "target": str(target or ''), "reason": "user_role_removed"}})
+            return '权限列表已干净化：请使用「授权副团长 QQ号」或「授权团长 QQ号」，不再支持普通群员授权喵。', audit_events
+        if action == 'revoke' and not target:
             audit_events.append({"event_type": "acl_target_missing", "payload": {"user_id": user_id, "action": action, "content": str(content or '')[:160]}})
             return '我识别到了 ACL 指令，但没提取到 user_id 喵。请用 `123456` 或 `@名片(123456)` / `@名片（123456）` 这种格式。', audit_events
-        if action == 'grant' and target:
-            grant(target)
-            audit_events.append({"event_type": "acl_grant", "payload": {"operator": user_id, "target": target, "role": "user"}})
-            return f'已授权群员 {target}', audit_events
         if action == 'grant_leader' and target:
             if target in role_members('leader'):
                 return '该用户已经是团长喵。', audit_events
@@ -610,7 +618,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         action = str(affinity_cmd.get('action') or '')
         if action == 'self_view':
             reply_text = get_affinity_status_text(str(user_id or ''), include_score=False)
-            append_turn(user_id, group_id, 'assistant', reply_text)
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
             return reply_text, audit_events
         if action in {'view_user', 'adjust_user', 'reset_user'}:
             if not is_system_master(user_id):
@@ -620,7 +628,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 return '请先 @目标用户喵。', audit_events
             if action == 'view_user':
                 reply_text = get_affinity_status_text(target_uid, include_score=True)
-                append_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
             if action == 'adjust_user':
                 delta = int(affinity_cmd.get('delta', 0) or 0)
@@ -631,12 +639,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 if not ret.get('updated'):
                     return '调整失败喵。', audit_events
                 reply_text = f"已调整好感度：{ret.get('old_score')} -> {ret.get('new_score')} ({ret.get('level')})"
-                append_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
             if action == 'reset_user':
                 ret = reset_affinity(target_uid, operator_user_id=str(user_id or ''))
                 reply_text = f"已重置好感度到 {ret.get('new_score', 50)} ({ret.get('level','neutral')})"
-                append_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
 
     allow_group_card_audit_bypass = _is_group_card_audit_command(content, message_segments) and _is_leader_or_above(user_id)
@@ -662,7 +670,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if persona_intent:
         audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
     recent = get_recent(user_id, group_id, limit=3)
-    append_turn(user_id, group_id, 'user', content)
+    _append_conversation_turn(user_id, group_id, 'user', content)
     try:
         update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
     except Exception:
@@ -683,7 +691,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'identity_query_detected', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'deterministic_identity'}})
         reply_text = _deterministic_identity_reply(scene, user_id, group_id, sender_card, nickname)
         audit_events.append({'event_type': 'identity_query_answered_deterministically', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'deterministic_identity'}})
-        append_turn(user_id, group_id, 'assistant', reply_text)
+        _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
 
     is_at_bot = has_bot_mention
@@ -707,7 +715,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if isinstance(unbind_direct, dict) and unbind_direct.get('handled'):
         reply_text = str(unbind_direct.get('reply') or '')
         if reply_text:
-            append_turn(user_id, group_id, 'assistant', reply_text)
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
 
     auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(content, {
@@ -729,7 +737,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
         reply_text = str(auto_bind_confirm.get('reply') or '')
         if reply_text:
-            append_turn(user_id, group_id, 'assistant', reply_text)
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
 
     bypass_hit = _is_chat_gate_bypass(content, message_segments)
@@ -753,7 +761,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not bool(gate.get('allowed', False)):
             reply_text = str(gate.get('reply') or '')
             if reply_text:
-                append_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
         elif str(gate.get('warn') or '').strip():
             audit_events.append({'event_type': 'chat_gate_identity_warn', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'warn': str(gate.get('warn') or '')[:160]}})
@@ -784,7 +792,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if scene == 'private':
                 audit_events.append({'event_type': 'tank_stats_private_binding_required', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content': str(content or '')[:120]}})
             if suggest:
-                append_turn(user_id, group_id, 'assistant', str(suggest))
+                _append_conversation_turn(user_id, group_id, 'assistant', str(suggest))
                 return str(suggest), audit_events
         direct_tank = tank_stats.try_handle(str(content or ''), {
             'recent': recent,
@@ -809,13 +817,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'tank_stats_private_handled', 'payload': {'user_id': str(user_id or ''), 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
             audit_events.append({'event_type': 'tank_stats_hard_route_handled', 'payload': {'handled': True, 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
             if reply_text:
-                append_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
             return reply_text, audit_events
         if isinstance(direct_tank, str) and direct_tank.strip():
             if scene == 'private':
                 audit_events.append({'event_type': 'tank_stats_private_handled', 'payload': {'user_id': str(user_id or ''), 'has_reply': True, 'message_id': str(message_id or '')}})
             audit_events.append({'event_type': 'tank_stats_hard_route_handled', 'payload': {'handled': True, 'has_reply': True, 'message_id': str(message_id or '')}})
-            append_turn(user_id, group_id, 'assistant', direct_tank)
+            _append_conversation_turn(user_id, group_id, 'assistant', direct_tank)
             return direct_tank, audit_events
 
     # Hard-route WOTB commands to avoid falling through generic chat runtime.
@@ -857,11 +865,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             reply_text = str(direct_wotb.get('reply') or '')
             audit_events.append({'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
             if reply_text:
-                append_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
             return reply_text, audit_events
         if isinstance(direct_wotb, str) and direct_wotb.strip():
             audit_events.append({'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': True, 'message_id': str(message_id or '')}})
-            append_turn(user_id, group_id, 'assistant', direct_wotb)
+            _append_conversation_turn(user_id, group_id, 'assistant', direct_wotb)
             return direct_wotb, audit_events
 
     if not persona_intent:
@@ -869,24 +877,24 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if help_reply:
             audit_events.append({'event_type': 'help_path_hit', 'payload': {'kind': help_kind}})
             audit_events.append({'event_type': 'help_path_reply', 'payload': {'kind': help_kind, 'reply': help_reply[:200]}})
-            append_turn(user_id, group_id, 'assistant', help_reply)
+            _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
             return help_reply, audit_events
         audit_events.append({'event_type': 'fast_path_checked', 'payload': {'content': str(content or '')[:80]}})
         fast_reply, fast_kind = get_fast_path_reply(content)
         if fast_reply:
             audit_events.append({'event_type': 'fast_path_hit', 'payload': {'kind': fast_kind}})
             audit_events.append({'event_type': 'fast_path_reply', 'payload': {'kind': fast_kind, 'reply': fast_reply}})
-            append_turn(user_id, group_id, 'assistant', fast_reply)
+            _append_conversation_turn(user_id, group_id, 'assistant', fast_reply)
             return fast_reply, audit_events
 
     skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
         if reply_text:
-            append_turn(user_id, group_id, 'assistant', reply_text)
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
     if skill_reply:
-        append_turn(user_id, group_id, 'assistant', skill_reply)
+        _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
 
     if scene == 'group' and not is_at_bot:
@@ -900,16 +908,19 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         })
         audit_events.extend(rr_events)
         if rr_reply:
-            append_turn(user_id, group_id, 'assistant', rr_reply)
+            _append_conversation_turn(user_id, group_id, 'assistant', rr_reply)
             return rr_reply, audit_events
 
         cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
         if len(cleaned) > 4:
-            wrote = append_user_memory(
+            wrote = append_group_memory(
+                str(group_id or ''),
                 str(user_id or ''),
                 cleaned,
-                group_id=str(group_id or ''),
+                sender_card=str(sender_card or ''),
+                display_name=str(display_name or ''),
+                nickname=str(nickname or ''),
                 source='group_observed_chat',
                 confidence=0.60,
                 message_id=str(message_id or ''),
@@ -917,7 +928,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if wrote:
                 return '__NO_REPLY__', audit_events
         else:
-            audit_events.append({'event_type': 'user_memory_global_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
+            audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
             return '__NO_REPLY__', audit_events
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
@@ -1011,6 +1022,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         profile_summary = summarize_user_profile(user_profile, include_private=True)
         recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
         affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
+        persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
+        user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
+        group_memory_ctx = {
+            'enabled': bool(str(group_id or '').strip()),
+            'group_id': str(group_id or ''),
+            'path': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
+            'address': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
+            'status': 'available' if str(group_id or '').strip() else 'absent_for_private_turn',
+        }
         direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
         long_openclaw_mode = bool(task_type in {'search', 'analysis', 'explain'} or len(current_text) > 60 or any(term in current_text for term in ['查', '搜', '最新', '下载', '测试版', '资格', '开放', 'iOS']))
         compact_profile_summary = profile_summary[:800] if long_openclaw_mode else profile_summary
@@ -1041,7 +1061,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             'user_profile_context': {
                 'enabled': True,
                 'user_id': str(user_id or ''),
+                'profile_path': str(user_profile_path(str(user_id or ''))),
                 'profile_summary': compact_profile_summary,
+                'recent_context_path': str(user_recent_ctx.get('path') or ''),
+                'recent_context_entries': list(user_recent_ctx.get('entries') or []),
                 'recent_user_memory_count': recent_user_memory_count,
                 'groups_seen': compact_groups_seen,
                 'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
@@ -1057,7 +1080,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             'debug_backend': '' if hard_compact else (debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent'),
             'debug_force_persistent_fail': False if hard_compact else bool(debug_force_persistent_fail),
             'conversation_context': {'recent': compact_recent, 'summary': ''},
-            'memory': {'persona_context': ''},
+            'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
+            'user_recent_context': user_recent_ctx,
+            'group_memory_context': group_memory_ctx,
             'knowledge_context': [],
             'answer_draft': '',
             'knowledge_memory_miss': False,
@@ -1165,11 +1190,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})
     except Exception as exc:
         audit_events.append({'event_type': 'persistent_dispatch_failed', 'payload': {'content': content, 'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500]}})
-        reply = '这个我现在不太确定喵。'
+        reply = 'NO_REPLY'
     finally:
         if acquired_sync_lock:
             release(conversation_id)
 
     reply = final_outbound_text_guard(reply)
-    append_turn(user_id, group_id, 'assistant', reply)
+    _append_conversation_turn(user_id, group_id, 'assistant', reply)
     return reply, audit_events

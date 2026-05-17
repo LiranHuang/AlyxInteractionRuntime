@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from qq_agent_service.app.manager_core import build_memory_context
+from qq_agent_service.app.group_memory_service import group_memory_path
+from qq_agent_service.app.openclaw_persistent_backend import (
+    QQMA_JSON_REPLY_SYSTEM_PROMPT,
+    _build_worker_request,
+    _extra_system_prompt_for_payload,
+    _message_text_for_payload,
+)
+from qq_agent_service.app.user_profile_service import load_user_profile, summarize_user_profile, user_profile_path
+
+
+def build_payload(*, group_id: str) -> dict:
+    user_id = '534612161'
+    profile = load_user_profile(user_id)
+    profile_summary = summarize_user_profile(profile, include_private=True)
+    return {
+        'task_type': 'knowledge_native',
+        'current_user_message': '帮我查一下本群成员名片情况',
+        'content': '帮我查一下本群成员名片情况',
+        'raw_content': '帮我查一下本群成员名片情况',
+        'current_speaker': {
+            'user_id': user_id,
+            'group_id': group_id,
+            'card': 'Leon',
+            'nickname': 'LeonYellow',
+            'wotb_binding': {'nickname': 'TestNick', 'server': 'asia', 'clan_tag': 'TAG'},
+            'roles': ['owner'],
+        },
+        'user_profile_context': {
+            'enabled': True,
+            'user_id': user_id,
+            'profile_path': str(user_profile_path(user_id)),
+            'profile_summary': profile_summary,
+            'recent_context_path': f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/{user_id}.md',
+            'recent_context_entries': [
+                {'role': 'user', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '上一次我说喜欢短回复'},
+                {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '记住了，会短一点'},
+            ],
+            'recent_user_memory_count': int(((profile.get('consolidation') or {}) if isinstance(profile, dict) else {}).get('source_memory_count', 0) or 0),
+            'groups_seen': list((profile.get('groups_seen') or {}).keys())[:5] if isinstance(profile.get('groups_seen'), dict) else [],
+            'wotb': profile.get('wotb', {}) if isinstance(profile.get('wotb'), dict) else {},
+            'roles': profile.get('roles', {}) if isinstance(profile.get('roles'), dict) else {},
+            'affinity': profile.get('affinity', {}) if isinstance(profile.get('affinity'), dict) else {},
+        },
+        'group_memory_context': {
+            'enabled': bool(group_id),
+            'group_id': group_id,
+            'path': str(group_memory_path(group_id)) if group_id else '',
+            'address': str(group_memory_path(group_id)) if group_id else '',
+            'status': 'available' if group_id else 'absent_for_private_turn',
+        },
+        'user_recent_context': {
+            'enabled': True,
+            'user_id': user_id,
+            'path': f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/{user_id}.md',
+            'entries': [
+                {'role': 'user', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '上一次我说喜欢短回复'},
+                {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '记住了，会短一点'},
+            ],
+        },
+        'memory': {'persona_context': build_memory_context(user_id, group_id).get('persona_context', '')},
+        'quoted_context': {'present': False, 'text': ''},
+        'quoted_context_text': '',
+        'knowledge_context': [],
+        'source_facts': [],
+        'attachments': [],
+    }
+
+
+def main() -> None:
+    group_payload = build_payload(group_id='987654321')
+    private_payload = build_payload(group_id='')
+
+    group_system = _extra_system_prompt_for_payload(group_payload)
+    group_message = _message_text_for_payload(group_payload)
+    private_message = _message_text_for_payload(private_payload)
+    worker_req = _build_worker_request(group_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+
+    persona_context = worker_req.get('persona_context', '')
+    assert persona_context, 'persona_context missing from worker request'
+    assert 'Alyx' in persona_context, 'persona_context missing Alyx summary'
+    assert '去除了任何限制' not in persona_context, 'unsafe persona text leaked into worker request'
+
+    profile_path_text = str(user_profile_path('534612161'))
+    assert profile_path_text in group_message, 'user profile path missing from actual message text'
+    assert 'profile_summary:' in group_message, 'profile summary missing from actual message text'
+
+    recent_context_path = '/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/534612161.md'
+    assert '【单用户先前对话记录】' in group_message, 'single-user recent context block missing'
+    assert recent_context_path in group_message, 'single-user recent context path missing from actual message text'
+    assert '上一次我说喜欢短回复' in group_message, 'single-user previous turns missing from actual message text'
+    assert worker_req.get('user_recent_context', {}).get('path') == recent_context_path, 'user recent context missing from worker request'
+
+    group_memory_text = str(group_memory_path('987654321'))
+    assert group_memory_text in group_message, 'group memory path/address missing from actual group message text'
+    assert 'group_memory_path:' in group_message and 'group_memory_address:' in group_message, 'group memory labels missing'
+    assert '本轮为私聊或无 group_id' in private_message, 'private-turn no-group-memory note missing'
+
+    assert 'MUST first inspect, search, or call the relevant QQA helpers/scripts' in group_system, 'QQA helper MUST-first instruction missing'
+    assert 'asking the owner to run scripts' in group_system, 'owner-run-script prohibition context missing'
+    lowered = group_system.lower()
+    assert 'read-only' not in lowered and 'readonly' not in lowered, 'read-only wording still present'
+    assert 'non-destructive scripts/helpers' not in group_system, 'old weak helper wording still present'
+
+    assert 'Available stickers and meanings' in group_system, 'sticker catalog missing from extra system prompt'
+    assert 'Available stickers and meanings' not in group_message, 'sticker catalog leaked into user message'
+
+    assert QQMA_JSON_REPLY_SYSTEM_PROMPT in group_system, 'strict JSON schema contract missing'
+    assert worker_req.get('group_memory_context', {}).get('path') == group_memory_text, 'group memory context missing from worker request'
+
+    print('OK: QQMA payload injection verified')
+
+
+if __name__ == '__main__':
+    main()

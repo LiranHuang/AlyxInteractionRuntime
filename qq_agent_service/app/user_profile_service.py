@@ -27,6 +27,10 @@ def _profile_path(user_id: str) -> Path:
     return PROFILE_ROOT / f'{str(user_id).strip()}.json'
 
 
+def user_profile_path(user_id: str) -> Path:
+    return _profile_path(user_id)
+
+
 def _sanitize_preview(text: str, limit: int = 120) -> str:
     value = ' '.join(str(text or '').split())
     for token in ['token', 'auth-profile', 'cookie', '密码', '密钥', 'apikey', 'api key']:

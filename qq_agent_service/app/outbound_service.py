@@ -11,6 +11,7 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
+from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
@@ -76,15 +77,18 @@ def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = N
     s = str(text or '').strip()
     if not s:
         return s, False
-    # strip only leading plain @xxx prefix; keep body @ mentions untouched
-    m = re.match(r'^@[^\s]{1,40}\s+', s)
-    if m:
-        return s[m.end():].lstrip(), True
+    # Strip exact display-name prefixes before the generic no-space form. QQ
+    # display names/cards may contain spaces, e.g. "Wait What？"; using the
+    # generic regex first would strip only "@Wait " and leak "What？".
     if display_names:
         for d in display_names:
             dn = str(d or '').strip()
             if dn and s.startswith(f'@{dn} '):
                 return s[len(dn) + 2:].lstrip(), True
+    # strip only leading plain @xxx prefix; keep body @ mentions untouched
+    m = re.match(r'^@[^\s]{1,40}\s+', s)
+    if m:
+        return s[m.end():].lstrip(), True
     return s, False
 
 
@@ -155,6 +159,89 @@ def build_image_segment(image_url_or_path: str, *, source: str = '', log_event: 
     }
 
 
+
+def reply_has_sticker_tokens(text: str) -> bool:
+    return has_sticker_token(text)
+
+
+def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any] | None = None, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> list[dict[str, Any]]:
+    segments: list[dict[str, Any]] = []
+    for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
+        segments.append({'type': 'at', 'data': {'qq': str(uid)}})
+        segments.append({'type': 'text', 'data': {'text': ' '}})
+    sticker_count = 0
+    text_count = 0
+    for part in split_text_and_stickers(text):
+        if part.get('type') == 'sticker':
+            path = str(part.get('path') or '').strip()
+            if path:
+                segments.append({'type': 'image', 'data': {'file': path}})
+                sticker_count += 1
+        else:
+            value = str(part.get('text') or '')
+            if value:
+                segments.append({'type': 'text', 'data': {'text': value}})
+                text_count += 1
+    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20])
+    return segments
+
+
+def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
+    if not reply_has_sticker_tokens(text):
+        return send_group_text(group_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+    prepared = _prepare_text(str(text or ''), source)
+    if not str(prepared or '').strip():
+        return {'success': False, 'skipped': True, 'reason': 'empty'}
+    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    if suppress:
+        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+    segments = build_reply_segments(prepared, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+    if not segments:
+        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+    audit('outbound_mixed_sticker_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), segment_count=len(segments), message_preview=preview_text(prepared, 120))
+    return send_group_segments(group_id, segments, source=source or 'group_sticker_reply_mixed', context=context)
+
+
+def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    normalized: list[dict[str, Any]] = []
+    for seg in list(segments or []):
+        if not isinstance(seg, dict):
+            continue
+        st = str(seg.get('type') or '').strip().lower()
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        if st == 'image':
+            image_input = str(data.get('file') or '')
+            img_seg, _ = build_image_segment(image_input, source=source or 'private_segments', log_event='outbound_private_image_segment_normalized')
+            normalized.append(img_seg)
+        elif st != 'at':
+            normalized.append(seg)
+    audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
+    res = get_napcat_client().send_private_segments(user_id, normalized)
+    ok = bool(res.get('ok'))
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]')
+    audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
+    return payload
+
+
+def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+    if not reply_has_sticker_tokens(text):
+        return send_private_text(user_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
+    prepared = _prepare_text(str(text or ''), source)
+    if not str(prepared or '').strip():
+        return {'success': False, 'skipped': True, 'reason': 'empty'}
+    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    if suppress:
+        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+    segments = build_reply_segments(prepared, source=source or 'private_sticker_reply_mixed', context=context)
+    if not segments:
+        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+    audit('outbound_private_mixed_sticker_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), segment_count=len(segments), message_preview=preview_text(prepared, 120))
+    return send_private_segments(user_id, segments, source=source or 'private_sticker_reply_mixed', context=context)
+
+
 def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
@@ -167,7 +254,19 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     resolved_mentions = _resolve_mentions(context, mention_user_ids, mention_sender)
-    prepared, stripped = strip_leading_plain_at_prefix(prepared)
+    ctx = context or {}
+    display_names = [
+        ctx.get('display_name'),
+        ctx.get('sender_card'),
+        ctx.get('nickname'),
+    ]
+    current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
+    display_names.extend([
+        current_speaker.get('display_name'),
+        current_speaker.get('card'),
+        current_speaker.get('nickname'),
+    ])
+    prepared, stripped = strip_leading_plain_at_prefix(prepared, display_names=display_names)
     if stripped:
         audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(prepared, 120))
     audit('outbound_mentions_resolved', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120))

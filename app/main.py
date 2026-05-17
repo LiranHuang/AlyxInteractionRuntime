@@ -34,8 +34,8 @@ from qq_agent_service.app.config_service import load_runtime_config  # type: ign
 from qq_agent_service.app.output_filter import prepare_reply, extract_clean_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
-from qq_agent_service.app.user_memory_service import append_user_memory, load_user_memory_file  # type: ignore
-from qq_agent_service.app.outbound_service import send_group_text, send_private_text  # type: ignore
+from qq_agent_service.app.group_memory_service import append_group_memory  # type: ignore
+from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
 from qq_agent_service.skills.wotb_stats import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
@@ -453,9 +453,9 @@ def _has_sensitive_for_memory(text: str) -> bool:
     return False
 
 
-def _non_mention_capture_user_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str) -> None:
+def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '') -> None:
     clean = _strip_all_mentions_for_memory(raw_text, message_segments, self_id)
-    audit('non_mention_user_memory_capture_started', {
+    audit('group_memory_capture_started', {
         'group_id': str(group_id or ''),
         'user_id': str(user_id or ''),
         'message_id': str(message_id or ''),
@@ -464,7 +464,7 @@ def _non_mention_capture_user_memory(group_id: str, user_id: str, message_id: st
         'preview': clean[:80],
     })
     if len(clean) <= 4:
-        audit('non_mention_user_memory_capture_skipped_short', {
+        audit('group_memory_capture_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
@@ -473,7 +473,7 @@ def _non_mention_capture_user_memory(group_id: str, user_id: str, message_id: st
         })
         return
     if _has_sensitive_for_memory(clean):
-        audit('non_mention_user_memory_capture_skipped_sensitive', {
+        audit('group_memory_capture_skipped_sensitive', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
@@ -481,21 +481,19 @@ def _non_mention_capture_user_memory(group_id: str, user_id: str, message_id: st
             'source': 'group_observed_chat',
         })
         return
-    msg_id = str(message_id or '').strip()
-    if msg_id:
-        existing = load_user_memory_file(str(user_id or ''))
-        if f'[message_id: {msg_id}]' in existing:
-            audit('non_mention_user_memory_capture_skipped_duplicate', {
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
-                'message_id': msg_id,
-                'clean_chars': len(clean),
-                'source': 'group_observed_chat',
-            })
-            return
-    wrote = append_user_memory(str(user_id or ''), clean, group_id=str(group_id or ''), source='group_observed_chat', confidence=0.60, message_id=msg_id)
+    wrote = append_group_memory(
+        str(group_id or ''),
+        str(user_id or ''),
+        clean,
+        sender_card=str(sender_card or ''),
+        display_name=str(display_name or ''),
+        nickname=str(nickname or ''),
+        source='group_observed_chat',
+        confidence=0.60,
+        message_id=str(message_id or '').strip(),
+    )
     if wrote:
-        audit('non_mention_user_memory_capture_written', {
+        audit('group_memory_capture_written', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
@@ -843,9 +841,9 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
             if scene == 'group':
-                result = send_group_text(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or '')}, mention_sender=True)
+                result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_sender=True)
             else:
-                result = send_private_text(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id})
+                result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id})
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
             sent.append(result)
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
@@ -956,6 +954,65 @@ async def static_weekly_report(file_path: str):
         raise HTTPException(status_code=403, detail='forbidden')
 
 
+SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT = {
+    'essence',
+    'group_upload',
+    'group_admin',
+    'group_decrease',
+    'group_ban',
+    'friend_add',
+    'group_msg_emoji_like',
+    'group_recall',
+    'friend_recall',
+    'offline_file',
+    'client_status',
+}
+SYSTEM_NOTIFY_SUBTYPES_IGNORED_FOR_CHAT = {
+    'poke',
+    'honor',
+    'lucky_king',
+    'title',
+    'profile_like',
+    'input_status',
+}
+SYSTEM_META_EVENT_TYPES_IGNORED_FOR_CHAT = {'heartbeat', 'lifecycle'}
+SYSTEM_NOTICE_HINT_KEYS = (
+    'notice_type',
+    'request_type',
+    'meta_event_type',
+    'message_sent_type',
+    'operator_id',
+    'target_id',
+    'sub_type',
+)
+
+
+def _is_system_event_ignored_for_chat(body: dict[str, Any]) -> tuple[bool, str]:
+    post_type = str(body.get('post_type', '') or '').strip()
+    notice_type = str(body.get('notice_type', '') or '').strip()
+    sub_type = str(body.get('sub_type', '') or '').strip()
+    meta_event_type = str(body.get('meta_event_type', '') or '').strip()
+    if post_type == 'message':
+        return False, ''
+    if post_type == 'message_sent' or str(body.get('message_sent_type', '') or '') == 'self':
+        return True, 'self_sent'
+    if post_type == 'meta_event':
+        return True, f'meta_event:{meta_event_type or "unknown"}'
+    if post_type == 'notice':
+        if notice_type == 'group_increase':
+            return False, ''
+        if notice_type in SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT:
+            return True, f'notice:{notice_type}'
+        if notice_type == 'notify' or sub_type in SYSTEM_NOTIFY_SUBTYPES_IGNORED_FOR_CHAT:
+            return True, f'notice:{notice_type or "notify"}:{sub_type or "unknown"}'
+        return True, f'notice:{notice_type or "unknown"}'
+    if post_type == 'request':
+        return True, f'request:{str(body.get("request_type", "") or "unknown")}'
+    if not post_type and any(key in body for key in SYSTEM_NOTICE_HINT_KEYS) and 'message_type' not in body:
+        return True, f'system_event:{notice_type or sub_type or meta_event_type or "unknown"}'
+    return False, ''
+
+
 @app.post('/api/v1/messages/send')
 async def send_message(request: Request):
     body = await request.json()
@@ -1005,6 +1062,20 @@ async def napcat_webhook(request: Request):
         rename_result = join_card_rename.handle_group_increase(body, audit=audit)
         welcome_result = join_welcome.handle_group_increase(body, rename_result=rename_result, audit=audit)
         return JSONResponse({'accepted': True, 'handled': True, 'rename_result': rename_result, 'welcome_result': welcome_result})
+
+    ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
+    if ignored_system_event:
+        audit('inbound_napcat_system_event_ignored', {
+            'reason': ignore_reason,
+            'post_type': str(body.get('post_type', '') or ''),
+            'notice_type': str(body.get('notice_type', '') or ''),
+            'sub_type': str(body.get('sub_type', '') or ''),
+            'message_type': str(body.get('message_type', '') or ''),
+            'group_id': str(body.get('group_id', '') or ''),
+            'user_id': str(body.get('user_id', '') or ''),
+            'message_id': str(body.get('message_id', '') or ''),
+        })
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': ignore_reason})
 
     route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
     envelope = normalize_napcat_event(body, route_key)
@@ -1118,6 +1189,21 @@ async def napcat_webhook(request: Request):
     nickname = str(metadata.get('sender_nickname', '') or metadata.get('nickname', '') or '').strip()
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
     if scene == 'group':
+        try:
+            if str(user_id or '') != str(self_id or ''):
+                _capture_group_memory(
+                    str(group_id or ''),
+                    str(user_id or ''),
+                    str(envelope.get('message_id', '') or ''),
+                    str(raw_text or ''),
+                    message_segments,
+                    str(self_id or ''),
+                    sender_card=str(sender_card or ''),
+                    display_name=str(display_name or ''),
+                    nickname=str(nickname or ''),
+                )
+        except Exception as exc:
+            audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
         tm_ctx = {
             'scene': scene,
             'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
@@ -1155,11 +1241,6 @@ async def napcat_webhook(request: Request):
                 team_match.maybe_process_team_match_due_tasks(tm_ctx)
             except Exception as exc:
                 audit('team_match_due_task_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            try:
-                if str(user_id or '') != str(self_id or ''):
-                    _non_mention_capture_user_memory(str(group_id or ''), str(user_id or ''), str(envelope.get('message_id', '') or ''), str(raw_text or ''), message_segments, str(self_id or ''))
-            except Exception as exc:
-                audit('non_mention_user_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
             try:
                 local = non_at_group_route(clean_content, tm_ctx)
                 if isinstance(local, dict) and local.get('handled'):

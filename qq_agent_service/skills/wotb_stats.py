@@ -2063,7 +2063,23 @@ def _update_binding_snapshot(context: dict[str, Any], binding: dict[str, Any], p
     if profile.get('_id'):
         binding['account_id'] = int(profile.get('_id') or binding.get('account_id') or 0)
         binding['player_id'] = str(profile.get('_id') or binding.get('player_id') or '')
-    for k in ('last_battle_time', 'battles', 'winrate', 'clan', 'last_profile_fetched_at'):
+    clan_info = bundle.get('clan_info') if isinstance(bundle.get('clan_info'), dict) else {}
+    clan_snapshot = {
+        'clan_id': clan_info.get('clan_id'),
+        'clan_name': str(clan_info.get('clan_name') or ''),
+        'clan_tag': str(clan_info.get('clan_tag') or ''),
+        'role': str(clan_info.get('role') or ''),
+        'role_raw': str(clan_info.get('role_raw') or clan_info.get('role') or ''),
+        'joined_at': clan_info.get('joined_at'),
+        'role_source': str(bundle.get('_profile_source') or 'api_profile'),
+        'role_fetched_at': str(bundle.get('_realtime_fetched_at') or _utc_now().isoformat()),
+        'role_error': '',
+    }
+    if clan_snapshot.get('clan_tag') or clan_snapshot.get('clan_name'):
+        binding['clan'] = clan_snapshot
+    else:
+        binding.pop('clan', None)
+    for k in ('last_battle_time', 'battles', 'winrate', 'last_profile_fetched_at'):
         binding.pop(k, None)
     return clan_change_text
 
@@ -2142,6 +2158,14 @@ def _query_profile_by_candidate(context: dict[str, Any], candidate: dict[str, An
     if bound_uid:
         with contextlib.suppress(Exception):
             _sync_permissions_from_wotb_profile(context, bound_uid, profile, bundle, source='target_user_stats' if not force_refresh else 'force_refresh', emit_user_note=False)
+        with contextlib.suppress(Exception):
+            bindings = _load_bindings()
+            bucket = _get_scope_bucket(bindings, context)
+            row = bucket.get(str(bound_uid))
+            if isinstance(row, dict):
+                _update_binding_snapshot(context, row, profile, bundle)
+                _save_bindings(bindings)
+                _log('wotb_binding_snapshot_refreshed_from_query', {'user_id': str(bound_uid), 'account_id': str(profile.get('_id') or account_id), 'nickname': str(profile.get('nickname') or nickname), 'clan_tag': str(((bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}).get('clan_tag') or ''), 'source': source})
     _log('wotb_trace_profile_normalized', _trace_payload(context, query=nickname, resolved_nickname=str(profile.get('nickname') or nickname), account_id=str(profile.get('_id') or account_id), server=str(profile.get('region') or server), last_battle=_fmt_date(profile.get('last_battle_time'))))
     _store_detail_query_context(context, nickname=str(profile.get('nickname') or nickname), server=str(profile.get('region') or server), player_id=str(profile.get('_id') or account_id), source=source)
     reply = _format_profile_reply(bundle)

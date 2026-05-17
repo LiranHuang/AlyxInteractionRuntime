@@ -48,6 +48,7 @@ KB_PIPELINE_VERSION = 'kb_pipeline_2024_versions_v3'
 KNOWLEDGE_SNIPPET_MAX_CHARS = 500
 KNOWLEDGE_SUMMARY_CHARS = 500
 KNOWLEDGE_REFERENCE_KEYWORDS = ['知识库', '文献库', '档案库', '资料库', '库里有什么', '有哪些内容', '收录了什么']
+QQMA_JSON_REPLY_CONTRACT = '输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。顶层字段固定为 reply、safety、reason、affinity；affinity 必须是对象，格式为 {delta:0, confidence:0.5, reason_tag:"unclear", reason:""}，没有亲密度变化时使用这些默认值。reply 为空字符串表示静默不回复。'
 
 
 def load_config() -> dict:
@@ -189,13 +190,31 @@ def _is_sensitive(text: str) -> bool:
     return any(term in lowered for term in SENSITIVE_TERMS)
 
 
-def _truncate_list(values: list[str], limit: int = 3) -> list[str]:
+def _clean_persona_text(value: Any, max_chars: int = 200) -> str:
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    if _is_sensitive(text):
+        return ''
+    text = re.sub(r'\s+', ' ', text)
+    return text[:max_chars]
+
+
+def _truncate_list(values: list[str], limit: int = 10, max_chars: int = 200) -> list[str]:
     cleaned = []
     for value in values:
-        text = str(value or '').strip()
+        text = _clean_persona_text(value, max_chars=max_chars)
         if text and text not in cleaned:
-            cleaned.append(text[:40])
+            cleaned.append(text)
     return cleaned[:limit]
+
+
+def _persona_values(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item or '') for item in value]
+    if isinstance(value, str):
+        return [value]
+    return []
 
 
 def build_memory_context(user_id: str, group_id: str) -> dict:
@@ -206,19 +225,30 @@ def build_memory_context(user_id: str, group_id: str) -> dict:
     alyx_style = persona.get('alyx_style', {}) if isinstance(persona, dict) else {}
     group_override = persona.get('group_persona_overrides', {}).get(group_id, {}) if isinstance(persona.get('group_persona_overrides', {}), dict) else {}
     user_note = persona.get('user_notes', {}).get(user_id, '') if isinstance(persona.get('user_notes', {}), dict) else ''
-    tone = str(group_override.get('tone') or group_profile.get('tone') or alyx_style.get('tone') or '')[:60]
-    topics = _truncate_list(list(group_override.get('common_topics', []) or group_profile.get('common_topics', []) or alyx_style.get('common_topics', []) or []))
-    style_notes = _truncate_list(list(group_override.get('style_notes', []) or group_profile.get('style_notes', []) or alyx_style.get('style_notes', []) or []))
-    interaction_patterns = _truncate_list(list(group_override.get('interaction_patterns', []) or group_profile.get('interaction_patterns', []) or alyx_style.get('interaction_patterns', []) or []))
-    persona_context = f"你是Alyx，{tone}。本群常聊{('、'.join(topics) or '日常话题')}，回答要自然、像群里一个人。"
+    tone = _clean_persona_text(group_override.get('tone') or group_profile.get('tone') or alyx_style.get('tone') or '', max_chars=120)
+    identity_notes = _truncate_list(_persona_values(group_override.get('identity') or alyx_style.get('identity')), limit=20, max_chars=600)
+    relationship_notes = _truncate_list(_persona_values(group_override.get('relationship') or alyx_style.get('relationship')), limit=10, max_chars=300)
+    topics = _truncate_list(list(group_override.get('common_topics', []) or group_profile.get('common_topics', []) or alyx_style.get('common_topics', []) or []), limit=10, max_chars=120)
+    style_notes = _truncate_list(list(group_override.get('style_notes', []) or group_profile.get('style_notes', []) or alyx_style.get('style_notes', []) or []), limit=10, max_chars=300)
+    interaction_patterns = _truncate_list(list(group_override.get('interaction_patterns', []) or group_profile.get('interaction_patterns', []) or alyx_style.get('interaction_patterns', []) or []), limit=10, max_chars=300)
+    persona_parts = [f"你是Alyx，{tone or '猫猫助手'}"]
+    if identity_notes:
+        persona_parts.append('设定：' + '、'.join(identity_notes))
+    if relationship_notes:
+        persona_parts.append('关系：' + '、'.join(relationship_notes))
+    if topics:
+        persona_parts.append('本群常聊：' + '、'.join(topics))
     if style_notes:
-        persona_context += f" 风格上注意{'、'.join(style_notes)}。"
+        persona_parts.append(f"风格上注意{'、'.join(style_notes)}")
     if interaction_patterns:
-        persona_context += f" 常见互动方式是{'、'.join(interaction_patterns)}。"
+        persona_parts.append(f"常见互动方式是{'、'.join(interaction_patterns)}")
     if user_note:
-        persona_context += f" 当前用户偏好：{str(user_note)[:40]}。"
+        cleaned_user_note = _clean_persona_text(user_note, max_chars=160)
+        if cleaned_user_note:
+            persona_parts.append(f"当前用户偏好：{cleaned_user_note}")
+    persona_context = '。'.join(part.strip('。') for part in persona_parts if part) + f"。 {QQMA_JSON_REPLY_CONTRACT}"
     return {
-        'persona_context': persona_context[:200],
+        'persona_context': persona_context[:9999],
         'tone': tone,
         'common_topics': topics,
         'style_notes': style_notes,
@@ -399,17 +429,22 @@ def _basic_help_reply(expanded: bool) -> str:
             '- 末日 / 探索 / 建设 / 救援\n'
             '- 我的资产 / 铁血军火库\n'
             '- 天气、新闻、路线等联网查询\n\n'
-            '更多指令：\n'
-            '- help 展开\n'
-            '- help 副团长\n'
-            '- help 团长\n\n'
+            '专题帮助：\n'
+            '- help WOTB账号 / 鹿管签到 / 牛牛决斗 / 铁血农场 / 末日\n'
+            '- help 军团功勋 / 组队匹配 / 群等级 / 用户画像与好感度\n'
+            '- help 军团周报 / 入群审核 / 联网查询 / 管理\n'
+            '- help 副团长 / help 团长 / help master <密钥>\n\n'
             '发送 help 展开 可查看完整基础指令。'
         )[:1400]
     return (
         '【基础功能（展开）】\n\n'
         '1. 帮助\n'
         '- help / 帮助 / 指令 / 功能 / 菜单\n'
-        '- help 展开\n\n'
+        '- help 展开\n'
+        '- help WOTB账号 / 鹿管签到 / 牛牛决斗 / 铁血农场 / 末日\n'
+        '- help 军团功勋 / 组队匹配 / 群等级 / 用户画像与好感度\n'
+        '- help 军团周报 / 入群审核 / 改名片 / 联网查询 / 管理\n'
+        '- help 副团长 / help 团长 / help master <密钥>\n\n'
         '2. WOTB 账号\n'
         '- 绑定WOTB账号 <昵称>\n'
         '- 绑定坦闪账号 <昵称>\n'
@@ -640,6 +675,154 @@ def _master_help_reply(expanded: bool) -> str:
     )[:1400]
 
 
+TOPIC_HELP_ALIASES = {
+    'wotb': {'wotb', 'wotb账号', '战绩', '坦闪', '闪击战', '军团查询'},
+    'deer': {'鹿', '鹿管', '鹿管签到', '鹿签到'},
+    'niuniu': {'牛牛', '牛牛决斗', '牛子', '牛子决斗'},
+    'farm': {'铁血农场', '农场'},
+    'zombie': {'末日', '最后据点', '基地', '末日基地'},
+    'merit': {'军团功勋', '功勋', '资产', '军火库', '我的资产'},
+    'team': {'组队', '组队匹配', '匹配'},
+    'level': {'群等级', '群等级额度', '额度'},
+    'profile': {'用户画像', '用户画像与好感度', '画像', '好感度'},
+    'weekly': {'军团周报', '周报', '本周汇报'},
+    'join': {'入群审核', '改名片', '自动改名片', '群名片'},
+    'web': {'联网查询', '知识查询', '联网', '搜索'},
+    'admin': {'管理', '管理工具', '干部', '权限'},
+}
+
+
+def _topic_help_reply(topic: str, expanded: bool) -> str:
+    replies = {
+        'wotb': (
+            '【WOTB / 战绩 / 军团】\n'
+            '- 绑定WOTB账号 <昵称> / 绑定坦闪账号 <昵称> / 绑定账号 <昵称>\n'
+            '- 绑定第1个 / 绑定 ASIA\n'
+            '- 解绑WOTB账号 / 解绑坦闪账号 / 解绑账号（需团长确认）\n'
+            '- 我的战绩 / 我的WOTB / 我的坦闪 / 我的账号\n'
+            '- 详细战绩 / 近况 / 近30天战绩 / 近60天战绩 / 近90天战绩\n'
+            '- 查战绩 <昵称> / 查询战绩 <昵称> / 查玩家 <昵称> / 查询 <昵称> / 查战绩 @用户\n'
+            '- 我的军团 / 查军团 <军团名> / 查询军团 <军团名> / 查军团成员 <军团名>\n'
+            '- 对比战绩 玩家A 和 玩家B / 对比我和 @用户\n'
+            '- 刷新我的战绩 / 刷新战绩 <昵称> / 强制刷新战绩 <昵称> / 刷新军团 <军团名>'
+        ),
+        'deer': (
+            '【鹿管签到】\n'
+            '- 鹿 / 🦌 / 鹿管：今日签到\n'
+            '- 鹿 @用户 / 帮鹿 @用户 / 帮🦌 @用户：帮别人签到\n'
+            '- 看鹿 / 查看日历 / 看鹿 @用户\n'
+            '- 鹿榜 / 🦌榜 / 鹿管排行榜\n'
+            '- 补鹿 15 / 戒鹿 15 / 寸止 15\n'
+            '- 鹿锁 / 鹿解锁\n'
+            '- 鹿帮助 / 鹿管帮助 / 🦌帮助\n'
+            '说明：鹿管签到会在已开启牛牛的群同步触发牛牛锻炼/每日道具。'
+        ),
+        'niuniu': (
+            '【牛牛决斗】\n'
+            '- 我的牛牛 / 牛牛 / 查看牛牛\n'
+            '- 牛牛决斗 @用户 / 牛牛对决 @用户 / 牛子决斗 @用户\n'
+            '- 牛牛道具 / 牛子道具 / 使用道具 放大镜/护裆/偷牛卡/锁长卡/反弹卡\n'
+            '- 牛牛商店 / 牛子商店 / 牛牛购买 <道具>\n'
+            '- 牛牛战绩 / 牛牛记录 / 牛牛战报 / 牛牛历史\n'
+            '- 牛牛榜 / 牛牛排行 / 牛牛月榜 / 牛牛赛季 / 牛牛冠军\n'
+            '- 牛牛通缉 @用户 / 牛牛贴贴 @用户 / 牛牛合体 @用户\n'
+            '- 重开牛牛 / 重置牛牛 / 牛牛帮助'
+        ),
+        'farm': (
+            '【铁血农场】\n'
+            '- 铁血农场 / 我的农场 / 农场 / 他的农场 @用户 / 农场电视\n'
+            '- 种田/种植 <作物> [数量] / 施肥 / 浇水 / 收获 / 偷菜 @用户 / 钓鱼\n'
+            '- 农场商店 / 农场家具 / 农场购买 <名称> / 使用道具 <道具名>\n'
+            '- 购买农田 / 农场建筑 / 升级建筑 <名称> / 农场小屋\n'
+            '- 农场加工 / 加工 <成品名>\n'
+            '- 农场专精 / 选择专精 <种植户/渔夫/后勤官/工匠>\n'
+            '- 农场订单 / 今日订单 / 农场委托 / 农场灾害 / 购买保险\n'
+            '- 军团后勤订单 / 后勤提交 <物品名> <数量|全部>\n'
+            '- 出售收成 / 农场出售 <物品名> [数量] / 农场币充值 <功勋数> / 农场币提现 <功勋数>\n'
+            '- 农场图鉴 / 农场排行 / 农场帮助 / help 铁血农场 展开'
+        ),
+        'zombie': (
+            '【最后据点 / 末日基地】\n'
+            '- 基地 / 我的基地 / 末日 / 最后据点\n'
+            '- 探索 <区域> / 搜刮 <区域>：超市、医院、警局、工地、居民区、地铁站\n'
+            '- 建设 <设施> / 升级 <设施>\n'
+            '- 救援 / 清剿 / 基地仓库 / 幸存者 / 资源点\n'
+            '- 结盟 @用户 / 解除结盟 @用户 / 我的盟友\n'
+            '- 末日帮助 / 基地帮助 / 最后据点帮助 / help 末日 展开\n'
+            '说明：最后据点和铁血农场完全隔离。'
+        ),
+        'merit': (
+            '【我的资产 / 功勋 / 军火库】\n'
+            '- 我的资产 / 查看我的资产 / 我的仓库 / 我的功勋\n'
+            '- 功勋账单 / 我的功勋流水\n'
+            '- 铁血军火库 / 军火库 / 查看商品\n'
+            '- 我的订单 / 查看我的订单 / 查看订单 <订单号> / 取消订单 <订单号>\n'
+            '- 团长：查看军团基金 / 查看分团账户 / 查看军团经济 / 军团基金流水\n'
+            '- 团长：查看功勋排行榜 / 扣除功勋 @用户 <数量> 原因 <原因>\n'
+            '- 管理订单：查看军火库订单 / 完成订单 <订单号> / 退款订单 <订单号>\n'
+            '说明：军火库普通自助购买已关闭；牛牛/农场购买走各自专用入口。'
+        ),
+        'team': (
+            '【组队匹配】\n'
+            '- 发起：有人组队吗 / 有人组队嘛 / 有没有组队 / 我要组队 / 组队 / 求组队 / 双排 / 三排 / 开黑\n'
+            '- 补充：排位模式 10级 / 评级 8级\n'
+            '- 加入：我来 / 我也组 / +1 / 带我 / 加我 / 邀我 / 拉我\n'
+            '- 取消：取消匹配 / 取消组队 / 停止匹配 / 不找了\n'
+            '- 查看：查看组队匹配状态'
+        ),
+        'level': (
+            '【群等级 / 每日额度】\n'
+            '- 我的群等级 / 查我的群等级\n'
+            '- 查群等级 @用户 / 查群等级 <QQ号>\n'
+            '- 查本群等级排行\n'
+            '- 群等级额度 / 每日对话次数规则\n'
+            '说明：群等级影响每日 QQMA 对话额度。'
+        ),
+        'profile': (
+            '【用户画像与好感度】\n'
+            '- 我的画像 / 查看我的画像\n'
+            '- 清除我的画像 / 清除我的记忆\n'
+            '- 我的记忆 / 查看我的记忆\n'
+            '- 我的好感度 / 查看我的好感度\n'
+            '- Master：查看/调整/重置 @用户 好感度'
+        ),
+        'weekly': (
+            '【HHC 军团周报】\n'
+            '- 分团群直接发送军团任务截图：自动 OCR 收集\n'
+            '- 本周汇报 / 本周进度 / 汇报 + 截图\n'
+            '- 查看本周汇报状态\n'
+            '- 生成本周汇报 / 生成周报（团长及以上）\n'
+            '- 自动生成本周汇报（达到截止条件时）\n'
+            '- 转发周报到主群\n'
+            '- 修正本周 <分团> 进度 <x/10>\n'
+            '默认截止：每周三 12:00（北京时间）。'
+        ),
+        'join': (
+            '【入群审核 / 自动改名片】\n'
+            '- 入群申请会自动校验游戏ID、意向分团和 WOTB 昵称\n'
+            '- 加群后自动设置名片：分团 + 游戏ID\n'
+            '- 管理：查看加群审核记录 / 查看待设置名片 / 清理过期加群记录\n'
+            '- 名片整改：检查群名片格式 / 预览群名片整改 / 执行群名片整改 / 回滚上次群名片整改\n'
+            '示例名片：A团 LeonYellow。'
+        ),
+        'web': (
+            '【联网 / 知识查询】\n'
+            '- 可直接问：天气、新闻、路线、火车、电影、资料、事件、梗源等\n'
+            '- 群内近期事件优先查群记忆；Alyx 功能问题优先看 help/专题说明\n'
+            '- 不确定时会说明不确定，不编造。'
+        ),
+        'admin': (
+            '【干部/管理入口】\n'
+            '- 干部列表 / 干部天团：查看 master、团长、副团长\n'
+            '- help 副团长：查看副团长可用管理指令\n'
+            '- help 团长：查看团长可用管理指令\n'
+            '- help master <密钥>：查看 Master 维护指令\n'
+            '权限列表已干净化：只保留 master、团长、副团长。'
+        ),
+    }
+    return str(replies.get(topic) or '')[:1400]
+
+
 def _master_help_key() -> str:
     from_env = str(os.environ.get('QQAGENT_MASTER_HELP_KEY', '') or '').strip()
     if from_env:
@@ -652,7 +835,7 @@ def parse_help_command(content: str) -> dict[str, Any]:
     text = _normalize_command_text(content)
     expanded = '展开' in text
     compact = re.sub(r'\s+', ' ', text).strip()
-    if compact in {'help', '帮助', '指令', '功能', '菜单'} or compact in {'help 展开', '帮助 展开'}:
+    if compact in {'help', '帮助', '指令', '功能', '菜单', 'alyx帮助', 'Alyx帮助'} or compact in {'help 展开', '帮助 展开'}:
         return {'is_help': True, 'topic': 'basic', 'expanded': expanded, 'provided_key': ''}
     if compact in {'help 副团长', '副团长帮助', '帮助 副团长', 'help deputy', 'help 副团长 展开', '副团长帮助 展开', 'help deputy 展开'}:
         return {'is_help': True, 'topic': 'deputy', 'expanded': expanded, 'provided_key': ''}
@@ -660,6 +843,13 @@ def parse_help_command(content: str) -> dict[str, Any]:
         return {'is_help': True, 'topic': 'leader', 'expanded': expanded, 'provided_key': ''}
     if compact in {'help admin', '-help admin', 'help 管理员', '管理员帮助', '-help 管理员', 'help master口令', '-help master口令'}:
         return {'is_help': True, 'topic': 'deprecated_admin', 'expanded': expanded, 'provided_key': ''}
+    topic_match = re.match(r'^(?:help|帮助)\s+(.+?)(?:\s+展开)?$', compact, flags=re.I)
+    if topic_match:
+        raw_topic = str(topic_match.group(1) or '').strip()
+        if raw_topic.lower() not in {'master'}:
+            for topic_key, aliases in TOPIC_HELP_ALIASES.items():
+                if raw_topic in aliases or raw_topic.lower() in {str(x).lower() for x in aliases}:
+                    return {'is_help': True, 'topic': topic_key, 'expanded': expanded, 'provided_key': ''}
     if compact in {'help master', '帮助 master', 'master 帮助'}:
         return {'is_help': True, 'topic': 'master', 'expanded': expanded, 'provided_key': ''}
     m = re.match(r'^(?:help|帮助)\s+master\s+([^\s]+)(?:\s+展开)?$', compact, flags=re.I)
@@ -690,6 +880,9 @@ def get_help_reply(content: str, user_id: str | None) -> tuple[str | None, str |
     if topic == 'leader':
         _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
         return _leader_help_reply(expanded), 'help_leader'
+    if topic in TOPIC_HELP_ALIASES:
+        _log('help_topic_resolved', {'topic': topic, 'expanded': expanded, 'user_id': uid})
+        return _topic_help_reply(topic, expanded), f'help_{topic}'
     if topic == 'master':
         if is_system_master(uid):
             _log('help_master_bypass_for_system_master', {'topic': topic, 'expanded': expanded, 'user_id': uid, 'key_valid': True, 'bypass': True})

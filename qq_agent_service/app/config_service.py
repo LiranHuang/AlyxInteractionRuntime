@@ -84,12 +84,14 @@ def get_external_dependency_roots() -> dict[str, Path]:
     knowledge_root = _resolve_configured_path(str(qqma_cfg.get('knowledge_root', '') or ''), QQMANAGER_KNOWLEDGE_ROOT_FALLBACK)
     wotb_state_root = _resolve_configured_path(str(qqma_cfg.get('wotb_state_root', '') or ''), QQMANAGER_WOTB_STATE_ROOT_FALLBACK)
     memory_knowledge_root = _resolve_configured_path(str(qqma_cfg.get('memory_knowledge_root', '') or ''), QQMANAGER_MEMORY_KNOWLEDGE_ROOT_FALLBACK)
+    group_memory_root = _resolve_configured_path(str(qqma_cfg.get('group_memory_root', '') or ''), memory_root / 'group_memory')
     return {
         'project_root': project_root,
         'memory_root': memory_root,
         'knowledge_root': knowledge_root,
         'wotb_state_root': wotb_state_root,
         'memory_knowledge_root': memory_knowledge_root,
+        'group_memory_root': group_memory_root,
     }
 
 
@@ -111,6 +113,10 @@ def get_qqmanager_wotb_state_root() -> Path:
 
 def get_qqmanager_memory_knowledge_root() -> Path:
     return get_external_dependency_roots()['memory_knowledge_root']
+
+
+def get_qqmanager_group_memory_root() -> Path:
+    return get_external_dependency_roots()['group_memory_root']
 
 
 def get_wotb_bindings_path() -> Path:

@@ -118,7 +118,38 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function extractReply(obj) {
+function contentItemLooksToolCall(item) {
+  if (!item || typeof item !== 'object') return false;
+  const type = String(item.type || '').toLowerCase();
+  return type === 'toolcall' || type === 'tool_call' || type === 'function_call' || !!item.toolCallId || !!item.toolName;
+}
+
+function messageHasToolCall(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  if (contentItemLooksToolCall(msg)) return true;
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  return content.some(contentItemLooksToolCall);
+}
+
+function extractAssistantMessageText(msg) {
+  if (!msg || typeof msg !== 'object' || messageHasToolCall(msg)) return '';
+  const direct = extractAssistantTextFromValue(msg);
+  if (direct) return direct;
+  if (typeof msg.content === 'string') return looksUserEcho(msg.content) ? '' : msg.content;
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  for (let j = content.length - 1; j >= 0; j--) {
+    const item = content[j];
+    if (!item || typeof item !== 'object') continue;
+    const type = String(item.type || '').toLowerCase();
+    if (type && !['text', 'final', 'message_output', 'assistant'].includes(type)) continue;
+    const rawText = typeof item.text === 'string' ? item.text : '';
+    const text = extractAssistantTextFromValue(rawText);
+    if (text) return text;
+  }
+  return '';
+}
+
+export function extractReply(obj) {
   if (!obj) return '';
   const direct = extractAssistantTextFromValue(obj);
   if (direct) return direct;
@@ -127,28 +158,18 @@ function extractReply(obj) {
   for (let i = payloads.length - 1; i >= 0; i--) {
     const payload = payloads[i];
     const authorOk = roleLooksAssistant(payload?.role) || roleLooksAssistant(payload?.author) || roleLooksAssistant(payload?.sender) || typeLooksAssistant(payload?.type);
-    if (!authorOk) continue;
-    const text = extractAssistantTextFromValue(payload);
+    if (!authorOk || messageHasToolCall(payload)) continue;
+    const text = extractAssistantMessageText(payload);
     if (text) return text;
   }
 
   if (Array.isArray(obj.messages)) {
     for (let i = obj.messages.length - 1; i >= 0; i--) {
       const msg = obj.messages[i];
-      const role = String(msg?.role || msg?.author || msg?.sender || msg?.type || '').toLowerCase();
-      const isUser = role === 'user';
       const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
-      if (!authorOk && !isUser) continue;
-      if (authorOk) {
-        const directMsg = extractAssistantTextFromValue(msg);
-        if (directMsg) return directMsg;
-        const content = Array.isArray(msg?.content) ? msg.content : [];
-        for (let j = content.length - 1; j >= 0; j--) {
-          const item = content[j];
-          const text = extractAssistantTextFromValue(item?.text ?? item);
-          if (text) return text;
-        }
-      }
+      if (!authorOk) continue;
+      const text = extractAssistantMessageText(msg);
+      if (text) return text;
     }
   }
   return '';
@@ -416,6 +437,50 @@ function extractProfile(obj, elapsedMs) {
   return profile;
 }
 
+function normalizeEventTimestamp(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 10_000_000_000 ? n * 1000 : n;
+}
+
+function recentSessionSlice(sess, sinceMs) {
+  if (!sess || typeof sess !== 'object' || !Array.isArray(sess.messages)) return sess;
+  const recentMessages = sess.messages.filter((msg) => {
+    const ts = normalizeEventTimestamp(msg?.timestamp || msg?.createdAt || msg?.time || msg?.date);
+    return !ts || ts >= sinceMs;
+  });
+  return { ...sess, messages: recentMessages };
+}
+
+function toolActivitySnapshot(sess, sinceMs) {
+  const recent = recentSessionSlice(sess, sinceMs);
+  const observation = extractManagerToolObservation(recent);
+  const toolActive = !!(
+    observation.execution_trace_present ||
+    observation.tool_summary_present ||
+    observation.system_tools_visible ||
+    Number(observation.tool_call_count || 0) > 0 ||
+    (Array.isArray(observation.tool_names) && observation.tool_names.length > 0)
+  );
+  const signature = JSON.stringify({
+    tool_names: observation.tool_names || [],
+    tool_call_count: Number(observation.tool_call_count || 0),
+    execution_trace_present: !!observation.execution_trace_present,
+    tool_summary_present: !!observation.tool_summary_present,
+    system_tools_visible: !!observation.system_tools_visible,
+    tool_arguments: observation.tool_arguments || [],
+  });
+  return { toolActive, signature, observation };
+}
+
+export function agentWaitIsTerminal(waited) {
+  const status = String(waited?.status || waited?.result?.status || '').toLowerCase();
+  const liveness = String(waited?.livenessState || waited?.result?.livenessState || waited?.state || '').toLowerCase();
+  if (['working', 'running', 'processing', 'pending', 'tool_running'].includes(liveness)) return false;
+  if (!status) return false;
+  return status !== 'timeout' && status !== 'running' && status !== 'processing' && status !== 'pending';
+}
+
 export async function runFlow(caller, req) {
   const started = Date.now();
   const timeoutMs = Number(req.timeout_seconds || 45) * 1000;
@@ -484,21 +549,26 @@ export async function runFlow(caller, req) {
     }
   }
 
-  const requestedModelRefRaw = String(req.model || 'openai-codex/gpt-5.4').trim() || 'openai-codex/gpt-5.4';
+  // Invariant: normal QQMA turns must not set provider/model here.
+  // The OpenClaw session/Gateway owns model selection; this worker only forwards an explicit req.model.
+  const requestedModelRefRaw = String(req.model || '').trim();
+  const hasExplicitModelRef = requestedModelRefRaw.length > 0;
   const isUserMemoryDreaming = String(req.task_type || '') === 'user_memory_dreaming';
-  const defaultUserMemoryDreamingModel = String(process.env.QQMA_USER_MEMORY_DREAMING_MODEL || 'openai-codex/gpt-5.4-mini').trim();
-  const defaultUserMemoryDreamingTail = defaultUserMemoryDreamingModel.split('/').pop().toLowerCase();
-  const safeUserMemoryDreamingModel = defaultUserMemoryDreamingTail.endsWith('-mini') ? defaultUserMemoryDreamingModel : 'openai-codex/gpt-5.4-mini';
   const requestedTail = requestedModelRefRaw.split('/').pop().toLowerCase();
-  const modelRef = isUserMemoryDreaming
-    ? (requestedTail.endsWith('-mini') ? requestedModelRefRaw : safeUserMemoryDreamingModel)
-    : requestedModelRefRaw;
-  if (isUserMemoryDreaming && modelRef !== requestedModelRefRaw) {
-    emitPhase('user_memory_dreaming_model_forced_mini', { requested_model: requestedModelRefRaw, model: modelRef });
+  let modelRef = requestedModelRefRaw;
+  if (hasExplicitModelRef && isUserMemoryDreaming && !requestedTail.endsWith('-mini')) {
+    const dreamingModelOverride = String(process.env.QQMA_USER_MEMORY_DREAMING_MODEL || '').trim();
+    const dreamingTail = dreamingModelOverride.split('/').pop().toLowerCase();
+    if (dreamingModelOverride && dreamingTail.endsWith('-mini')) {
+      modelRef = dreamingModelOverride;
+      emitPhase('user_memory_dreaming_model_forced_mini', { requested_model: requestedModelRefRaw, model: modelRef });
+    } else {
+      emitPhase('user_memory_dreaming_model_override_skipped', { requested_model: requestedModelRefRaw, reason: 'no_safe_env_mini_model' });
+    }
   }
   const slash = modelRef.indexOf('/');
-  const provider = slash > 0 ? modelRef.slice(0, slash) : '';
-  const model = slash > 0 ? modelRef.slice(slash + 1) : modelRef;
+  const provider = hasExplicitModelRef && slash > 0 ? modelRef.slice(0, slash) : '';
+  const model = hasExplicitModelRef ? (slash > 0 ? modelRef.slice(slash + 1) : modelRef) : '';
   let finalMessage = String(req.message || 'ping');
   if (finalMessage.length > 6000) {
     finalMessage = finalMessage.slice(0, 4500) + '\n\n[已自动压缩，仅保留当前问题核心内容]';
@@ -514,9 +584,19 @@ export async function runFlow(caller, req) {
       preview: msg.slice(0, 220),
     } })}\n`);
   } catch {}
-  if (provider) agentParams.provider = provider;
-  if (model) agentParams.model = model;
-  if (typeof req.extra_system_prompt === 'string' && req.extra_system_prompt.trim()) agentParams.extraSystemPrompt = req.extra_system_prompt.trim();
+  if (hasExplicitModelRef && provider) agentParams.provider = provider;
+  if (hasExplicitModelRef && model) agentParams.model = model;
+  if (typeof req.extra_system_prompt === 'string' && req.extra_system_prompt.trim()) {
+    agentParams.extraSystemPrompt = req.extra_system_prompt.trim();
+    try {
+      process.stderr.write(`${JSON.stringify({ event_type: 'qqma_extra_system_prompt_preview', payload: {
+        chars: agentParams.extraSystemPrompt.length,
+        has_sticker_contract: agentParams.extraSystemPrompt.includes('Sticker contract for QQMA'),
+        has_sticker_catalog: agentParams.extraSystemPrompt.includes('Available stickers and meanings'),
+        has_json_reply_example: agentParams.extraSystemPrompt.includes('[[sticker:'),
+      } })}\n`);
+    } catch {}
+  }
   if (Array.isArray(req.attachments) && req.attachments.length) {
     agentParams.attachments = req.attachments;
     try {
@@ -537,20 +617,67 @@ export async function runFlow(caller, req) {
   if (!runId) throw phaseError('agent_submit', new Error('missing_run_id'));
   t0 = Date.now();
   let waited;
+  let reply = '';
+  let profile = extractProfile({}, Date.now() - started);
+  const waitStartedAt = Date.now();
+  const toolQuietMs = Math.max(timeoutMs, Number(req.tool_activity_quiet_seconds || 90) * 1000);
+  const toolMaxMs = Math.max(timeoutMs, Number(req.tool_activity_max_seconds || 300) * 1000);
+  const waitSliceMs = shortRequest ? Math.min(timeoutMs, 6000) : Math.min(timeoutMs, Number(req.agent_wait_slice_seconds || 25) * 1000);
+  let waitDeadline = waitStartedAt + (shortRequest ? Math.min(timeoutMs, 6000) : timeoutMs);
+  const hardDeadline = waitStartedAt + toolMaxMs;
+  let lastToolSignature = '';
+  let lastToolActivityAt = 0;
+  let waitIteration = 0;
   try {
-    emitPhase('worker_agent_wait_started');
-    const effectiveWaitMs = shortRequest ? Math.min(timeoutMs, 6000) : timeoutMs;
-    waited = await caller('agent.wait', { runId, timeoutMs: effectiveWaitMs }, true, effectiveWaitMs + 5000);
-    timings.agent_wait_ms = Date.now() - t0;
-    timings.agent_wait_timeout_ms = effectiveWaitMs;
-    emitPhase('worker_agent_wait_success', { agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: effectiveWaitMs });
+    while (!reply && Date.now() < waitDeadline) {
+      waitIteration += 1;
+      const remainingMs = Math.max(1, Math.min(waitSliceMs, waitDeadline - Date.now()));
+      emitPhase('worker_agent_wait_started', { wait_iteration: waitIteration, wait_slice_ms: remainingMs, wait_deadline_ms: waitDeadline - waitStartedAt });
+      waited = await caller('agent.wait', { runId, timeoutMs: remainingMs }, true, remainingMs + 5000);
+      timings.agent_wait_ms = Date.now() - t0;
+      timings.agent_wait_timeout_ms = (timings.agent_wait_timeout_ms || 0) + remainingMs;
+      emitPhase('worker_agent_wait_success', { wait_iteration: waitIteration, agent_wait_ms: timings.agent_wait_ms, agent_wait_timeout_ms: timings.agent_wait_timeout_ms, status: String(waited?.status || '') });
+      writeDebugArtifact(`agent-wait-${waitIteration}`, waited);
+      reply = extractReply(waited);
+      if (reply || agentWaitIsTerminal(waited)) break;
+      if (!shortRequest) {
+        try {
+          const toolSess = await caller('sessions.get', { key: sessionKey, limit: 8 }, false, 15000);
+          const activity = toolActivitySnapshot(toolSess, waitStartedAt - 5000);
+          if (activity.toolActive) {
+            const changed = activity.signature !== lastToolSignature;
+            if (changed) {
+              lastToolSignature = activity.signature;
+              lastToolActivityAt = Date.now();
+            }
+            const nextDeadline = Math.min(hardDeadline, (lastToolActivityAt || Date.now()) + toolQuietMs);
+            if (nextDeadline > waitDeadline) {
+              waitDeadline = nextDeadline;
+              timings.tool_activity_wait_extended = true;
+              timings.tool_activity_deadline_ms = waitDeadline - waitStartedAt;
+              emitPhase('worker_tool_activity_wait_extended', {
+                wait_iteration: waitIteration,
+                changed,
+                tool_names: activity.observation.tool_names || [],
+                tool_call_count: Number(activity.observation.tool_call_count || 0),
+                wait_deadline_ms: waitDeadline - waitStartedAt,
+                hard_deadline_ms: hardDeadline - waitStartedAt,
+              });
+            }
+          }
+        } catch (err) {
+          emitPhase('worker_tool_activity_probe_failed', { wait_iteration: waitIteration, error_name: String(err?.name || 'Error'), error_message: safeErr(err) });
+        }
+      }
+    }
   } catch (err) {
     throw phaseError('agent_wait', err);
   }
-  writeDebugArtifact('agent-wait', waited);
-  let reply = extractReply(waited);
+  timings.agent_wait_iterations = waitIteration;
+  timings.tool_activity_last_seen_ms = lastToolActivityAt ? lastToolActivityAt - waitStartedAt : 0;
+  timings.tool_activity_hard_deadline_ms = hardDeadline - waitStartedAt;
   agentWaitPayloadUsed = !!reply;
-  let profile = extractProfile(waited, Date.now() - started);
+  profile = extractProfile(waited, Date.now() - started);
   let latestAssistantTimestamp = 0;
   if (!reply) {
     try {
