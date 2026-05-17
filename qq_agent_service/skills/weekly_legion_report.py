@@ -44,7 +44,7 @@ WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
 WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '周报', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
 WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
-WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision'
+WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
 SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部)', re.IGNORECASE)
 SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
@@ -2182,17 +2182,18 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     memory_window = _weekly_group_memory_window(week_id, group_id)
     return {
         'type': 'weekly_report_collage',
-        'request_type': 'weekly_report_with_hot_events_v1',
+        'request_type': 'weekly_report_qqma_group_memory_topics_v2',
         'week_id': week_id,
         'source_group_id': group_id,
         'subgroups': list(grouped.values()),
-        'hot_events': {
+        'group_memory_topic_request': {
             'scope': 'previous_week_group_memory',
             'group_memory_root': memory_window['root'],
             'start_date': memory_window['start_date'],
             'end_date': memory_window['end_date'],
-            'candidate_files': memory_window['files'],
+            'files': memory_window['files'],
             'required': True,
+            'owner': 'qqma',
         },
     }
 
@@ -2226,10 +2227,12 @@ def _qqma_weekly_summary_text(reply: str) -> str:
 
 def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
     structured = _structured_weekly_report_payload(week_id, group_id)
-    memory_window = structured.get('hot_events') if isinstance(structured.get('hot_events'), dict) else {}
+    memory_window = structured.get('group_memory_topic_request') if isinstance(structured.get('group_memory_topic_request'), dict) else {}
     content = (
         '请使用可用图片分析能力读取 weekly_collage_path 指向的周报长图，并结合结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
-        '热点事件必须由 QQMA 基于 group memory 候选文件/路径自行读取、归纳；Alyx 不负责内容总结。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
+        '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
+        'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
+        '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"report_text":"适合直接发到QQ群的完整周报文本，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
@@ -2249,7 +2252,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
         'source_facts': [
             {'type': 'weekly_report_structured_payload', 'data': structured},
-            {'type': 'group_memory_previous_week_files', 'data': memory_window},
+            {'type': 'group_memory_topic_request', 'data': memory_window},
             {'type': 'weekly_report_collage_path', 'path': str(Path(str(collage_path_value)).resolve())},
         ],
         'knowledge_context': [],

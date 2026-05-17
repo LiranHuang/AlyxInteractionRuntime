@@ -204,7 +204,7 @@ def test_direct_subgroup_missing_image_mentions_requested_subgroup():
     assert result == '请同时发送 HHC-B 进度截图喵。'
 
 
-def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
+def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         collage = root / 'weekly_report_collage.jpg'
@@ -230,11 +230,16 @@ def test_weekly_summary_requests_qqma_hot_events_from_group_memory():
                 assert f'weekly_collage_path: {collage.resolve()}' in payload['content']
                 assert '上周热点事件总结' in payload['content']
                 assert 'hot_events_summary' in payload['content']
+                assert '不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选' in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
+                assert payload['source_facts'][1]['type'] == 'group_memory_topic_request'
                 structured = payload['source_facts'][0]['data']
-                assert structured['request_type'] == 'weekly_report_with_hot_events_v1'
-                assert structured['hot_events']['required'] is True
-                assert str(memory_root) == structured['hot_events']['group_memory_root']
+                assert structured['request_type'] == 'weekly_report_qqma_group_memory_topics_v2'
+                assert 'hot_events' not in structured
+                topic_request = structured['group_memory_topic_request']
+                assert topic_request['required'] is True
+                assert topic_request['owner'] == 'qqma'
+                assert str(memory_root) == topic_request['group_memory_root']
                 return {'reply': json.dumps({
                     'report_text': '本周汇报：各分团进度如下。\n上周热点：群里完成了战术复盘。',
                     'subgroups': [],
@@ -301,6 +306,6 @@ if __name__ == '__main__':
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
     test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup()
     test_direct_subgroup_missing_image_mentions_requested_subgroup()
-    test_weekly_summary_requests_qqma_hot_events_from_group_memory()
+    test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     print('OK: weekly report raw-image QQMA workflow verified')
