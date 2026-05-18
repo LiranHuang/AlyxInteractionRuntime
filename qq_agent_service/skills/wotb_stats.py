@@ -19,8 +19,10 @@ from typing import Any
 from qq_agent_service.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
 from qq_agent_service.app.config_service import get_qqmanager_wotb_state_root, get_wotb_bindings_path
 from qq_agent_service.app.group_identity_gate import build_group_card_identity_index, identity_gate_check
+from qq_agent_service.app.group_level_quota import current_quota_day
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app import wotb_formatter
 from qq_agent_service.skills import tank_stats
@@ -315,6 +317,66 @@ def _fmt_float(value: Any, digits: int = 2, suffix: str = '', default: str = '�
         return f'{float(value):.{digits}f}{suffix}'
     except Exception:
         return default
+
+
+WOTB_STATS_DAILY_PASS_COST = 1
+WOTB_STATS_DAILY_PASS_TX_TYPE = 'wotb_stats_daily_pass'
+WOTB_STATS_DAILY_PASS_REASON_PREFIX = '战绩查询日通行'
+
+
+def _wotb_stats_pass_day(context: dict[str, Any] | None = None) -> str:
+    try:
+        return str(current_quota_day()).strip()
+    except Exception:
+        return _utc_now().strftime('%Y-%m-%d')
+
+
+def _has_wotb_stats_daily_pass(user_id: str, day: str) -> bool:
+    uid = str(user_id or '').strip()
+    d = str(day or '').strip()
+    if not uid or not d:
+        return False
+    reason_prefix = f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{d}'
+    try:
+        from qq_agent_service.app.merit_ledger import read_ledger_for_user
+        for row in read_ledger_for_user(uid, limit=80):
+            if not isinstance(row, dict):
+                continue
+            if str(row.get('type') or '') == WOTB_STATS_DAILY_PASS_TX_TYPE and str(row.get('reason') or '').startswith(reason_prefix):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _ensure_wotb_stats_daily_pass(context: dict[str, Any], *, feature: str = 'WOTB 战绩查询') -> str | None:
+    user_id = str((context or {}).get('user_id') or '').strip()
+    group_id = str((context or {}).get('group_id') or '').strip()
+    if not user_id:
+        return '缺少用户身份，暂时不能扣除功勋喵。'
+    day = _wotb_stats_pass_day(context)
+    if _has_wotb_stats_daily_pass(user_id, day):
+        return None
+    try:
+        wallet, tx = deduct_merit(user_id, WOTB_STATS_DAILY_PASS_COST, f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{day}（{feature}）', 'wotb_stats', tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE)
+    except MeritError:
+        return f'今日战绩查询需要 {WOTB_STATS_DAILY_PASS_COST} 功勋喵，鹿管签到或参与活动可获得功勋。'
+    _log('wotb_stats_daily_pass_charged', {'group_id': group_id, 'user_id': user_id, 'date': day, 'amount': WOTB_STATS_DAILY_PASS_COST, 'feature': feature, 'wallet_available': int(wallet.get('available', 0) or 0), 'tx_id': str(tx.get('tx_id') or '')})
+    return None
+
+
+def _with_wotb_stats_daily_pass(context: dict[str, Any], query_fn, *, feature: str = 'WOTB 战绩查询'):
+    reply = query_fn()
+    if isinstance(reply, dict):
+        ok = bool(str(reply.get('reply') or '').strip())
+    else:
+        ok = bool(str(reply or '').strip())
+    if not ok:
+        return reply
+    charge_error = _ensure_wotb_stats_daily_pass(context, feature=feature)
+    if charge_error:
+        return charge_error
+    return reply
 
 
 def _safe_int(value: Any) -> int | None:
@@ -2310,7 +2372,7 @@ def _query_player(context: dict[str, Any], raw_arg: str, *, force_refresh: bool 
             binding = _find_binding_for_user(context, mention['user_id'])
             if not binding:
                 return _suggest_autobind_for_mentioned_unbound(context, mention)
-            return _query_bound_binding(context, binding, force_refresh=force_refresh)
+            return _with_wotb_stats_daily_pass(context, lambda: _query_bound_binding(context, binding, force_refresh=force_refresh), feature='WOTB 战绩查询')
     server, nickname = _parse_server_and_name(raw_arg)
     division_hint, nickname_clean = _extract_division_hint_and_query(nickname)
     if division_hint:
@@ -2348,7 +2410,7 @@ def _query_by_name(context: dict[str, Any], nickname: str, server: str | None, *
         actual = str((candidates[0].get('clan_tag') or candidates[0].get('clan') or '')).strip()
         evt = 'wotb_query_division_hint_match' if (actual and division_hint.lower() in actual.lower()) else 'wotb_query_division_hint_mismatch'
         _log(evt, {'raw_target': f'{division_hint} {nickname}'.strip(), 'division_hint': division_hint, 'nickname_query': nickname, 'actual_clan_tag': actual, 'target_type': 'player'})
-    return _query_profile_by_candidate(context, candidates[0], force_refresh=force_refresh, source='profile_query')
+    return _with_wotb_stats_daily_pass(context, lambda: _query_profile_by_candidate(context, candidates[0], force_refresh=force_refresh, source='profile_query'), feature='WOTB 战绩查询')
 
 
 def _query_bound_binding(context: dict[str, Any], binding: dict[str, Any], *, force_refresh: bool = False) -> str:
@@ -2475,7 +2537,7 @@ def _handle_detail_stats(context: dict[str, Any], text: str) -> str:
         'field_sources': bundle.get('_field_sources') if isinstance(bundle.get('_field_sources'), dict) else {},
     })
     _log('wotb_query_timing_summary', {'trace_id': _get_trace_id(context), 'wotb_timing_total_ms': int((_utc_now() - t0).total_seconds() * 1000), 'query_type': 'detail'})
-    return wotb_formatter.format_player_detail_stats_reply(profile, detail, region_label=_region_label, fmt_int=_fmt_int, fmt_float=_fmt_float, fmt_date=_fmt_date)
+    return _with_wotb_stats_daily_pass(context, lambda: wotb_formatter.format_player_detail_stats_reply(profile, detail, region_label=_region_label, fmt_int=_fmt_int, fmt_float=_fmt_float, fmt_date=_fmt_date), feature='WOTB 详细战绩')
 
 
 def _extract_compare_args(text: str) -> tuple[str | None, str | None] | None:
@@ -2959,7 +3021,7 @@ def _handle_compare(context: dict[str, Any], text: str, *, force_refresh: bool =
         _log('wotb_compare_qqma_eval_failed', _compare_log_payload(context, backend_used=str(model_result.get('backend_used', '') or ''), fallback_used=bool(model_result.get('fallback_used', False))))
         _log('wotb_compare_fallback_used', _compare_log_payload(context))
         final_reply = base_reply[:800]
-    return {'handled': True, 'reply': final_reply}
+    return _with_wotb_stats_daily_pass(context, lambda: {'handled': True, 'reply': final_reply}, feature='WOTB 战绩对比')
 
 
 def _my_stats(context: dict[str, Any], *, force_refresh: bool = False) -> str:
@@ -2983,7 +3045,7 @@ def _my_stats(context: dict[str, Any], *, force_refresh: bool = False) -> str:
         binding['last_manual_refresh_at'] = _utc_now().isoformat()
         bucket[user_id] = binding
         _save_bindings(bindings)
-    return _query_bound_binding(context, binding, force_refresh=force_refresh)
+    return _with_wotb_stats_daily_pass(context, lambda: _query_bound_binding(context, binding, force_refresh=force_refresh), feature='WOTB 我的战绩')
 
 
 def _my_clan(context: dict[str, Any], *, force_refresh: bool = False) -> str:
@@ -3538,7 +3600,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
                 'selected_nickname': str(selected.get('canonical_nickname') or selected.get('nickname') or ''),
                 'selected_server': normalize_server(str(selected.get('region') or selected.get('server') or '')),
             })
-            return _query_profile_by_candidate(ctx, selected, force_refresh=True, source='profile_query')
+            return _with_wotb_stats_daily_pass(ctx, lambda: _query_profile_by_candidate(ctx, selected, force_refresh=True, source='profile_query'), feature='WOTB 刷新战绩')
         except BlitzStarsUnavailable:
             _log('wotb_refresh_force_failed', {
                 'raw_content': str(refresh_cmd.get('raw_content') or text),
