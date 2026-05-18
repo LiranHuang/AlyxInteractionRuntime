@@ -26,7 +26,7 @@ def _safe_group_card_preview_try_handle(content: str, context: dict[str, Any] | 
 def _safe_weekly_control_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     text = str(content or '').strip()
     ctx = context or {}
-    weekly_controls = {'查看本周汇报状态', '生成本周汇报', '生成周报', '转发到主群', '转发周报到主群', '结算本周功勋奖励'}
+    weekly_controls = {'查看本周汇报状态', '生成本周汇报', '生成周报', '转发到主群', '转发周报到主群', *weekly_legion_report.WEEKLY_SETTLE_COMMANDS}
     images = weekly_legion_report._extract_images(ctx.get('media'), ctx.get('message_segments') or [])
     if (
         text not in weekly_controls

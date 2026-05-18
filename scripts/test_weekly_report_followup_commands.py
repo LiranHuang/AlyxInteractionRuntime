@@ -101,7 +101,7 @@ def test_settlement_command_requires_finalized_report_and_passes_effective_valid
                     'manual_corrections': {'progress': {'detected_progress': '7/10', 'completed_rewards': 7, 'total_rewards': 10}},
                 }],
             })
-            result = weekly.try_handle('结算本周功勋奖励', {'group_id': gid, 'user_id': '534612161'})
+            result = weekly.try_handle('结算功勋奖励', {'group_id': gid, 'user_id': '534612161'})
             assert '本周功勋奖励已结算发放' in result
             assert captured['week_id'] == '2026-W21'
             assert captured['leaders'] == ['leader1']

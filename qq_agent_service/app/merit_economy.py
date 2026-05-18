@@ -407,6 +407,45 @@ def _deduct_subgroup_pool_unlocked(data: dict[str, Any], amount: int, reason: st
     return rows
 
 
+def _legacy_weekly_settlement_record_unlocked(data: dict[str, Any], week_id: str) -> dict[str, Any] | None:
+    rows = [
+        row for row in data.get('transactions', []) if isinstance(row, dict)
+        and str(row.get('week_id') or '') == week_id
+        and str(row.get('type') or '') == 'weekly_merit_settlement'
+    ]
+    if not rows:
+        return None
+    production_rows: list[dict[str, Any]] = []
+    tax_rows: list[dict[str, Any]] = []
+    for row in rows:
+        amount = _fmt_amount(row.get('amount'))
+        source = str(row.get('source') or '').strip()
+        target = str(row.get('target') or '').strip()
+        if target == '军团基金':
+            tax_rows.append({'subgroup': source, 'amount': amount, 'tx_id': str(row.get('tx_id') or '')})
+            continue
+        production_rows.append({
+            'subgroup': target,
+            'completed_rewards': None,
+            'production': amount,
+            'tax': 0,
+            'net': amount,
+            'tx_id': str(row.get('tx_id') or ''),
+        })
+    return {
+        'version': WEEKLY_ECONOMY_VERSION,
+        'settled': True,
+        'settled_at': beijing_iso(),
+        'legacy_reconciled': True,
+        'production_rows': production_rows,
+        'tax_rows': tax_rows,
+        'salary_deduct_rows': [],
+        'salary_rows': [],
+        'leader_salary': LEADER_WEEKLY_SALARY,
+        'deputy_salary': DEPUTY_WEEKLY_SALARY,
+    }
+
+
 def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]], leader_user_ids: list[str], deputy_user_ids: list[str]) -> dict[str, Any]:
     wid = str(week_id or '').strip()
     if not wid:
@@ -421,12 +460,12 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         current = latest_by_subgroup.get(subgroup)
         if current is None or str(item.get('received_at') or '') >= str(current.get('received_at') or ''):
             latest_by_subgroup[subgroup] = item
-    leaders = []
+    leaders: list[str] = []
     for uid in leader_user_ids:
         uid = str(uid or '').strip()
         if uid and uid not in leaders:
             leaders.append(uid)
-    deputies = []
+    deputies: list[str] = []
     for uid in deputy_user_ids:
         uid = str(uid or '').strip()
         if uid and uid not in deputies and uid not in leaders:
@@ -438,53 +477,59 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         existing = weeks.get(wid)
         if isinstance(existing, dict) and existing.get('settled'):
             return dict(existing, already_settled=True)
-        production_rows: list[dict[str, Any]] = []
-        tax_rows: list[dict[str, Any]] = []
-        for subgroup, item in sorted(latest_by_subgroup.items()):
-            validation = item.get('image_validation') if isinstance(item.get('image_validation'), dict) else {}
-            try:
-                completed = int(validation.get('completed_rewards') or 0)
-            except Exception:
-                completed = 0
-            completed = max(0, min(10, completed))
-            production = min(completed * TASK_REWARD_PER_PROGRESS, TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP)
-            tax = int(math.floor(production * LEGION_TAX_RATE))
-            acct = _subgroup(data, subgroup)
-            if production > 0:
-                acct['balance'] = _fmt_amount(acct.get('balance')) + production
-                acct['total_in'] = _fmt_amount(acct.get('total_in')) + production
-                acct['updated_at'] = beijing_iso()
-                _tx(data, 'subgroup_weekly_production', production, source=f'{completed}任务进度', target=f'分团账户:{subgroup}', reason=f'{wid} 分团任务生产资料入账', week_id=wid, meta={'completed_rewards': completed, 'amount_per_progress': TASK_REWARD_PER_PROGRESS, 'weekly_cap': TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP})
-            if tax > 0:
-                acct['balance'] = _fmt_amount(acct.get('balance')) - tax
-                acct['total_out'] = _fmt_amount(acct.get('total_out')) + tax
-                acct['tax_paid'] = _fmt_amount(acct.get('tax_paid')) + tax
-                acct['updated_at'] = beijing_iso()
-                fund = data['fund']
-                fund['balance'] = _fmt_amount(fund.get('balance')) + tax
-                fund['total_in'] = _fmt_amount(fund.get('total_in')) + tax
-                fund['updated_at'] = beijing_iso()
-                _tx(data, 'weekly_tax', tax, source=f'分团账户:{subgroup}', target='军团基金', reason=f'{wid} 本周收益20%税务', week_id=wid)
-            production_rows.append({'subgroup': subgroup, 'completed_rewards': completed, 'production': production, 'tax': tax, 'net': production - tax})
-            if tax > 0:
-                tax_rows.append({'subgroup': subgroup, 'amount': tax})
-        salary_rows: list[dict[str, Any]] = []
-        salary_deduct_rows: list[dict[str, Any]] = []
-        salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
-        if salary_total > 0:
-            salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid)
-        weeks[wid] = {
-            'version': WEEKLY_ECONOMY_VERSION,
-            'settled': True,
-            'settled_at': beijing_iso(),
-            'production_rows': production_rows,
-            'tax_rows': tax_rows,
-            'salary_deduct_rows': salary_deduct_rows,
-            'salary_rows': [],
-            'leader_salary': LEADER_WEEKLY_SALARY,
-            'deputy_salary': DEPUTY_WEEKLY_SALARY,
-        }
-        save_economy_unlocked(data)
+
+        legacy = _legacy_weekly_settlement_record_unlocked(data, wid)
+        if legacy is not None:
+            salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
+            salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid) if salary_total > 0 else []
+            legacy['salary_deduct_rows'] = salary_deduct_rows
+            weeks[wid] = legacy
+            save_economy_unlocked(data)
+        else:
+            production_rows: list[dict[str, Any]] = []
+            tax_rows: list[dict[str, Any]] = []
+            for subgroup, item in sorted(latest_by_subgroup.items()):
+                validation = item.get('image_validation') if isinstance(item.get('image_validation'), dict) else {}
+                try:
+                    completed = int(validation.get('completed_rewards') or 0)
+                except Exception:
+                    completed = 0
+                completed = max(0, min(10, completed))
+                production = min(completed * TASK_REWARD_PER_PROGRESS, TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP)
+                tax = int(math.floor(production * LEGION_TAX_RATE))
+                acct = _subgroup(data, subgroup)
+                if production > 0:
+                    acct['balance'] = _fmt_amount(acct.get('balance')) + production
+                    acct['total_in'] = _fmt_amount(acct.get('total_in')) + production
+                    acct['updated_at'] = beijing_iso()
+                    _tx(data, 'subgroup_weekly_production', production, source=f'{completed}任务进度', target=f'分团账户:{subgroup}', reason=f'{wid} 分团任务生产资料入账', week_id=wid, meta={'completed_rewards': completed, 'amount_per_progress': TASK_REWARD_PER_PROGRESS, 'weekly_cap': TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP})
+                if tax > 0:
+                    acct['balance'] = _fmt_amount(acct.get('balance')) - tax
+                    acct['total_out'] = _fmt_amount(acct.get('total_out')) + tax
+                    acct['tax_paid'] = _fmt_amount(acct.get('tax_paid')) + tax
+                    acct['updated_at'] = beijing_iso()
+                    fund = data['fund']
+                    fund['balance'] = _fmt_amount(fund.get('balance')) + tax
+                    fund['total_in'] = _fmt_amount(fund.get('total_in')) + tax
+                    fund['updated_at'] = beijing_iso()
+                    _tx(data, 'weekly_tax', tax, source=f'分团账户:{subgroup}', target='军团基金', reason=f'{wid} 本周收益20%税务', week_id=wid)
+                production_rows.append({'subgroup': subgroup, 'completed_rewards': completed, 'production': production, 'tax': tax, 'net': production - tax})
+                if tax > 0:
+                    tax_rows.append({'subgroup': subgroup, 'amount': tax})
+            salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
+            salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid) if salary_total > 0 else []
+            weeks[wid] = {
+                'version': WEEKLY_ECONOMY_VERSION,
+                'settled': True,
+                'settled_at': beijing_iso(),
+                'production_rows': production_rows,
+                'tax_rows': tax_rows,
+                'salary_deduct_rows': salary_deduct_rows,
+                'salary_rows': [],
+                'leader_salary': LEADER_WEEKLY_SALARY,
+                'deputy_salary': DEPUTY_WEEKLY_SALARY,
+            }
+            save_economy_unlocked(data)
 
     # Personal wallet grants happen after account settlement. The week lock above
     # makes this settlement idempotent before any external wallet writes.
@@ -498,9 +543,18 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
     with EconomyLock():
         data = load_economy_unlocked()
         if isinstance(data.get('weeks', {}).get(wid), dict):
-            data['weeks'][wid]['salary_rows'] = granted_salary_rows
+            week_record = data['weeks'][wid]
+            recorded_salary_tx_ids = {str(row.get('economy_tx_id') or '') for row in week_record.get('salary_rows', []) if isinstance(row, dict)}
+            for row in granted_salary_rows:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get('economy_tx_id') or '') in recorded_salary_tx_ids and str(row.get('economy_tx_id') or ''):
+                    continue
+                tx = _tx(data, 'salary_grant', _fmt_amount(row.get('amount')), source='干部工资池', target=f'user:{row.get("user_id")}', reason=f'{wid} 干部工资发放', week_id=wid, meta={'role': str(row.get('role') or ''), 'merit_tx_id': str(row.get('tx_id') or '')})
+                row['economy_tx_id'] = str(tx.get('tx_id') or '')
+            week_record['salary_rows'] = granted_salary_rows
             save_economy_unlocked(data)
-            result = dict(data['weeks'][wid])
+            result = dict(week_record)
         else:
             result = {'settled': True, 'salary_rows': granted_salary_rows}
     append_audit('weekly_economy_settled', {'week_id': wid, 'production_rows': result.get('production_rows'), 'salary_rows': result.get('salary_rows')})
