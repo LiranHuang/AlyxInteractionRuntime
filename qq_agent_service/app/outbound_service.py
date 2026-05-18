@@ -242,14 +242,28 @@ def reply_has_sticker_tokens(text: str) -> bool:
     return has_sticker_token(text)
 
 
-def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any] | None = None, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> list[dict[str, Any]]:
+def _affinity_level_for_reply(*, target_id: str = '', is_group: bool = False, context: dict[str, Any] | None = None) -> str:
+    uid = _reply_user_id(target_id, is_group, context)
+    if not uid:
+        return 'neutral'
+    try:
+        profile = load_user_profile(uid)
+        ctx = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
+        return str(ctx.get('level') or 'neutral')
+    except Exception as exc:
+        audit('outbound_sticker_affinity_level_load_failed', user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
+        return 'neutral'
+
+
+def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any] | None = None, mention_user_ids: list[str] | None = None, mention_sender: bool = False, target_id: str = '', is_group: bool = False) -> list[dict[str, Any]]:
     segments: list[dict[str, Any]] = []
     for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
         segments.append({'type': 'at', 'data': {'qq': str(uid)}})
         segments.append({'type': 'text', 'data': {'text': ' '}})
     sticker_count = 0
     text_count = 0
-    for part in split_text_and_stickers(text):
+    affinity_level = _affinity_level_for_reply(target_id=target_id, is_group=is_group, context=context)
+    for part in split_text_and_stickers(text, affinity_level=affinity_level):
         if part.get('type') == 'sticker':
             path = str(part.get('path') or '').strip()
             if path:
@@ -260,7 +274,7 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
             if value:
                 segments.append({'type': 'text', 'data': {'text': value}})
                 text_count += 1
-    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20])
+    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20], affinity_level=affinity_level)
     return segments
 
 
@@ -284,7 +298,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
         if suppress:
             audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-        segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender) if text_body else []
+        segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender, target_id=str(group_id or ''), is_group=True) if text_body else []
         if not text_body:
             for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
                 segments.append({'type': 'at', 'data': {'qq': str(uid)}})
@@ -303,7 +317,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
     if suppress:
         audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    segments = build_reply_segments(text_body, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+    segments = build_reply_segments(text_body, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender, target_id=str(group_id or ''), is_group=True)
     if not segments:
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
     audit('outbound_mixed_sticker_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
@@ -345,7 +359,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
         if suppress:
             audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-        segments = build_reply_segments(text_body, source=source or 'private_media_reply_mixed', context=context) if text_body else []
+        segments = build_reply_segments(text_body, source=source or 'private_media_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False) if text_body else []
         for path in media_paths:
             segments.append({'type': 'image', 'data': {'file': path}})
         if not segments:
@@ -360,7 +374,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     if suppress:
         audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    segments = build_reply_segments(text_body, source=source or 'private_sticker_reply_mixed', context=context)
+    segments = build_reply_segments(text_body, source=source or 'private_sticker_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False)
     if not segments:
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
     audit('outbound_private_mixed_sticker_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))

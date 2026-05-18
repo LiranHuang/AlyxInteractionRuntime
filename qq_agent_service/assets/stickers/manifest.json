@@ -181,6 +181,24 @@
     ],
     "cat_meme_very_angry": [
       "cat_meme_very_angry"
+    ],
+    "alyx_bestfriend_osakaka_shy_attention": [
+      "alyx_bestfriend_osakaka_shy_attention"
+    ],
+    "alyx_bestfriend_osakaka_shy_nervous": [
+      "alyx_bestfriend_osakaka_shy_nervous"
+    ],
+    "alyx_bestfriend_osakaka_shy_flustered": [
+      "alyx_bestfriend_osakaka_shy_flustered"
+    ],
+    "alyx_bestfriend_osakaka_shy_bedroom": [
+      "alyx_bestfriend_osakaka_shy_bedroom"
+    ],
+    "alyx_bestfriend_osakaka": [
+      "alyx_bestfriend_osakaka_shy_attention",
+      "alyx_bestfriend_osakaka_shy_nervous",
+      "alyx_bestfriend_osakaka_shy_flustered",
+      "alyx_bestfriend_osakaka_shy_bedroom"
     ]
   },
   "stickers": {
@@ -1423,6 +1441,116 @@
       "mood": "very_angry",
       "fit_when": "非常生气表情，适合强烈炸毛、严肃制止",
       "avoid_when": "需要明确表示 Alyx 本体外貌/本体动作/主人专属亲密关系时，优先使用 alyx_self 表情。"
+    },
+    "alyx_bestfriend_osakaka_shy_attention": {
+      "file": "alyx_bestfriend_osakaka_shy_attention.jpg",
+      "category": "OSAKAKA害羞求关注",
+      "description": "Alyx 身穿 OSAKAKA T恤害羞地低头抿嘴、眼神躲闪，像求关注的小猫，适合最亲密的人前撒娇、想要被理睬。",
+      "tags": [
+        "shy",
+        "blush",
+        "osakaka",
+        "attention",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-05-19",
+      "source_file": "alyx_bestfriend_osakaka_shy_attention.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "mood": "best_friend_osakaka_shy_attention",
+      "fit_when": "best friend 以上亲密撒娇、想要被关注、害羞试探",
+      "avoid_when": "普通群聊、争吵、严肃工作、陌生人",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_bestfriend_osakaka_shy_nervous": {
+      "file": "alyx_bestfriend_osakaka_shy_nervous.jpg",
+      "category": "OSAKAKA害羞紧张",
+      "description": "Alyx 身穿 OSAKAKA T恤双手抓着衣襟，脸红紧张不知所措，适合亲密对象前的小紧张、害羞反应。",
+      "tags": [
+        "shy",
+        "blush",
+        "osakaka",
+        "nervous",
+        "flustered",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-05-19",
+      "source_file": "alyx_bestfriend_osakaka_shy_nervous.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "mood": "best_friend_osakaka_shy_nervous",
+      "fit_when": "best friend 以上亲密互动、被撩到不知所措、害羞紧张",
+      "avoid_when": "普通对话、严肃话题、公开群聊",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_bestfriend_osakaka_shy_flustered": {
+      "file": "alyx_bestfriend_osakaka_shy_flustered.jpg",
+      "category": "OSAKAKA害羞慌乱",
+      "description": "Alyx 身穿 OSAKAKA T恤红着脸慌乱无措，双手拉着衣襟，适合亲密对象前被逗得心慌害羞。",
+      "tags": [
+        "shy",
+        "blush",
+        "osakaka",
+        "flustered",
+        "panic",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-05-19",
+      "source_file": "alyx_bestfriend_osakaka_shy_flustered.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "mood": "best_friend_osakaka_shy_flustered",
+      "fit_when": "best friend 以上亲密调侃、被逗得脸红害羞、慌乱撒娇",
+      "avoid_when": "陌生场合、正式场景、对方保持距离",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "alyx_bestfriend_osakaka_shy_bedroom": {
+      "file": "alyx_bestfriend_osakaka_shy_bedroom.jpg",
+      "category": "OSAKAKA卧室害羞",
+      "description": "Alyx 身穿 OSAKAKA T恤坐在床上露肩脸红，眼神害羞躲闪，适合最亲密的人前展示柔软羞涩的一面。",
+      "tags": [
+        "shy",
+        "blush",
+        "osakaka",
+        "bedroom",
+        "intimate",
+        "best_friend_only",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-05-19",
+      "source_file": "alyx_bestfriend_osakaka_shy_bedroom.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "mood": "best_friend_osakaka_shy_bedroom",
+      "fit_when": "best friend 以上夜里互动、私密温柔时刻、展示害羞柔软一面",
+      "avoid_when": "任何非亲密对象、公开群聊、工作/管理场景",
+      "min_affinity_level": "best_friend",
+      "affinity_gate": "best_friend_plus_only",
+      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
     }
   }
 }
