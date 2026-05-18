@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from qq_agent_service.app import router
+from qq_agent_service.app import openclaw_persistent_backend
 
 
 class Patch:
@@ -53,6 +54,9 @@ def test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence():
     assert payload['observed_group_chat']['decision_mode'] == 'autonomous_reply_or_silent'
     assert payload['current_user_message'] == '这是一条超过十个字的普通群聊消息'
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
+    assert 'group_memory_path' in prompt
+    assert 'search or read the provided group_memory_path' in prompt
 
 
 def test_group_non_at_text_10_or_less_is_not_submitted_to_qqma():
