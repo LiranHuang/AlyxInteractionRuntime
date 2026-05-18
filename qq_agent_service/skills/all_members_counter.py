@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from qq_agent_service.app.acl import is_leader_or_above
+from qq_agent_service.app.acl import is_leader_or_above, is_system_master
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.config_service import get_feature_config
 
@@ -269,6 +269,10 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         threshold_hit = count
     elif count > severe_threshold:
         threshold_hit = severe_threshold + 1
+
+    if is_system_master(user_id):
+        _log('all_members_system_master_warning_suppressed', {'group_id': group_id, 'user_id': user_id, 'week_id': _week_id(), 'count': count, 'threshold_hit': threshold_hit, 'message_id': message_id})
+        return {'handled': True, 'reply': ''}
 
     if threshold_hit:
         _log('all_members_warning_issued', {'group_id': group_id, 'user_id': user_id, 'week_id': _week_id(), 'count': count, 'threshold_hit': threshold_hit, 'message_id': message_id})
