@@ -478,7 +478,7 @@ def _has_sensitive_for_memory(text: str) -> bool:
     return False
 
 
-def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '') -> None:
+def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '') -> bool:
     clean = _strip_all_mentions_for_memory(raw_text, message_segments, self_id)
     audit('group_memory_capture_started', {
         'group_id': str(group_id or ''),
@@ -496,7 +496,7 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             'clean_chars': len(clean),
             'source': 'group_observed_chat',
         })
-        return
+        return False
     if _has_sensitive_for_memory(clean):
         audit('group_memory_capture_skipped_sensitive', {
             'group_id': str(group_id or ''),
@@ -505,7 +505,7 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             'clean_chars': len(clean),
             'source': 'group_observed_chat',
         })
-        return
+        return False
     wrote = append_group_memory(
         str(group_id or ''),
         str(user_id or ''),
@@ -525,6 +525,15 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             'clean_chars': len(clean),
             'source': 'group_observed_chat',
         })
+    else:
+        audit('group_memory_capture_not_written', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(clean),
+            'source': 'group_observed_chat',
+        })
+    return bool(wrote)
 
 
 def _cleanup_join_state() -> None:
@@ -1202,10 +1211,11 @@ async def napcat_webhook(request: Request):
     sender_card = str(metadata.get('sender_card', '') or '').strip()
     nickname = str(metadata.get('sender_nickname', '') or metadata.get('nickname', '') or '').strip()
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
+    group_memory_recorded = False
     if scene == 'group':
         try:
             if str(user_id or '') != str(self_id or ''):
-                _capture_group_memory(
+                group_memory_recorded = _capture_group_memory(
                     str(group_id or ''),
                     str(user_id or ''),
                     str(envelope.get('message_id', '') or ''),
@@ -1217,6 +1227,7 @@ async def napcat_webhook(request: Request):
                     nickname=str(nickname or ''),
                 )
         except Exception as exc:
+            group_memory_recorded = False
             audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
         tm_ctx = {
             'scene': scene,
@@ -1277,7 +1288,7 @@ async def napcat_webhook(request: Request):
             except Exception as exc:
                 audit('team_match_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
         if scene == 'group' and str(user_id or '') != str(self_id or ''):
-            queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at)
+            queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at, group_memory_recorded=group_memory_recorded)
             if queued:
                 return JSONResponse({'accepted': True, 'queued': True, 'reason': 'observed_non_at_qqma'})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'not_mentioned'})
@@ -1294,7 +1305,7 @@ async def napcat_webhook(request: Request):
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
 
 
-def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float) -> bool:
+def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
     if scene != 'group':
         return False
     text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
@@ -1305,6 +1316,16 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'message_id': str(envelope.get('message_id', '') or ''),
             'chars': len(text),
             'min_chars': 10,
+            'group_memory_recorded': bool(group_memory_recorded),
+        })
+        return False
+    if not group_memory_recorded:
+        audit('non_at_group_observed_queue_blocked_memory_missing', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(envelope.get('message_id', '') or ''),
+            'chars': len(text),
+            'reason': 'group_memory_not_recorded',
         })
         return False
     threading.Thread(
@@ -1318,6 +1339,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
         'reason': 'observed_non_at_text_gt_10',
+        'group_memory_recorded': True,
     })
     return True
 

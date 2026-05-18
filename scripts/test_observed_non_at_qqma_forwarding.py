@@ -111,6 +111,7 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
             '',
             '',
             0.0,
+            group_memory_recorded=True,
         )
     finally:
         main.threading.Thread = old_thread
@@ -139,7 +140,7 @@ def test_napcat_non_at_group_path_does_not_queue_short_text():
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -147,9 +148,43 @@ def test_napcat_non_at_group_path_does_not_queue_short_text():
     assert started == []
 
 
+def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_memory_missing', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            pass
+        def start(self):
+            started.append({})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    events: list[tuple[str, dict]] = []
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda event_type, payload: events.append((event_type, payload))
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'memory-missing'}, {}, False,
+            '这是一条超过十个字但未入群记忆的消息', '这是一条超过十个字但未入群记忆的消息', [],
+            'group', 'u', '894271601', 'd', '', '', '', 0.0,
+            group_memory_recorded=False,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+    assert queued is False
+    assert started == []
+    assert any(name == 'non_at_group_observed_queue_blocked_memory_missing' for name, _ in events)
+
+
 if __name__ == '__main__':
     test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence()
     test_group_non_at_text_10_or_less_is_not_submitted_to_qqma()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_does_not_queue_short_text()
+    test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
     print('OK: observed non-at QQMA forwarding verified')
