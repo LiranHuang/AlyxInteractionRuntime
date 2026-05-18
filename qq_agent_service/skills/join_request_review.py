@@ -220,9 +220,9 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, group_id: str, user_id:
         'content': (
             '你是入群审核辅助器。只输出JSON对象，不要markdown，不要代码块，不要前后缀。\n'
             'schema={suggested_decision:"approve|manual_review|reject",confidence:0..1,parsed:{division_hint:"",game_id:"",likely_standard_division:"",likely_clan_tag:""},risk_flags:[],reason:"",recommended_card:""}\n'
-            '规则：核心群严格，无法验证时优先manual_review，不要编造game_id。'
+            '审核规则：HHC分团名单=A团/总部/R团/K团/L团/B团/M团/V团/C团/S团/U团。不在名单的是外团。外部群(894271601)：WOTB能搜到ID且来意合理即可approve。主群(111840729)：必须分团+ID都符合。无法验证时manual_review，不要编造game_id。'
         ),
-        'current_user_message': '请按schema输出审核建议JSON。',
+        'current_user_message': '请按schema输出审核建议JSON。payload中join_request_review_payload包含申请信息、解析结果、WOTB查询等上下文。',
         'quoted_context': {'present': False, 'author': '', 'text': ''},
         'current_speaker': {'user_id': 'system', 'group_id': group_id, 'display_name': 'join_request_review', 'card': '', 'nickname': 'join_request_review', 'roles': ['system']},
         'user_profile_context': {'enabled': False, 'user_id': 'system', 'profile_summary': '', 'recent_user_memories': []},
