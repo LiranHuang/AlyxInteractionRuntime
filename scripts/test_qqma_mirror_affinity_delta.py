@@ -50,6 +50,42 @@ def test_mirror_applies_affinity_before_delivery():
     assert calls['cursor'] == [('group:123', 'out1', 100)]
 
 
+def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
+    calls = {'apply': [], 'send': []}
+    route = {'route_key': 'private:534612161', 'session_id': 'sess1', 'scene': 'private', 'user_id': '534612161'}
+    output = {
+        'id': 'out-media-json',
+        'run_id': 'run-media-json',
+        'timestamp_ms': 102,
+        'text': 'MEDIA:/tmp/cat.png\n\n{"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.95,"reason_tag":"image_reply","reason":"带图回复"}}',
+    }
+    old_all = mirror.all_routes
+    old_post = mirror._post_json
+    old_apply = mirror.apply_affinity_delta
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    try:
+        mirror.all_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': [output]}
+        def fake_apply(**kwargs):
+            calls['apply'].append(kwargs)
+            return {'updated': True, 'new_score': 100}
+        mirror.apply_affinity_delta = fake_apply
+        mirror.send_private_reply = lambda user_id, text, **kwargs: calls['send'].append((user_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: None
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.all_routes = old_all
+        mirror._post_json = old_post
+        mirror.apply_affinity_delta = old_apply
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert delivered == 1
+    assert calls['apply'][0]['delta'] == 1
+    assert calls['send'][0][1] == '图来了喵\nMEDIA:/tmp/cat.png'
+    assert not calls['send'][0][1].lstrip().startswith('{')
+
+
 def test_mirror_uses_latest_session_turn_when_output_has_no_run_id():
     calls = {'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
@@ -86,5 +122,6 @@ def test_mirror_uses_latest_session_turn_when_output_has_no_run_id():
 
 if __name__ == '__main__':
     test_mirror_applies_affinity_before_delivery()
+    test_mirror_sends_clean_reply_when_media_precedes_json_shell()
     test_mirror_uses_latest_session_turn_when_output_has_no_run_id()
     print('OK: QQMA mirror affinity delta verified')

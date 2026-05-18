@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from qq_agent_service.app.reply_normalizer import final_outbound_text_guard, normalize_model_reply, normalize_outbound_reply
+from qq_agent_service.app.reply_normalizer import final_outbound_text_guard, normalize_model_reply, normalize_model_reply_with_metadata, normalize_outbound_reply
 
 
 BAD_REPLY = '{reply:"好，主人再试一次", safety:"ok", reason:"casual"}'
 TRUNCATED_QUOTED_REPLY = '{"reply":"好，主人再试一次", "safety":"ok"'
 UNESCAPED_INNER_QUOTES_REPLY = '{"reply":"（看了看截图）好啦喵～已经把脚本里的"发送至总群"改成"发送至干部群"了！下周一14:00发提醒的时候就会说干部群啦～","safety":"ok","reason":"完成修改","affinity":{"delta":0,"confidence":0.9,"reason_tag":"task_completed","reason":"按要求完成修改"}}'
 PLAIN_REPLY = '好，主人再试一次'
+MEDIA_PREFIXED_JSON_REPLY = 'MEDIA:/tmp/cat.png\n\n{"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
+MEDIA_SAME_LINE_JSON_REPLY = 'MEDIA:/tmp/cat.png {"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 
 
 def test_non_json_reply_shell_extracts_reply_text() -> None:
@@ -36,9 +38,25 @@ def test_plain_text_still_passes_through() -> None:
     assert final_outbound_text_guard(PLAIN_REPLY) == PLAIN_REPLY
 
 
+def test_media_prefixed_json_shell_unwraps_reply_and_keeps_media() -> None:
+    expected = '图来了喵\nMEDIA:/tmp/cat.png'
+    assert normalize_model_reply(MEDIA_PREFIXED_JSON_REPLY) == expected
+    prepared = normalize_outbound_reply(MEDIA_PREFIXED_JSON_REPLY)
+    assert prepared['reply'] == expected
+    normalized = normalize_model_reply_with_metadata(MEDIA_PREFIXED_JSON_REPLY)
+    assert normalized['reply'] == expected
+    assert normalized['metadata']['affinity']['delta'] == 1
+
+
+def test_same_line_media_json_shell_unwraps_reply_and_keeps_media() -> None:
+    assert normalize_model_reply(MEDIA_SAME_LINE_JSON_REPLY) == '图来了喵\nMEDIA:/tmp/cat.png'
+
+
 if __name__ == '__main__':
     test_non_json_reply_shell_extracts_reply_text()
     test_truncated_json_like_reply_extracts_reply_text()
     test_unescaped_inner_quotes_do_not_truncate_reply()
     test_plain_text_still_passes_through()
+    test_media_prefixed_json_shell_unwraps_reply_and_keeps_media()
+    test_same_line_media_json_shell_unwraps_reply_and_keeps_media()
     print('OK: loose reply extraction verified')

@@ -8,6 +8,57 @@ from qq_agent_service.app.audit_logger import audit, preview_text
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
+MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
+
+
+def _peel_leading_media_directives(text: str) -> tuple[str, list[str]]:
+    """Move leading MEDIA directives aside so a following QQMA JSON shell can parse.
+
+    OpenClaw image/tool outputs may prepend a MEDIA line before the assistant's
+    required JSON object. The outbound layer only understands MEDIA as separate
+    lines after normalization, while the mirror still needs the JSON body for
+    reply + affinity extraction.
+    """
+    remaining = str(text or '').lstrip()
+    media: list[str] = []
+    while True:
+        match = MEDIA_PREFIX_RE.match(remaining)
+        if not match:
+            return remaining.strip(), media
+        rest = remaining[match.end():]
+        newline_index = rest.find('\n')
+        line = rest if newline_index < 0 else rest[:newline_index]
+        tail = '' if newline_index < 0 else rest[newline_index + 1:]
+        json_positions = [idx for idx in (line.find('{'), line.find('[')) if idx >= 0]
+        if json_positions:
+            idx = min(json_positions)
+            value = line[:idx].strip().strip('"\'')
+            if value:
+                media.append(value)
+            body = f'{line[idx:].strip()}\n{tail}'.strip()
+            return body, media
+        value = line.strip().strip('"\'')
+        if value:
+            media.append(value)
+        remaining = tail.lstrip()
+        if not remaining:
+            return '', media
+
+
+def _append_media_directives_to_reply(reply: str, media_paths: list[str]) -> str:
+    body = str(reply or '').strip()
+    unique: list[str] = []
+    seen: set[str] = set()
+    for raw in media_paths:
+        value = str(raw or '').strip()
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        unique.append(value)
+    if not unique:
+        return body
+    media_text = '\n'.join(f'MEDIA:{path}' for path in unique)
+    return f'{body}\n{media_text}'.strip() if body else media_text
 
 
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
@@ -58,6 +109,9 @@ def _extract_affinity_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
             s = current.strip()
             if not s:
                 return None
+            peeled, _media = _peel_leading_media_directives(s)
+            if peeled != s and (peeled.startswith('{') or peeled.startswith('[')):
+                s = peeled
             if s.startswith('{') or s.startswith('['):
                 try:
                     current = json.loads(s)
@@ -131,6 +185,10 @@ def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool
             s = current.strip()
             if not s:
                 return '', detected, True, depth
+            peeled, media_paths = _peel_leading_media_directives(s)
+            if media_paths and (peeled.startswith('{') or peeled.startswith('[')):
+                reply, nested_detected, blocked, nested_depth = extract_clean_reply(peeled, max_depth=max_depth - depth)
+                return _append_media_directives_to_reply(reply, media_paths), True or nested_detected, blocked, depth + nested_depth
             if s.startswith('{') or s.startswith('['):
                 try:
                     current = json.loads(s)
