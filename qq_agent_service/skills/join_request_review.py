@@ -184,11 +184,6 @@ def parse_join_request_comment(text: str) -> dict[str, Any]:
     }
 
 
-def _parse_comment(text: str) -> tuple[str, list[str]]:
-    parsed = parse_join_request_comment(text)
-    return str(parsed.get('division_hint') or ''), list(parsed.get('game_id_candidates') or [])
-
-
 def _division_from_hint_or_clan(hint: str, clan: str, tag_to_div: dict[str, str]) -> str:
     clan_u = _normalize_division_or_clan_hint(str(clan or '')).upper().strip()
     if clan_u in tag_to_div:

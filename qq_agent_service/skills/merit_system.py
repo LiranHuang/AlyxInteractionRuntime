@@ -174,10 +174,6 @@ def _fmt_ledger(user_id: str) -> str:
     return '\n'.join(lines)
 
 
-def _fmt_warehouse(user_id: str) -> str:
-    return _fmt_assets(user_id)
-
-
 def _asset_item_delta_text(row: dict[str, Any]) -> str:
     parts: list[str] = []
     adds = row.get('item_adds') if isinstance(row.get('item_adds'), dict) else {}

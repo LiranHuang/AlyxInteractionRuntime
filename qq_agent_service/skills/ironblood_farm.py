@@ -900,14 +900,6 @@ def _gain_skill(u: dict[str, Any], skill: str, amount: int = SKILL_EXP_PER_ACTIO
     return exp, _skill_level_from_exp(exp)
 
 
-def _skill_next_text(exp: int, cap: int = MAX_SKILL_LEVEL) -> str:
-    raw_level = _skill_level_from_exp(exp)
-    effective_level = min(raw_level, int(cap or 0))
-    if effective_level >= int(cap or 0):
-        return '已达当前上限' if int(cap or 0) < MAX_SKILL_LEVEL else '满级'
-    return f'距Lv{effective_level + 1}:{max(0, int(SKILL_LEVEL_THRESHOLDS[effective_level + 1]) - int(exp or 0))}'
-
-
 def _skill_text(u: dict[str, Any]) -> str:
     parts: list[str] = []
     focused = _specialized_skill(u)

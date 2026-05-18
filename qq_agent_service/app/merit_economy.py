@@ -242,15 +242,6 @@ def _fund_month_detail_rows(data: dict[str, Any], month: str, limit: int = 8) ->
     return rows[:max(1, int(limit or 8))]
 
 
-def _recent_fund_detail_rows(data: dict[str, Any], limit: int = 8) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for row in data.get('transactions', []) if isinstance(data.get('transactions'), list) else []:
-        if isinstance(row, dict) and _fund_tx_direction(row):
-            rows.append(row)
-    rows.sort(key=lambda item: str(item.get('created_at') or ''), reverse=True)
-    return rows[:max(1, int(limit or 8))]
-
-
 def get_fund_monthly_flow(limit: int = 12, detail_limit_per_month: int = 8) -> str:
     with EconomyLock():
         data = load_economy_unlocked()

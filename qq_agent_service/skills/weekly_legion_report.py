@@ -663,43 +663,11 @@ def _empty_validation(reason: str = '', status: str = 'unsupported') -> dict:
     }
 
 
-def _ocr_debug_dir(image_path: Path) -> Path:
-    parent = image_path.parent.parent if image_path.parent.name == 'images' else image_path.parent
-    out = parent / 'ocr_debug'
-    if OCR_DEBUG_ARTIFACTS_ENABLED:
-        out.mkdir(parents=True, exist_ok=True)
-    return out
-
-
 def _save_ocr_stage_image(image: Image.Image, debug_base: Path, filename: str) -> Path:
     debug_base.mkdir(parents=True, exist_ok=True)
     out_path = debug_base / filename
     image.save(out_path)
     return out_path
-
-
-def _crop_regions(img: Image.Image) -> dict[str, Image.Image]:
-    w, h = img.size
-    return {
-        'progress_top': img.crop((0, 0, w, int(h * 0.35))),
-        'progress_middle': img.crop((0, int(h * 0.12), w, int(h * 0.42))),
-        'ranking_left': img.crop((int(w * 0.08), int(h * 0.35), int(w * 0.82), int(h * 0.70))),
-        'ranking_full': img.crop((int(w * 0.08), int(h * 0.35), int(w * 0.98), int(h * 0.70))),
-        'progress_reward_line_a': img.crop((int(w * 0.05), int(h * 0.18), int(w * 0.75), int(h * 0.33))),
-        'progress_reward_line_b': img.crop((int(w * 0.05), int(h * 0.22), int(w * 0.85), int(h * 0.40))),
-        'progress_reward_line_c': img.crop((0, int(h * 0.15), w, int(h * 0.40))),
-        'ranking_first_row_a': img.crop((int(w * 0.12), int(h * 0.43), int(w * 0.72), int(h * 0.52))),
-        'ranking_first_row_b': img.crop((int(w * 0.12), int(h * 0.41), int(w * 0.85), int(h * 0.52))),
-        'ranking_first_row_c': img.crop((int(w * 0.10), int(h * 0.40), int(w * 0.82), int(h * 0.53))),
-        'top_member_username_primary': img.crop((int(w * 0.16), int(h * 0.42), int(w * 0.51), int(h * 0.50))),
-        'top_member_username_a': img.crop((int(w * 0.15), int(h * 0.41), int(w * 0.53), int(h * 0.50))),
-        'top_member_username_b': img.crop((int(w * 0.17), int(h * 0.43), int(w * 0.51), int(h * 0.51))),
-        'top_member_username_c': img.crop((int(w * 0.14), int(h * 0.40), int(w * 0.56), int(h * 0.51))),
-        'top_member_score_primary': img.crop((int(w * 0.86), int(h * 0.42), int(w * 0.94), int(h * 0.50))),
-        'top_member_score_a': img.crop((int(w * 0.85), int(h * 0.41), int(w * 0.94), int(h * 0.50))),
-        'top_member_score_b': img.crop((int(w * 0.84), int(h * 0.42), int(w * 0.94), int(h * 0.50))),
-        'top_member_score_c': img.crop((int(w * 0.86), int(h * 0.41), int(w * 0.95), int(h * 0.50))),
-    }
 
 
 def preprocess_for_ocr(image: Image.Image, region_type: str, strategy_name: str) -> Image.Image:
@@ -2353,16 +2321,6 @@ def _make_collage(week_id: str | None = None, group_id: str | None = None, resol
     canvas.save(out, quality=90)
     _log('collage_generation_success', {'week_id': wid, 'image_count': len(rendered), 'collage_name': out.name, 'plain_vertical_only': True, 'gap_px': gap, 'weekly_make_collage_elapsed_ms': int((time.time() - started) * 1000)})
     return True, str(out)
-
-
-def _send_bridge_outbound(payload: dict) -> tuple[bool, dict]:
-    try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.post(BRIDGE_OUTBOUND_URL, json=payload)
-            body = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {'raw': resp.text}
-            return resp.status_code < 300, body
-    except Exception as exc:
-        return False, {'error': str(exc)[:200]}
 
 
 def _progress_for_summary(item: dict) -> str:

@@ -359,16 +359,6 @@ def parse_group_card(card: str, expected_game_id: str = '') -> dict[str, Any]:
     return _apply_game_id(division, '', ' '.join(tokens[:-1]).strip(), game_id_candidate, suffix_note)
 
 
-def _classify_group_card(name: str, expected_game_id: str = '') -> tuple[bool, str]:
-    parsed = parse_group_card(name, expected_game_id=expected_game_id)
-    return bool(parsed.get('valid')), str(parsed.get('reason') or '')
-
-
-def is_group_card_compliant(name: str, user_id: str | None = None) -> tuple[bool, str]:
-    expected_game_id = _bound_game_id_for_user(str(user_id or '')) if user_id else ''
-    return _classify_group_card(str(name or ''), expected_game_id=expected_game_id)
-
-
 def _list_group_members(group_id: str, refresh: bool = False) -> tuple[list[dict[str, Any]], str]:
     if refresh:
         _clean_napcat_cache()

@@ -107,17 +107,6 @@ def classify_task_type(content: str) -> str:
 
 
 
-def _normalize_content(content: str) -> str:
-    text = str(content or '').strip().lower()
-    for token in ['请', '帮我', '简单', '一下', '解释一下', '说说']:
-        text = text.replace(token, '')
-    filtered = []
-    for ch in text:
-        if ch.isalnum() or '\u4e00' <= ch <= '\u9fff':
-            filtered.append(ch)
-    return ''.join(filtered)
-
-
 def cache_enabled() -> bool:
     cfg = load_config().get('cache', {}) or {}
     return bool(cfg.get('enabled', False))

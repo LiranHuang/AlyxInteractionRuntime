@@ -36,11 +36,6 @@ def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return text, metadata
 
 
-def _output_text(output: dict[str, Any]) -> str:
-    text, _metadata = _normalized_output(output)
-    return text
-
-
 def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], output: dict[str, Any], speaker_user_id: str) -> dict[str, Any]:
     affinity = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
     uid = str(speaker_user_id or route.get('user_id') or '').strip()

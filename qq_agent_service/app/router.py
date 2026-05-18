@@ -25,7 +25,6 @@ from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
-from qq_agent_service.skills.group_card_audit import is_group_card_compliant
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
 from qq_agent_service.skills import all_members_counter, tank_stats, wotb_stats
@@ -306,16 +305,6 @@ def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, cont
         return False, overage_confirmation_prompt(quota_info), quota_info
     audit_events.append({'event_type': 'quota_overage_merit_charge_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160]}})
     return False, overage_insufficient_text(), quota_info
-
-
-def _sender_card_compliance(sender_card: str, user_id: str | None = None) -> tuple[bool, str]:
-    valid, reason = is_group_card_compliant(sender_card, user_id=user_id)
-    return valid, str(reason or '')
-
-
-def _sender_card_refusal_reply() -> str:
-    return '你的群名片不符合要求喵，请先改成“分团+(个性名)+游戏昵称结尾”再来找我。'
-
 
 def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
     result = str(text or '')

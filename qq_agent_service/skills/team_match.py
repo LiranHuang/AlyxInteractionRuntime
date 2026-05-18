@@ -797,20 +797,6 @@ def _find_other_passive(group_id: str, user_id: str) -> dict[str, Any] | None:
     return candidates[0] if candidates else None
 
 
-def _find_active_request_for_join(group_id: str, user_id: str) -> dict[str, Any] | None:
-    now = _now()
-    rows = []
-    for item in _load_active().values():
-        if str(item.get('group_id') or '') != group_id or str(item.get('user_id') or '') == user_id:
-            continue
-        expires_at = _parse_iso(str(item.get('expires_at') or ''))
-        if expires_at and expires_at < now:
-            continue
-        rows.append(item)
-    rows.sort(key=lambda x: str(x.get('created_at') or ''))
-    return rows[0] if rows else None
-
-
 def _notify_pair(group_id: str, user_a: str, user_b: str, *, dry_run: bool = False, reason: str = 'passive_pair') -> bool:
     if _pair_recent(group_id, user_a, user_b):
         _log('team_match_trigger_ignored', {'group_id': group_id, 'user_id': user_a, 'matched_user_id': user_b, 'trigger_reason': 'pair_recent'})

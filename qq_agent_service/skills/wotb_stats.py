@@ -934,10 +934,6 @@ def _load_clan_history() -> dict[str, Any]:
     return {GLOBAL_CLAN_HISTORY_KEY: merged[-200:]}
 
 
-def _pending_path(kind: str) -> Path:
-    return wotb_pending.pending_path(kind, pending_bind_path=PENDING_BIND_PATH, pending_query_path=PENDING_QUERY_PATH, pending_clan_query_path=PENDING_CLAN_QUERY_PATH)
-
-
 
 def _load_pending(kind: str) -> dict[str, Any]:
     return wotb_pending.load_pending(kind, load_json=_load_json, pending_bind_path=PENDING_BIND_PATH, pending_query_path=PENDING_QUERY_PATH, pending_clan_query_path=PENDING_CLAN_QUERY_PATH)
