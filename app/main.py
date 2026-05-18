@@ -77,6 +77,7 @@ async def _startup_weekly_auto_finalize() -> None:
             interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
         )
+    _start_join_request_system_poll_thread()
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -85,6 +86,7 @@ async def _startup_weekly_auto_finalize() -> None:
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
     WEEKLY_AUTO_STOP.set()
+    JOIN_REQ_SYSTEM_POLL_STOP.set()
     stop_qqma_mirror_listener()
     audit('weekly_auto_finalize_stopped', {})
 WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
@@ -96,6 +98,9 @@ OBSERVED_NON_AT_QQMA_MIN_CHARS = 15
 WEEKLY_AUTO_THREAD: threading.Thread | None = None
 WEEKLY_AUTO_STOP = threading.Event()
 WEEKLY_AUTO_LAST_RUN: dict[str, float] = {}
+JOIN_REQ_SYSTEM_POLL_THREAD: threading.Thread | None = None
+JOIN_REQ_SYSTEM_POLL_STOP = threading.Event()
+JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS = 15
 JOIN_REQ_STATE_DIR = (BASE / 'qq_agent_service/state/join_request').resolve()
 JOIN_REQ_PROCESSED_PATH = JOIN_REQ_STATE_DIR / 'processed_requests.json'
 JOIN_REQ_PENDING_CARD_PATH = JOIN_REQ_STATE_DIR / 'pending_card_updates.json'
@@ -256,6 +261,92 @@ def _weekly_auto_finalize_loop() -> None:
         except Exception as exc:
             audit('weekly_auto_finalize_error', {'error': str(exc)[:200]})
         WEEKLY_AUTO_STOP.wait(60)
+
+
+def _napcat_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    data = body.get('data') if isinstance(body, dict) else {}
+    if not isinstance(data, dict):
+        return []
+    rows = data.get('join_requests') or data.get('JoinRequest') or []
+    return [row for row in list(rows or []) if isinstance(row, dict)]
+
+
+def _system_join_request_to_event(row: dict[str, Any]) -> dict[str, Any] | None:
+    request_id = str(row.get('request_id') or row.get('flag') or '').strip()
+    group_id = str(row.get('group_id') or '').strip()
+    user_id = str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or '').strip()
+    comment = str(row.get('comment') or row.get('answer') or row.get('message') or '').strip()
+    if not request_id or not group_id or not user_id:
+        return None
+    return {
+        'post_type': 'request',
+        'request_type': 'group',
+        'sub_type': 'add',
+        'group_id': group_id,
+        'user_id': user_id,
+        'flag': request_id,
+        'comment': comment,
+        'message': comment,
+    }
+
+
+def poll_napcat_system_join_requests_once() -> dict[str, Any]:
+    client = get_napcat_client()
+    res = client.call_api('get_group_system_msg', {}, timeout=12)
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    if not bool(res.get('ok', False)):
+        audit('join_request_system_poll_failed', {'status_code': int(res.get('status_code') or 0), 'message': str(body.get('message') or body.get('wording') or '')[:160]})
+        return {'ok': False, 'polled': 0, 'handled': 0, 'skipped': 0}
+
+    handled = 0
+    skipped = 0
+    saw_unchecked = False
+    rows = _napcat_system_join_rows(body)
+    for row in rows:
+        if bool(row.get('checked', False)):
+            skipped += 1
+            continue
+        saw_unchecked = True
+        event = _system_join_request_to_event(row)
+        if event is None:
+            skipped += 1
+            audit('join_request_system_poll_row_skipped', {'reason': 'missing_required_fields', 'row_keys': sorted([str(k) for k in row.keys()])[:20]})
+            continue
+        group_id = str(event.get('group_id') or '')
+        user_id = str(event.get('user_id') or '')
+        flag = str(event.get('flag') or '')
+        if not (is_feature_enabled(group_id, 'join_request_review') or is_feature_enabled(group_id, 'join_request_auto_approve')):
+            skipped += 1
+            audit('join_request_system_poll_group_disabled', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+            continue
+        audit('join_request_system_poll_dispatch_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+        join_request_review.handle_group_add_request(event, audit=audit)
+        handled += 1
+    if handled or saw_unchecked:
+        audit('join_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
+    return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
+
+
+def _join_request_system_poll_loop() -> None:
+    while not JOIN_REQ_SYSTEM_POLL_STOP.is_set():
+        try:
+            poll_napcat_system_join_requests_once()
+        except Exception as exc:
+            audit('join_request_system_poll_error', {'error': str(exc)[:200]})
+        JOIN_REQ_SYSTEM_POLL_STOP.wait(JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS)
+
+
+def _start_join_request_system_poll_thread() -> None:
+    global JOIN_REQ_SYSTEM_POLL_THREAD
+    cfg = (CFG.get('join_request_review') or {}) if isinstance(CFG, dict) else {}
+    if not bool(cfg.get('enabled', False)):
+        return
+    if JOIN_REQ_SYSTEM_POLL_THREAD and JOIN_REQ_SYSTEM_POLL_THREAD.is_alive():
+        return
+    JOIN_REQ_SYSTEM_POLL_STOP.clear()
+    JOIN_REQ_SYSTEM_POLL_THREAD = threading.Thread(target=_join_request_system_poll_loop, name='join-request-system-poll', daemon=True)
+    JOIN_REQ_SYSTEM_POLL_THREAD.start()
+    audit('join_request_system_poll_started', {'interval_seconds': JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS})
 
 
 def audit(event_type: str, payload: dict[str, Any]) -> None:
