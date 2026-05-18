@@ -527,16 +527,28 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         weeks = data.setdefault('weeks', {})
         existing = weeks.get(wid)
         if isinstance(existing, dict) and existing.get('settled'):
-            return dict(existing, already_settled=True)
+            salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
+            salary_rows = existing.get('salary_rows') if isinstance(existing.get('salary_rows'), list) else []
+            if salary_total <= 0 or salary_rows:
+                return dict(existing, already_settled=True)
+            if not isinstance(existing.get('salary_deduct_rows'), list) or not existing.get('salary_deduct_rows'):
+                existing['salary_deduct_rows'] = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid)
+            existing.setdefault('leader_salary', LEADER_WEEKLY_SALARY)
+            existing.setdefault('deputy_salary', DEPUTY_WEEKLY_SALARY)
+            existing['salary_completion_repaired'] = True
+            weeks[wid] = existing
+            save_economy_unlocked(data)
+        else:
+            existing = None
 
-        legacy = _legacy_weekly_settlement_record_unlocked(data, wid)
+        legacy = None if existing is not None else _legacy_weekly_settlement_record_unlocked(data, wid)
         if legacy is not None:
             salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
             salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid) if salary_total > 0 else []
             legacy['salary_deduct_rows'] = salary_deduct_rows
             weeks[wid] = legacy
             save_economy_unlocked(data)
-        else:
+        elif existing is None:
             production_rows: list[dict[str, Any]] = []
             tax_rows: list[dict[str, Any]] = []
             for subgroup, item in sorted(latest_by_subgroup.items()):

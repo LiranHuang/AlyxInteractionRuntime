@@ -104,6 +104,50 @@ def test_legacy_weekly_settlement_flow_repair_removes_fund_payout():
             economy.LOCK_PATH = old_lock
 
 
+def test_settled_week_with_missing_salary_completes_salary_only():
+    with tempfile.TemporaryDirectory() as td:
+        old_economy, old_lock = _patch_paths(td)
+        old_grant = economy.grant_merit
+        try:
+            economy.grant_merit = lambda uid, amount, reason, operator, tx_type='salary': ({'available': amount}, {'tx_id': f'merit-{uid}'})
+            with economy.EconomyLock():
+                data = economy.load_economy_unlocked()
+                acct = economy._subgroup(data, 'HHC-A')
+                acct['balance'] = 20
+                acct['total_in'] = 25
+                acct['tax_paid'] = 5
+                acct['total_out'] = 5
+                data['weeks']['2026-W21'] = {
+                    'version': economy.WEEKLY_ECONOMY_VERSION,
+                    'settled': True,
+                    'settled_at': '2026-05-19T00:32:20+08:00',
+                    'production_rows': [{'subgroup': 'HHC-A', 'production': 25, 'tax': 5, 'net': 20}],
+                    'tax_rows': [{'subgroup': 'HHC-A', 'amount': 5}],
+                    'salary_deduct_rows': [],
+                    'salary_rows': [],
+                    'leader_salary': economy.LEADER_WEEKLY_SALARY,
+                    'deputy_salary': economy.DEPUTY_WEEKLY_SALARY,
+                }
+                economy.save_economy_unlocked(data)
+            result = economy.settle_weekly_economy('2026-W21', [], ['leader1'], ['deputy1'])
+            assert result.get('salary_completion_repaired') is True
+            assert len(result.get('salary_rows') or []) == 2
+            assert all(row.get('economy_tx_id') for row in result.get('salary_rows') or [])
+            with economy.EconomyLock():
+                data = economy.load_economy_unlocked()
+            tx_types = [row.get('type') for row in data.get('transactions') or []]
+            assert tx_types.count('subgroup_weekly_production') == 0
+            assert tx_types.count('weekly_tax') == 0
+            assert tx_types.count('subgroup_salary_pool_deduct') == 1
+            assert tx_types.count('salary_grant') == 2
+            assert data['subgroups']['HHC-A']['salary_paid'] == economy.LEADER_WEEKLY_SALARY + economy.DEPUTY_WEEKLY_SALARY
+        finally:
+            economy.grant_merit = old_grant
+            economy.ECONOMY_PATH = old_economy
+            economy.LOCK_PATH = old_lock
+
+
+
 def test_weekly_salary_grant_records_economy_flow():
     with tempfile.TemporaryDirectory() as td:
         old_economy, old_lock = _patch_paths(td)
@@ -134,5 +178,6 @@ if __name__ == '__main__':
     test_legacy_weekly_settlement_is_reconciled_before_resettlement()
     test_legacy_weekly_settlement_can_finish_missing_salary_flow()
     test_legacy_weekly_settlement_flow_repair_removes_fund_payout()
+    test_settled_week_with_missing_salary_completes_salary_only()
     test_weekly_salary_grant_records_economy_flow()
     print('ok')
