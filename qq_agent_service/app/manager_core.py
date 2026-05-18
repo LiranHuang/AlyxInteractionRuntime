@@ -226,7 +226,7 @@ def build_memory_context(user_id: str, group_id: str) -> dict:
     group_override = persona.get('group_persona_overrides', {}).get(group_id, {}) if isinstance(persona.get('group_persona_overrides', {}), dict) else {}
     user_note = persona.get('user_notes', {}).get(user_id, '') if isinstance(persona.get('user_notes', {}), dict) else ''
     tone = _clean_persona_text(group_override.get('tone') or group_profile.get('tone') or alyx_style.get('tone') or '', max_chars=120)
-    identity_notes = _truncate_list(_persona_values(group_override.get('identity') or alyx_style.get('identity')), limit=20, max_chars=600)
+    identity_notes = _truncate_list(_persona_values(group_override.get('identity') or alyx_style.get('identity')), limit=99, max_chars=9999)
     relationship_notes = _truncate_list(_persona_values(group_override.get('relationship') or alyx_style.get('relationship')), limit=10, max_chars=300)
     topics = _truncate_list(list(group_override.get('common_topics', []) or group_profile.get('common_topics', []) or alyx_style.get('common_topics', []) or []), limit=10, max_chars=120)
     style_notes = _truncate_list(list(group_override.get('style_notes', []) or group_profile.get('style_notes', []) or alyx_style.get('style_notes', []) or []), limit=10, max_chars=300)

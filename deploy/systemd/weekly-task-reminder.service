@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Task Upload Reminder
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/leon/OpenClawWorkspaces
+ExecStart=/home/leon/OpenClawWorkspaces/QQAgent/.venv/bin/python /home/leon/OpenClawWorkspaces/QQAgent/scripts/weekly_task_reminder.py
+User=leon

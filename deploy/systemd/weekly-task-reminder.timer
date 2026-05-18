@@ -1,0 +1,10 @@
+[Unit]
+Description=Run weekly task upload reminder every Monday 14:00 Asia/Shanghai
+
+[Timer]
+OnCalendar=Mon *-*-* 14:00:00
+Persistent=true
+Unit=weekly-task-reminder.service
+
+[Install]
+WantedBy=timers.target

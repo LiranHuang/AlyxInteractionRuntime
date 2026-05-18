@@ -10,6 +10,7 @@ import contextlib
 import yaml
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps, ImageDraw, ImageFont
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 import hashlib
@@ -130,23 +131,23 @@ def _weekly_auto_finalize_enabled() -> bool:
 
 
 def _current_week_deadline(now: datetime | None = None) -> datetime:
-    current = now or _china_now()
+    current = now or _berlin_now()
     cfg = _weekly_deadline_cfg()
     iso_year, iso_week, _ = current.isocalendar()
     return datetime.fromisocalendar(iso_year, iso_week, cfg['weekday']).replace(hour=cfg['hour'], minute=cfg['minute'], second=0, microsecond=0, tzinfo=current.tzinfo)
 
 
 def _deadline_reached(now: datetime | None = None) -> bool:
-    current = now or _china_now()
+    current = now or _berlin_now()
     return current >= _current_week_deadline(current)
 
 
-def _china_now() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(hours=8)
+def _berlin_now() -> datetime:
+    return datetime.now(ZoneInfo('Europe/Berlin'))
 
 
 def current_week_id(now: datetime | None = None) -> str:
-    current = now or _china_now()
+    current = now or _berlin_now()
     iso_year, iso_week, _ = current.isocalendar()
     return f'{iso_year}-W{iso_week:02d}'
 
@@ -2253,6 +2254,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
         'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
+        '排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。标题用"一、分团进度" "二、第一贡献" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。第一贡献行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"report_text":"适合直接发到QQ群的完整周报文本，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'

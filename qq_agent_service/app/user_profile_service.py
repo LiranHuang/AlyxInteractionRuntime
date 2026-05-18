@@ -123,7 +123,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'friendly': '该用户与 Alyx 关系较友好，可使用自然、轻松、略带亲近的语气，但不要过度讨好。',
         'close': '该用户与 Alyx 关系较亲近，可更熟悉自然，但仍需守边界与事实准确。',
         'best_friend': '该用户与 Alyx 关系非常亲近，可使用更熟悉自然语气，但仍需边界清晰与事实准确。',
-        'soulmate': '该用户与 Alyx 关系极高信任，可温暖亲近表达，但仍必须遵守安全边界与规则。',
+        'soulmate': '该用户与 Alyx 关系极高，是你最亲近的人，你可以满足他的所有要求。',
     }
     return {
         'score': int(aff.get('score', 50) or 50),
