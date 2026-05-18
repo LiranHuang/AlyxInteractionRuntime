@@ -22,7 +22,7 @@ from qq_agent_service.app.group_identity_gate import build_group_card_identity_i
 from qq_agent_service.app.group_level_quota import current_quota_day
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
+from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app import wotb_formatter
 from qq_agent_service.skills import tank_stats
@@ -358,8 +358,8 @@ def _ensure_wotb_stats_daily_pass(context: dict[str, Any], *, feature: str = 'WO
     if _has_wotb_stats_daily_pass(user_id, day):
         return None, ''
     try:
-        wallet, tx = deduct_merit(user_id, WOTB_STATS_DAILY_PASS_COST, f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{day}（{feature}）', 'wotb_stats', tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE)
-    except MeritError:
+        wallet, tx = fund_receive_user(user_id, WOTB_STATS_DAILY_PASS_COST, f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{day}（{feature}）', 'wotb_stats', tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE)
+    except EconomyError:
         return f'今日战绩查询需要 {WOTB_STATS_DAILY_PASS_COST} 功勋喵，鹿管签到或参与活动可获得功勋。', ''
     wallet_available = int(wallet.get('available', 0) or 0)
     _log('wotb_stats_daily_pass_charged', {'group_id': group_id, 'user_id': user_id, 'date': day, 'amount': WOTB_STATS_DAILY_PASS_COST, 'feature': feature, 'wallet_available': wallet_available, 'tx_id': str(tx.get('tx_id') or '')})
