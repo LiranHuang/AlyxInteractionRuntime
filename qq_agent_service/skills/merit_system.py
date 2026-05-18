@@ -132,17 +132,17 @@ def _merge_farm_assets(item_summary: str, farm_coin_line: str) -> str:
     text = str(item_summary or '').strip() or '暂无道具'
     coin_line = str(farm_coin_line or '').strip()
     if not coin_line:
-        return text
+        return text.replace('【铁血农场】', '【农场仓库】')
     lines = text.splitlines()
     for idx, line in enumerate(lines):
-        if line.startswith('【铁血农场】'):
-            rest = line.replace('【铁血农场】', '', 1).strip() or '暂无道具'
-            lines[idx] = f'【铁血农场】\n{coin_line}\n{rest}'
-            return '\n'.join(lines)
-    farm_block = f'【铁血农场】\n{coin_line}\n暂无道具'
+        if line.startswith('【农场仓库】') or line.startswith('【铁血农场】'):
+            rest = line.replace('【农场仓库】', '', 1).replace('【铁血农场】', '', 1).strip() or '暂无道具'
+            lines[idx] = f'【农场仓库】\n{coin_line}\n{rest}'
+            return '\n'.join(lines).replace('【铁血农场】', '【农场仓库】')
+    farm_block = f'【农场仓库】\n{coin_line}\n暂无道具'
     if text == '暂无道具':
         return farm_block
-    return f'{farm_block}\n{text}'
+    return f'{farm_block}\n{text.replace("【铁血农场】", "【农场仓库】")}'
 
 
 def _fmt_assets(user_id: str) -> str:
