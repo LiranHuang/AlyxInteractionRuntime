@@ -81,7 +81,7 @@ TOP_MEMBER_OCR_WHITELIST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 TOP_MEMBER_SCORE_WHITELIST = '0123456789'
 REPEATED_CHAR_NOISE_RE = re.compile(r'^(.)\1{4,}$', re.IGNORECASE)
 MANUAL_CORRECTION_PATTERN = re.compile(r'^(?:@\S+\s*)?修正本周\s+(.+?)\s+(最高贡献|进度)\s+(.+?)\s*$')
-VALIDATOR_VERSION = 'weekly_qqma_raw_image_v1'
+VALIDATOR_VERSION = 'weekly_qqma_raw_image_v2'
 QQMA_PARSE_PENDING_STATUSES = {'qqma_parse_failed', 'pending_download'}
 OCR_DEBUG_ARTIFACTS_ENABLED = os.getenv('QQAGENT_WEEKLY_OCR_DEBUG', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 PROGRESS_EARLY_ACCEPT_SCORE = 0.95
@@ -1603,6 +1603,53 @@ def _normalize_qqma_ranking_members(value: Any) -> list[dict]:
     return out
 
 
+
+def _normalize_qqma_screenshot_kind(value: Any) -> str:
+    raw = str(value or '').strip().lower()
+    if raw in {'weekly_task_progress', 'task_progress', 'wotb_weekly_task', 'wotb_weekly_progress'}:
+        return 'weekly_task_progress'
+    if raw in {'chat_screenshot', 'group_chat', 'qq_chat', 'conversation'}:
+        return 'chat_screenshot'
+    if raw in {'battle_result', 'profile', 'garage', 'store', 'other_game_ui', 'other'}:
+        return raw
+    return raw or 'unknown'
+
+
+def _normalize_visible_evidence(value: Any) -> list[str]:
+    if isinstance(value, list):
+        raw_items = value
+    elif isinstance(value, str) and value.strip():
+        raw_items = [value]
+    else:
+        raw_items = []
+    out: list[str] = []
+    for item in raw_items[:12]:
+        text = str(item or '').strip()
+        if text:
+            out.append(text[:120])
+    return out
+
+
+def _weekly_task_evidence_gate(parsed: dict[str, Any], *, progress: str, completed: int | None, ranking_members: list[dict]) -> tuple[bool, str, str, list[str]]:
+    """Accept only screenshots QQMA explicitly classifies as WOTB weekly task progress.
+
+    QQA does not OCR or crop locally, but it must not treat any numeric QQMA output as a valid
+    task screenshot. This gate requires QQMA to make an explicit kind decision and provide
+    visible UI evidence from the image before cache writes are considered valid.
+    """
+    screenshot_kind = _normalize_qqma_screenshot_kind(parsed.get('screenshot_kind') or parsed.get('image_type') or parsed.get('kind'))
+    evidence = _normalize_visible_evidence(parsed.get('visible_evidence') or parsed.get('evidence') or parsed.get('ui_evidence'))
+    if screenshot_kind != 'weekly_task_progress':
+        return False, f'not_weekly_task_screenshot:{screenshot_kind}', screenshot_kind, evidence
+    if not progress or completed is None:
+        return False, 'qqma_progress_missing', screenshot_kind, evidence
+    evidence_text = ' '.join(evidence)
+    has_task_anchor = any(token in evidence_text for token in ('任务', '奖励', '军团任务', '每周', '本周', '进度'))
+    has_numeric_anchor = bool(re.search(r'\b\d{1,2}\s*/\s*10\b', evidence_text)) or completed is not None
+    if not evidence or not has_task_anchor or not has_numeric_anchor:
+        return False, 'weekly_task_evidence_missing', screenshot_kind, evidence
+    return True, '', screenshot_kind, evidence
+
 def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgroup_hint: str = '') -> dict[str, Any]:
     started = time.time()
     submitted_after_ms = int(started * 1000)
@@ -1614,13 +1661,15 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         return result
     content = (
         '你是 Alyx 的军团周报截图识别器。本轮 Alyx 只负责保存原图、用户原文和分团线索；所有图片内容识别必须由你完成。\n'
-        '请使用可用图片分析能力读取 raw_image_path 指向的原始截图，识别：分团、任务进度、已完成奖励格数量、总奖励格数量、前三贡献者。\n'
+        '请使用可用图片分析能力读取 raw_image_path 指向的原始截图，先判断它是不是坦克世界闪击战/军团每周任务进度奖励页的原图。\n'
+        '如果图片只是 QQ/群聊截图、聊天记录截图、含有别人已发送的进度回复、相册/文件/投票等聊天界面，必须输出 is_valid=false，screenshot_kind=chat_screenshot，不要从聊天文字里抽取进度。\n'
+        '只有图片主体本身清晰显示军团每周任务/奖励进度 UI 时，才允许输出 is_valid=true，并识别：分团、任务进度、已完成奖励格数量、总奖励格数量、前三贡献者。\n'
         '任务总进度上限一定是 10。若图片中识别到进度上限/分母是 7（例如 1/7、7个格子/7阶段），必须过滤这个“7作为上限”的信号；改用绿色/已完成奖励格子的数量作为 completed_rewards，并输出 progress=completed_rewards/10、total_rewards=10。\n'
         '只有当可见数字明确是 x/10 时才直接采用；否则用绿色/已完成奖励格数量推断 x/10。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
-        '{"is_valid":true,"subgroup":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10,'
+        '{"is_valid":true,"screenshot_kind":"weekly_task_progress","visible_evidence":["军团任务","奖励进度 7/10"],"subgroup":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10,'
         '"top_contributors":[{"rank":1,"name":"player","score":""},{"rank":2,"name":"player2","score":""},{"rank":3,"name":"player3","score":""}],'
-        '"confidence":0.0,"reason":""}\n'
+        '"confidence":0.0,"reason":""}；非任务截图固定格式：{"is_valid":false,"screenshot_kind":"chat_screenshot","visible_evidence":["QQ群聊界面"],"progress":"","completed_rewards":null,"total_rewards":10,"top_contributors":[],"confidence":0.0,"reason":"not_weekly_task_screenshot"}\n'
         f'用户原文：{str(raw_text or "")[:500]}\n'
         f'Alyx已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}\n'
         f'raw_image_path: {candidate}'
@@ -1658,9 +1707,11 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         confidence = 0.85 if progress else 0.0
     if progress and confidence <= 0:
         confidence = 0.85
+    evidence_ok, evidence_reason, screenshot_kind, visible_evidence = _weekly_task_evidence_gate(parsed, progress=progress, completed=completed, ranking_members=ranking_members)
     top_member = ranking_members[0] if ranking_members else None
-    valid = bool(progress)
-    result = _empty_validation('' if valid else 'qqma_progress_missing', 'validated' if valid else 'qqma_parse_failed')
+    valid = bool(parsed.get('is_valid', False)) and evidence_ok
+    invalid_reason = '' if valid else (evidence_reason or str(parsed.get('reason') or 'qqma_progress_missing'))
+    result = _empty_validation(invalid_reason, 'validated' if valid else 'qqma_parse_failed')
     result.update({
         'is_valid': valid,
         'supported': True,
@@ -1672,7 +1723,9 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'top_member': top_member,
         'ranking_members': ranking_members,
         'confidence': confidence,
-        'reason': '' if valid else str(parsed.get('reason') or 'qqma_progress_missing'),
+        'reason': '' if valid else invalid_reason,
+        'screenshot_kind': screenshot_kind,
+        'visible_evidence': visible_evidence,
         'image_validation_status': 'validated' if valid else 'qqma_parse_failed',
         'recognized_text': reply[:2000],
         'recognized_text_preview': reply[:300],

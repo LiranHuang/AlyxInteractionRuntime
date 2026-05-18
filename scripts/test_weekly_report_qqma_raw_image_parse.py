@@ -27,6 +27,8 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                 assert 'Alyx 只负责保存原图' in payload['content']
                 return {'reply': json.dumps({
                     'is_valid': True,
+                    'screenshot_kind': 'weekly_task_progress',
+                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
                     'subgroup': 'B团',
                     'progress': '1/7',
                     'completed_rewards': 1,
@@ -74,6 +76,8 @@ def test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output():
                 'id': 'out-1',
                 'text': json.dumps({
                     'is_valid': True,
+                    'screenshot_kind': 'weekly_task_progress',
+                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
                     'subgroup': 'HHC-A',
                     'progress': '7/10',
                     'completed_rewards': 7,
@@ -111,6 +115,8 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
             weekly.current_week_id = lambda: '2026-W20'
             weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
                 'is_valid': True,
+                    'screenshot_kind': 'weekly_task_progress',
+                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
                 'subgroup': 'HHC-C',
                 'progress': '10/10',
                 'completed_rewards': 10,
@@ -157,6 +163,8 @@ def test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup():
             weekly.current_week_id = lambda: '2026-W20'
             weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
                 'is_valid': True,
+                    'screenshot_kind': 'weekly_task_progress',
+                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
                 'subgroup': 'HHC-B',
                 'progress': '7/10',
                 'completed_rewards': 7,
@@ -356,6 +364,34 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         assert captured['timeout_seconds'] == 180
 
 
+
+def test_chat_screenshot_with_progress_text_is_rejected_before_cache_write():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'chat.jpg'
+        image.write_bytes(b'qq chat screenshot containing bot progress reply')
+        original_generate = weekly.generate_model_reply
+        try:
+            weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
+                'is_valid': True,
+                'screenshot_kind': 'chat_screenshot',
+                'visible_evidence': ['QQ群聊界面', '收到 HHC-M 本周汇报截图喵，进度 0/10'],
+                'subgroup': 'HHC-M',
+                'progress': '0/10',
+                'completed_rewards': 0,
+                'total_rewards': 10,
+                'top_contributors': [],
+                'confidence': 0.9,
+                'reason': '',
+            }, ensure_ascii=False)}
+            result = weekly.validate_weekly_report_image(str(image), raw_text='M团进度', subgroup_hint='HHC-M')
+        finally:
+            weekly.generate_model_reply = original_generate
+        assert result['is_valid'] is False
+        assert result['image_validation_status'] == 'qqma_parse_failed'
+        assert result['screenshot_kind'] == 'chat_screenshot'
+        assert result['reason'] == 'not_weekly_task_screenshot:chat_screenshot'
+        assert result['detected_progress'] == '0/10'
+
 def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -408,5 +444,6 @@ if __name__ == '__main__':
     test_weekly_embedded_upload_command_does_not_trigger_upload_prompt()
     test_weekly_explicit_upload_still_prompts_for_missing_image()
     test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
+    test_chat_screenshot_with_progress_text_is_rejected_before_cache_write()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     print('OK: weekly report raw-image QQMA workflow verified')
