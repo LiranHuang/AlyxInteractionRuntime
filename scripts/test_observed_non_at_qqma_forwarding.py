@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
 from qq_agent_service.app import router
 from qq_agent_service.app import openclaw_persistent_backend
 
@@ -72,7 +75,81 @@ def test_group_non_at_text_10_or_less_is_not_submitted_to_qqma():
     assert any(e.get('event_type') == 'observed_non_at_qqma_skipped_short' for e in events)
 
 
+def test_napcat_non_at_group_path_queues_observed_router_worker():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'napcat-observed-test'},
+            {'message_type': 'group'},
+            False,
+            '这是一条超过十个字的普通群聊消息',
+            '这是一条超过十个字的普通群聊消息',
+            [],
+            'group',
+            '1174708123',
+            '894271601',
+            'Tester',
+            '',
+            '',
+            '',
+            0.0,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+    assert queued is True
+    assert len(started) == 1
+    assert started[0]['target'] is main._process_napcat_message_async
+    assert started[0]['args'][8] == '894271601'
+
+
+def test_napcat_non_at_group_path_does_not_queue_short_text():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            pass
+        def start(self):
+            started.append({})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0)
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+    assert queued is False
+    assert started == []
+
+
 if __name__ == '__main__':
     test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence()
     test_group_non_at_text_10_or_less_is_not_submitted_to_qqma()
+    test_napcat_non_at_group_path_queues_observed_router_worker()
+    test_napcat_non_at_group_path_does_not_queue_short_text()
     print('OK: observed non-at QQMA forwarding verified')

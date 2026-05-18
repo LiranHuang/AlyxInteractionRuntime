@@ -1276,6 +1276,10 @@ async def napcat_webhook(request: Request):
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': str(handled.get('action') or 'team_match')})
             except Exception as exc:
                 audit('team_match_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+        if scene == 'group' and str(user_id or '') != str(self_id or ''):
+            queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at)
+            if queued:
+                return JSONResponse({'accepted': True, 'queued': True, 'reason': 'observed_non_at_qqma'})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'not_mentioned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'
@@ -1288,6 +1292,34 @@ async def napcat_webhook(request: Request):
         audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
     threading.Thread(target=_process_napcat_message_async, args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at), daemon=True).start()
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
+
+
+def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float) -> bool:
+    if scene != 'group':
+        return False
+    text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+    if len(text) <= 10:
+        audit('non_at_group_observed_queue_skipped_short', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(envelope.get('message_id', '') or ''),
+            'chars': len(text),
+            'min_chars': 10,
+        })
+        return False
+    threading.Thread(
+        target=_process_napcat_message_async,
+        args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at),
+        daemon=True,
+    ).start()
+    audit('non_at_group_observed_queued', {
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(envelope.get('message_id', '') or ''),
+        'chars': len(text),
+        'reason': 'observed_non_at_text_gt_10',
+    })
+    return True
 
 
 @app.get('/admin', response_class=HTMLResponse)
