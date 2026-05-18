@@ -55,6 +55,7 @@ WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
 SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部|HHC)', re.IGNORECASE)
 SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
+DIRECT_SUBGROUP_UPLOAD_COMMAND_PATTERN = re.compile(r'(?:请|麻烦|帮我|我要|我想|给我)?\s*(?:添加|提交|上传|登记|记录|汇报|发|发送)?\s*(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
 PROGRESS_PATTERN = re.compile(r'(\d{1,2})\s*/\s*10(?:\s*个?奖励)?')
 OCR_TEXT_HINTS = ('军团', '任务', '奖励', '排行榜', '本周排名', '已解锁', '成员')
 USERNAME_PATTERN = re.compile(r'[A-Za-z0-9_\-]{3,32}')
@@ -485,9 +486,7 @@ def is_direct_weekly_subgroup_upload_command(raw_text: str, clean_content: str =
         return True
     if SUBGROUP_INTENT_PATTERN.fullmatch(command_text):
         return True
-    if not SUBGROUP_INTENT_PATTERN.search(command_text):
-        return False
-    return any(keyword in command_text for keyword in DIRECT_SUBGROUP_UPLOAD_ACTION_KEYWORDS)
+    return bool(DIRECT_SUBGROUP_UPLOAD_COMMAND_PATTERN.fullmatch(command_text))
 
 
 def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> bool:

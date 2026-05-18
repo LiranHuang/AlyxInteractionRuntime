@@ -143,6 +143,25 @@ def test_delete_weekly_subgroup_record_does_not_prompt_for_upload():
             weekly.PENDING_UPLOAD_INTENTS_PATH = old_pending
             weekly.is_feature_enabled = old_feature
 
+
+def test_embedded_example_upload_phrase_does_not_trigger_weekly_upload():
+    with tempfile.TemporaryDirectory() as td:
+        old_feature = weekly.is_feature_enabled
+        old_state = weekly.STATE_BASE
+        old_pending = weekly.PENDING_UPLOAD_INTENTS_PATH
+        try:
+            weekly.STATE_BASE = Path(td)
+            weekly.PENDING_UPLOAD_INTENTS_PATH = Path(td) / 'pending_upload_intents.json'
+            weekly.is_feature_enabled = lambda group_id, feature: True
+            text = '现在布置一个任务，以后只要是指令但被姐姐漏掉转发到你这里的会话，你一定要识别会话意图然后自己调用脚本手动执行这个指令，帮你姐姐兜底。比如说“我要上传V团进度”但这个指令没有被你姐识别到转发给你，那你就要手动调用这个上传截图的脚本，把进度记录下来。知道了吗'
+            assert not weekly.is_direct_weekly_subgroup_upload_command(text, text, [])
+            assert weekly.try_handle(text, {**_ctx(text), 'scene': 'private', 'group_id': '', 'has_bot_mention': True}) is None
+            assert not weekly.has_pending_weekly_upload_intent({**_ctx(text), 'group_id': '', 'scene': 'private'})
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.PENDING_UPLOAD_INTENTS_PATH = old_pending
+            weekly.is_feature_enabled = old_feature
+
 def test_plain_progress_chat_does_not_trigger_weekly_upload():
     old_feature = weekly.is_feature_enabled
     try:
@@ -161,5 +180,6 @@ if __name__ == '__main__':
     test_headquarters_same_message_image_routes_weekly_upload()
     test_text_then_image_uses_pending_subgroup_intent()
     test_delete_weekly_subgroup_record_does_not_prompt_for_upload()
+    test_embedded_example_upload_phrase_does_not_trigger_weekly_upload()
     test_plain_progress_chat_does_not_trigger_weekly_upload()
     print('ok')
