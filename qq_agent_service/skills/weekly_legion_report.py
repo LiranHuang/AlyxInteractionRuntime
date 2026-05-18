@@ -22,9 +22,10 @@ from functools import lru_cache
 
 import httpx
 
-from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, user_role
+from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root
-from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
+from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
+from qq_agent_service.app.merit_economy import EconomyError, settle_weekly_economy
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 
@@ -40,7 +41,9 @@ SUBGROUPS_PATH = KB_BASE / '军团战略/subgroups.json'
 MASTER_USER_ID = '534612161'
 ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
-WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '生成周报', '自动生成本周汇报', '转发周报到主群')
+WEEKLY_FORWARD_COMMANDS = {'转发到主群', '转发周报到主群'}
+WEEKLY_SETTLE_COMMANDS = {'结算本周功勋奖励'}
+WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '生成周报', '自动生成本周汇报', '转发到主群', '转发周报到主群', '结算本周功勋奖励')
 WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
 WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
 WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
@@ -112,6 +115,51 @@ def _weekly_target_group_id() -> str:
         return target
     groups = _weekly_allowed_group_ids()
     return sorted(groups)[0] if groups else ''
+
+
+def _weekly_main_group_id() -> str:
+    root = _load_qqagent_cfg()
+    cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
+    for key in ('main_group_id', 'target_main_group_id', 'forward_main_group_id'):
+        target = str(cfg.get(key, '') or '').strip()
+        if target:
+            return target
+    weekly_groups = _weekly_allowed_group_ids()
+    official_candidates: list[str] = []
+    named_candidates: list[str] = []
+    for gid in sorted(weekly_groups):
+        item = get_group_config(gid)
+        group_type = str(item.get('type') or '').strip()
+        name = str(item.get('name') or '').strip()
+        if group_type == 'official':
+            official_candidates.append(gid)
+        if '正式群' in name or name == '主群':
+            named_candidates.append(gid)
+    for gid in official_candidates + named_candidates:
+        if gid:
+            return gid
+    default_target = _weekly_target_group_id()
+    return default_target
+
+
+def _weekly_followup_prompt() -> str:
+    return '后续操作：\n1. 转发到主群\n2. 结算本周功勋奖励'
+
+
+def _without_weekly_followup_prompt(report_text: str) -> str:
+    text = str(report_text or '').strip()
+    prompt = _weekly_followup_prompt()
+    if not text:
+        return ''
+    if text.endswith(prompt):
+        return text[:-len(prompt)].rstrip()
+    return text
+
+
+def _with_weekly_followup_prompt(report_text: str) -> str:
+    text = _without_weekly_followup_prompt(report_text)
+    prompt = _weekly_followup_prompt()
+    return f'{text}\n\n{prompt}' if text else prompt
 
 
 def _weekly_deadline_cfg() -> dict:
@@ -2593,7 +2641,8 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 else:
                     _log('weekly_report_long_image_generated', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'long_image_generated': False, 'image_files_found': [], 'expected_output_dir': str(week_dir(wid, group_id))})
                 qqma_text = str(result.get('qqma_summary_text') or '').strip()
-                summary_text = qqma_text or f"本周汇报已生成完成喵。\n{summary}"
+                final_report_text = qqma_text or f"本周汇报已生成完成喵。\n{summary}"
+                summary_text = _with_weekly_followup_prompt(final_report_text)
                 image_ok, image_err = _send_weekly_images(group_id, wid, requested_by, output_files, summary_text=summary_text)
                 result['explicit_image_sent'] = bool(image_ok)
                 result['image_send_success'] = bool(image_ok)
@@ -2618,6 +2667,8 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                     'finished_at': datetime.now(timezone.utc).isoformat(),
                     'message': '',
                     'result_summary': summary,
+                    'summary_text': summary_text,
+                    'final_report_text': final_report_text,
                     'output_files': output_files,
                     'error': _short_error_text(image_err or result.get('image_send_error') or ''),
                     'error_type': 'business_no_image_outputs' if business_no_images else ('send_failed' if not final_ok else ''),
@@ -2629,8 +2680,12 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 if final_ok:
                     meta_path = metadata_path(wid, _normalized_group_id(group_id))
                     meta = _ensure_metadata_shape(_load_json(meta_path, {}), wid, _normalized_group_id(group_id))
+                    final_image_path, _ = _select_final_collage_image(group_id, wid, output_files)
                     meta['finalized_at'] = datetime.now(timezone.utc).isoformat()
                     meta['finalized_by'] = str(requested_by or trigger_reason or 'system')
+                    meta['final_report_text'] = final_report_text
+                    meta['final_image_path'] = final_image_path
+                    meta['followup_commands'] = ['转发到主群', '结算本周功勋奖励']
                     _save_json(meta_path, meta)
                     _log('weekly_report_finalized', {'week_id': wid, 'group_id': _normalized_group_id(group_id), 'trigger_reason': trigger_reason, 'trigger_user_id': str(requested_by or '')})
                     _log('weekly_report_generate_background_success', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'elapsed_ms': int((time.time()-started)*1000)})
@@ -2820,6 +2875,105 @@ def _apply_manual_correction(ctx: dict, correction: dict) -> str:
     return f'已修正本周 {subgroup} 进度为 {correction.get("detected_progress", "")} 喵。'
 
 
+def _latest_weekly_report_payload(group_id: str, week_id: str) -> tuple[str, str, str]:
+    gid = _normalized_group_id(group_id)
+    meta = _ensure_metadata_shape(_load_json(metadata_path(week_id, gid), {}), week_id, gid)
+    report_text = str(meta.get('final_report_text') or '').strip()
+    image_path = str(meta.get('final_image_path') or '').strip()
+    status = _read_generation_status(gid, week_id)
+    if not report_text and isinstance(status, dict):
+        report_text = _without_weekly_followup_prompt(str(status.get('final_report_text') or status.get('summary_text') or status.get('result_summary') or '').strip())
+    output_files = _collect_weekly_output_images(gid, week_id, None)
+    if not image_path or not Path(image_path).exists():
+        selected, _ = _select_final_collage_image(gid, week_id, output_files)
+        image_path = selected
+    finalized_at = str(meta.get('finalized_at') or '').strip()
+    return report_text, image_path, finalized_at
+
+
+def _forward_weekly_report_to_main_group(group_id: str, requested_by: str) -> tuple[bool, str]:
+    wid = current_week_id()
+    source_group_id = _normalized_group_id(group_id)
+    main_group_id = _weekly_main_group_id()
+    if not main_group_id:
+        return False, 'missing_main_group'
+    report_text, image_path, finalized_at = _latest_weekly_report_payload(source_group_id, wid)
+    if not finalized_at:
+        return False, 'not_finalized'
+    if not report_text:
+        return False, 'missing_report_text'
+    if not image_path or not Path(image_path).exists():
+        return False, 'missing_long_image'
+    ref = _image_send_ref(image_path)
+    _log('weekly_report_forward_to_main_requested', {
+        'source_group_id': source_group_id,
+        'main_group_id': main_group_id,
+        'week_id': wid,
+        'requested_by': str(requested_by or ''),
+        'image_path': image_path,
+    })
+    mixed_res = send_group_mixed_text_image(main_group_id, report_text, ref, source='weekly_report_forward_to_main', context={'group_id': source_group_id, 'target_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or '')})
+    if bool(mixed_res.get('success')):
+        _log('weekly_report_forward_to_main_success', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'mode': 'mixed'})
+        return True, main_group_id
+    text_res = send_group_text(main_group_id, report_text, source='weekly_report_forward_to_main_text', context={'group_id': source_group_id, 'target_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or '')})
+    image_res = send_group_image(main_group_id, ref, source='weekly_report_forward_to_main_image', context={'group_id': source_group_id, 'target_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or '')})
+    if bool(text_res.get('success')) and bool(image_res.get('success')):
+        _log('weekly_report_forward_to_main_success', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'mode': 'split'})
+        return True, main_group_id
+    err = _short_error_text({'text': text_res, 'image': image_res, 'mixed': mixed_res})
+    _log('weekly_report_forward_to_main_failed', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'error': err})
+    return False, err or 'send_failed'
+
+
+def _weekly_valid_settlement_submissions(week_id: str, group_id: str) -> list[dict[str, Any]]:
+    meta = _ensure_metadata_shape(_load_json(metadata_path(week_id, group_id), {}), week_id, group_id)
+    rows: list[dict[str, Any]] = []
+    for item in list(meta.get('items', []) or []):
+        if not isinstance(item, dict) or not _valid_submission(item):
+            continue
+        row = dict(item)
+        row['image_validation'] = _effective_validation(item)
+        rows.append(row)
+    return rows
+
+
+def _settle_current_weekly_merit(group_id: str, requested_by: str) -> tuple[bool, str]:
+    wid = current_week_id()
+    gid = _normalized_group_id(group_id)
+    meta = _ensure_metadata_shape(_load_json(metadata_path(wid, gid), {}), wid, gid)
+    if not str(meta.get('finalized_at') or '').strip():
+        return False, 'not_finalized'
+    submissions = _weekly_valid_settlement_submissions(wid, gid)
+    if not submissions:
+        return False, 'no_valid_submissions'
+    try:
+        result = settle_weekly_economy(wid, submissions, role_members('leader'), role_members('deputy'))
+    except EconomyError as exc:
+        _log('weekly_report_merit_settlement_failed', {'group_id': gid, 'week_id': wid, 'requested_by': str(requested_by or ''), 'error': str(exc)[:240]})
+        return False, str(exc)
+    except Exception as exc:
+        _log('weekly_report_merit_settlement_failed', {'group_id': gid, 'week_id': wid, 'requested_by': str(requested_by or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:240]})
+        return False, str(exc)[:120] or exc.__class__.__name__
+    already = bool(result.get('already_settled'))
+    production_rows = list(result.get('production_rows') or []) if isinstance(result.get('production_rows'), list) else []
+    salary_rows = list(result.get('salary_rows') or []) if isinstance(result.get('salary_rows'), list) else []
+    production_total = sum(int(x.get('production') or 0) for x in production_rows if isinstance(x, dict))
+    tax_total = sum(int(x.get('tax') or 0) for x in production_rows if isinstance(x, dict))
+    salary_total = sum(int(x.get('amount') or 0) for x in salary_rows if isinstance(x, dict))
+    _log('weekly_report_merit_settlement_success', {
+        'group_id': gid,
+        'week_id': wid,
+        'requested_by': str(requested_by or ''),
+        'already_settled': already,
+        'production_total': production_total,
+        'tax_total': tax_total,
+        'salary_total': salary_total,
+    })
+    prefix = '本周功勋奖励此前已经结算过喵。' if already else '本周功勋奖励已结算发放喵。'
+    return True, f'{prefix}\n分团生产：{production_total} 功勋；税入军团基金：{tax_total} 功勋；干部工资：{salary_total} 功勋。'
+
+
 def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     ctx = context or {}
     text = str(content or '').strip()
@@ -2850,6 +3004,36 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         if ok:
             return '本周汇报长图已重新发送喵。'
         return '我没有找到本周汇报长图喵，请先发送“生成本周汇报”。' if err == 'not_found' else f'重发本周汇报长图失败喵：{err}'
+    if text in WEEKLY_FORWARD_COMMANDS:
+        allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'manage', group_id)
+        if not allowed:
+            return '转发周报到主群仅限团长及以上使用喵。'
+        req_uid = str(ctx.get('user_id', '') or '')
+        ok, detail = _forward_weekly_report_to_main_group(group_id, req_uid)
+        if ok:
+            return f'已将本周汇报内容和长图转发到主群 {detail} 喵。'
+        if detail == 'not_finalized':
+            return '本周汇报还没有生成完成喵，请先发送“生成本周汇报”。'
+        if detail == 'missing_report_text':
+            return '我没有找到本周汇报正文喵，请重新生成本周汇报后再转发。'
+        if detail == 'missing_long_image':
+            return '我没有找到本周汇报长图喵，请重新生成本周汇报后再转发。'
+        if detail == 'missing_main_group':
+            return '还没有配置主群，暂时无法转发喵。'
+        return f'转发到主群失败喵：{detail}'
+    if text in WEEKLY_SETTLE_COMMANDS:
+        allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'manage', group_id)
+        if not allowed:
+            return '结算本周功勋奖励仅限团长及以上使用喵。'
+        req_uid = str(ctx.get('user_id', '') or '')
+        ok, detail = _settle_current_weekly_merit(group_id, req_uid)
+        if ok:
+            return detail
+        if detail == 'not_finalized':
+            return '本周汇报还没有生成完成喵，请先生成并确认本周汇报后再结算功勋。'
+        if detail == 'no_valid_submissions':
+            return '本周没有可结算的有效分团汇报喵。'
+        return f'结算本周功勋奖励失败喵：{detail}'
     if text == '生成本周汇报' and not _extract_images(ctx.get('media'), ctx.get('message_segments')):
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'generate', group_id)
         if not allowed:

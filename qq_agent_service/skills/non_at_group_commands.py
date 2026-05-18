@@ -25,7 +25,7 @@ def _safe_group_card_preview_try_handle(content: str, context: dict[str, Any] | 
 
 def _safe_weekly_control_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     text = str(content or '').strip()
-    if text not in {'查看本周汇报状态', '生成本周汇报', '生成周报', '转发周报到主群'}:
+    if text not in {'查看本周汇报状态', '生成本周汇报', '生成周报', '转发到主群', '转发周报到主群', '结算本周功勋奖励'}:
         return None
     return weekly_legion_report.try_handle(text, context)
 
