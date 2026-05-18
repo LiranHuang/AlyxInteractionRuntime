@@ -139,11 +139,60 @@ function extractAssistantMessageText(msg) {
   return extractAssistantVisibleText(msg);
 }
 
+function mediaPathFromValue(value) {
+  if (typeof value !== 'string') return '';
+  const s = value.trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^file:\/\//i.test(s)) return s.replace(/^file:\/\//i, '');
+  if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(s) && (s.startsWith('/') || s.startsWith('./') || s.startsWith('../'))) return s;
+  return '';
+}
+
+function collectMediaDirectivesFromValue(node, out = [], depth = 0) {
+  if (depth > 6 || node == null) return out;
+  if (typeof node === 'string') {
+    const p = mediaPathFromValue(node);
+    if (p) out.push(p);
+    const parsed = parseEmbeddedJsonString(node);
+    if (parsed) collectMediaDirectivesFromValue(parsed, out, depth + 1);
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectMediaDirectivesFromValue(item, out, depth + 1);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  for (const key of ['path', 'filePath', 'filepath', 'file_path', 'localPath', 'local_path', 'url', 'image', 'media', 'output', 'href']) {
+    const p = mediaPathFromValue(node[key]);
+    if (p) out.push(p);
+  }
+  for (const key of ['images', 'files', 'attachments', 'media', 'result', 'results', 'payload', 'payloads', 'content', 'data']) {
+    if (key in node) collectMediaDirectivesFromValue(node[key], out, depth + 1);
+  }
+  return out;
+}
+
+function appendMediaDirectives(text, mediaPaths) {
+  const unique = [];
+  const seen = new Set();
+  for (const p of mediaPaths || []) {
+    const value = String(p || '').trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    unique.push(value);
+  }
+  if (!unique.length) return String(text || '').trim();
+  const base = String(text || '').trim();
+  return `${base}${base ? '\n' : ''}${unique.map((p) => `MEDIA:${p}`).join('\n')}`.trim();
+}
+
 function extractAssistantVisibleText(msg) {
   if (!msg || typeof msg !== 'object') return '';
+  const mediaPaths = collectMediaDirectivesFromValue(msg, []);
   const direct = extractAssistantTextFromValue(msg);
-  if (direct) return direct;
-  if (typeof msg.content === 'string') return looksUserEcho(msg.content) ? '' : msg.content;
+  if (direct) return appendMediaDirectives(direct, mediaPaths);
+  if (typeof msg.content === 'string') return appendMediaDirectives(looksUserEcho(msg.content) ? '' : msg.content, mediaPaths);
   const content = Array.isArray(msg.content) ? msg.content : [];
   for (let j = content.length - 1; j >= 0; j--) {
     const item = content[j];
@@ -152,9 +201,9 @@ function extractAssistantVisibleText(msg) {
     if (type && !['text', 'final', 'message_output', 'assistant'].includes(type)) continue;
     const rawText = typeof item.text === 'string' ? item.text : '';
     const text = extractAssistantTextFromValue(rawText);
-    if (text) return text;
+    if (text) return appendMediaDirectives(text, mediaPaths);
   }
-  return '';
+  return appendMediaDirectives('', mediaPaths);
 }
 
 export function extractReply(obj) {
@@ -195,14 +244,30 @@ function stableOutputId(msg, text, timestampMs, index) {
   return createHash('sha256').update(JSON.stringify({ text, timestampMs })).digest('hex').slice(0, 24);
 }
 
+function roleLooksToolResult(value) {
+  return /^(tool|toolresult|tool_result|function|functionresult|function_result)$/i.test(String(value || '').trim());
+}
+
+function messageLooksToolResult(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  return roleLooksToolResult(msg.role) || roleLooksToolResult(msg.author) || roleLooksToolResult(msg.sender) || roleLooksToolResult(msg.type);
+}
+
 export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
   const messages = Array.isArray(sess?.messages) ? sess.messages : [];
   const out = [];
+  let pendingToolMedia = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
+    if (messageLooksToolResult(msg)) {
+      pendingToolMedia.push(...collectMediaDirectivesFromValue(msg, []));
+      continue;
+    }
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
     if (!authorOk) continue;
-    const text = extractCleanReply(extractAssistantVisibleText(msg)).trim();
+    const visibleText = extractCleanReply(extractAssistantVisibleText(msg)).trim();
+    const text = appendMediaDirectives(visibleText, pendingToolMedia).trim();
+    pendingToolMedia = [];
     if (!text) continue;
     const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
     if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;

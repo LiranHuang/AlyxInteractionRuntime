@@ -437,7 +437,13 @@ QQMA_STICKER_REPLY_SYSTEM_PROMPT = (
     'Sticker contract for QQMA: stickers are enabled. You may choose at most one local sticker when it genuinely improves emotion, acknowledgement, teasing, comfort, or celebration. '
     'You MUST still output exactly the fixed JSON object. Put the sticker token only inside the JSON reply string, either alone or after/before short text, for example '
     '{\"reply\":\"哼，知道啦 [[sticker:alyx_pout_tsundere_speechless]]\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
-    'Never output a raw sticker token outside JSON. Never create extra JSON fields such as sticker/stickers/image. Never invent ids, URLs, paths, markdown images, base64, or more than one sticker. If unsure, use no sticker.'
+    'Never output a raw sticker token outside JSON. Never create extra JSON fields such as sticker/stickers/image. Never invent sticker ids, markdown images, base64, or more than one sticker. If unsure, use no sticker.'
+)
+
+QQMA_MEDIA_REPLY_SYSTEM_PROMPT = (
+    'Image/file reply contract for QQMA: when a tool generates or returns an image that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
+    'Example: {\"reply\":\"图来了喵\\nMEDIA:/absolute/or/allowed/path/image.png\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
+    'Do not use Markdown image syntax, do not create image/media fields, and do not leave generated images only as tool output; QQA reads standalone MEDIA lines from reply and sends them as QQ image segments.'
 )
 
 
@@ -452,7 +458,7 @@ def _should_shorten_technical_reply(payload: dict) -> bool:
 
 
 def _extra_system_prompt_for_payload(payload: dict) -> str:
-    prompts: list[str] = [QQMA_JSON_REPLY_SYSTEM_PROMPT, QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT, QQMA_STICKER_REPLY_SYSTEM_PROMPT]
+    prompts: list[str] = [QQMA_JSON_REPLY_SYSTEM_PROMPT, QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT, QQMA_STICKER_REPLY_SYSTEM_PROMPT, QQMA_MEDIA_REPLY_SYSTEM_PROMPT]
     memory = payload.get('memory') if isinstance(payload.get('memory'), dict) else {}
     persona_context = _safe_persona_context(payload)
     if persona_context:

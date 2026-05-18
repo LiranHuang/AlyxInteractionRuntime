@@ -24,10 +24,30 @@ const finalAssistantJson = {
   }],
 };
 
+const finalAssistantWithGeneratedImage = {
+  messages: [{
+    id: 'final-image-1',
+    role: 'assistant',
+    timestamp: Date.now() + 1,
+    content: [
+      { type: 'text', text: '{"reply":"图好了喵","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}' },
+      { type: 'image', path: '/tmp/alyx-generated.png', mimeType: 'image/png' },
+    ],
+  }],
+};
+
 const mixedTranscript = {
   messages: [
     ...interimAssistantWithToolCall.messages,
     { role: 'toolResult', content: [{ type: 'text', text: 'tool output' }] },
+    ...finalAssistantJson.messages,
+  ],
+};
+
+const toolImageThenFinalJson = {
+  messages: [
+    { role: 'assistant', timestamp: Date.now() - 500, content: [{ type: 'toolCall', name: 'image_generate', arguments: {} }] },
+    { role: 'toolResult', timestamp: Date.now() - 200, content: [{ type: 'image', path: '/tmp/tool-output-cat.jpg', mimeType: 'image/jpeg' }] },
     ...finalAssistantJson.messages,
   ],
 };
@@ -48,6 +68,16 @@ if (!extractReply(mixedTranscript).includes('审计流失败主人')) {
 const outputs = collectAssistantOutputs(mixedTranscript, 0);
 if (outputs.length !== 2 || !outputs[0].text.includes('猫猫开始动工') || !outputs[1].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
+}
+
+const imageOutputs = collectAssistantOutputs(finalAssistantWithGeneratedImage, 0);
+if (imageOutputs.length !== 1 || !imageOutputs[0].text.includes('图好了喵') || !imageOutputs[0].text.includes('MEDIA:/tmp/alyx-generated.png')) {
+  throw new Error(`generated image output was not converted to MEDIA directive: ${JSON.stringify(imageOutputs)}`);
+}
+
+const toolImageOutputs = collectAssistantOutputs(toolImageThenFinalJson, 0);
+if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
+  throw new Error(`tool output image was not attached to final reply: ${JSON.stringify(toolImageOutputs)}`);
 }
 
 const calls = [];
