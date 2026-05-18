@@ -279,13 +279,6 @@ def load_config() -> dict:
     return yaml.safe_load((SERVICE_ROOT / 'config/config.yaml').read_text(encoding='utf-8')) or {}
 
 
-def _group_open_access_allowed(cfg: dict, scene: str, group_id: str | None) -> bool:
-    if scene != 'group':
-        return False
-    acl_cfg = (cfg or {}).get('acl', {}) or {}
-    open_groups = [str(x) for x in acl_cfg.get('group_open_access', []) or []]
-    return str(group_id or '') in open_groups
-
 
 def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
     if weekly_report_control:
@@ -674,6 +667,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             return acl_summary(target), audit_events
 
     cfg = load_config()
+    chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
     input_cfg = (cfg.get('input_policy', {}) or {}) if isinstance(cfg, dict) else {}
     inbound_text_max_chars = int(input_cfg.get('inbound_text_max_chars', 300) or 300)
     if inbound_text_max_chars > 0:
@@ -682,6 +676,32 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if len(original_content) > inbound_text_max_chars or len(original_raw_text) > inbound_text_max_chars:
             audit_events.append({'event_type': 'input_text_rejected_too_long', 'payload': {'original_content_len': len(original_content), 'original_raw_text_len': len(original_raw_text), 'max_chars': inbound_text_max_chars}})
             return '这么多看不完喵，想清楚再发哦。', audit_events
+    bypass_hit = _is_chat_gate_bypass(content, message_segments)
+    if chat_gate_enabled and not bypass_hit:
+        gate = wotb_stats.chat_gate_wotb_identity_check({
+            'scene': scene,
+            'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''),
+            'display_name': display_name,
+            'sender_card': sender_card,
+            'nickname': nickname,
+            'sender_title': sender_title,
+            'raw_text': raw_text,
+            'media': media or {},
+            'message_segments': message_segments or [],
+            'message_id': message_id,
+            'timestamp': timestamp,
+            'content': content,
+            'dry_run': dry_run,
+        }, content)
+        if not bool(gate.get('allowed', False)):
+            reply_text = str(gate.get('reply') or '')
+            if reply_text:
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+                return reply_text, audit_events
+        elif str(gate.get('warn') or '').strip():
+            audit_events.append({'event_type': 'chat_gate_identity_warn', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'warn': str(gate.get('warn') or '')[:160]}})
+
     pre_all_members = all_members_counter.try_handle(content, {
         'scene': scene,
         'user_id': str(user_id or ''),
@@ -766,12 +786,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         ))
         return '__NO_REPLY__', audit_events
 
-    group_open_access = _group_open_access_allowed(cfg, scene, group_id)
-    if not has_access(user_id) and not group_open_access:
-        audit_events.append({"event_type": "acl_denied", "payload": {"user_id": user_id, "action": "use", "group_id": str(group_id or '')}})
-        return '你没有权限使用我喵。', audit_events
-    if group_open_access and not has_access(user_id):
-        audit_events.append({"event_type": "acl_group_open_access_allowed", "payload": {"user_id": str(user_id or ''), "group_id": str(group_id or '')}})
+    if not has_access(user_id):
+        audit_events.append({'event_type': 'acl_entry_gate_bypassed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'reason': 'acl_reserved_for_feature_permissions'}})
 
     affinity_cmd = _parse_affinity_command(content, message_segments)
     if bool(affinity_cmd.get('handled')):
@@ -906,32 +922,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
-
-    bypass_hit = _is_chat_gate_bypass(content, message_segments)
-    if scene == 'group' and is_at_bot and not bypass_hit:
-        gate = wotb_stats.chat_gate_wotb_identity_check({
-            'scene': scene,
-            'user_id': str(user_id or ''),
-            'group_id': str(group_id or ''),
-            'display_name': display_name,
-            'sender_card': sender_card,
-            'nickname': nickname,
-            'sender_title': sender_title,
-            'raw_text': raw_text,
-            'media': media or {},
-            'message_segments': message_segments or [],
-            'message_id': message_id,
-            'timestamp': timestamp,
-            'content': content,
-            'dry_run': dry_run,
-        }, content)
-        if not bool(gate.get('allowed', False)):
-            reply_text = str(gate.get('reply') or '')
-            if reply_text:
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-                return reply_text, audit_events
-        elif str(gate.get('warn') or '').strip():
-            audit_events.append({'event_type': 'chat_gate_identity_warn', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'warn': str(gate.get('warn') or '')[:160]}})
 
     # Hard-route tank static commands first to avoid chat-gate/LLM fallback conflicts.
     if tank_stats.is_tank_stats_command(str(content or '')):

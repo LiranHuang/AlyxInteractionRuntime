@@ -76,6 +76,7 @@ def run() -> dict:
         submitted: list[dict] = []
         orig_has_access = router.has_access
         orig_check_rate_limit = router.check_rate_limit
+        orig_is_feature_enabled = router.is_feature_enabled
         orig_get_recent = router.get_recent
         orig_update_user_seen = router.update_user_seen
         orig_append_group_memory = router.append_group_memory
@@ -89,6 +90,7 @@ def run() -> dict:
         try:
             router.has_access = lambda user_id: True
             router.check_rate_limit = lambda *a, **k: True
+            router.is_feature_enabled = lambda group_id, feature: False
             router.get_recent = lambda *a, **k: []
             router.update_user_seen = lambda *a, **k: None
             router.append_group_memory = lambda *a, **k: True
@@ -106,6 +108,7 @@ def run() -> dict:
         finally:
             router.has_access = orig_has_access
             router.check_rate_limit = orig_check_rate_limit
+            router.is_feature_enabled = orig_is_feature_enabled
             router.get_recent = orig_get_recent
             router.update_user_seen = orig_update_user_seen
             router.append_group_memory = orig_append_group_memory
