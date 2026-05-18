@@ -729,9 +729,7 @@ def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) ->
             continue
         et = event.get('event_type')
         payload = event.get('payload', {}) if isinstance(event.get('payload'), dict) else {}
-        if et == 'fast_path_hit':
-            runtime['route_type'] = 'fast_path'
-        elif et == 'pdf_context_injected':
+        if et == 'pdf_context_injected':
             runtime['route_type'] = 'skill'
             runtime['skill'] = 'pdf_reader'
         elif et == 'weekly_report_rate_limit_bypassed':

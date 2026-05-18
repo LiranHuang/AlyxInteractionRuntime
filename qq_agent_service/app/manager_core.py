@@ -106,20 +106,6 @@ def classify_task_type(content: str) -> str:
     return 'chat'
 
 
-def is_greeting(content: str) -> bool:
-    text = _normalize_command_text(content)
-    return text in {'你好', '晚上好', '早上好', '中午好', '下午好', '嗨', 'hello', 'hi'}
-
-
-def is_thanks(content: str) -> bool:
-    text = _normalize_command_text(content)
-    return text in {'谢谢', '谢啦', '多谢', 'thanks', 'thank you', '收到', '好的', 'ok', 'OK'}
-
-
-def is_laugh(content: str) -> bool:
-    text = _normalize_command_text(content)
-    return any(term == text for term in ['哈哈', '哈哈哈', '草', '笑死', '笑死我了'])
-
 
 def _normalize_content(content: str) -> str:
     text = str(content or '').strip().lower()
@@ -858,28 +844,6 @@ def get_help_reply(content: str, user_id: str | None) -> tuple[str | None, str |
     return None, None
 
 
-def _fast_path_reply(content: str) -> tuple[str | None, str | None]:
-    text = _normalize_command_text(content)
-    if is_persona_question(text):
-        return None, None
-    if text in {'-help', 'help', '帮助', '命令', '指令', '菜单'}:
-        return _help_reply(), 'help'
-    if text == 'ping':
-        return 'pong', 'ping'
-    if text == '晚上好':
-        return '晚上好呀，今天也辛苦啦。', 'greeting_evening'
-    if is_greeting(text):
-        return '你好呀，有什么想聊的？', 'greeting'
-    if is_thanks(text):
-        return '不客气喵。', 'thanks'
-    if is_laugh(text):
-        return '你这下笑到我了喵。', 'laugh'
-    return None, None
-
-
-def get_fast_path_reply(content: str) -> tuple[str | None, str | None]:
-    return _fast_path_reply(content)
-
 
 def _extract_heading_keywords(text: str) -> list[str]:
     keywords: list[str] = []
@@ -1494,13 +1458,6 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     persona_intent = is_persona_question(content)
     if persona_intent:
         audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
-        audit_events.append({'event_type': 'bypass_fast_path_for_persona', 'payload': {'content': str(content or '')[:120]}})
-    audit_events.append({'event_type': 'fast_path_checked', 'payload': {'content': str(content or '')[:80]}})
-    fast_reply, fast_kind = _fast_path_reply(content)
-    if fast_reply:
-        audit_events.append({'event_type': 'fast_path_hit', 'payload': {'kind': fast_kind}})
-        audit_events.append({'event_type': 'fast_path_reply', 'payload': {'kind': fast_kind, 'reply': fast_reply}})
-        return fast_reply, audit_events
 
     task_type = classify_task_type(content)
     if task_type == 'unsafe':

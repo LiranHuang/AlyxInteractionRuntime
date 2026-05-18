@@ -38,7 +38,6 @@ def _base_patches(calls: list[dict]):
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
         Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
-        Patch(router, 'get_fast_path_reply', lambda *a, **k: (None, '')),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
     ]
 
@@ -59,7 +58,7 @@ def test_observed_non_at_uses_separate_session_lane():
 def test_group_non_at_text_over_15_is_submitted_to_qqma_and_returns_silence():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13]:
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
             message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
@@ -79,7 +78,7 @@ def test_group_non_at_text_over_15_is_submitted_to_qqma_and_returns_silence():
 def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with Patch(router, 'has_access', lambda user_id: False), Patch(router, '_group_open_access_allowed', lambda *a, **k: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with Patch(router, 'has_access', lambda user_id: False), Patch(router, '_group_open_access_allowed', lambda *a, **k: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13]:
         reply, events = router.handle_message(
             'group', '2397221229', '766842021', '饭鸡最喜欢的玩家be like啊',
             message_id='observed-msg-acl', display_name='a7v', raw_text='饭鸡最喜欢的玩家be like啊',
@@ -93,7 +92,7 @@ def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
 def test_group_non_at_text_15_or_less_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13]:
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '十五字以内短消息',
             message_id='observed-msg-2', display_name='Leon', raw_text='十五字以内短消息',

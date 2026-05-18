@@ -15,7 +15,7 @@ from qq_agent_service.app.async_reply import release, send_deferred_result, shou
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
-from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
+from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -1009,14 +1009,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'help_path_reply', 'payload': {'kind': help_kind, 'reply': help_reply[:200]}})
             _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
             return help_reply, audit_events
-        audit_events.append({'event_type': 'fast_path_checked', 'payload': {'content': str(content or '')[:80]}})
-        fast_reply, fast_kind = get_fast_path_reply(content)
-        if fast_reply:
-            audit_events.append({'event_type': 'fast_path_hit', 'payload': {'kind': fast_kind}})
-            audit_events.append({'event_type': 'fast_path_reply', 'payload': {'kind': fast_kind, 'reply': fast_reply}})
-            _append_conversation_turn(user_id, group_id, 'assistant', fast_reply)
-            return fast_reply, audit_events
-
     skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')

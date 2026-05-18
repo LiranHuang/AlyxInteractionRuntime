@@ -11,7 +11,7 @@ from collections import defaultdict
 import httpx
 import yaml
 
-from qq_agent_service.app.manager_core import classify_task_type, generate_reply as generate_inprocess_reply, get_fast_path_reply, is_greeting, is_persona_question, _normalize_command_text
+from qq_agent_service.app.manager_core import classify_task_type, generate_reply as generate_inprocess_reply, is_persona_question, _normalize_command_text
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply
 from qq_agent_service.app.state import append_turn, conversation_key, get_recent
 
@@ -41,14 +41,10 @@ def _conversation_id(user_id: str | None, group_id: str | None) -> str:
     return conversation_key(user_id, group_id)
 
 
-def should_defer_llm(content: str, task_type: str, cache_hit: bool, fast_path_hit: bool, skill_hit: bool) -> tuple[bool, str]:
+def should_defer_llm(content: str, task_type: str, cache_hit: bool, skill_hit: bool) -> tuple[bool, str]:
     normalized = _normalize_command_text(content)
-    if fast_path_hit:
-        return False, 'fast_path'
     if skill_hit:
         return False, 'skill_hit'
-    if is_greeting(content):
-        return False, 'fast_path_greeting'
     if len(normalized) < 12 and task_type not in {'persona', 'technical', 'analysis', 'summary', 'explain'} and not is_persona_question(content):
         return False, 'short_message'
     if task_type in {'chat_long', 'explain', 'analysis', 'summary', 'technical'}:
@@ -67,13 +63,9 @@ def should_async(scene: str, content: str, user_id: str | None, group_id: str | 
     task_type = classify_task_type(content)
     if is_persona_question(content):
         return False, 'persona', _conversation_id(user_id, group_id), False
-    fast_reply, _ = get_fast_path_reply(content)
-    fast_path_hit = fast_reply is not None
     cache_hit = False
-    decision, reason = should_defer_llm(content, task_type, cache_hit=cache_hit, fast_path_hit=fast_path_hit, skill_hit=False)
-    _log('should_defer_llm', {'task_type': task_type, 'decision': decision, 'reason': reason, 'fast_path_hit': fast_path_hit, 'cache_hit': None, 'cache': 'disabled'})
-    if fast_path_hit:
-        _log('defer_skipped_fast_path', {'task_type': task_type, 'reason': reason})
+    decision, reason = should_defer_llm(content, task_type, cache_hit=cache_hit, skill_hit=False)
+    _log('should_defer_llm', {'task_type': task_type, 'decision': decision, 'reason': reason, 'cache_hit': None, 'cache': 'disabled'})
     return decision, task_type, _conversation_id(user_id, group_id), False
 
 
