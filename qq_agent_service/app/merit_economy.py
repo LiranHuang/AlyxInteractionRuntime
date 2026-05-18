@@ -23,6 +23,7 @@ LEGION_TAX_RATE = 0.20
 LEADER_WEEKLY_SALARY = 5
 DEPUTY_WEEKLY_SALARY = 3
 WEEKLY_ECONOMY_VERSION = 'weekly_economy_v1'
+WOTB_BINDINGS_PATH = STATE_DIR.parent / 'wotb' / 'bindings.json'
 
 
 class EconomyError(ValueError):
@@ -375,27 +376,107 @@ def fund_grant_user(user_id: str, amount: int, reason: str, operator_user_id: st
     return wallet, merit_tx
 
 
-def _deduct_subgroup_pool_unlocked(data: dict[str, Any], amount: int, reason: str, week_id: str) -> list[dict[str, Any]]:
-    remaining = int(amount)
+def _load_wotb_global_bindings() -> dict[str, Any]:
+    try:
+        data = json.loads(WOTB_BINDINGS_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    global_rows = data.get('global') if isinstance(data, dict) else {}
+    return global_rows if isinstance(global_rows, dict) else {}
+
+
+def _normalize_salary_subgroup(value: str) -> str:
+    text = str(value or '').strip().upper().replace(' ', '').replace('_', '-')
+    if not text:
+        return ''
+    if text in {'HHC', '总部', 'HHC总部'}:
+        return 'HHC-总部'
+    m = re.search(r'HHC-?([A-Z])', text)
+    if m:
+        return f'HHC-{m.group(1)}'
+    m = re.search(r'([A-Z])团', str(value or '').strip(), re.IGNORECASE)
+    if m:
+        return f'HHC-{m.group(1).upper()}'
+    return ''
+
+
+def _salary_subgroup_for_user(user_id: str, bindings: dict[str, Any]) -> str:
+    row = bindings.get(str(user_id or '').strip())
+    if not isinstance(row, dict):
+        return ''
+    clan = row.get('clan') if isinstance(row.get('clan'), dict) else {}
+    candidates = [
+        clan.get('clan_tag') if isinstance(clan, dict) else '',
+        row.get('division'),
+        row.get('qq_display_name'),
+        row.get('card'),
+        row.get('nickname'),
+    ]
+    for candidate in candidates:
+        subgroup = _normalize_salary_subgroup(str(candidate or ''))
+        if subgroup:
+            return subgroup
+    return ''
+
+
+def _build_salary_plan(leader_user_ids: list[str], deputy_user_ids: list[str]) -> list[dict[str, Any]]:
+    bindings = _load_wotb_global_bindings()
     rows: list[dict[str, Any]] = []
-    for name in sorted((data.get('subgroups') or {}).keys()):
-        if remaining <= 0:
-            break
-        acct = _subgroup(data, name)
-        available = _fmt_amount(acct.get('balance'))
-        take = min(available, remaining)
-        if take <= 0:
-            continue
-        acct['balance'] = available - take
-        acct['total_out'] = _fmt_amount(acct.get('total_out')) + take
-        acct['salary_paid'] = _fmt_amount(acct.get('salary_paid')) + take
-        acct['updated_at'] = beijing_iso()
-        _tx(data, 'subgroup_salary_pool_deduct', take, source=f'分团账户:{name}', target='干部工资池', reason=reason, week_id=week_id)
-        rows.append({'subgroup': name, 'amount': take})
-        remaining -= take
-    if remaining > 0:
-        raise EconomyError(f'分团账户余额不足，缺口 {remaining} 功勋')
+    for uid in leader_user_ids:
+        uid = str(uid or '').strip()
+        if uid:
+            rows.append({'user_id': uid, 'role': 'leader', 'amount': LEADER_WEEKLY_SALARY, 'subgroup': _salary_subgroup_for_user(uid, bindings)})
+    leader_set = {str(row.get('user_id') or '') for row in rows}
+    for uid in deputy_user_ids:
+        uid = str(uid or '').strip()
+        if uid and uid not in leader_set:
+            rows.append({'user_id': uid, 'role': 'deputy', 'amount': DEPUTY_WEEKLY_SALARY, 'subgroup': _salary_subgroup_for_user(uid, bindings)})
     return rows
+
+
+def _deduct_subgroup_salary_unlocked(data: dict[str, Any], salary_plan: list[dict[str, Any]], reason: str, week_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    skipped: list[dict[str, Any]] = []
+    for row in salary_plan:
+        subgroup = str(row.get('subgroup') or '').strip()
+        if not subgroup:
+            skipped.append({'user_id': str(row.get('user_id') or ''), 'role': str(row.get('role') or ''), 'amount': _fmt_amount(row.get('amount')), 'subgroup': '', 'reason': 'missing_subgroup_binding'})
+            continue
+        grouped.setdefault(subgroup, []).append(dict(row))
+
+    rows: list[dict[str, Any]] = []
+    subgroups = data.get('subgroups') if isinstance(data.get('subgroups'), dict) else {}
+    for subgroup in sorted(grouped):
+        officials = grouped[subgroup]
+        required = sum(_fmt_amount(item.get('amount')) for item in officials)
+        acct = subgroups.get(subgroup)
+        if not isinstance(acct, dict):
+            skipped.append({'subgroup': subgroup, 'amount': required, 'officials': officials, 'reason': 'missing_subgroup_account'})
+            continue
+        available = _fmt_amount(acct.get('balance'))
+        if available < required:
+            skipped.append({'subgroup': subgroup, 'amount': required, 'available': available, 'officials': officials, 'reason': 'insufficient_subgroup_balance'})
+            continue
+        acct['balance'] = available - required
+        acct['total_out'] = _fmt_amount(acct.get('total_out')) + required
+        acct['salary_paid'] = _fmt_amount(acct.get('salary_paid')) + required
+        acct['updated_at'] = beijing_iso()
+        _tx(data, 'subgroup_salary_pool_deduct', required, source=f'分团账户:{subgroup}', target='干部工资池', reason=reason, week_id=week_id, meta={'officials': officials, 'salary_rule': 'same_subgroup_all_or_nothing'})
+        rows.append({'subgroup': subgroup, 'amount': required, 'officials': officials})
+    return rows, skipped
+
+
+def _salary_items_from_deduct_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        subgroup = str(row.get('subgroup') or '')
+        for item in row.get('officials') if isinstance(row.get('officials'), list) else []:
+            if isinstance(item, dict):
+                out = dict(item)
+                out['subgroup'] = subgroup
+                items.append(out)
+    return items
+
 
 
 def _legacy_weekly_settlement_record_unlocked(data: dict[str, Any], week_id: str) -> dict[str, Any] | None:
@@ -521,21 +602,24 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         uid = str(uid or '').strip()
         if uid and uid not in deputies and uid not in leaders:
             deputies.append(uid)
+    salary_plan = _build_salary_plan(leaders, deputies)
 
     with EconomyLock():
         data = load_economy_unlocked()
         weeks = data.setdefault('weeks', {})
         existing = weeks.get(wid)
         if isinstance(existing, dict) and existing.get('settled'):
-            salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
             salary_rows = existing.get('salary_rows') if isinstance(existing.get('salary_rows'), list) else []
-            if salary_total <= 0 or salary_rows:
+            if not salary_plan or salary_rows:
                 return dict(existing, already_settled=True)
             if not isinstance(existing.get('salary_deduct_rows'), list) or not existing.get('salary_deduct_rows'):
-                existing['salary_deduct_rows'] = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid)
+                salary_deduct_rows, salary_skipped_rows = _deduct_subgroup_salary_unlocked(data, salary_plan, f'{wid} 干部工资', wid)
+                existing['salary_deduct_rows'] = salary_deduct_rows
+                existing['salary_skipped_rows'] = salary_skipped_rows
             existing.setdefault('leader_salary', LEADER_WEEKLY_SALARY)
             existing.setdefault('deputy_salary', DEPUTY_WEEKLY_SALARY)
             existing['salary_completion_repaired'] = True
+            existing['salary_rule'] = 'same_subgroup_all_or_nothing'
             weeks[wid] = existing
             save_economy_unlocked(data)
         else:
@@ -543,9 +627,10 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
 
         legacy = None if existing is not None else _legacy_weekly_settlement_record_unlocked(data, wid)
         if legacy is not None:
-            salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
-            salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid) if salary_total > 0 else []
+            salary_deduct_rows, salary_skipped_rows = _deduct_subgroup_salary_unlocked(data, salary_plan, f'{wid} 干部工资', wid) if salary_plan else ([], [])
             legacy['salary_deduct_rows'] = salary_deduct_rows
+            legacy['salary_skipped_rows'] = salary_skipped_rows
+            legacy['salary_rule'] = 'same_subgroup_all_or_nothing'
             weeks[wid] = legacy
             save_economy_unlocked(data)
         elif existing is None:
@@ -579,8 +664,7 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
                 production_rows.append({'subgroup': subgroup, 'completed_rewards': completed, 'production': production, 'tax': tax, 'net': production - tax})
                 if tax > 0:
                     tax_rows.append({'subgroup': subgroup, 'amount': tax})
-            salary_total = len(leaders) * LEADER_WEEKLY_SALARY + len(deputies) * DEPUTY_WEEKLY_SALARY
-            salary_deduct_rows = _deduct_subgroup_pool_unlocked(data, salary_total, f'{wid} 干部工资', wid) if salary_total > 0 else []
+            salary_deduct_rows, salary_skipped_rows = _deduct_subgroup_salary_unlocked(data, salary_plan, f'{wid} 干部工资', wid) if salary_plan else ([], [])
             weeks[wid] = {
                 'version': WEEKLY_ECONOMY_VERSION,
                 'settled': True,
@@ -588,21 +672,32 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
                 'production_rows': production_rows,
                 'tax_rows': tax_rows,
                 'salary_deduct_rows': salary_deduct_rows,
+                'salary_skipped_rows': salary_skipped_rows,
                 'salary_rows': [],
+                'salary_rule': 'same_subgroup_all_or_nothing',
                 'leader_salary': LEADER_WEEKLY_SALARY,
                 'deputy_salary': DEPUTY_WEEKLY_SALARY,
             }
             save_economy_unlocked(data)
 
-    # Personal wallet grants happen after account settlement. The week lock above
-    # makes this settlement idempotent before any external wallet writes.
-    granted_salary_rows: list[dict[str, Any]] = []
-    for uid in leaders:
-        wallet, tx = grant_merit(uid, LEADER_WEEKLY_SALARY, f'{wid} 团长工资（分团账户结算）', 'weekly_economy', tx_type='salary')
-        granted_salary_rows.append({'user_id': uid, 'role': 'leader', 'amount': LEADER_WEEKLY_SALARY, 'tx_id': str(tx.get('tx_id') or ''), 'balance': int(wallet.get('available') or 0)})
-    for uid in deputies:
-        wallet, tx = grant_merit(uid, DEPUTY_WEEKLY_SALARY, f'{wid} 副团长工资（分团账户结算）', 'weekly_economy', tx_type='salary')
-        granted_salary_rows.append({'user_id': uid, 'role': 'deputy', 'amount': DEPUTY_WEEKLY_SALARY, 'tx_id': str(tx.get('tx_id') or ''), 'balance': int(wallet.get('available') or 0)})
+    with EconomyLock():
+        data = load_economy_unlocked()
+        week_record = data.get('weeks', {}).get(wid) if isinstance(data.get('weeks'), dict) else None
+        payable_salary_items = _salary_items_from_deduct_rows(week_record.get('salary_deduct_rows') if isinstance(week_record, dict) and isinstance(week_record.get('salary_deduct_rows'), list) else [])
+        recorded_salary_rows = week_record.get('salary_rows') if isinstance(week_record, dict) and isinstance(week_record.get('salary_rows'), list) else []
+        recorded_user_ids = {str(row.get('user_id') or '') for row in recorded_salary_rows if isinstance(row, dict)}
+    granted_salary_rows: list[dict[str, Any]] = list(recorded_salary_rows)
+    for item in payable_salary_items:
+        uid = str(item.get('user_id') or '').strip()
+        if not uid or uid in recorded_user_ids:
+            continue
+        amount = _fmt_amount(item.get('amount'))
+        role = str(item.get('role') or '')
+        label = '团长' if role == 'leader' else '副团长'
+        wallet, tx = grant_merit(uid, amount, f'{wid} {label}工资（分团账户结算）', 'weekly_economy', tx_type='salary')
+        granted_salary_rows.append({'user_id': uid, 'role': role, 'subgroup': str(item.get('subgroup') or ''), 'amount': amount, 'tx_id': str(tx.get('tx_id') or ''), 'balance': int(wallet.get('available') or 0)})
+        recorded_user_ids.add(uid)
+
     with EconomyLock():
         data = load_economy_unlocked()
         if isinstance(data.get('weeks', {}).get(wid), dict):
@@ -613,12 +708,14 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
                     continue
                 if str(row.get('economy_tx_id') or '') in recorded_salary_tx_ids and str(row.get('economy_tx_id') or ''):
                     continue
-                tx = _tx(data, 'salary_grant', _fmt_amount(row.get('amount')), source='干部工资池', target=f'user:{row.get("user_id")}', reason=f'{wid} 干部工资发放', week_id=wid, meta={'role': str(row.get('role') or ''), 'merit_tx_id': str(row.get('tx_id') or '')})
+                tx = _tx(data, 'salary_grant', _fmt_amount(row.get('amount')), source=f'分团账户:{row.get("subgroup")}', target=f'user:{row.get("user_id")}', reason=f'{wid} 干部工资发放', week_id=wid, meta={'role': str(row.get('role') or ''), 'subgroup': str(row.get('subgroup') or ''), 'merit_tx_id': str(row.get('tx_id') or ''), 'salary_rule': 'same_subgroup_all_or_nothing'})
                 row['economy_tx_id'] = str(tx.get('tx_id') or '')
+                recorded_salary_tx_ids.add(str(row.get('economy_tx_id') or ''))
             week_record['salary_rows'] = granted_salary_rows
+            week_record['salary_rule'] = 'same_subgroup_all_or_nothing'
             save_economy_unlocked(data)
             result = dict(week_record)
         else:
             result = {'settled': True, 'salary_rows': granted_salary_rows}
-    append_audit('weekly_economy_settled', {'week_id': wid, 'production_rows': result.get('production_rows'), 'salary_rows': result.get('salary_rows')})
+    append_audit('weekly_economy_settled', {'week_id': wid, 'production_rows': result.get('production_rows'), 'salary_rows': result.get('salary_rows'), 'salary_skipped_rows': result.get('salary_skipped_rows')})
     return result

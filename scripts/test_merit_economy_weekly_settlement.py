@@ -46,8 +46,10 @@ def test_legacy_weekly_settlement_can_finish_missing_salary_flow():
     with tempfile.TemporaryDirectory() as td:
         old_economy, old_lock = _patch_paths(td)
         old_grant = economy.grant_merit
+        old_plan = economy._build_salary_plan
         try:
             economy.grant_merit = lambda uid, amount, reason, operator, tx_type='salary': ({'available': amount}, {'tx_id': f'merit-{uid}'})
+            economy._build_salary_plan = lambda leaders, deputies: [{'user_id': 'leader1', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-A'}]
             with economy.EconomyLock():
                 data = economy.load_economy_unlocked()
                 acct = economy._subgroup(data, 'HHC-A')
@@ -66,6 +68,7 @@ def test_legacy_weekly_settlement_can_finish_missing_salary_flow():
             assert [row.get('type') for row in data.get('transactions') or []].count('salary_grant') == 1
         finally:
             economy.grant_merit = old_grant
+            economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
 
@@ -108,8 +111,13 @@ def test_settled_week_with_missing_salary_completes_salary_only():
     with tempfile.TemporaryDirectory() as td:
         old_economy, old_lock = _patch_paths(td)
         old_grant = economy.grant_merit
+        old_plan = economy._build_salary_plan
         try:
             economy.grant_merit = lambda uid, amount, reason, operator, tx_type='salary': ({'available': amount}, {'tx_id': f'merit-{uid}'})
+            economy._build_salary_plan = lambda leaders, deputies: [
+                {'user_id': 'leader1', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
+                {'user_id': 'deputy1', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
+            ]
             with economy.EconomyLock():
                 data = economy.load_economy_unlocked()
                 acct = economy._subgroup(data, 'HHC-A')
@@ -143,6 +151,7 @@ def test_settled_week_with_missing_salary_completes_salary_only():
             assert data['subgroups']['HHC-A']['salary_paid'] == economy.LEADER_WEEKLY_SALARY + economy.DEPUTY_WEEKLY_SALARY
         finally:
             economy.grant_merit = old_grant
+            economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
 
@@ -152,8 +161,13 @@ def test_weekly_salary_grant_records_economy_flow():
     with tempfile.TemporaryDirectory() as td:
         old_economy, old_lock = _patch_paths(td)
         old_grant = economy.grant_merit
+        old_plan = economy._build_salary_plan
         try:
             economy.grant_merit = lambda uid, amount, reason, operator, tx_type='salary': ({'available': amount}, {'tx_id': f'merit-{uid}'})
+            economy._build_salary_plan = lambda leaders, deputies: [
+                {'user_id': 'leader1', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
+                {'user_id': 'deputy1', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
+            ]
             result = economy.settle_weekly_economy(
                 '2026-W22',
                 [{'subgroup': 'HHC-A', 'received_at': '2026-05-25T00:00:00+00:00', 'image_validation': {'completed_rewards': 10}}],
@@ -170,6 +184,43 @@ def test_weekly_salary_grant_records_economy_flow():
             assert {row.get('target') for row in salary_txs} == {'user:leader1', 'user:deputy1'}
         finally:
             economy.grant_merit = old_grant
+            economy._build_salary_plan = old_plan
+            economy.ECONOMY_PATH = old_economy
+            economy.LOCK_PATH = old_lock
+
+
+def test_salary_is_same_subgroup_all_or_nothing():
+    with tempfile.TemporaryDirectory() as td:
+        old_economy, old_lock = _patch_paths(td)
+        old_grant = economy.grant_merit
+        old_plan = economy._build_salary_plan
+        grants = []
+        try:
+            economy.grant_merit = lambda uid, amount, reason, operator, tx_type='salary': (grants.append(uid) or ({'available': amount}, {'tx_id': f'merit-{uid}'}))
+            economy._build_salary_plan = lambda leaders, deputies: [
+                {'user_id': 'a_leader', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
+                {'user_id': 'a_deputy', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
+                {'user_id': 'hq_leader', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-总部'},
+                {'user_id': 'hq_deputy', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC-总部'},
+            ]
+            result = economy.settle_weekly_economy(
+                '2026-W23',
+                [
+                    {'subgroup': 'HHC-A', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 2}},
+                    {'subgroup': 'HHC-总部', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 10}},
+                ],
+                ['a_leader', 'hq_leader'],
+                ['a_deputy', 'hq_deputy'],
+            )
+            # HHC-A net balance is 4 (production 4, tax 0), below 5+3, so no partial salary.
+            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC-总部': 8}
+            assert {row.get('user_id') for row in result.get('salary_rows') or []} == {'hq_leader', 'hq_deputy'}
+            assert set(grants) == {'hq_leader', 'hq_deputy'}
+            skipped = result.get('salary_skipped_rows') or []
+            assert any(row.get('subgroup') == 'HHC-A' and row.get('reason') == 'insufficient_subgroup_balance' for row in skipped)
+        finally:
+            economy.grant_merit = old_grant
+            economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
 
@@ -180,4 +231,5 @@ if __name__ == '__main__':
     test_legacy_weekly_settlement_flow_repair_removes_fund_payout()
     test_settled_week_with_missing_salary_completes_salary_only()
     test_weekly_salary_grant_records_economy_flow()
+    test_salary_is_same_subgroup_all_or_nothing()
     print('ok')
