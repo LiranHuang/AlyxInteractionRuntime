@@ -8,6 +8,8 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
+from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from qq_agent_service.app.user_profile_service import apply_affinity_delta
 from qq_agent_service.app.qqma_session_routes import all_routes, turn_for_run, update_route_cursor
 
 STOP = threading.Event()
@@ -24,11 +26,35 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> 
     return data if isinstance(data, dict) else {}
 
 
-def _output_text(output: dict[str, Any]) -> str:
-    text = str(output.get('text') or output.get('reply') or '').strip()
+def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    raw = output.get('text') or output.get('reply') or ''
+    normalized = normalize_model_reply_with_metadata(raw)
+    text = str(normalized.get('reply') or '').strip()
+    metadata = normalized.get('metadata') if isinstance(normalized.get('metadata'), dict) else {}
     if text in SILENCE_TOKENS:
-        return ''
+        return '', metadata
+    return text, metadata
+
+
+def _output_text(output: dict[str, Any]) -> str:
+    text, _metadata = _normalized_output(output)
     return text
+
+
+def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], output: dict[str, Any], speaker_user_id: str) -> dict[str, Any]:
+    affinity = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
+    uid = str(speaker_user_id or route.get('user_id') or '').strip()
+    if not affinity or not uid:
+        return {'updated': False, 'reason': 'missing_affinity_or_user'}
+    return apply_affinity_delta(
+        user_id=uid,
+        delta=affinity.get('delta', 0),
+        confidence=affinity.get('confidence', 0.5),
+        reason_tag=str(affinity.get('reason_tag', 'unclear') or 'unclear'),
+        reason=str(affinity.get('reason', '') or ''),
+        group_id=str(route.get('group_id') or ''),
+        message_id=str(output.get('run_id') or output.get('id') or ''),
+    )
 
 
 def _mention_user_ids(output: dict[str, Any], route: dict[str, Any]) -> list[str]:
@@ -68,7 +94,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
             ts = int(output.get('timestamp_ms') or 0)
             if output_id and output_id in seen_ids:
                 continue
-            text = _output_text(output)
+            text, metadata = _normalized_output(output)
             if not text:
                 update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
                 audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
@@ -80,6 +106,8 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 group_id = str(route.get('group_id') or '').strip()
                 mention_ids = _mention_user_ids(output, route)
                 speaker_user_id = mention_ids[0] if mention_ids else ''
+                affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
+                audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
                 sent = send_group_reply(
                     group_id,
                     text,
@@ -91,6 +119,8 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 )
             else:
                 user_id = str(route.get('user_id') or '').strip()
+                affinity_ret = _apply_output_affinity(metadata, route, output, user_id)
+                audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
                 sent = send_private_reply(
                     user_id,
                     text,

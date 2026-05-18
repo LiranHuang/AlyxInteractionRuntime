@@ -33,13 +33,19 @@ def _with_fake(fn):
         fake = FakeNapcat()
         old_client = outbound.get_napcat_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_load_profile = outbound.load_user_profile
+        old_get_affinity = outbound.get_affinity_context
         try:
             outbound.get_napcat_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.load_user_profile = lambda uid: {'user_id': str(uid), 'affinity': {'score': 64 if str(uid) == '1040395659' else 50}}
+            outbound.get_affinity_context = lambda profile: {'score': int(((profile.get('affinity') or {}) if isinstance(profile, dict) else {}).get('score', 50) or 50), 'level': 'friendly'}
             fn(fake, Path(td))
         finally:
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.load_user_profile = old_load_profile
+            outbound.get_affinity_context = old_get_affinity
 
 
 def _segment_text(segments):
@@ -50,7 +56,7 @@ def test_private_non_master_reply_gets_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_private_reply('1040395659', '收到喵', source='test_affinity_private')
         assert res['success'] is True
-        assert fake.private_msgs == [('1040395659', '收到喵\n(好感度:50)')]
+        assert fake.private_msgs == [('1040395659', '收到喵\n(好感度:64)')]
     _with_fake(run)
 
 
@@ -71,7 +77,7 @@ def test_group_non_master_reply_gets_one_affinity_suffix():
             context={'sender_user_id': '1040395659'},
         )
         assert res['success'] is True
-        assert fake.group_msgs == [('1072756612', '已经处理啦\n(好感度:50)')]
+        assert fake.group_msgs == [('1072756612', '已经处理啦\n(好感度:64)')]
     _with_fake(run)
 
 
@@ -101,7 +107,7 @@ def test_media_reply_text_gets_affinity_before_image():
         assert res['success'] is True
         assert len(fake.group_segments) == 1
         text = _segment_text(fake.group_segments[0][1])
-        assert text == '图来了\n(好感度:50)'
+        assert text == '图来了\n(好感度:64)'
         assert any(seg.get('type') == 'image' for seg in fake.group_segments[0][1])
     _with_fake(run)
 
