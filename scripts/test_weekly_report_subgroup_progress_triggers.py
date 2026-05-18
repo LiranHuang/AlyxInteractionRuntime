@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 from qq_agent_service.skills import non_at_group_commands
 from qq_agent_service.skills import weekly_legion_report as weekly
 
 
-def _ctx(text: str) -> dict:
+def _ctx(text: str, *, image: bool = False) -> dict:
+    media = {'images': [{'file_id': 'img-file-1', 'url': 'file:///tmp/fake.jpg'}]} if image else {}
+    segments = [{'type': 'image', 'data': {'file_id': 'img-file-1', 'url': 'file:///tmp/fake.jpg'}}] if image else []
     return {
         'scene': 'group',
         'group_id': '1072756612',
         'user_id': '534612161',
         'content': text,
         'raw_text': text,
-        'message_segments': [],
+        'message_id': f'msg-{text or "image"}',
+        'media': media,
+        'message_segments': segments,
     }
 
 
@@ -22,7 +29,7 @@ def test_direct_subgroup_progress_prompts_for_image_without_at():
     try:
         weekly.is_feature_enabled = lambda group_id, feature: True
         weekly.is_deputy_or_above = lambda user_id: True
-        for text, subgroup in [('A团进度', 'HHC-A'), ('总部进度', 'HHC')]:
+        for text, subgroup in [('A团进度', 'HHC-A'), ('总部进度', 'HHC'), ('帮我添加V团进度', 'HHC-V')]:
             assert weekly.is_direct_weekly_subgroup_upload_command(text, text, [])
             reply = weekly.try_handle(text, _ctx(text))
             assert reply == f'请同时发送 {subgroup} 进度截图喵。'
@@ -34,6 +41,49 @@ def test_direct_subgroup_progress_prompts_for_image_without_at():
         weekly.is_feature_enabled = old_feature
         weekly.is_deputy_or_above = old_deputy
 
+
+
+def test_text_then_image_uses_pending_subgroup_intent():
+    with tempfile.TemporaryDirectory() as td:
+        old_state = weekly.STATE_BASE
+        old_pending = weekly.PENDING_UPLOAD_INTENTS_PATH
+        old_feature = weekly.is_feature_enabled
+        old_deputy = weekly.is_deputy_or_above
+        old_processed = weekly._is_processed_message
+        old_mark = weekly._mark_processed_message
+        old_store = weekly._store_item
+        try:
+            weekly.STATE_BASE = Path(td)
+            weekly.PENDING_UPLOAD_INTENTS_PATH = Path(td) / 'pending_upload_intents.json'
+            weekly.is_feature_enabled = lambda group_id, feature: True
+            weekly.is_deputy_or_above = lambda user_id: True
+            weekly._is_processed_message = lambda message_id: False
+            weekly._mark_processed_message = lambda message_id, group_id: None
+            def fake_store(ctx):
+                assert ctx['content'] == 'HHC-V进度'
+                return {
+                    'submission_id': weekly._submission_id(ctx),
+                    'subgroup': 'HHC-V',
+                    'download_status': 'downloaded',
+                    'image_validation': {'is_valid': True, 'detected_progress': '10/10'},
+                }
+            weekly._store_item = fake_store
+            prompt = non_at_group_commands.route('V团进度', _ctx('V团进度'))
+            assert prompt and prompt.get('reply') == '请同时发送 HHC-V 进度截图喵。'
+            assert weekly.has_pending_weekly_upload_intent(_ctx('V团进度'))
+            routed = non_at_group_commands.route('', _ctx('', image=True))
+            assert routed and routed.get('handled') is True
+            assert routed.get('non_at_handler') == 'weekly_control'
+            assert routed.get('reply') == '收到 HHC-V 本周汇报截图喵，进度 10/10。'
+            assert not weekly.has_pending_weekly_upload_intent(_ctx('V团进度'))
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.PENDING_UPLOAD_INTENTS_PATH = old_pending
+            weekly.is_feature_enabled = old_feature
+            weekly.is_deputy_or_above = old_deputy
+            weekly._is_processed_message = old_processed
+            weekly._mark_processed_message = old_mark
+            weekly._store_item = old_store
 
 def test_plain_progress_chat_does_not_trigger_weekly_upload():
     old_feature = weekly.is_feature_enabled
@@ -50,5 +100,6 @@ def test_plain_progress_chat_does_not_trigger_weekly_upload():
 
 if __name__ == '__main__':
     test_direct_subgroup_progress_prompts_for_image_without_at()
+    test_text_then_image_uses_pending_subgroup_intent()
     test_plain_progress_chat_does_not_trigger_weekly_upload()
     print('ok')

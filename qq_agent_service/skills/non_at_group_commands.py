@@ -27,8 +27,11 @@ def _safe_weekly_control_try_handle(content: str, context: dict[str, Any] | None
     text = str(content or '').strip()
     ctx = context or {}
     weekly_controls = {'查看本周汇报状态', '生成本周汇报', '生成周报', '转发到主群', '转发周报到主群', '结算本周功勋奖励'}
-    if text not in weekly_controls and not weekly_legion_report.is_direct_weekly_subgroup_upload_command(
-        str(ctx.get('raw_text', '') or text), text, ctx.get('message_segments') or []
+    images = weekly_legion_report._extract_images(ctx.get('media'), ctx.get('message_segments') or [])
+    if (
+        text not in weekly_controls
+        and not weekly_legion_report.is_direct_weekly_subgroup_upload_command(str(ctx.get('raw_text', '') or text), text, ctx.get('message_segments') or [])
+        and not (images and weekly_legion_report.has_pending_weekly_upload_intent(ctx))
     ):
         return None
     return weekly_legion_report.try_handle(text, context)

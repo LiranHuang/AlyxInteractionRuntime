@@ -47,6 +47,7 @@ WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '�
 WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
 WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
 WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
+DIRECT_SUBGROUP_UPLOAD_ACTION_KEYWORDS = ('添加', '提交', '上传', '登记', '记录', '汇报', '发', '发送')
 WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', '上传周报', '提交周报', '上传本周汇报', '提交本周汇报')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
@@ -61,6 +62,8 @@ TOP_MEMBER_IGNORED_TOKENS = USERNAME_STOPWORDS | {'您', '排名', '分数', 'LV
 LOOKSTRAIGHT_MONGRELS = 'LookStraightAtMeMongrels'
 LOOKSTRAIGHT_HINTS = ('look', 'straight', 'at', 'me', 'mongrels')
 PROCESSED_MESSAGES_PATH = STATE_BASE / 'processed_messages.json'
+PENDING_UPLOAD_INTENTS_PATH = STATE_BASE / 'pending_upload_intents.json'
+PENDING_UPLOAD_INTENT_TTL_SECONDS = 10 * 60
 GROUP_LOCKS: dict[str, threading.Lock] = {}
 JOB_LOCKS: dict[str, threading.Lock] = {}
 ASYNC_GEN_LOCK = threading.Lock()
@@ -270,6 +273,89 @@ def _lock_for(mapping: dict[str, threading.Lock], key: str) -> threading.Lock:
     return mapping[key]
 
 
+
+def _pending_upload_key(group_id: str, user_id: str) -> str:
+    return f'{_normalized_group_id(group_id)}:{str(user_id or "").strip()}'
+
+
+def _load_pending_upload_intents(now_ts: float | None = None) -> dict[str, Any]:
+    now_value = float(now_ts if now_ts is not None else time.time())
+    data = _load_json(PENDING_UPLOAD_INTENTS_PATH, {})
+    intents = data.get('intents') if isinstance(data, dict) else {}
+    if not isinstance(intents, dict):
+        intents = {}
+    cleaned: dict[str, Any] = {}
+    changed = False
+    for key, item in intents.items():
+        if not isinstance(item, dict):
+            changed = True
+            continue
+        expires_at = float(item.get('expires_at') or 0)
+        if expires_at <= now_value:
+            changed = True
+            continue
+        cleaned[str(key)] = item
+    if changed:
+        _save_json(PENDING_UPLOAD_INTENTS_PATH, {'intents': cleaned})
+    return cleaned
+
+
+def _set_pending_weekly_upload_intent(context: dict, subgroup: str) -> None:
+    group_id = _normalized_group_id(str(context.get('group_id', '') or ''))
+    user_id = str(context.get('user_id', '') or '').strip()
+    canonical = normalize_weekly_subgroup(subgroup)
+    if not group_id or not user_id or canonical == 'unknown':
+        return
+    key = _pending_upload_key(group_id, user_id)
+    lock = _lock_for(GROUP_LOCKS, f'pending-upload:{group_id}')
+    now_value = time.time()
+    with lock:
+        intents = _load_pending_upload_intents(now_value)
+        intents[key] = {
+            'group_id': group_id,
+            'user_id': user_id,
+            'subgroup': canonical,
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'expires_at': now_value + PENDING_UPLOAD_INTENT_TTL_SECONDS,
+            'source_message_id': str(context.get('message_id', '') or ''),
+        }
+        _save_json(PENDING_UPLOAD_INTENTS_PATH, {'intents': intents})
+    _log('weekly_pending_upload_intent_set', {'group_id': group_id, 'user_id': user_id, 'subgroup': canonical, 'ttl_seconds': PENDING_UPLOAD_INTENT_TTL_SECONDS})
+
+
+def _pending_weekly_upload_intent(context: dict | None) -> dict[str, Any] | None:
+    ctx = context or {}
+    group_id = _normalized_group_id(str(ctx.get('group_id', '') or ''))
+    user_id = str(ctx.get('user_id', '') or '').strip()
+    if not group_id or not user_id:
+        return None
+    intents = _load_pending_upload_intents()
+    item = intents.get(_pending_upload_key(group_id, user_id))
+    return dict(item) if isinstance(item, dict) else None
+
+
+def has_pending_weekly_upload_intent(context: dict | None) -> bool:
+    return _pending_weekly_upload_intent(context) is not None
+
+
+def _consume_pending_weekly_upload_intent(context: dict | None) -> dict[str, Any] | None:
+    ctx = context or {}
+    group_id = _normalized_group_id(str(ctx.get('group_id', '') or ''))
+    user_id = str(ctx.get('user_id', '') or '').strip()
+    if not group_id or not user_id:
+        return None
+    key = _pending_upload_key(group_id, user_id)
+    lock = _lock_for(GROUP_LOCKS, f'pending-upload:{group_id}')
+    with lock:
+        intents = _load_pending_upload_intents()
+        item = intents.pop(key, None)
+        _save_json(PENDING_UPLOAD_INTENTS_PATH, {'intents': intents})
+    if isinstance(item, dict):
+        _log('weekly_pending_upload_intent_consumed', {'group_id': group_id, 'user_id': user_id, 'subgroup': str(item.get('subgroup') or '')})
+        return dict(item)
+    return None
+
+
 def _submission_id(context: dict) -> str:
     group_id = _normalized_group_id(str(context.get('group_id', '') or ''))
     message_id = str(context.get('message_id', '') or '').strip()
@@ -385,7 +471,11 @@ def is_direct_weekly_subgroup_upload_command(raw_text: str, clean_content: str =
     command_text = _weekly_command_text(raw_text, clean_content, segments)
     if not command_text:
         return False
-    return bool(SUBGROUP_INTENT_PATTERN.fullmatch(command_text))
+    if SUBGROUP_INTENT_PATTERN.fullmatch(command_text):
+        return True
+    if not SUBGROUP_INTENT_PATTERN.search(command_text):
+        return False
+    return any(keyword in command_text for keyword in DIRECT_SUBGROUP_UPLOAD_ACTION_KEYWORDS)
 
 
 def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> bool:
@@ -502,6 +592,8 @@ def _detect_direct_subgroup_upload(context: dict | None) -> dict:
     mention_ok = bool(ctx.get('has_bot_mention')) or _has_weekly_mention(raw_text, segments) or direct_command_ok
     command_text = _weekly_command_text(raw_text, content, segments)
     subgroup = normalize_weekly_subgroup(command_text or content)
+    if subgroup == 'unknown':
+        subgroup = _detect_subgroup_value(command_text or content)
     detected = {
         'group_id': group_id,
         'user_id': str(ctx.get('user_id', '') or ''),
@@ -1760,7 +1852,8 @@ def weekly_trigger_check(context: dict | None) -> dict:
     raw_text = str(ctx.get('raw_text', '') or content).strip()
     segments = ctx.get('message_segments', []) or []
     images = _extract_images(ctx.get('media'), segments)
-    mention_ok = _has_weekly_mention(raw_text, segments)
+    direct_command_ok = is_direct_weekly_subgroup_upload_command(raw_text, content, segments)
+    mention_ok = _has_weekly_mention(raw_text, segments) or direct_command_ok
     group_ok = _is_report_group(group_id)
     keyword_ok = _has_weekly_keywords(raw_text, content, segments)
     image_ok = len(images) > 0
@@ -1773,6 +1866,7 @@ def weekly_trigger_check(context: dict | None) -> dict:
         'raw_text': raw_text[:160],
         'image_count': len(images),
         'matched_subgroup': _detect_subgroup_value(f'{raw_text} {content}'.strip()),
+        'direct_command_ok': direct_command_ok,
     }
     _log('weekly_report_trigger_checked', result)
     if keyword_ok:
@@ -3090,16 +3184,28 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
         return {'handled': True, 'reply': None}
 
+    images = _extract_images(ctx.get('media'), ctx.get('message_segments'))
+    if report_group and images and not str(ctx.get('content', '') or '').strip():
+        pending = _consume_pending_weekly_upload_intent(ctx)
+        pending_subgroup = normalize_weekly_subgroup(str((pending or {}).get('subgroup') or ''))
+        if pending and pending_subgroup != 'unknown':
+            patched_ctx = dict(ctx)
+            patched_ctx['content'] = f'{pending_subgroup}进度'
+            patched_ctx['raw_text'] = f'{pending_subgroup}进度'
+            ctx = patched_ctx
+            _log('weekly_pending_upload_image_routed', {'group_id': group_id, 'user_id': str(ctx.get('user_id', '') or ''), 'subgroup': pending_subgroup, 'image_count': len(images)})
+
     direct = _detect_direct_subgroup_upload(ctx)
     if report_group and direct.get('mention_ok') and str(direct.get('subgroup') or '') != 'unknown':
-        if not bool(direct.get('has_image')):
-            _log('weekly_direct_subgroup_upload_missing_image', direct)
-            subgroup_prompt = str(direct.get('subgroup') or '').strip() or '对应分团'
-            return f'请同时发送 {subgroup_prompt} 进度截图喵。'
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'upload', group_id)
         if not allowed:
             _log('weekly_direct_subgroup_upload_permission_denied', direct)
             return '周报汇报功能仅限副团长及以上使用喵。'
+        if not bool(direct.get('has_image')):
+            _log('weekly_direct_subgroup_upload_missing_image', direct)
+            _set_pending_weekly_upload_intent(ctx, str(direct.get('subgroup') or ''))
+            subgroup_prompt = str(direct.get('subgroup') or '').strip() or '对应分团'
+            return f'请同时发送 {subgroup_prompt} 进度截图喵。'
         _log('weekly_direct_subgroup_upload_routed', direct)
         patched_ctx = dict(ctx)
         patched_ctx['content'] = f"{direct.get('subgroup')}进度"
