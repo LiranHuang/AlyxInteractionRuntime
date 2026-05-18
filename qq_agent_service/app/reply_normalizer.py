@@ -7,6 +7,7 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit, preview_text
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
+SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 
 
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
@@ -190,3 +191,21 @@ def final_outbound_text_guard(text: str) -> str:
         audit('reply_json_shell_loose_unwrapped', preview=preview_text(value, 120), output_preview=preview_text(loose, 120))
         return loose or value
     return value
+
+
+def normalize_outbound_reply(value: Any) -> dict[str, Any]:
+    """Fast outbound normalization without QQA output filtering.
+
+    This is the runtime reply path for QQMA/skill output: unwrap JSON reply shells
+    and honor silence tokens, but do not markdown-clean, safety-redact, truncate,
+    segment, or otherwise rewrite QQMA's answer.
+    """
+    text, detected, blocked, depth = extract_clean_reply(value)
+    if detected:
+        audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
+    reply = str(text or '').strip()
+    if blocked or not reply or reply in SILENCE_TOKENS:
+        return {'reply': '', 'segments': [], 'no_reply': True, 'json_shell_detected': bool(detected)}
+    if detected:
+        audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(reply, 120))
+    return {'reply': reply, 'segments': [reply], 'no_reply': False, 'json_shell_detected': bool(detected)}

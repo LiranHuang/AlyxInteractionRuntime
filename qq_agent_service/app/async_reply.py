@@ -12,7 +12,7 @@ import httpx
 import yaml
 
 from qq_agent_service.app.manager_core import classify_task_type, generate_reply as generate_inprocess_reply, get_fast_path_reply, is_greeting, is_persona_question, _normalize_command_text
-from qq_agent_service.app.output_filter import prepare_reply
+from qq_agent_service.app.reply_normalizer import normalize_outbound_reply
 from qq_agent_service.app.state import append_turn, conversation_key, get_recent
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ def _log(event_type: str, payload: dict) -> None:
 
 
 def _sanitize_reply(text: str, task_type: str = 'chat', content: str = '', scene: str = 'private') -> dict:
-    return prepare_reply(text, task_type=task_type, content=content, scene=scene)
+    return normalize_outbound_reply(text)
 
 
 def _conversation_id(user_id: str | None, group_id: str | None) -> str:

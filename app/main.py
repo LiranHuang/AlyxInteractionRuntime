@@ -31,7 +31,7 @@ if str(QQ_SERVICE_BASE) not in sys.path:
 from qq_agent_service.app.router import handle_message  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
-from qq_agent_service.app.output_filter import prepare_reply, extract_clean_reply  # type: ignore
+from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
 from qq_agent_service.app.group_memory_service import append_group_memory  # type: ignore
@@ -808,27 +808,15 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     for event in audit_events:
         if isinstance(event, dict) and 'event_type' in event:
             audit(event.get('event_type', 'unknown'), event.get('payload', {}))
-    prepared = prepare_reply(reply, task_type=_guess_task_type(clean_content), content=clean_content, scene=scene)
-    no_reply_flag = bool(prepared.get('no_reply', False))
-    prepared_reply_sentinel = str(prepared.get('reply', '') or '').strip()
-    if no_reply_flag or prepared_reply_sentinel in {'NO_REPLY', '__NO_REPLY__'}:
-        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'no_reply': no_reply_flag, 'sentinel': prepared_reply_sentinel})
+    normalized_reply = normalize_outbound_reply(reply)
+    if bool(normalized_reply.get('no_reply', False)):
+        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})
         return
-    raw_prepared_reply = str(prepared.get('reply', '') or '').strip()
-    if not raw_prepared_reply:
-        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_prepared_reply'})
+    raw_reply = str(normalized_reply.get('reply', '') or '').strip()
+    if not raw_reply:
+        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
         return
-    maybe_json = raw_prepared_reply
-    if str(maybe_json).strip().startswith('{') and any(x in str(maybe_json) for x in ['"reply"', '"safety"', '"reason"']):
-        cleaned, detected, blocked, nested_depth = extract_clean_reply(maybe_json)
-        audit('reply_json_shell_detected', {'request_id': inbound_message_id, 'input_type': 'str', 'nested_depth': nested_depth, 'final_chars': len(cleaned), 'blocked': blocked})
-        if blocked or (str(cleaned).strip().startswith('{') and '"reply"' in str(cleaned)):
-            audit('reply_json_shell_blocked', {'request_id': inbound_message_id, 'input_type': 'str', 'nested_depth': nested_depth, 'final_chars': len(cleaned), 'blocked': True})
-            raw_prepared_reply = '我这边生成回复格式异常喵，请稍后再试。'
-        else:
-            raw_prepared_reply = cleaned
-            audit('reply_json_shell_unwrapped', {'request_id': inbound_message_id, 'input_type': 'str', 'nested_depth': nested_depth, 'final_chars': len(raw_prepared_reply), 'blocked': False})
-    final_reply = _format_group_reply(raw_prepared_reply, user_id, scene, display_name).strip() or '这个我现在不太确定喵。'
+    final_reply = _format_group_reply(raw_reply, user_id, scene, display_name).strip() or '这个我现在不太确定喵。'
     outbound_target_id = str(group_id or user_id)
     runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)

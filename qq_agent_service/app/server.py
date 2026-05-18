@@ -15,7 +15,7 @@ if str(BASE) not in sys.path:
 
 from qq_agent_service.app.router import handle_message
 from qq_agent_service.app.security import ensure_safe_path
-from qq_agent_service.app.output_filter import prepare_reply
+from qq_agent_service.app.reply_normalizer import normalize_outbound_reply
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
 
 CONFIG = yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8'))
@@ -174,14 +174,14 @@ async def bridge_inbound(request: Request):
             if isinstance(event, dict) and 'event_type' in event:
                 log_event(event.get('event_type', 'unknown'), event.get('payload', {}))
         task_type = _guess_task_type(content)
-        prepared = prepare_reply(reply, task_type=task_type, content=content, scene=scene)
-        final_reply = _format_group_reply(prepared.get('reply', ''), user_id, scene, display_name)
-        final_reply = str(final_reply).strip()
-        if final_reply == '__NO_REPLY__':
+        normalized = normalize_outbound_reply(reply)
+        if bool(normalized.get('no_reply', False)):
             return JSONResponse({'reply': '', 'segments': [], 'task_type': task_type})
+        final_reply = _format_group_reply(normalized.get('reply', ''), user_id, scene, display_name)
+        final_reply = str(final_reply).strip()
         if not final_reply:
-            final_reply = '这个我现在不太确定喵。'
-        return JSONResponse({'reply': final_reply, 'segments': prepared.get('segments', []), 'task_type': task_type})
+            return JSONResponse({'reply': '', 'segments': [], 'task_type': task_type})
+        return JSONResponse({'reply': final_reply, 'segments': [final_reply], 'task_type': task_type})
     except Exception as exc:
         log_event('qqagent_handler_exception', {'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500]})
         return JSONResponse({'reply': '这个我现在不太确定喵。'})
