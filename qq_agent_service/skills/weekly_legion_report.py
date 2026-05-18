@@ -52,8 +52,8 @@ WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', 
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
-SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部)', re.IGNORECASE)
-SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
+SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部|HHC)', re.IGNORECASE)
+SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
 PROGRESS_PATTERN = re.compile(r'(\d{1,2})\s*/\s*10(?:\s*个?奖励)?')
 OCR_TEXT_HINTS = ('军团', '任务', '奖励', '排行榜', '本周排名', '已解锁', '成员')
 USERNAME_PATTERN = re.compile(r'[A-Za-z0-9_\-]{3,32}')
@@ -546,18 +546,22 @@ def _detect_subgroup_value(text: str) -> str:
     direct = _canonical_weekly_subgroup_token(normalized)
     if direct != 'unknown':
         return direct
+    intent = SUBGROUP_INTENT_PATTERN.search(normalized)
+    if intent:
+        return _canonical_weekly_subgroup_token(str(intent.group(1) or '').strip())
+    matched = SUBGROUP_PATTERN.search(normalized)
+    if matched:
+        return _canonical_weekly_subgroup_token(str(matched.group(1) or '').strip())
     lowered = normalized.lower()
     alias_map = _subgroup_alias_map()
     for alias, canonical in alias_map.items():
         alias_text = str(alias or '').strip()
+        if alias_text and alias_text == lowered:
+            return canonical
+    for alias, canonical in alias_map.items():
+        alias_text = str(alias or '').strip()
         if alias_text and alias_text in lowered:
             return canonical
-    matched = SUBGROUP_PATTERN.search(normalized)
-    if matched:
-        return _canonical_weekly_subgroup_token(str(matched.group(1) or '').strip())
-    intent = SUBGROUP_INTENT_PATTERN.search(normalized)
-    if intent:
-        return _canonical_weekly_subgroup_token(str(intent.group(1) or '').strip())
     return 'unknown'
 
 

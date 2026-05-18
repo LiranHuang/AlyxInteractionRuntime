@@ -43,6 +43,39 @@ def test_direct_subgroup_progress_prompts_for_image_without_at():
 
 
 
+
+def test_headquarters_same_message_image_routes_weekly_upload():
+    old_feature = weekly.is_feature_enabled
+    old_deputy = weekly.is_deputy_or_above
+    old_processed = weekly._is_processed_message
+    old_mark = weekly._mark_processed_message
+    old_store = weekly._store_item
+    try:
+        weekly.is_feature_enabled = lambda group_id, feature: True
+        weekly.is_deputy_or_above = lambda user_id: True
+        weekly._is_processed_message = lambda message_id: False
+        weekly._mark_processed_message = lambda message_id, group_id: None
+        def fake_store(ctx):
+            assert ctx['content'] == 'HHC进度'
+            assert weekly.weekly_trigger_check(ctx)['keyword_ok'] is True
+            return {
+                'submission_id': weekly._submission_id(ctx),
+                'subgroup': 'HHC',
+                'download_status': 'downloaded',
+                'image_validation': {'is_valid': True, 'detected_progress': '10/10'},
+            }
+        weekly._store_item = fake_store
+        routed = non_at_group_commands.route('总部进度', _ctx('总部进度', image=True))
+        assert routed and routed.get('handled') is True
+        assert routed.get('non_at_handler') == 'weekly_control'
+        assert routed.get('reply') == '收到 HHC 本周汇报截图喵，进度 10/10。'
+    finally:
+        weekly.is_feature_enabled = old_feature
+        weekly.is_deputy_or_above = old_deputy
+        weekly._is_processed_message = old_processed
+        weekly._mark_processed_message = old_mark
+        weekly._store_item = old_store
+
 def test_text_then_image_uses_pending_subgroup_intent():
     with tempfile.TemporaryDirectory() as td:
         old_state = weekly.STATE_BASE
@@ -100,6 +133,7 @@ def test_plain_progress_chat_does_not_trigger_weekly_upload():
 
 if __name__ == '__main__':
     test_direct_subgroup_progress_prompts_for_image_without_at()
+    test_headquarters_same_message_image_routes_weekly_upload()
     test_text_then_image_uses_pending_subgroup_intent()
     test_plain_progress_chat_does_not_trigger_weekly_upload()
     print('ok')
