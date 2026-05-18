@@ -69,6 +69,41 @@ def test_legacy_weekly_settlement_can_finish_missing_salary_flow():
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
 
+def test_legacy_weekly_settlement_flow_repair_removes_fund_payout():
+    with tempfile.TemporaryDirectory() as td:
+        old_economy, old_lock = _patch_paths(td)
+        try:
+            with economy.EconomyLock():
+                data = economy.load_economy_unlocked()
+                fund = data['fund']
+                fund['balance'] = 352
+                fund['total_out'] = 148
+                acct = economy._subgroup(data, 'HHC-A')
+                acct['balance'] = 40
+                acct['total_in'] = 40
+                economy._tx(data, 'weekly_merit_settlement', 10, source='HHC-A', target='军团基金', reason='tax', week_id='2026-W21')
+                economy._tx(data, 'weekly_merit_settlement', 40, source='军团基金', target='HHC-A', reason='production', week_id='2026-W21')
+                economy.save_economy_unlocked(data)
+            result = economy.repair_legacy_weekly_settlement_flows('2026-W21')
+            assert result.get('changed') is True
+            with economy.EconomyLock():
+                data = economy.load_economy_unlocked()
+            fund = data['fund']
+            assert fund.get('balance') == 352
+            assert fund.get('total_out') == 148
+            prod = [row for row in data.get('transactions') or [] if row.get('type') == 'subgroup_weekly_production']
+            assert len(prod) == 1
+            assert prod[0].get('source') == '2026-W21任务进度'
+            assert prod[0].get('target') == '分团账户:HHC-A'
+            assert data.get('subgroups', {}).get('HHC-A', {}).get('tax_paid') == 10
+            assert data.get('weeks', {}).get('2026-W21', {}).get('legacy_flow_repaired') is True
+            again = economy.settle_weekly_economy('2026-W21', [], [], [])
+            assert again.get('already_settled') is True
+        finally:
+            economy.ECONOMY_PATH = old_economy
+            economy.LOCK_PATH = old_lock
+
+
 def test_weekly_salary_grant_records_economy_flow():
     with tempfile.TemporaryDirectory() as td:
         old_economy, old_lock = _patch_paths(td)
@@ -98,5 +133,6 @@ def test_weekly_salary_grant_records_economy_flow():
 if __name__ == '__main__':
     test_legacy_weekly_settlement_is_reconciled_before_resettlement()
     test_legacy_weekly_settlement_can_finish_missing_salary_flow()
+    test_legacy_weekly_settlement_flow_repair_removes_fund_payout()
     test_weekly_salary_grant_records_economy_flow()
     print('ok')

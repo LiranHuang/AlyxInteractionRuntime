@@ -412,6 +412,7 @@ def _legacy_weekly_settlement_record_unlocked(data: dict[str, Any], week_id: str
         row for row in data.get('transactions', []) if isinstance(row, dict)
         and str(row.get('week_id') or '') == week_id
         and str(row.get('type') or '') == 'weekly_merit_settlement'
+        and not bool((row.get('meta') or {}).get('legacy_flow_repaired'))
     ]
     if not rows:
         return None
@@ -444,6 +445,65 @@ def _legacy_weekly_settlement_record_unlocked(data: dict[str, Any], week_id: str
         'leader_salary': LEADER_WEEKLY_SALARY,
         'deputy_salary': DEPUTY_WEEKLY_SALARY,
     }
+
+
+def repair_legacy_weekly_settlement_flows(week_id: str) -> dict[str, Any]:
+    wid = str(week_id or '').strip()
+    if not wid:
+        raise EconomyError('missing week_id')
+    with EconomyLock():
+        data = load_economy_unlocked()
+        txs = data.get('transactions') if isinstance(data.get('transactions'), list) else []
+        production_rows = [
+            row for row in txs if isinstance(row, dict)
+            and str(row.get('week_id') or '') == wid
+            and str(row.get('type') or '') == 'weekly_merit_settlement'
+            and str(row.get('source') or '') == '军团基金'
+            and str(row.get('target') or '').strip()
+            and not bool((row.get('meta') or {}).get('legacy_flow_repaired'))
+        ]
+        if not production_rows:
+            return {'changed': False, 'week_id': wid, 'repaired_rows': []}
+        repaired: list[dict[str, Any]] = []
+        for row in production_rows:
+            target = str(row.get('target') or '').strip()
+            net = _fmt_amount(row.get('amount'))
+            if net <= 0:
+                continue
+            tax = int(round(net * LEGION_TAX_RATE / max(0.01, 1.0 - LEGION_TAX_RATE)))
+            gross = net + tax
+            acct = _subgroup(data, target)
+            acct['total_in'] = _fmt_amount(acct.get('total_in')) + tax
+            acct['total_out'] = _fmt_amount(acct.get('total_out')) + tax
+            acct['tax_paid'] = _fmt_amount(acct.get('tax_paid')) + tax
+            acct['updated_at'] = beijing_iso()
+            meta = row.get('meta') if isinstance(row.get('meta'), dict) else {}
+            meta.update({'legacy_flow_repaired': True, 'legacy_source': '军团基金', 'legacy_net_amount': net, 'tax': tax})
+            row['type'] = 'subgroup_weekly_production'
+            row['amount'] = gross
+            row['source'] = f'{wid}任务进度'
+            row['target'] = f'分团账户:{target}'
+            row['reason'] = f'{wid} 分团任务进度自动换算入账'
+            row['meta'] = meta
+            repaired.append({'subgroup': target, 'production': gross, 'tax': tax, 'net': net, 'tx_id': str(row.get('tx_id') or '')})
+        if not repaired:
+            return {'changed': False, 'week_id': wid, 'repaired_rows': []}
+        weeks = data.setdefault('weeks', {})
+        weeks[wid] = {
+            'version': WEEKLY_ECONOMY_VERSION,
+            'settled': True,
+            'settled_at': beijing_iso(),
+            'legacy_flow_repaired': True,
+            'production_rows': repaired,
+            'tax_rows': [{'subgroup': row['subgroup'], 'amount': row['tax']} for row in repaired if row.get('tax')],
+            'salary_deduct_rows': [],
+            'salary_rows': [],
+            'leader_salary': LEADER_WEEKLY_SALARY,
+            'deputy_salary': DEPUTY_WEEKLY_SALARY,
+        }
+        save_economy_unlocked(data)
+    append_audit('weekly_economy_legacy_flow_repaired', {'week_id': wid, 'repaired_rows': repaired})
+    return {'changed': True, 'week_id': wid, 'repaired_rows': repaired}
 
 
 def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]], leader_user_ids: list[str], deputy_user_ids: list[str]) -> dict[str, Any]:
