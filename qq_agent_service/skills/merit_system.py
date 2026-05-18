@@ -25,7 +25,7 @@ BOT_QQ_IDS = {'2267236706'}
 MERIT_COMMAND_HINTS = (
     '资产', '功勋', '仓库', '铁血军火库', '军火库', '签到', '每日签到', '订单',
     '购买', '买',
-    '发放本周干部工资', '查看商品', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济'
+    '发放本周干部工资', '查看商品', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济', '收支明细', '资产明细', '资产流水'
 )
 
 def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
@@ -178,6 +178,70 @@ def _fmt_warehouse(user_id: str) -> str:
     return _fmt_assets(user_id)
 
 
+def _asset_item_delta_text(row: dict[str, Any]) -> str:
+    parts: list[str] = []
+    adds = row.get('item_adds') if isinstance(row.get('item_adds'), dict) else {}
+    removes = row.get('item_removes') if isinstance(row.get('item_removes'), dict) else {}
+    if adds:
+        text = '、'.join([f'+{int(v)} {str(k)}' for k, v in list(adds.items())[:4] if int(v or 0) > 0])
+        if text:
+            parts.append(f'道具收入 {text}')
+    if removes:
+        text = '、'.join([f'-{int(v)} {str(k)}' for k, v in list(removes.items())[:4] if int(v or 0) > 0])
+        if text:
+            parts.append(f'道具支出 {text}')
+    return '；'.join(parts)
+
+
+def _asset_flow_delta(row: dict[str, Any]) -> tuple[int, int]:
+    try:
+        available_delta = int(row.get('balance_after', 0) or 0) - int(row.get('balance_before', 0) or 0)
+    except Exception:
+        available_delta = 0
+    try:
+        frozen_delta = int(row.get('frozen_after', 0) or 0) - int(row.get('frozen_before', 0) or 0)
+    except Exception:
+        frozen_delta = 0
+    return available_delta, frozen_delta
+
+
+def _fmt_asset_flow_detail(user_id: str, *, limit: int = 12) -> str:
+    rows = read_ledger_for_user(user_id, limit=limit)
+    wallet = get_wallet(user_id)
+    if not rows:
+        return f'【个人资产收支明细】{user_id}\n当前功勋：可用 {wallet["available"]}｜冻结 {wallet["frozen"]}\n暂无资产流水喵。'
+    income = 0
+    expense = 0
+    item_income = 0
+    item_expense = 0
+    lines = [
+        f'【个人资产收支明细】{user_id}',
+        f'当前功勋：可用 {wallet["available"]}｜冻结 {wallet["frozen"]}｜累计获得 {wallet["lifetime_earned"]}｜累计消耗 {wallet["lifetime_spent"]}',
+        f'最近 {len(rows)} 条：',
+    ]
+    for row in reversed(rows):
+        available_delta, frozen_delta = _asset_flow_delta(row)
+        if available_delta > 0:
+            income += available_delta
+        elif available_delta < 0:
+            expense += abs(available_delta)
+        adds = row.get('item_adds') if isinstance(row.get('item_adds'), dict) else {}
+        removes = row.get('item_removes') if isinstance(row.get('item_removes'), dict) else {}
+        item_income += sum(max(0, int(v or 0)) for v in adds.values())
+        item_expense += sum(max(0, int(v or 0)) for v in removes.values())
+        merit_parts: list[str] = []
+        if available_delta:
+            merit_parts.append(f'功勋{available_delta:+d}')
+        if frozen_delta:
+            merit_parts.append(f'冻结{frozen_delta:+d}')
+        item_text = _asset_item_delta_text(row)
+        detail = '；'.join([x for x in ['，'.join(merit_parts), item_text] if x]) or '资产状态记录'
+        reason = str(row.get('reason') or row.get('type') or '').strip()
+        lines.append(f"{str(row.get('created_at') or '')[:16]}｜{detail}｜余额 {row.get('balance_before')}→{row.get('balance_after')}｜{reason}")
+    lines.insert(2, f'本页合计：功勋收入 +{income}｜功勋支出 -{expense}｜道具收入 +{item_income}｜道具支出 -{item_expense}')
+    return '\n'.join(lines)[:1800]
+
+
 def _fmt_products() -> str:
     cats = {'arsenal_topup': '铁血军火库代充', 'qqa_item': 'Alyx 道具'}
     rows = list_products(enabled_only=True)
@@ -301,6 +365,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': _fmt_assets(user_id)}
     if text in {'功勋账单', '我的功勋流水'}:
         return {'handled': True, 'reply': _fmt_ledger(user_id)}
+    if text in {'我的资产明细', '资产明细', '我的收支明细', '收支明细', '个人资产收支', '资产收支明细', '资产流水', '我的资产流水'}:
+        return {'handled': True, 'reply': _fmt_asset_flow_detail(user_id)}
     if text in {'签到', '每日签到'}:
         return {'handled': True, 'reply': _checkin_removed()}
     if text in {'铁血军火库', '军火库', '查看商品'}:
