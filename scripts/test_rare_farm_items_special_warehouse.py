@@ -35,8 +35,54 @@ def test_summary_orders_special_warehouse_after_farm_items():
     assert text.index('【铁血农场】') < text.index('【特殊仓库】')
 
 
+def test_farm_warehouse_items_includes_special_farm_items_only():
+    from qq_agent_service.skills import ironblood_farm
+
+    original_get = ironblood_farm.warehouse_get
+    try:
+        ironblood_farm.warehouse_get = lambda _user_id: {
+            'items': {
+                'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
+                'farm:fish:鲫鱼': {'name': '鲫鱼', 'category': '铁血农场', 'count': 2},
+                'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗', 'count': 3},
+            }
+        }
+        items = ironblood_farm._farm_warehouse_items('test-user')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+    assert items == {'春潮鱼王': 1, '鲫鱼': 2}
+
+
+def test_sell_can_remove_special_warehouse_farm_fish():
+    from qq_agent_service.skills import ironblood_farm
+
+    original_get = ironblood_farm.warehouse_get
+    original_apply_changes = ironblood_farm.warehouse_apply_changes
+    removed = {}
+    try:
+        ironblood_farm.warehouse_get = lambda _user_id: {
+            'items': {
+                'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
+            }
+        }
+        def fake_apply_changes(_user_id, *, removes=None, **_kwargs):
+            removed.update(removes or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply_changes
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._sell('test-user', user, '农场出售 春潮鱼王 1')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply_changes
+    assert '出售成功' in reply
+    assert removed == {'farm:fish:春潮鱼王': 1}
+    assert user['farm_coins'] > 0
+
+
 if __name__ == '__main__':
     test_fish_kings_and_rare_fish_are_special_warehouse_items()
     test_normal_fish_stay_in_farm_category()
     test_summary_orders_special_warehouse_after_farm_items()
-    print('OK: rare farm items classified into special warehouse')
+    test_farm_warehouse_items_includes_special_farm_items_only()
+    test_sell_can_remove_special_warehouse_farm_fish()
+    print('OK: rare farm items classified into special warehouse and sellable')

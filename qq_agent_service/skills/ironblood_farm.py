@@ -283,6 +283,10 @@ LOGISTICS_TARGET_POOL = [
 LOGISTICS_VALUE = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
 LOGISTICS_VALUE.update(FISH_KING_VALUES)
 QUALITY_PREFIXES = ('极品', '精品', '优质')
+
+
+def _fish_product_names() -> set[str]:
+    return {str(x['name']) for x in FISH} | set(FISH_KING_VALUES)
 QUALITY_MULTIPLIER = {'普通': 1.0, '优质': 1.5, '精品': 2.2, '极品': 3.5}
 SKILL_EXP_PER_ACTION = 1
 SKILL_LEVEL_THRESHOLDS = (0, 20, 45, 75, 110, 150, 195, 245, 300, 360, 430)
@@ -644,7 +648,7 @@ def _split_quality_name(name: str) -> tuple[str, str]:
     for prefix in QUALITY_PREFIXES:
         if text.startswith(prefix):
             base = text[len(prefix):]
-            if base in CROP_BY_NAME or base in {str(x['name']) for x in FISH}:
+            if base in CROP_BY_NAME or base in _fish_product_names():
                 return prefix, base
     return '普通', text
 
@@ -661,7 +665,7 @@ def _farm_item_id(name: str) -> str:
         return f'farm:seed:{_seed_crop_name(text)}'
     if base in CROP_BY_NAME:
         return f'farm:crop:{base}' if quality == '普通' else f'farm:cropq:{quality}:{base}'
-    if base in {str(x['name']) for x in FISH}:
+    if base in _fish_product_names():
         return f'farm:fish:{base}' if quality == '普通' else f'farm:fishq:{quality}:{base}'
     if text in {str(x['name']) for x in JUNK}:
         return f'farm:junk:{text}'
@@ -674,14 +678,14 @@ def _warehouse_count(user_id: str, name: str) -> int:
 
 def _is_base_product_name(name: str) -> bool:
     base = _split_quality_name(name)[1]
-    return base in CROP_BY_NAME or base in {str(x['name']) for x in FISH} or base in {str(x['name']) for x in JUNK} or base in PROCESSED_PRODUCTS
+    return base in CROP_BY_NAME or base in _fish_product_names() or base in {str(x['name']) for x in JUNK} or base in PROCESSED_PRODUCTS
 
 
 def _dex_kind_for_product_name(name: str) -> str:
     quality, base = _split_quality_name(name)
     if base in CROP_BY_NAME:
         return '作物'
-    if base in {str(x['name']) for x in FISH}:
+    if base in _fish_product_names():
         return '鱼类'
     if quality == '普通' and str(name or '').strip() in {str(x['name']) for x in JUNK}:
         return '杂物'
@@ -787,8 +791,9 @@ def _farm_warehouse_items(user_id: str) -> dict[str, int]:
         return {}
     items = row.get('items') if isinstance(row.get('items'), dict) else {}
     out: dict[str, int] = {}
-    for rec in items.values():
-        if not isinstance(rec, dict) or str(rec.get('category') or '') != '铁血农场':
+    for item_id, rec in items.items():
+        item_id = str(item_id or '').strip()
+        if not item_id.startswith('farm:') or not isinstance(rec, dict):
             continue
         count = int(rec.get('count', 0) or 0)
         if count > 0:
@@ -2268,7 +2273,7 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
             continue
         if requested_category == 'crop' and base_name not in CROP_BY_NAME:
             continue
-        if requested_category == 'fish' and base_name not in {str(x['name']) for x in FISH}:
+        if requested_category == 'fish' and base_name not in _fish_product_names():
             continue
         if requested_category == 'junk' and base_name not in {str(x['name']) for x in JUNK}:
             continue
