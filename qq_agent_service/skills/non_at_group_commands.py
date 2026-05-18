@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
-from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pdf_reader, ping, random_reply_admin, summarize, tank_stats, team_match, weekly_legion_report, wotb_stats, zombie_base
+from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pdf_reader, ping, summarize, tank_stats, team_match, weekly_legion_report, wotb_stats, zombie_base
 
 Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
 
@@ -58,13 +58,6 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'handler': help_command.try_handle,
         'source': 'help_non_at',
         'reason': 'help_non_at',
-        'mention_sender': True,
-    },
-    {
-        'name': 'random_reply_admin',
-        'handler': random_reply_admin.try_handle,
-        'source': 'random_reply_admin_non_at',
-        'reason': 'random_reply_admin',
         'mention_sender': True,
     },
     {

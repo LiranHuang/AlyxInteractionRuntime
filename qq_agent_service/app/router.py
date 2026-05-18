@@ -18,7 +18,6 @@ from qq_agent_service.app.manager_client import build_manager_payload, call_mana
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_fast_path_reply, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
-from qq_agent_service.app.random_reply import maybe_random_reply
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
@@ -36,6 +35,7 @@ INBOUND_IMAGE_DIR = SERVICE_ROOT / 'state/inbound_images'
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
+OBSERVED_NON_AT_QQMA_MIN_CHARS = 10
 
 
 def _append_conversation_turn(user_id: str | None, group_id: str | None, role: str, text: str | None, *, scene: str | None = None) -> None:
@@ -156,6 +156,82 @@ def _build_current_speaker(scene: str, user_id: str | None, group_id: str | None
         'roles': [_role_label(uid)],
     }
 
+
+
+def _submit_observed_non_at_to_qqma(
+    *,
+    content: str,
+    cleaned: str,
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str,
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    current_speaker: dict[str, Any],
+    recent: list[dict],
+) -> list[dict]:
+    events: list[dict] = []
+    text = str(cleaned or '').strip()
+    if scene != 'group' or not str(group_id or '').strip():
+        return events
+    if len(text) <= OBSERVED_NON_AT_QQMA_MIN_CHARS:
+        events.append({'event_type': 'observed_non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'min_chars': OBSERVED_NON_AT_QQMA_MIN_CHARS}})
+        return events
+    user_profile = load_user_profile(str(user_id or ''))
+    if not isinstance(user_profile, dict) or str(user_profile.get('user_id') or '') != str(user_id or ''):
+        user_profile = {'user_id': str(user_id or '')}
+    profile_summary = summarize_user_profile(user_profile, include_private=True)
+    user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
+    affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
+    payload = {
+        'task_type': 'observed_group_chat',
+        'content': text,
+        'raw_content': str(content or ''),
+        'current_user_message': text,
+        'message_id': str(message_id or ''),
+        'conversation_context': {'recent': recent[-3:] if isinstance(recent, list) else [], 'summary': ''},
+        'recent': recent[-3:] if isinstance(recent, list) else [],
+        'user': {'user_id': str(user_id or ''), 'role': 'user'},
+        'group': {'group_id': str(group_id or ''), 'allowed': True},
+        'current_speaker': current_speaker,
+        'user_profile_context': {
+            'enabled': True,
+            'user_id': str(user_id or ''),
+            'profile_path': str(user_profile_path(str(user_id or ''))),
+            'profile_summary': profile_summary[:800],
+            'recent_context_path': str(user_recent_ctx.get('path') or ''),
+            'recent_context_entries': list(user_recent_ctx.get('entries') or []),
+            'recent_user_memory_count': int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0),
+            'groups_seen': list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else [],
+            'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
+            'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
+            'affinity': affinity_ctx,
+        },
+        'user_recent_context': user_recent_ctx,
+        'group_memory_context': {
+            'enabled': True,
+            'group_id': str(group_id or ''),
+            'path': str(group_memory_path(str(group_id or ''))),
+            'address': str(group_memory_path(str(group_id or ''))),
+            'status': 'available',
+        },
+        'observed_group_chat': {
+            'decision_mode': 'autonomous_reply_or_silent',
+            'source': 'qqa_non_at_text_gt_10',
+            'min_chars': OBSERVED_NON_AT_QQMA_MIN_CHARS,
+        },
+    }
+    try:
+        result = generate_model_reply(payload, timeout_seconds=20)
+        reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
+        events.append({'event_type': 'observed_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'reply_suppressed': bool(isinstance(result, dict) and result.get('reply_suppressed', False)), 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}})
+        if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
+            events.append({'event_type': 'observed_non_at_qqma_immediate_reply_ignored', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'reply_chars': len(reply)}})
+    except Exception as exc:
+        events.append({'event_type': 'observed_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
+    return events
 
 def _deterministic_identity_reply(scene: str, user_id: str | None, group_id: str | None, sender_card: str, nickname: str) -> str:
     uid = str(user_id or '').strip()
@@ -903,23 +979,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return skill_reply, audit_events
 
     if scene == 'group' and not is_at_bot:
-        rr_reply, rr_events = maybe_random_reply(content, {
-            'scene': scene,
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'media': media or {},
-            'message_segments': message_segments or [],
-            'is_at_bot': is_at_bot,
-        })
-        audit_events.extend(rr_events)
-        if rr_reply:
-            _append_conversation_turn(user_id, group_id, 'assistant', rr_reply)
-            return rr_reply, audit_events
-
         cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
         if len(cleaned) > 4:
-            wrote = append_group_memory(
+            append_group_memory(
                 str(group_id or ''),
                 str(user_id or ''),
                 cleaned,
@@ -930,11 +993,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 confidence=0.60,
                 message_id=str(message_id or ''),
             )
-            if wrote:
-                return '__NO_REPLY__', audit_events
         else:
             audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
-            return '__NO_REPLY__', audit_events
+        audit_events.extend(_submit_observed_non_at_to_qqma(
+            content=content,
+            cleaned=cleaned,
+            scene=scene,
+            user_id=user_id,
+            group_id=group_id,
+            message_id=str(message_id or ''),
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            current_speaker=current_speaker,
+            recent=recent,
+        ))
+        return '__NO_REPLY__', audit_events
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     quota_checked = False

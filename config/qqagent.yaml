@@ -128,7 +128,6 @@ groups:
         group_level: true
         weekly_report: true
         join_request_auto_approve: true
-        random_reply: true
         local_docs: false
         knowledge: true
         startup_wake_notice: false
@@ -156,7 +155,6 @@ groups:
         group_level: true
         weekly_report: true
         join_request_auto_approve: true
-        random_reply: false
         local_docs: true
         wotb_autobind_suggestion: true
         knowledge: true
@@ -185,7 +183,6 @@ groups:
         group_level: true
         weekly_report: true
         join_request_auto_approve: true
-        random_reply: true
         local_docs: true
         knowledge: true
         startup_wake_notice: true
@@ -213,7 +210,6 @@ groups:
         group_level: false
         weekly_report: false
         join_request_auto_approve: false
-        random_reply: false
         local_docs: false
         knowledge: false
         startup_wake_notice: false
@@ -241,7 +237,6 @@ groups:
         group_level: false
         weekly_report: false
         join_request_auto_approve: false
-        random_reply: false
         local_docs: false
         knowledge: false
         startup_wake_notice: false
@@ -269,7 +264,6 @@ groups:
         group_level: true
         weekly_report: true
         join_request_auto_approve: true
-        random_reply: false
         local_docs: false
         knowledge: true
         startup_wake_notice: false
@@ -437,24 +431,6 @@ team_match:
   match_window_minutes: 60
   cooldown_per_user_minutes: 0
   cooldown_per_group_minutes: 0
-random_reply:
-  enabled: true
-  default_probability: 0.02
-  max_probability: 0.1
-  min_message_length: 2
-  max_message_length: 120
-  group_cooldown_seconds: 180
-  user_cooldown_seconds: 300
-  max_replies_per_hour_per_group: 10
-  only_non_at_messages: true
-  ignore_bot_messages: true
-  allowed_groups:
-  - '1072756612'
-  - '111840729'
-  group_probabilities:
-    '1072756612': 0.03
-    '469117293': 0.0
-    '111840729': 0.02
 all_members_counter:
   enabled: true
   warning_thresholds:

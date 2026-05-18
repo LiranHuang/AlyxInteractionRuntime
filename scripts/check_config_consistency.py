@@ -17,7 +17,7 @@ REQUIRED_FEATURES = {
     'chat', 'wotb', 'wotb_compare', 'wotb_clan_search', 'tank_stats', 'chat_gate',
     'group_card_audit', 'team_match', 'all_members_counter', 'group_level',
     'weekly_report', 'join_request_auto_approve', 'join_request_review',
-    'join_card_rename', 'join_welcome', 'random_reply', 'local_docs', 'knowledge',
+    'join_card_rename', 'join_welcome', 'local_docs', 'knowledge',
     'startup_wake_notice', 'deer_checkin', 'niuniu_duel', 'ironblood_farm',
     'zombie_base',
 }

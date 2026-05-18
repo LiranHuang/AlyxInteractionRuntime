@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from qq_agent_service.app import router
+
+
+class Patch:
+    def __init__(self, obj, name, value):
+        self.obj = obj
+        self.name = name
+        self.value = value
+        self.old = getattr(obj, name)
+
+    def __enter__(self):
+        setattr(self.obj, self.name, self.value)
+
+    def __exit__(self, *_):
+        setattr(self.obj, self.name, self.old)
+
+
+def _base_patches(calls: list[dict]):
+    return [
+        Patch(router, 'has_access', lambda user_id: True),
+        Patch(router, 'check_rate_limit', lambda *a, **k: True),
+        Patch(router, 'get_recent', lambda *a, **k: []),
+        Patch(router, 'update_user_seen', lambda *a, **k: None),
+        Patch(router, 'append_group_memory', lambda *a, **k: True),
+        Patch(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}}),
+        Patch(router, 'summarize_user_profile', lambda *a, **k: ''),
+        Patch(router, 'get_user_recent_context', lambda *a, **k: {'path': '', 'entries': []}),
+        Patch(router, 'get_affinity_context', lambda *a, **k: {'level': 'neutral'}),
+        Patch(router, 'skill_route', lambda *a, **k: None),
+        Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
+        Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
+        Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
+        Patch(router, 'get_fast_path_reply', lambda *a, **k: (None, '')),
+        Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
+    ]
+
+
+def test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '这是一条超过十个字的普通群聊消息',
+            message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十个字的普通群聊消息',
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['task_type'] == 'observed_group_chat'
+    assert payload['observed_group_chat']['decision_mode'] == 'autonomous_reply_or_silent'
+    assert payload['current_user_message'] == '这是一条超过十个字的普通群聊消息'
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
+def test_group_non_at_text_10_or_less_is_not_submitted_to_qqma():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '十字以内',
+            message_id='observed-msg-2', display_name='Leon', raw_text='十字以内',
+        )
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_qqma_skipped_short' for e in events)
+
+
+if __name__ == '__main__':
+    test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence()
+    test_group_non_at_text_10_or_less_is_not_submitted_to_qqma()
+    print('OK: observed non-at QQMA forwarding verified')
