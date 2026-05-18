@@ -51,12 +51,14 @@ if (outputs.length !== 2 || !outputs[0].text.includes('猫猫开始动工') || !
 }
 
 const calls = [];
+const agentCalls = [];
 const flow = await runFlow(async (method, params) => {
   calls.push(method);
+  if (method === 'agent') agentCalls.push(params);
   if (method === 'sessions.get') return { messages: [] };
   if (method === 'agent') return { runId: 'run-submit-only-1' };
   throw new Error(`unexpected method ${method}`);
-}, { session_key: 'agent:qqmanageragent:test-submit', message: '标记48条近似匹配', timeout_seconds: 5 });
+}, { session_key: 'agent:qqmanageragent:test-submit', message: '标记48条近似匹配', timeout_seconds: 5, model: 'openai/gpt-5.4-mini' });
 
 if (!flow.replySuppressed || flow.runId !== 'run-submit-only-1') {
   throw new Error(`submit-only runFlow did not suppress immediate reply: ${JSON.stringify(flow)}`);
@@ -64,6 +66,10 @@ if (!flow.replySuppressed || flow.runId !== 'run-submit-only-1') {
 
 if (calls.includes('agent.wait')) {
   throw new Error('submit-only runFlow still called agent.wait');
+}
+
+if (agentCalls.some((params) => params.provider || params.model)) {
+  throw new Error(`runFlow forwarded unauthorized provider/model override: ${JSON.stringify(agentCalls)}`);
 }
 
 console.log('OK: QQMA worker submit-only and mirror extraction verified');

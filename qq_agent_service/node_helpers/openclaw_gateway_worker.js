@@ -609,26 +609,11 @@ export async function runFlow(caller, req) {
     }
   }
 
-  // Invariant: normal QQMA turns must not set provider/model here.
-  // The OpenClaw session/Gateway owns model selection; this worker only forwards an explicit req.model.
-  const requestedModelRefRaw = String(req.model || '').trim();
-  const hasExplicitModelRef = requestedModelRefRaw.length > 0;
-  const isUserMemoryDreaming = String(req.task_type || '') === 'user_memory_dreaming';
-  const requestedTail = requestedModelRefRaw.split('/').pop().toLowerCase();
-  let modelRef = requestedModelRefRaw;
-  if (hasExplicitModelRef && isUserMemoryDreaming && !requestedTail.endsWith('-mini')) {
-    const dreamingModelOverride = String(process.env.QQMA_USER_MEMORY_DREAMING_MODEL || '').trim();
-    const dreamingTail = dreamingModelOverride.split('/').pop().toLowerCase();
-    if (dreamingModelOverride && dreamingTail.endsWith('-mini')) {
-      modelRef = dreamingModelOverride;
-      emitPhase('user_memory_dreaming_model_forced_mini', { requested_model: requestedModelRefRaw, model: modelRef });
-    } else {
-      emitPhase('user_memory_dreaming_model_override_skipped', { requested_model: requestedModelRefRaw, reason: 'no_safe_env_mini_model' });
-    }
+  // Invariant: QQMA worker submits must not set provider/model here.
+  // The OpenClaw session/Gateway owns model selection for this caller; forwarding req.model causes unauthorized override failures.
+  if (String(req.model || '').trim()) {
+    emitPhase('worker_model_override_ignored', { reason: 'session_gateway_owns_model_selection' });
   }
-  const slash = modelRef.indexOf('/');
-  const provider = hasExplicitModelRef && slash > 0 ? modelRef.slice(0, slash) : '';
-  const model = hasExplicitModelRef ? (slash > 0 ? modelRef.slice(slash + 1) : modelRef) : '';
   let finalMessage = String(req.message || 'ping');
   if (finalMessage.length > 6000) {
     finalMessage = finalMessage.slice(0, 4500) + '\n\n[已自动压缩，仅保留当前问题核心内容]';
@@ -644,8 +629,6 @@ export async function runFlow(caller, req) {
       preview: msg.slice(0, 220),
     } })}\n`);
   } catch {}
-  if (hasExplicitModelRef && provider) agentParams.provider = provider;
-  if (hasExplicitModelRef && model) agentParams.model = model;
   if (typeof req.extra_system_prompt === 'string' && req.extra_system_prompt.trim()) {
     agentParams.extraSystemPrompt = req.extra_system_prompt.trim();
     try {
