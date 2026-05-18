@@ -76,13 +76,31 @@ def detect_json_shell(text: str) -> bool:
     return s.startswith('{') and any(k in s for k in ['"reply"', '"safety"', '"reason"', '"ok"'])
 
 
+def _unescape_jsonish_string(value: str) -> str:
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    try:
+        return json.loads(f'"{raw}"')
+    except Exception:
+        return raw.replace('\\n', '\n').replace('\\r', '\r').replace('\\t', '\t').replace('\\"', '"').replace("\\'", "'").strip()
+
+
 def _extract_loose_reply_text(text: str) -> str:
     s = str(text or '').strip()
     if not s:
         return ''
+    # Main malformed-JSON repair path: QQMA sometimes emits a JSON shell whose
+    # reply value contains unescaped human quotes, e.g. {"reply":"改成"干部群"了", "safety":"ok"}.
+    # A naive quoted-string regex stops at the first inner quote and truncates
+    # the visible reply. Instead, when a following top-level field exists, take
+    # everything up to that field delimiter as the reply body.
+    m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*(["\'])(.*?)(?:\1\s*,\s*["\'](?:safety|reason|affinity|ok|message|metadata)["\']\s*[:：])', s)
+    if m:
+        return _unescape_jsonish_string(m.group(2)).strip()
     m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*(["\'])(.*?)\1', s)
     if m:
-        return m.group(2).strip()
+        return _unescape_jsonish_string(m.group(2)).strip()
     m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*([^,}\n\r]+)', s)
     if m:
         return m.group(1).strip().strip('"\'').strip()
