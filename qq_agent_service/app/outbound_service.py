@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
 from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
@@ -17,6 +18,8 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 DEFAULT_TTL_SECONDS = 3
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
+AFFINITY_DISPLAY_SUFFIX = '(好感度:50)'
+AFFINITY_DISPLAY_RE = re.compile(r'\s*[（(]\s*好感度\s*[:：]\s*\d+\s*[）)]\s*$')
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -91,6 +94,35 @@ def _prepare_text(text: str, source: str) -> str:
     normalized = normalize_model_reply(text)
     guarded = final_outbound_text_guard(normalized)
     return guarded
+
+
+def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
+    ctx = context or {}
+    if not is_group:
+        return str(target_id or '').strip()
+    current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
+    for value in (
+        current_speaker.get('user_id'),
+        ctx.get('sender_user_id'),
+        ctx.get('speaker_user_id'),
+        ctx.get('user_id'),
+        ctx.get('requested_by'),
+    ):
+        uid = str(value or '').strip()
+        if uid:
+            return uid
+    return ''
+
+
+def _with_affinity_display(text: str, *, target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
+    body = str(text or '').strip()
+    if not body:
+        return body
+    body = AFFINITY_DISPLAY_RE.sub('', body).rstrip()
+    uid = _reply_user_id(target_id, is_group, context)
+    if uid and is_system_master(uid):
+        return body
+    return f'{body}\n{AFFINITY_DISPLAY_SUFFIX}'
 
 
 def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = None) -> tuple[str, bool]:
@@ -209,6 +241,7 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
+    text_body = _with_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
     if media_paths:
         ctx = context or {}
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
@@ -273,6 +306,7 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
+    text_body = _with_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
     if media_paths:
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
