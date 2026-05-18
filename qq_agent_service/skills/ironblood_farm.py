@@ -494,6 +494,16 @@ def _safe_nonnegative_int(value: Any, default: int = 0) -> int:
         return max(0, int(default))
 
 
+def _split_trailing_count(arg: str, *, default: int = 1, max_count: int = 99) -> tuple[str, int]:
+    raw = str(arg or '').strip()
+    if not raw:
+        return '', max(1, min(max_count, int(default or 1)))
+    m = re.match(r'^(?P<name>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d{1,3})$', raw)
+    if not m:
+        return raw, max(1, min(max_count, int(default or 1)))
+    return m.group('name').strip(), max(1, min(max_count, int(m.group('count'))))
+
+
 def _starter_fields(count: int = INITIAL_FIELDS) -> list[dict[str, Any]]:
     return [{'slot': idx, 'crop': '', 'seed': '', 'planted_at': '', 'ready_at': ''} for idx in range(1, max(1, int(count)) + 1)]
 
@@ -1095,7 +1105,7 @@ def _help() -> str:
         '常用指令\n'
         '• 我的农场 / 农场：查看状态、天气、行动力、农场币\n'
         '• 农场商店：查看道具和种子；农场家具：查看家具\n'
-        '• 农场购买 小麦种子：购买种子或道具\n'
+        '• 农场购买 <道具/种子> [数量]：购买种子或道具，例如 农场购买 玉米 3\n'
         '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
         '• 收获：收取成熟作物\n'
@@ -1107,7 +1117,7 @@ def _help() -> str:
         '• 购买农田：扩建农田\n'
         '• 农场订单 / 后勤提交 <物品名> <数量>\n'
         '• 农场建筑 / 升级建筑 <名称>：谷仓、温室、鱼塘、加工坊、保险站、农场小屋\n'
-        '• 农场加工 / 加工 <成品名>：把库存做成军需品\n'
+        '• 农场加工 / 加工 <成品名> [数量]：把库存做成军需品\n'
         '• 农场专精 / 选择专精 <路线>：种植户、渔夫、后勤官、工匠\n'
         '• 农场委托：每日 NPC 剧情交付\n'
         '• 农场灾害 / 购买保险：查看并抵消今日灾害\n'
@@ -1116,7 +1126,7 @@ def _help() -> str:
         '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n\n'
         '示例\n'
         '• 我的农场\n'
-        '• 农场购买 小麦种子\n'
+        '• 农场购买 小麦种子 3\n'
         '• 种植 小麦\n'
         '• 施肥浇水\n'
         '• 收获\n'
@@ -1125,7 +1135,7 @@ def _help() -> str:
         '• 出售垃圾\n'
         '• 农场出售 小麦 1\n'
         '• 升级建筑 加工坊\n'
-        '• 加工 军需面包\n'
+        '• 加工 军需面包 5\n'
         '• 选择专精 种植户\n\n'
         '发送“help 铁血农场 展开”查看完整指令列表。'
     )[:1200]
@@ -1363,10 +1373,7 @@ def _plant_request(text: str) -> tuple[str, int]:
     requested = re.sub(r'^(农场种田|农场种植|种田|种植)\s*', '', str(text or '').strip()).strip()
     if not requested:
         return '', 1
-    m = re.match(r'^(?P<crop>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d{1,2})$', requested)
-    if not m:
-        return requested, 1
-    return m.group('crop').strip(), max(1, min(20, int(m.group('count'))))
+    return _split_trailing_count(requested, max_count=20)
 
 
 def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
@@ -1868,39 +1875,52 @@ def _process_reply(uid: str, u: dict[str, Any], text: str) -> str:
         for name, recipe in PROCESS_RECIPES.items():
             mark = '可做' if workshop >= int(recipe.get('level', 1)) else '未解锁'
             lines.append(f'• {_recipe_text(name, recipe)}｜{mark}')
-        lines.append('指令：加工 <成品名>，加工消耗 1 行动力。')
+        lines.append('指令：加工 <成品名> [数量]，每份消耗 1 行动力。')
         return '\n'.join(lines)[:1200]
-    name = arg
+    name, count = _split_trailing_count(arg, max_count=99)
     if name not in PROCESS_RECIPES:
         return '没有这个加工配方喵。发送“农场加工”查看。'
     recipe = PROCESS_RECIPES[name]
     need_level = int(recipe.get('level', 1))
     if workshop < need_level:
         return f'{name} 需要加工坊 Lv{need_level}，当前 Lv{workshop}。'
-    if int(u.get('energy', 0) or 0) < 1:
-        return f'行动力用完了，{_energy_next_recover_text(u)}。'
-    req = {str(k): int(v) for k, v in dict(recipe.get('req') or {}).items()}
+    if int(u.get('energy', 0) or 0) < count:
+        return f'行动力不足：加工 {name}×{count} 需要 {count} 点，当前 {int(u.get("energy", 0) or 0)}/{DAILY_ENERGY}，{_energy_next_recover_text(u)}。'
+    req_single = {str(k): int(v) for k, v in dict(recipe.get('req') or {}).items()}
+    req = {k: v * count for k, v in req_single.items()}
     missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
     if missing:
         return f'材料不足：还缺 {"、".join(missing)}。'
-    out = {str(k): int(v) for k, v in dict(recipe.get('out') or {}).items()}
-    if _skill_level(u, 'crafting') >= 3 and random.SystemRandom().random() < min(0.30, 0.05 + _skill_level(u, 'crafting') * 0.02):
-        first_key = next(iter(out))
-        out[first_key] += 1
+    out_single = {str(k): int(v) for k, v in dict(recipe.get('out') or {}).items()}
+    out: dict[str, int] = {k: v * count for k, v in out_single.items()}
+    crafting_level = _skill_level(u, 'crafting')
+    bonus_count = 0
+    if crafting_level >= 3:
+        chance = min(0.30, 0.05 + crafting_level * 0.02)
+        for _ in range(count):
+            if random.SystemRandom().random() < chance:
+                bonus_count += 1
+        if bonus_count > 0:
+            first_key = next(iter(out))
+            out[first_key] += bonus_count
     removes = _warehouse_base_remove_plan(uid, req)
     adds = {_farm_item_id(k): v for k, v in out.items()}
     try:
         warehouse_apply_changes(uid, removes=removes, adds=adds, reason='farm_process', source='farm_process')
     except WarehouseError:
         return '加工结算失败，材料未消耗喵。'
-    _consume_energy(u)
+    for _ in range(count):
+        _consume_energy(u)
     for item in out:
         _dex(u, '加工品', item)
-    _gain_skill(u, 'crafting')
-    _stat(u, 'process_actions')
+    for _ in range(count):
+        _gain_skill(u, 'crafting')
+    _stat(u, 'process_actions', count)
     u['updated_at'] = beijing_iso()
     out_text = '、'.join(f'{k}×{v}' for k, v in out.items())
-    return f'【铁血农场｜加工】完成 {name}：获得 {out_text}。行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'
+    bonus_text = f'（工匠额外 +{bonus_count}）' if bonus_count else ''
+    title = '批量加工' if count > 1 else '加工'
+    return f'【铁血农场｜{title}】完成 {name}×{count}：获得 {out_text}{bonus_text}。行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'
 
 
 def _daily_commission(uid: str, today: str | None = None) -> dict[str, Any]:
@@ -2108,7 +2128,7 @@ def _shop(u: dict[str, Any]) -> str:
     lines.append(rod_text)
     lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
     lines.append('家具：发送“农场家具”查看小屋家具；购买仍用“农场购买 家具名”。')
-    lines.append('购买：农场购买 道具名｜使用：使用道具 道具名')
+    lines.append('购买：农场购买 道具名 [数量]｜使用：使用道具 道具名')
     return '\n'.join(lines)[:1200]
 
 
@@ -2135,22 +2155,39 @@ def _looks_like_farm_shop_purchase(text: str) -> bool:
         return True
     for prefix in ('购买', '买'):
         if raw.startswith(prefix):
-            name = raw[len(prefix):].strip()
-            return SHOP_ALIASES.get(name, name) in SHOP
+            name, _count = _split_trailing_count(raw[len(prefix):].strip())
+            return _normalize_shop_item_name({}, name) in SHOP
     return False
 
 
 def _buy(uid: str, u: dict[str, Any], text: str) -> str:
-    name = re.sub(r'^(农场购买|农场买|购买|买)\s*', '', text).strip()
-    name = _normalize_shop_item_name(u, name)
+    raw_arg = re.sub(r'^(农场购买|农场买|购买|买)\s*', '', text).strip()
+    raw_name, count = _split_trailing_count(raw_arg, max_count=99)
+    name = _normalize_shop_item_name(u, raw_name)
     if name not in SHOP:
         return '没找到这个农场道具喵。发送“农场商店”查看。'
     item = SHOP[name]
     permanent = u.setdefault('permanent', {})
+    if item['kind'] in {'permanent', 'rod_upgrade', 'furniture'} and count > 1:
+        return f'{name} 属于单次购买/升级项目喵，一次只能买 1 个。'
     if item['kind'] == 'permanent' and permanent.get(name):
         return f'你已经拥有{name}了喵。'
     if item['kind'] == 'defense' and int(permanent.get(name, 0) or 0) >= SCARECROW_MAX_STACKS:
         return f'{name} 已达到上限 {SCARECROW_MAX_STACKS} 个喵，当前防偷概率 {SCARECROW_MAX_STACKS * int(SCARECROW_STEAL_BLOCK_RATE * 100)}%。'
+    if item['kind'] == 'defense':
+        owned_count = int(permanent.get(name, 0) or 0)
+        buy_count = min(count, max(0, SCARECROW_MAX_STACKS - owned_count))
+        if buy_count <= 0:
+            return f'{name} 已达到上限 {SCARECROW_MAX_STACKS} 个喵，当前防偷概率 {SCARECROW_MAX_STACKS * int(SCARECROW_STEAL_BLOCK_RATE * 100)}%。'
+        total_price = sum(_scarecrow_price(owned_count + idx) for idx in range(buy_count))
+        if not _spend_farm_coins(u, total_price):
+            return f'农场币不足喵。{name}×{buy_count} 需要 {total_price} 农场币，你现在有 {_farm_coin_balance(u)}。发送“农场币充值 <功勋数>”兑换。'
+        permanent[name] = min(SCARECROW_MAX_STACKS, owned_count + buy_count)
+        u['updated_at'] = beijing_iso()
+        chance = int(permanent.get(name, 0) or 0) * int(SCARECROW_STEAL_BLOCK_RATE * 100)
+        next_count = int(permanent.get(name, 0) or 0)
+        next_price_text = '已满级' if next_count >= SCARECROW_MAX_STACKS else f'下一个 { _scarecrow_price(next_count) } 农场币'
+        return f'购买成功：{name}×{buy_count}（-{total_price} 农场币，防偷概率 {chance}%，{next_price_text}，剩余 {_farm_coin_balance(u)} 农场币）。'
     if item['kind'] == 'rod_upgrade':
         current_level = _fishing_rod_level(u)
         spec = FISHING_ROD_BY_NAME.get(name, {})
@@ -2190,18 +2227,15 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
     if item['kind'] == 'permanent':
         if _warehouse_count(uid, name) <= 0:
             item_adds[_farm_item_id(name)] = 1
-    elif item['kind'] == 'defense':
-        item_adds = {}
     elif item['kind'] == 'seed':
-        item_adds[_farm_item_id(item['seed'])] = int(item.get('count') or 1)
+        item_adds[_farm_item_id(item['seed'])] = int(item.get('count') or 1) * count
     elif item['kind'] == 'buff':
-        item_adds[_farm_item_id(name)] = 1
+        item_adds[_farm_item_id(name)] = count
     else:
-        item_adds[_farm_item_id(item['item'])] = 1
-    owned_count = int(permanent.get(name, 0) or 0) if item['kind'] == 'defense' else 0
-    price = _scarecrow_price(owned_count) if item['kind'] == 'defense' else int(item['price'])
+        item_adds[_farm_item_id(item['item'])] = count
+    price = int(item['price']) * count
     if not _spend_farm_coins(u, price):
-        return f'农场币不足喵。{name} 需要 {price} 农场币，你现在有 {_farm_coin_balance(u)}。发送“农场币充值 <功勋数>”兑换。'
+        return f'农场币不足喵。{name}×{count} 需要 {price} 农场币，你现在有 {_farm_coin_balance(u)}。发送“农场币充值 <功勋数>”兑换。'
     try:
         if item_adds:
             warehouse_apply_changes(uid, adds=item_adds, source='farm_shop')
@@ -2210,15 +2244,15 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
         return '资产发放失败，农场币已退回喵。'
     if item['kind'] == 'permanent':
         permanent[name] = True
-    elif item['kind'] == 'defense':
-        permanent[name] = min(SCARECROW_MAX_STACKS, int(permanent.get(name, 0) or 0) + 1)
     u['updated_at'] = beijing_iso()
-    if item['kind'] == 'defense':
-        chance = int(permanent.get(name, 0) or 0) * int(SCARECROW_STEAL_BLOCK_RATE * 100)
-        next_count = int(permanent.get(name, 0) or 0)
-        next_price_text = '已满级' if next_count >= SCARECROW_MAX_STACKS else f'下一个 { _scarecrow_price(next_count) } 农场币'
-        return f'购买成功：{name}×{next_count}（-{price} 农场币，防偷概率 {chance}%，{next_price_text}，剩余 {_farm_coin_balance(u)} 农场币）。'
-    return f'购买成功：{name}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。'
+    gained_text = ''
+    if item['kind'] == 'seed':
+        gained_text = f'，获得 {item["seed"]}×{int(item.get("count") or 1) * count}'
+    elif count > 1:
+        label = str(item.get('item') or name)
+        gained_text = f'，获得 {label}×{count}'
+    count_text = f'×{count}' if count > 1 else ''
+    return f'购买成功：{name}{count_text}（-{price} 农场币{gained_text}，剩余 {_farm_coin_balance(u)}）。'
 
 
 def _sell_request(text: str) -> tuple[str, int | None, str]:

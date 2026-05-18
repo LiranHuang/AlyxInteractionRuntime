@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from qq_agent_service.skills import ironblood_farm
+
+
+def test_buy_seed_alias_with_quantity() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    captured = {}
+    try:
+        def fake_apply(_uid, *, adds=None, **_kwargs):
+            captured.update(adds or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        user = {'farm_coins': 100, 'permanent': {}, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._buy('u1', user, '农场购买 玉米 3')
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+    assert '购买成功：玉米种子×3' in reply
+    assert '获得 玉米种子×9' in reply
+    assert user['farm_coins'] == 40
+    assert captured == {'farm:seed:玉米': 9}
+
+
+def test_process_with_quantity_uses_total_materials_and_energy() -> None:
+    original_get = ironblood_farm.warehouse_get
+    original_apply = ironblood_farm.warehouse_apply_changes
+    captured = {'removes': {}, 'adds': {}}
+    try:
+        ironblood_farm.warehouse_get = lambda _uid: {
+            'items': {
+                'farm:crop:小麦': {'name': '小麦', 'category': '农场仓库', 'count': 10},
+            }
+        }
+        def fake_apply(_uid, *, removes=None, adds=None, **_kwargs):
+            captured['removes'].update(removes or {})
+            captured['adds'].update(adds or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        user = {'energy': 10, 'buildings': {'加工坊': 1}, 'skills': {}, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._process_reply('u1', user, '农场加工 军需面包 5')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply
+    assert '批量加工' in reply
+    assert '完成 军需面包×5' in reply
+    assert captured['removes'] == {'farm:crop:小麦': 10}
+    assert captured['adds'] == {'farm:item:军需面包': 5}
+    assert user['energy'] == 5
+    assert user['stats']['process_actions'] == 5
+
+
+def test_process_quantity_checks_total_materials_before_changing() -> None:
+    original_get = ironblood_farm.warehouse_get
+    original_apply = ironblood_farm.warehouse_apply_changes
+    called = False
+    try:
+        ironblood_farm.warehouse_get = lambda _uid: {
+            'items': {
+                'farm:crop:小麦': {'name': '小麦', 'category': '农场仓库', 'count': 4},
+            }
+        }
+        def fake_apply(*_args, **_kwargs):
+            nonlocal called
+            called = True
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        user = {'energy': 10, 'buildings': {'加工坊': 1}, 'skills': {}, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._process_reply('u1', user, '加工 军需面包 5')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply
+    assert '材料不足' in reply
+    assert '小麦×6' in reply
+    assert not called
+    assert user['energy'] == 10
+
+
+if __name__ == '__main__':
+    test_buy_seed_alias_with_quantity()
+    test_process_with_quantity_uses_total_materials_and_energy()
+    test_process_quantity_checks_total_materials_before_changing()
+    print('OK: farm operation quantities verified')
