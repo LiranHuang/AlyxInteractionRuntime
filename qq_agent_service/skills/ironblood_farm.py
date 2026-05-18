@@ -15,7 +15,7 @@ from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
-from qq_agent_service.app.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
+from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -700,7 +700,7 @@ def _repair_dex_from_warehouse(user_id: str, u: dict[str, Any]) -> bool:
         dex = {}
         u['dex'] = dex
     changed = False
-    for name, count in _farm_warehouse_items(user_id).items():
+    for name, count in _farm_warehouse_items(user_id, include_special=True).items():
         kind = _dex_kind_for_product_name(name)
         if not kind:
             continue
@@ -784,7 +784,7 @@ def _warehouse_remove(user_id: str, name: str, amount: int, *, reason: str = 'ir
         return False
 
 
-def _farm_warehouse_items(user_id: str) -> dict[str, int]:
+def _farm_warehouse_items(user_id: str, *, include_special: bool = False) -> dict[str, int]:
     try:
         row = warehouse_get(user_id)
     except WarehouseError:
@@ -795,9 +795,14 @@ def _farm_warehouse_items(user_id: str) -> dict[str, int]:
         item_id = str(item_id or '').strip()
         if not item_id.startswith('farm:') or not isinstance(rec, dict):
             continue
+        category = warehouse_item_category(item_id)
+        if category == SPECIAL_WAREHOUSE_CATEGORY and not include_special:
+            continue
+        if category not in {FARM_WAREHOUSE_CATEGORY, SPECIAL_WAREHOUSE_CATEGORY}:
+            continue
         count = int(rec.get('count', 0) or 0)
         if count > 0:
-            out[str(rec.get('name') or '')] = count
+            out[str(warehouse_item_label(item_id))] = count
     return out
 
 
@@ -2224,25 +2229,28 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
     return f'购买成功：{name}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。'
 
 
-def _sell_request(text: str) -> tuple[str, int | None, str]:
+def _sell_request(text: str) -> tuple[str, int | None, str, bool]:
     raw = str(text or '').strip()
     if raw in {'出售作物', '出售农作物'}:
-        return '', None, 'crop'
+        return '', None, 'crop', False
     if raw in {'出售渔获', '出售鱼获', '出售鱼类'}:
-        return '', None, 'fish'
+        return '', None, 'fish', False
     if raw in {'出售垃圾', '出售杂物'}:
-        return '', None, 'junk'
+        return '', None, 'junk', False
     arg = raw
+    used_prefix = ''
     for prefix in SELL_PREFIXES:
         if arg.startswith(prefix):
+            used_prefix = prefix
             arg = arg[len(prefix):].strip()
             break
     if not arg:
-        return '', None, ''
+        return '', None, '', False
+    allow_special = used_prefix == '出售收成'
     m = re.match(r'^(?P<name>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d+)$', arg)
     if not m:
-        return arg, None, ''
-    return m.group('name').strip(), max(1, int(m.group('count'))), ''
+        return arg, None, '', allow_special
+    return m.group('name').strip(), max(1, int(m.group('count'))), '', allow_special
 
 
 def _sellable_value(name: str) -> int:
@@ -2261,9 +2269,9 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
     base_values.update(FISH_KING_VALUES)
     base_values.update(PROCESSED_PRODUCTS)
-    wh = _farm_warehouse_items(uid)
+    requested_name, requested_count, requested_category, allow_special = _sell_request(text)
+    wh = _farm_warehouse_items(uid, include_special=allow_special and bool(requested_name))
     total = 0; sold = []; removes: dict[str, int] = {}
-    requested_name, requested_count, requested_category = _sell_request(text)
     requested_quality, requested_base = _split_quality_name(requested_name) if requested_name else ('', '')
     requested_exact_quality = bool(requested_name and requested_quality != '普通')
     remaining = requested_count

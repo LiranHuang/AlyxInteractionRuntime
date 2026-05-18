@@ -13,7 +13,7 @@ def test_fish_kings_and_rare_fish_are_special_warehouse_items():
 
 def test_normal_fish_stay_in_farm_category():
     for name in ['鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼']:
-        assert user_warehouse.item_category(f'farm:fish:{name}') == '铁血农场'
+        assert user_warehouse.item_category(f'farm:fish:{name}') == '农场仓库'
 
 
 def test_summary_orders_special_warehouse_after_farm_items():
@@ -30,9 +30,9 @@ def test_summary_orders_special_warehouse_after_farm_items():
     finally:
         user_warehouse.get_warehouse = original_get
     assert '【牛牛决斗】护裆×1' in text
-    assert '【铁血农场】鲫鱼×2' in text
+    assert '【农场仓库】鲫鱼×2' in text
     assert '【特殊仓库】春潮鱼王×1' in text
-    assert text.index('【铁血农场】') < text.index('【特殊仓库】')
+    assert text.index('【农场仓库】') < text.index('【特殊仓库】')
 
 
 def test_farm_warehouse_items_includes_special_farm_items_only():
@@ -43,17 +43,47 @@ def test_farm_warehouse_items_includes_special_farm_items_only():
         ironblood_farm.warehouse_get = lambda _user_id: {
             'items': {
                 'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
-                'farm:fish:鲫鱼': {'name': '鲫鱼', 'category': '铁血农场', 'count': 2},
+                'farm:fish:鲫鱼': {'name': '鲫鱼', 'category': '农场仓库', 'count': 2},
                 'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗', 'count': 3},
             }
         }
-        items = ironblood_farm._farm_warehouse_items('test-user')
+        regular_items = ironblood_farm._farm_warehouse_items('test-user')
+        all_farm_items = ironblood_farm._farm_warehouse_items('test-user', include_special=True)
     finally:
         ironblood_farm.warehouse_get = original_get
-    assert items == {'春潮鱼王': 1, '鲫鱼': 2}
+    assert regular_items == {'鲫鱼': 2}
+    assert all_farm_items == {'春潮鱼王': 1, '鲫鱼': 2}
 
 
-def test_sell_can_remove_special_warehouse_farm_fish():
+def test_bare_sell_only_removes_regular_farm_warehouse_items():
+    from qq_agent_service.skills import ironblood_farm
+
+    original_get = ironblood_farm.warehouse_get
+    original_apply_changes = ironblood_farm.warehouse_apply_changes
+    removed = {}
+    try:
+        ironblood_farm.warehouse_get = lambda _user_id: {
+            'items': {
+                'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
+                'farm:fish:鲫鱼': {'name': '鲫鱼', 'category': '农场仓库', 'count': 2},
+            }
+        }
+        def fake_apply_changes(_user_id, *, removes=None, **_kwargs):
+            removed.update(removes or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply_changes
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._sell('test-user', user, '出售收成')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply_changes
+    assert '出售成功' in reply
+    assert '鲫鱼×2' in reply
+    assert '春潮鱼王' not in reply
+    assert removed == {'farm:fish:鲫鱼': 2}
+
+
+def test_regular_named_sell_cannot_remove_special_warehouse_farm_fish():
     from qq_agent_service.skills import ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
@@ -74,6 +104,32 @@ def test_sell_can_remove_special_warehouse_farm_fish():
     finally:
         ironblood_farm.warehouse_get = original_get
         ironblood_farm.warehouse_apply_changes = original_apply_changes
+    assert '没有可出售的 春潮鱼王' in reply
+    assert removed == {}
+    assert user['farm_coins'] == 0
+
+
+def test_only_chengshou_named_sell_can_remove_special_warehouse_farm_fish():
+    from qq_agent_service.skills import ironblood_farm
+
+    original_get = ironblood_farm.warehouse_get
+    original_apply_changes = ironblood_farm.warehouse_apply_changes
+    removed = {}
+    try:
+        ironblood_farm.warehouse_get = lambda _user_id: {
+            'items': {
+                'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
+            }
+        }
+        def fake_apply_changes(_user_id, *, removes=None, **_kwargs):
+            removed.update(removes or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply_changes
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._sell('test-user', user, '出售收成 春潮鱼王 1')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply_changes
     assert '出售成功' in reply
     assert removed == {'farm:fish:春潮鱼王': 1}
     assert user['farm_coins'] > 0
@@ -84,5 +140,7 @@ if __name__ == '__main__':
     test_normal_fish_stay_in_farm_category()
     test_summary_orders_special_warehouse_after_farm_items()
     test_farm_warehouse_items_includes_special_farm_items_only()
-    test_sell_can_remove_special_warehouse_farm_fish()
-    print('OK: rare farm items classified into special warehouse and sellable')
+    test_bare_sell_only_removes_regular_farm_warehouse_items()
+    test_regular_named_sell_cannot_remove_special_warehouse_farm_fish()
+    test_only_chengshou_named_sell_can_remove_special_warehouse_farm_fish()
+    print('OK: rare farm items classified into special warehouse with restricted selling')
