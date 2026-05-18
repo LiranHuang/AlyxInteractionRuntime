@@ -92,6 +92,7 @@ AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
 OUTBOUND_DEDUPE_PATH = BASE / 'qq_agent_service/state/outbound_dedupe.json'
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
+OBSERVED_NON_AT_QQMA_MIN_CHARS = 15
 WEEKLY_AUTO_THREAD: threading.Thread | None = None
 WEEKLY_AUTO_STOP = threading.Event()
 WEEKLY_AUTO_LAST_RUN: dict[str, float] = {}
@@ -1309,13 +1310,13 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     if scene != 'group':
         return False
     text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
-    if len(text) <= 10:
+    if len(text) <= OBSERVED_NON_AT_QQMA_MIN_CHARS:
         audit('non_at_group_observed_queue_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
             'chars': len(text),
-            'min_chars': 10,
+            'min_chars': OBSERVED_NON_AT_QQMA_MIN_CHARS,
             'group_memory_recorded': bool(group_memory_recorded),
         })
         return False

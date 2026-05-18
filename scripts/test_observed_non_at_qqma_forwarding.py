@@ -56,7 +56,7 @@ def test_observed_non_at_uses_separate_session_lane():
     assert observed_conversation == observed_route
 
 
-def test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence():
+def test_group_non_at_text_over_15_is_submitted_to_qqma_and_returns_silence():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
@@ -74,6 +74,20 @@ def test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence():
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
     assert 'group_memory_path' in prompt
     assert 'search or read the provided group_memory_path' in prompt
+
+
+def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with Patch(router, 'has_access', lambda user_id: False), Patch(router, '_group_open_access_allowed', lambda *a, **k: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+        reply, events = router.handle_message(
+            'group', '2397221229', '766842021', '饭鸡最喜欢的玩家be like啊',
+            message_id='observed-msg-acl', display_name='a7v', raw_text='饭鸡最喜欢的玩家be like啊',
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    assert not any(e.get('event_type') == 'acl_denied' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
 def test_group_non_at_text_15_or_less_is_not_submitted_to_qqma():
@@ -197,7 +211,8 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
 
 if __name__ == '__main__':
     test_observed_non_at_uses_separate_session_lane()
-    test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence()
+    test_group_non_at_text_over_15_is_submitted_to_qqma_and_returns_silence()
+    test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_group_non_at_text_15_or_less_is_not_submitted_to_qqma()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_does_not_queue_short_text()

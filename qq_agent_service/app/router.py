@@ -685,6 +685,55 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if isinstance(pre_all_members, str) and pre_all_members:
         return pre_all_members, audit_events
 
+    if scene == 'group' and not has_bot_mention:
+        recent = get_recent(user_id, group_id, limit=3)
+        _append_conversation_turn(user_id, group_id, 'user', content)
+        try:
+            update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
+        except Exception:
+            pass
+        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname)
+        if not str(current_speaker.get('user_id') or '').strip():
+            audit_events.append({'event_type': 'current_speaker_missing_blocked', 'payload': {'sender_user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'route': 'observed_non_at'}})
+            return '__NO_REPLY__', audit_events
+        audit_events.append({'event_type': 'current_speaker_identity_built', 'payload': {
+            'group_id': str(group_id or ''),
+            'sender_user_id': str(user_id or ''),
+            'sender_card': str(sender_card or '')[:80],
+            'sender_nickname': str(nickname or '')[:80],
+            'route': 'observed_non_at',
+        }})
+        cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        if len(cleaned) > 4:
+            append_group_memory(
+                str(group_id or ''),
+                str(user_id or ''),
+                cleaned,
+                sender_card=str(sender_card or ''),
+                display_name=str(display_name or ''),
+                nickname=str(nickname or ''),
+                source='group_observed_chat',
+                confidence=0.60,
+                message_id=str(message_id or ''),
+            )
+        else:
+            audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
+        audit_events.extend(_submit_observed_non_at_to_qqma(
+            content=content,
+            cleaned=cleaned,
+            scene=scene,
+            user_id=user_id,
+            group_id=group_id,
+            message_id=str(message_id or ''),
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            current_speaker=current_speaker,
+            recent=recent,
+        ))
+        return '__NO_REPLY__', audit_events
+
     group_open_access = _group_open_access_allowed(cfg, scene, group_id)
     if not has_access(user_id) and not group_open_access:
         audit_events.append({"event_type": "acl_denied", "payload": {"user_id": user_id, "action": "use", "group_id": str(group_id or '')}})
@@ -978,37 +1027,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
 
-    if scene == 'group' and not is_at_bot:
-        cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
-        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
-        if len(cleaned) > 4:
-            append_group_memory(
-                str(group_id or ''),
-                str(user_id or ''),
-                cleaned,
-                sender_card=str(sender_card or ''),
-                display_name=str(display_name or ''),
-                nickname=str(nickname or ''),
-                source='group_observed_chat',
-                confidence=0.60,
-                message_id=str(message_id or ''),
-            )
-        else:
-            audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
-        audit_events.extend(_submit_observed_non_at_to_qqma(
-            content=content,
-            cleaned=cleaned,
-            scene=scene,
-            user_id=user_id,
-            group_id=group_id,
-            message_id=str(message_id or ''),
-            display_name=display_name,
-            sender_card=sender_card,
-            nickname=nickname,
-            current_speaker=current_speaker,
-            recent=recent,
-        ))
-        return '__NO_REPLY__', audit_events
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     quota_checked = False
