@@ -142,7 +142,14 @@ def run() -> dict:
             r = m.handle_group_add_request({'group_id': '222222226', 'user_id': 'u8', 'flag': 'f8', 'comment': 'A团 SomeExternalPlayer'}, audit=audit)
             assert r.get('status') == 'manual_review'
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8)]
+        # 9 current WOTB resolver shape: clan tag lives under selected.clan.tag
+        def t9():
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'goddeity', 'region': 'asia', 'clan': {'name': 'HHC_中国铁血军团', 'tag': 'HHC'}}}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.9, 'parsed': {'division_hint': 'HHC', 'game_id': 'goddeity'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'M团 goddeity'}, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u9', 'flag': 'f9', 'comment': 'hhc goddeity'}, audit=audit)
+            assert r.get('status') == 'approved'
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9)]
         for n, fn in tests:
             test_case(n, fn)
 

@@ -254,6 +254,17 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, group_id: str, user_id:
         return {}
 
 
+def _selected_clan_tag(selected: dict[str, Any]) -> str:
+    browser_clan = (selected.get('browser_profile') or {}).get('clan') if isinstance(selected.get('browser_profile'), dict) else {}
+    selected_clan = selected.get('clan') if isinstance(selected.get('clan'), dict) else {}
+    return str(
+        (browser_clan or {}).get('tag')
+        or selected.get('clan_tag')
+        or (selected_clan or {}).get('tag')
+        or ''
+    ).upper().strip()
+
+
 def _managed_lookup(candidates: list[str], managed_tags: set[str]) -> dict[str, Any]:
     out = {'attempted': False, 'success': False, 'canonical_nickname': '', 'server': '', 'clan_tag': '', 'managed_clan': False, 'error': ''}
     for c in candidates[:6]:
@@ -262,7 +273,7 @@ def _managed_lookup(candidates: list[str], managed_tags: set[str]) -> dict[str, 
             resolved = wotb_stats.resolve_wotb_player(c, server='asia', force_refresh=False, broad_search=True)
             sel = resolved.get('selected') if isinstance(resolved, dict) else None
             if isinstance(sel, dict):
-                clan = str(((sel.get('browser_profile') or {}).get('clan') or {}).get('tag') or sel.get('clan_tag') or '').upper().strip()
+                clan = _selected_clan_tag(sel)
                 canonical = str(sel.get('canonical_nickname') or sel.get('nickname') or c)
                 out.update({'success': True, 'canonical_nickname': canonical, 'server': str(sel.get('region') or sel.get('server') or 'asia').lower(), 'clan_tag': clan, 'managed_clan': clan in managed_tags, 'error': ''})
                 if clan in managed_tags:
