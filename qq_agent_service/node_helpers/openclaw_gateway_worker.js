@@ -183,8 +183,32 @@ function appendMediaDirectives(text, mediaPaths) {
     unique.push(value);
   }
   if (!unique.length) return String(text || '').trim();
+  const mediaText = unique.map((p) => `MEDIA:${p}`).join('\n');
   const base = String(text || '').trim();
-  return `${base}${base ? '\n' : ''}${unique.map((p) => `MEDIA:${p}`).join('\n')}`.trim();
+  const parsed = parseJson(base);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.reply === 'string') {
+    const next = { ...parsed, reply: `${String(parsed.reply || '').trim()}${String(parsed.reply || '').trim() ? '\n' : ''}${mediaText}` };
+    return JSON.stringify(next);
+  }
+  return `${base}${base ? '\n' : ''}${mediaText}`.trim();
+}
+
+function extractAssistantRawText(msg) {
+  if (!msg || typeof msg !== 'object' || messageHasToolCall(msg)) return '';
+  const mediaPaths = collectMediaDirectivesFromValue(msg, []);
+  if (typeof msg.reply === 'string' && !looksUserEcho(msg.reply)) return appendMediaDirectives(msg.reply, mediaPaths);
+  if (typeof msg.text === 'string' && !looksUserEcho(msg.text)) return appendMediaDirectives(msg.text, mediaPaths);
+  if (typeof msg.content === 'string') return appendMediaDirectives(looksUserEcho(msg.content) ? '' : msg.content, mediaPaths);
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  for (let j = content.length - 1; j >= 0; j--) {
+    const item = content[j];
+    if (!item || typeof item !== 'object') continue;
+    const type = String(item.type || '').toLowerCase();
+    if (type && !['text', 'final', 'message_output', 'assistant'].includes(type)) continue;
+    const rawText = typeof item.text === 'string' ? item.text : '';
+    if (rawText && !looksUserEcho(rawText)) return appendMediaDirectives(rawText, mediaPaths);
+  }
+  return appendMediaDirectives('', mediaPaths);
 }
 
 function extractAssistantVisibleText(msg) {
@@ -265,8 +289,8 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
     }
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
     if (!authorOk) continue;
-    const visibleText = extractCleanReply(extractAssistantVisibleText(msg)).trim();
-    const text = appendMediaDirectives(visibleText, pendingToolMedia).trim();
+    const rawText = extractAssistantRawText(msg).trim();
+    const text = appendMediaDirectives(rawText, pendingToolMedia).trim();
     pendingToolMedia = [];
     if (!text) continue;
     const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);

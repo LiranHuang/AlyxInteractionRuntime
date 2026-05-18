@@ -66,18 +66,27 @@ if (!extractReply(mixedTranscript).includes('审计流失败主人')) {
 }
 
 const outputs = collectAssistantOutputs(mixedTranscript, 0);
-if (outputs.length !== 2 || !outputs[0].text.includes('猫猫开始动工') || !outputs[1].text.includes('审计流失败主人')) {
+if (outputs.length !== 1 || !outputs[0].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
+}
+if (!outputs[0].text.includes('"affinity"')) {
+  throw new Error(`mirror output lost QQMA affinity metadata: ${JSON.stringify(outputs)}`);
 }
 
 const imageOutputs = collectAssistantOutputs(finalAssistantWithGeneratedImage, 0);
 if (imageOutputs.length !== 1 || !imageOutputs[0].text.includes('图好了喵') || !imageOutputs[0].text.includes('MEDIA:/tmp/alyx-generated.png')) {
   throw new Error(`generated image output was not converted to MEDIA directive: ${JSON.stringify(imageOutputs)}`);
 }
+if (!imageOutputs[0].text.includes('"affinity"') || !imageOutputs[0].text.includes('"reply":"图好了喵\\nMEDIA:/tmp/alyx-generated.png"')) {
+  throw new Error(`generated image output did not preserve JSON affinity metadata: ${JSON.stringify(imageOutputs)}`);
+}
 
 const toolImageOutputs = collectAssistantOutputs(toolImageThenFinalJson, 0);
 if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
   throw new Error(`tool output image was not attached to final reply: ${JSON.stringify(toolImageOutputs)}`);
+}
+if (!toolImageOutputs.some((item) => item.text.includes('"affinity"') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
+  throw new Error(`tool output image path was not merged into JSON reply with affinity metadata: ${JSON.stringify(toolImageOutputs)}`);
 }
 
 const calls = [];
