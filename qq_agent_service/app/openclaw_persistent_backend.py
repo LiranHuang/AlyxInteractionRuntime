@@ -465,7 +465,12 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         prompts.append('For ordinary technical or explanatory requests, answer in 2-3 short sentences, no markdown, no lists, no long background, and do not use web search or knowledge-base tools unless the user explicitly asks for them.')
     image_facts = [x for x in list(payload.get('source_facts') or []) if isinstance(x, dict) and str(x.get('type') or '') == 'qq_chat_image_path' and str(x.get('path') or '').strip()]
     if image_facts:
-        prompts.append('The current QQ message includes image paths in source_facts with type=qq_chat_image_path. You MUST use the image tool to inspect those local paths before answering, then combine the visual result with current_user_message. Do not claim the image is unavailable and do not ask the user to resend unless the image tool itself fails.')
+        current_image_facts = [x for x in image_facts if not bool(x.get('is_quoted_image', False))]
+        quoted_image_facts = [x for x in image_facts if bool(x.get('is_quoted_image', False))]
+        if current_image_facts:
+            prompts.append('The current QQ message includes user-sent image paths in source_facts with type=qq_chat_image_path and is_quoted_image=false. You MUST use the image tool to inspect those local paths before answering, then combine the visual result with current_user_message. Do not claim the image is unavailable and do not ask the user to resend unless the image tool itself fails.')
+        if quoted_image_facts:
+            prompts.append('source_facts also may include quoted-message image paths marked is_quoted_image=true / image_context=quoted_message. These are images inside the referenced/quoted message, not images newly sent by the current user. Use the image tool on quoted images only when the current_user_message asks about the quoted content; describe them as quoted/reference images, not as user-sent images.')
     if str(payload.get('current_user_message', '') or '').strip():
         prompts.append('You must answer current_user_message. quoted_context and recent_context are auxiliary only and cannot replace the current question. If topic conflicts, follow current_user_message.')
     if isinstance(payload.get('current_speaker'), dict):

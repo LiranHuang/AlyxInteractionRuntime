@@ -47,9 +47,80 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
     image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
     assert len(image_facts) == 1
     assert image_facts[0]['path'].endswith('qqagent-chat-image-tool-test.jpg')
-    assert '调用 image 工具读取这些本地图片路径' in payload['current_user_message']
+    assert image_facts[0]['image_context'] == 'current_user_message'
+    assert image_facts[0]['is_quoted_image'] is False
+    assert '用户自己发送了图片' in payload['current_user_message']
     assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
     assert any(e.get('event_type') == 'persistent_direct_dispatch' and e.get('payload', {}).get('image_source_count') == 1 for e in events)
+
+
+def test_quoted_image_sources_are_marked_as_reference_images() -> None:
+    image = Path('/tmp/qqagent-quoted-image-tool-test.jpg')
+    image.write_bytes(b'fake quoted image bytes')
+
+    original_resolve = router._resolve_quoted_message
+    original_generate = router.generate_model_reply
+    original_rate = router.check_rate_limit
+    captured: dict = {}
+
+    def fake_generate(payload: dict, timeout_seconds: int) -> dict:
+        captured['payload'] = payload
+        captured['timeout_seconds'] = timeout_seconds
+        return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:test', 'run_id': 'test-run', 'reason': 'submitted_to_qqma_session'}
+
+    quoted = {
+        'quoted_message_id': '9988',
+        'text': '',
+        'user_id': '2267236706',
+        'nickname': 'Alyx',
+        'sender_card': 'Alyx',
+        'image_count': 1,
+    }
+    quoted_source = {
+        'type': 'qq_chat_image_path',
+        'index': 0,
+        'path': str(image),
+        'name': image.name,
+        'mime_type': 'image/jpeg',
+        'source': 'local_path',
+        'image_context': 'quoted_message',
+        'is_quoted_image': True,
+    }
+
+    try:
+        router._resolve_quoted_message = lambda _segments, _message_id: (quoted, [quoted_source], [{'source': 'local_path', 'name': image.name, 'mime_type': 'image/jpeg', 'image_context': 'quoted_message', 'is_quoted_image': True}])
+        router.generate_model_reply = fake_generate
+        router.check_rate_limit = lambda *args, **kwargs: True
+        reply, events = router.handle_message(
+            'private',
+            '534612161',
+            '',
+            '评价一下引用图',
+            message_id='quoted-image-tool-test',
+            media={'images': [], 'audio': [], 'files': []},
+            message_segments=[{'type': 'reply', 'data': {'id': '9988'}}, {'type': 'text', 'data': {'text': '评价一下引用图'}}],
+            display_name='LeonYellow',
+            nickname='LeonYellow',
+        )
+    finally:
+        router._resolve_quoted_message = original_resolve
+        router.generate_model_reply = original_generate
+        router.check_rate_limit = original_rate
+        image.unlink(missing_ok=True)
+
+    assert reply == '__NO_REPLY__'
+    payload = captured['payload']
+    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert len(image_facts) == 1
+    assert image_facts[0]['path'].endswith('qqagent-quoted-image-tool-test.jpg')
+    assert image_facts[0]['image_context'] == 'quoted_message'
+    assert image_facts[0]['is_quoted_image'] is True
+    assert payload['image_tool_required'] is False
+    assert payload['quoted_image_tool_available'] is True
+    assert '引用内容中包含图片' in payload['current_user_message']
+    assert '不是当前用户自己新发送的图片' in payload['current_user_message']
+    assert '用户自己发送了图片' not in payload['current_user_message']
+    assert any(e.get('event_type') == 'quoted_message_resolved' and e.get('payload', {}).get('quoted_image_source_count') == 1 for e in events)
 
 
 def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
@@ -71,5 +142,6 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
 
 if __name__ == '__main__':
     test_chat_image_sources_do_not_become_model_attachments()
+    test_quoted_image_sources_are_marked_as_reference_images()
     test_worker_request_keeps_image_paths_as_source_facts_only()
     print('OK: chat image tool path verified')
