@@ -142,3 +142,16 @@ def turn_for_run(run_id: str) -> dict[str, Any]:
         data = _read_json(TURNS_PATH)
     item = data.get(str(run_id or '').strip())
     return item if isinstance(item, dict) else {}
+
+
+def latest_turn_for_session(session_id: str) -> dict[str, Any]:
+    sid = str(session_id or '').strip()
+    if not sid:
+        return {}
+    with _LOCK:
+        data = _read_json(TURNS_PATH)
+    matches = [item for item in data.values() if isinstance(item, dict) and str(item.get('session_id') or '').strip() == sid]
+    if not matches:
+        return {}
+    matches.sort(key=lambda item: str(item.get('submitted_at') or ''))
+    return dict(matches[-1])

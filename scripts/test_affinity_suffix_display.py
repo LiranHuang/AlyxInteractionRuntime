@@ -133,6 +133,20 @@ def test_qqma_media_reply_text_gets_affinity_before_image():
     _with_fake(run)
 
 
+
+def test_router_qqma_direct_reply_gets_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '直返回答',
+            source='router_reply',
+            context={'sender_user_id': '1040395659', 'qqma_reply': True},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == [('1072756612', '直返回答\n(好感度:64)')]
+    _with_fake(run)
+
+
 def test_group_reply_without_speaker_id_does_not_guess_default_affinity():
     def run(fake, _td):
         res = outbound.send_group_reply(
@@ -175,6 +189,7 @@ if __name__ == '__main__':
     test_group_qqa_reply_does_not_get_affinity_suffix()
     test_group_master_qqma_reply_does_not_get_affinity_suffix()
     test_qqma_media_reply_text_gets_affinity_before_image()
+    test_router_qqma_direct_reply_gets_affinity_suffix()
     test_group_reply_without_speaker_id_does_not_guess_default_affinity()
     test_system_group_text_strips_leaked_affinity_suffix()
     test_system_private_text_strips_leaked_affinity_suffix()

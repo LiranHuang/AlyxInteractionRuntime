@@ -19,7 +19,7 @@ class Patch:
 
 
 
-def test_router_short_question_reaches_model_route_not_fixed_reply():
+def _assert_model_route_for_text(text: str, message_id: str):
     calls: list[dict] = []
     with Patch(router, 'has_access', lambda user_id: True), \
          Patch(router, 'check_rate_limit', lambda *a, **k: True), \
@@ -32,12 +32,23 @@ def test_router_short_question_reaches_model_route_not_fixed_reply():
          Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}), \
          Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False), \
          Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False):
-        reply, events = router.handle_message('private', 'u1', '', '你好', message_id='short-fast-removed')
+        reply, events = router.handle_message('private', 'u1', '', text, message_id=message_id)
     assert reply == 'QQMA回答'
     assert len(calls) == 1
+    assert any(e.get('event_type') == 'qqma_direct_reply_ready' for e in events)
     assert not any(e.get('event_type') == 'fast_path_hit' for e in events)
+    assert not any(e.get('event_type') == 'identity_query_answered_deterministically' for e in events)
+
+
+def test_router_short_question_reaches_model_route_not_fixed_reply():
+    _assert_model_route_for_text('你好', 'short-fast-removed')
+
+
+def test_identity_question_reaches_model_route_not_fixed_reply():
+    _assert_model_route_for_text('我是谁', 'identity-fixed-removed')
 
 
 if __name__ == '__main__':
     test_router_short_question_reaches_model_route_not_fixed_reply()
+    test_identity_question_reaches_model_route_not_fixed_reply()
     print('OK: short fixed fast path removed')

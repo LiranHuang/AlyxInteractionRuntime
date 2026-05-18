@@ -109,12 +109,6 @@ def _extract_current_keywords(text: str) -> list[str]:
     return keywords
 
 
-def _is_identity_query(text: str) -> bool:
-    t = str(text or '').strip().lower()
-    t = re.sub(r'^[\s@＠]*alyx[\s:：，,]*', '', t, flags=re.I).strip()
-    return t in {'我是谁', '我是谁?', '我是谁？', '我的身份', '查看我是谁', '我现在是谁'}
-
-
 def _role_label(user_id: str | None) -> str:
     uid = str(user_id or '').strip()
     if is_system_master(uid):
@@ -233,16 +227,6 @@ def _submit_observed_non_at_to_qqma(
     except Exception as exc:
         events.append({'event_type': 'observed_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
     return events
-
-def _deterministic_identity_reply(scene: str, user_id: str | None, group_id: str | None, sender_card: str, nickname: str) -> str:
-    uid = str(user_id or '').strip()
-    binding = _find_wotb_binding_for_user(uid) or {}
-    role = _role_label(uid)
-    display = str(sender_card or nickname or uid or '未知')
-    wotb = f"{binding.get('nickname') or ''} / {str(binding.get('region') or '').upper()}" if binding else '未绑定'
-    mention = f"@{display}" if scene == 'group' else display
-    return f"{mention} 你是：\n群名片：{display}\nQQ号：{uid or '未知'}\nWOTB账号：{wotb}\n角色：{role}"
-
 
 def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
     current = str(current_text or '')
@@ -848,13 +832,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'sender_nickname': str(nickname or '')[:80],
     }})
 
-    if _is_identity_query(content):
-        audit_events.append({'event_type': 'identity_query_detected', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'deterministic_identity'}})
-        reply_text = _deterministic_identity_reply(scene, user_id, group_id, sender_card, nickname)
-        audit_events.append({'event_type': 'identity_query_answered_deterministically', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'deterministic_identity'}})
-        _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-        return reply_text, audit_events
-
     is_at_bot = has_bot_mention
 
     unbind_direct = wotb_stats.maybe_handle_unbind_command(content, {
@@ -1092,6 +1069,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'sync_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
         return str((cfg.get('async_reply', {}) or {}).get('busy_reply', '上一条还在处理，等一下喵。')), audit_events
     acquired_sync_lock = True
+    qqma_direct_reply = False
     try:
         if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
@@ -1289,6 +1267,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
             return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
+        qqma_direct_reply = True
         audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
         ok_topic, reason_topic = _validate_answer_topic(current_text, reply)
         if not ok_topic:
@@ -1335,5 +1314,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             release(conversation_id)
 
     reply = final_outbound_text_guard(reply)
+    if qqma_direct_reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
+        audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
     _append_conversation_turn(user_id, group_id, 'assistant', reply)
     return reply, audit_events
