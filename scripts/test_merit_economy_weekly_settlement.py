@@ -212,8 +212,8 @@ def test_salary_is_same_subgroup_all_or_nothing():
                 ['a_leader', 'hq_leader'],
                 ['a_deputy', 'hq_deputy'],
             )
-            # HHC-A net balance is 4 (production 4, tax 0), below 5+3, so no partial salary.
-            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC-总部': 8}
+            # HHC-A net balance is 10 (production 10, tax 0), below 10+5, so no partial salary.
+            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC-总部': 15}
             assert {row.get('user_id') for row in result.get('salary_rows') or []} == {'hq_leader', 'hq_deputy'}
             assert set(grants) == {'hq_leader', 'hq_deputy'}
             skipped = result.get('salary_skipped_rows') or []
