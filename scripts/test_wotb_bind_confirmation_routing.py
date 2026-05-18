@@ -50,8 +50,14 @@ def main() -> None:
         wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: False  # noqa: SLF001
         wotb_stats.deduct_merit = lambda uid, amount, reason, operator, tx_type='deduct': (charges.append((uid, amount, reason, operator, tx_type)) or ({'available': 9}, {'tx_id': 'tx_test'}))
         reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: '有效战绩结果')  # noqa: SLF001
-        assert reply == '有效战绩结果'
+        assert reply == '有效战绩结果\n\n已扣除 1 功勋用于今日战绩查询通行，剩余 9 功勋。今日后续 WOTB 战绩查询不再重复扣除。'
         assert charges == [('u1', 1, '战绩查询日通行：2026-05-18（WOTB 战绩查询）', 'wotb_stats', 'wotb_stats_daily_pass')]
+
+        charges.clear()
+        wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: False  # noqa: SLF001
+        dict_reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: {'handled': True, 'reply': '对比结果'}, feature='WOTB 战绩对比')  # noqa: SLF001
+        assert dict_reply == {'handled': True, 'reply': '对比结果\n\n已扣除 1 功勋用于今日战绩查询通行，剩余 9 功勋。今日后续 WOTB 战绩查询不再重复扣除。'}
+        assert charges == [('u1', 1, '战绩查询日通行：2026-05-18（WOTB 战绩对比）', 'wotb_stats', 'wotb_stats_daily_pass')]
 
         charges.clear()
         wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: True  # noqa: SLF001

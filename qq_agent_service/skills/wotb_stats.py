@@ -349,20 +349,32 @@ def _has_wotb_stats_daily_pass(user_id: str, day: str) -> bool:
     return False
 
 
-def _ensure_wotb_stats_daily_pass(context: dict[str, Any], *, feature: str = 'WOTB 战绩查询') -> str | None:
+def _ensure_wotb_stats_daily_pass(context: dict[str, Any], *, feature: str = 'WOTB 战绩查询') -> tuple[str | None, str]:
     user_id = str((context or {}).get('user_id') or '').strip()
     group_id = str((context or {}).get('group_id') or '').strip()
     if not user_id:
-        return '缺少用户身份，暂时不能扣除功勋喵。'
+        return '缺少用户身份，暂时不能扣除功勋喵。', ''
     day = _wotb_stats_pass_day(context)
     if _has_wotb_stats_daily_pass(user_id, day):
-        return None
+        return None, ''
     try:
         wallet, tx = deduct_merit(user_id, WOTB_STATS_DAILY_PASS_COST, f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{day}（{feature}）', 'wotb_stats', tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE)
     except MeritError:
-        return f'今日战绩查询需要 {WOTB_STATS_DAILY_PASS_COST} 功勋喵，鹿管签到或参与活动可获得功勋。'
-    _log('wotb_stats_daily_pass_charged', {'group_id': group_id, 'user_id': user_id, 'date': day, 'amount': WOTB_STATS_DAILY_PASS_COST, 'feature': feature, 'wallet_available': int(wallet.get('available', 0) or 0), 'tx_id': str(tx.get('tx_id') or '')})
-    return None
+        return f'今日战绩查询需要 {WOTB_STATS_DAILY_PASS_COST} 功勋喵，鹿管签到或参与活动可获得功勋。', ''
+    wallet_available = int(wallet.get('available', 0) or 0)
+    _log('wotb_stats_daily_pass_charged', {'group_id': group_id, 'user_id': user_id, 'date': day, 'amount': WOTB_STATS_DAILY_PASS_COST, 'feature': feature, 'wallet_available': wallet_available, 'tx_id': str(tx.get('tx_id') or '')})
+    return None, f'已扣除 {WOTB_STATS_DAILY_PASS_COST} 功勋用于今日战绩查询通行，剩余 {wallet_available} 功勋。今日后续 WOTB 战绩查询不再重复扣除。'
+
+
+def _append_wotb_stats_daily_pass_notice(reply, notice: str):
+    text = str(notice or '').strip()
+    if not text:
+        return reply
+    if isinstance(reply, dict):
+        updated = dict(reply)
+        updated['reply'] = (str(updated.get('reply') or '').rstrip() + '\n\n' + text).strip()
+        return updated
+    return (str(reply or '').rstrip() + '\n\n' + text).strip()
 
 
 def _with_wotb_stats_daily_pass(context: dict[str, Any], query_fn, *, feature: str = 'WOTB 战绩查询'):
@@ -373,10 +385,10 @@ def _with_wotb_stats_daily_pass(context: dict[str, Any], query_fn, *, feature: s
         ok = bool(str(reply or '').strip())
     if not ok:
         return reply
-    charge_error = _ensure_wotb_stats_daily_pass(context, feature=feature)
+    charge_error, charge_notice = _ensure_wotb_stats_daily_pass(context, feature=feature)
     if charge_error:
         return charge_error
-    return reply
+    return _append_wotb_stats_daily_pass_notice(reply, charge_notice)
 
 
 def _safe_int(value: Any) -> int | None:
