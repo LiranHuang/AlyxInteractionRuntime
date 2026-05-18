@@ -1652,16 +1652,28 @@ def _selection_compact(text: str) -> str:
 
 
 
-def _looks_like_query_selection(text: str) -> bool:
+def _looks_like_query_selection(text: str, *, allow_generic: bool = False) -> bool:
     compact = _selection_compact(text)
-    if re.match(r'^(查战绩|查询战绩|查wotb|查WOTB|查坦闪|查询坦闪|查闪击战|查询闪击战|查玩家|选择|选)?第?(\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)个?$', compact, re.I):
+    token = r'(?:\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)'
+    query_prefix = r'(?:查战绩|查询战绩|查wotb|查WOTB|查坦闪|查询坦闪|查闪击战|查询闪击战|查玩家)'
+    if re.match(rf'^{query_prefix}第?{token}个?$', compact, re.I):
         return True
-    return bool(re.match(r'^(查战绩|查询战绩|查wotb|查WOTB|查坦闪|查询坦闪|查闪击战|查询闪击战|查玩家).+第\d+个?$', compact, re.I))
+    if re.match(rf'^{query_prefix}.+第\d+个?$', compact, re.I):
+        return True
+    if allow_generic and re.match(rf'^(?:选择|选)第?{token}个?$', compact, re.I):
+        return True
+    return False
 
 
-def _looks_like_bind_selection(text: str) -> bool:
+def _looks_like_bind_selection(text: str, *, allow_generic: bool = False) -> bool:
     compact = _selection_compact(text)
-    return bool(re.match(r'^(确认绑定|替他确认绑定|确认给他绑定|帮他绑定这个|代绑|绑定|选择|选)?第?(\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)个?$', compact, re.I))
+    token = r'(?:\d+|asia|eu|na|ru|亚服|亚洲服|欧服|美服|俄服|cn|国服)'
+    bind_prefix = r'(?:确认绑定|替他确认绑定|确认给他绑定|帮他绑定这个|代绑|绑定)'
+    if re.match(rf'^{bind_prefix}第?{token}个?$', compact, re.I):
+        return True
+    if allow_generic and re.match(rf'^(?:选择|选)第?{token}个?$', compact, re.I):
+        return True
+    return False
 
 
 def _is_proxy_bind_selection(text: str) -> bool:
@@ -2738,9 +2750,13 @@ def _compare_context_text(context_data: dict[str, Any]) -> str:
 
 
 
-def _looks_like_clan_selection(text: str) -> bool:
-    compact = re.sub(r'\s+', '', str(text or '').strip())
-    return bool(re.match(r'^(查军团|查询军团|查战队|查询战队|查clan|clan|选择|选|查)?第?(\d+)个?$', compact, re.I))
+def _looks_like_clan_selection(text: str, *, allow_generic: bool = False) -> bool:
+    compact = _selection_compact(text)
+    if re.match(r'^(?:查军团|查询军团|查战队|查询战队|查clan|clan|查)第?\d+个?$', compact, re.I):
+        return True
+    if allow_generic and re.match(r'^(?:选择|选)第?\d+个?$', compact, re.I):
+        return True
+    return False
 
 
 def _extract_clan_query_args(raw: str) -> tuple[str | None, str, bool]:
@@ -3330,7 +3346,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     if query_pending and clan_pending and any(text.startswith(prefix) for prefix in GENERIC_SELECTION_PREFIXES):
         return '当前同时有玩家和军团候选，请说“查军团第1个”或“查战绩第1个”喵。'
 
-    if _looks_like_bind_selection(text):
+    if _looks_like_bind_selection(text, allow_generic=bool(bind_pending)):
         if not bind_pending:
             if bind_expired:
                 return '绑定候选已过期喵，请重新发送昵称。'
@@ -3377,7 +3393,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             })
         return reply
 
-    if query_pending and _looks_like_query_selection(text):
+    if query_pending and _looks_like_query_selection(text, allow_generic=True):
         chosen = _pick_candidate(list(query_pending.get('candidates', []) or []), _extract_selection_token(text))
         if chosen:
             _clear_pending_entry('query', ctx)
@@ -3388,7 +3404,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             preferred_region=str(query_pending.get('server_hint') or '') or None,
         )
 
-    if _looks_like_clan_selection(text):
+    if _looks_like_clan_selection(text, allow_generic=bool(clan_pending)):
         if not clan_pending:
             _log('wotb_clan_candidate_pending_missing', {'group_id': str(ctx.get('group_id') or ''), 'user_id': user_id, 'text': text[:80]})
             return '当前没有待选择的军团候选喵，请先发送：查军团 军团名。' if not clan_expired else '军团候选已过期喵，请重新查一次军团。'
@@ -3420,7 +3436,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         })
         return '没有这个编号喵，请选择列表中的编号。'
 
-    if bind_pending and _looks_like_bind_selection(text):
+    if bind_pending and _looks_like_bind_selection(text, allow_generic=True):
         chosen = _pick_candidate(list(bind_pending.get('candidates', []) or []), _extract_selection_token(text))
         if chosen:
             _clear_pending_entry('bind', ctx)

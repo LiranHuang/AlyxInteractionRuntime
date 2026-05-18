@@ -28,6 +28,19 @@ def main() -> None:
         assert not wotb_stats._is_auto_bind_confirmation_text(text), text  # noqa: SLF001
         assert not wotb_stats.is_identity_bypass_command_text(text), text
 
+    assert not wotb_stats._looks_like_query_selection('76')  # noqa: SLF001
+    assert not wotb_stats._looks_like_clan_selection('76')  # noqa: SLF001
+    assert not wotb_stats._looks_like_bind_selection('76')  # noqa: SLF001
+    assert not wotb_stats._looks_like_bind_selection('第76个')  # noqa: SLF001
+    assert not wotb_stats._looks_like_bind_selection('选76')  # noqa: SLF001
+    assert not wotb_stats._looks_like_bind_selection('选择第76个')  # noqa: SLF001
+    assert wotb_stats._looks_like_bind_selection('绑定第1个')  # noqa: SLF001
+    assert wotb_stats._looks_like_bind_selection('确认绑定第1个')  # noqa: SLF001
+    assert not wotb_stats._looks_like_bind_selection('第1个', allow_generic=True)  # noqa: SLF001
+    assert wotb_stats._looks_like_bind_selection('选择第1个', allow_generic=True)  # noqa: SLF001
+
+    assert wotb_stats.try_handle('76', {'scene': 'group', 'group_id': '111840729', 'user_id': '534612161'}) is None
+
     print('ok')
 
 
