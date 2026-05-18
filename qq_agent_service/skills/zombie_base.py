@@ -555,7 +555,9 @@ def _status(b: dict[str, Any]) -> str:
 
 
 def _area_name(raw: str) -> str:
-    text = str(raw or '').strip() or '超市'
+    text = re.sub(r'^[\s:：,，。.-]+|[\s:：,，。.-]+$', '', str(raw or '')).strip() or '超市'
+    text = re.sub(r'^(?:去|前往|搜刮|探索)\s*', '', text).strip()
+    text = re.sub(r'[\s:：,，。.-]+$', '', text).strip() or '超市'
     return AREA_ALIASES.get(text, text)
 
 
@@ -653,9 +655,8 @@ def _explore(data: dict[str, Any], bases: dict[str, Any], b: dict[str, Any], uid
     b['stats']['explores'] = int(b['stats'].get('explores', 0) or 0) + 1
     _append_log(b, f'探索{area}：{_changes_text(loot)}。')
     b['updated_at'] = _iso_now()
-    pressure_line = f'\n{pressure_text}' if pressure_text else ''
     conflict_line = f'\n{conflict_text}' if conflict_text else ''
-    return f'【最后据点｜探索{area}】\n收获：{_changes_text(loot)}\n资源点：{pool_note}\n事件：{event}{pressure_line}{conflict_line}\n行动力：{int(b.get("actions", 0))}/{ACTION_MAX}｜恢复：{_next_action_text(b)}'
+    return f'【最后据点｜探索{area}】\n收获：{_changes_text(loot)}\n资源点：{pool_note}\n事件：{event}{event_text}{conflict_line}\n行动力：{int(b.get("actions", 0))}/{ACTION_MAX}｜恢复：{_next_action_text(b)}'
 
 def _can_pay(b: dict[str, Any], cost: dict[str, int]) -> bool:
     res = b.get('resources') or {}
