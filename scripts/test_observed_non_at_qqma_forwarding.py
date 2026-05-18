@@ -89,6 +89,25 @@ def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
+def test_group_message_at_other_user_stays_observed_not_acl():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    segments = [
+        {'type': 'at', 'data': {'qq': '123456789', 'name': 'SW-SNIPER'}},
+        {'type': 'text', 'data': {'text': ' 这是一条@别人的普通群聊长消息'}},
+    ]
+    with Patch(router, 'has_access', lambda user_id: False), Patch(router, '_group_open_access_allowed', lambda *a, **k: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13]:
+        reply, events = router.handle_message(
+            'group', '2397221229', '766842021', '@123456789 这是一条@别人的普通群聊长消息',
+            message_id='observed-msg-at-other', display_name='a7v', raw_text='[CQ:at,qq=123456789] 这是一条@别人的普通群聊长消息', message_segments=segments,
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    assert calls[0]['payload']['task_type'] == 'observed_group_chat'
+    assert not any(e.get('event_type') == 'acl_denied' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
 def test_group_non_at_text_15_or_less_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)

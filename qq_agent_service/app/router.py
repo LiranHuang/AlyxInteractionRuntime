@@ -40,6 +40,19 @@ GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '
 OBSERVED_NON_AT_QQMA_MIN_CHARS = 15
 
 
+def _bot_self_id() -> str:
+    try:
+        cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
+        accounts = ((cfg.get('napcat') or {}).get('accounts') or {}) if isinstance(cfg, dict) else {}
+        default = accounts.get('default') if isinstance(accounts, dict) else {}
+        self_id = str((default or {}).get('self_id') or '').strip() if isinstance(default, dict) else ''
+        if self_id:
+            return self_id
+    except Exception:
+        pass
+    return '2267236706'
+
+
 def _append_conversation_turn(user_id: str | None, group_id: str | None, role: str, text: str | None, *, scene: str | None = None) -> None:
     append_turn(user_id, group_id, role, text)
     try:
@@ -570,7 +583,8 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
 
 def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '') -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
-    qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' for seg in (message_segments or [])))
+    bot_self_id = _bot_self_id()
+    qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
     textual_hit, textual_source, matched_prefix, clean_content = _extract_textual_bot_mention(content)
     has_bot_mention = bool(qq_at_segment_hit or textual_hit)
     mention_source = 'qq_at_segment' if qq_at_segment_hit else (textual_source if textual_hit else 'none')
@@ -589,7 +603,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     action, target, code = parse_acl_command(content)
     if action and not target:
-        target = extract_acl_target_from_segments(message_segments, self_id='2267236706')
+        target = extract_acl_target_from_segments(message_segments, self_id=bot_self_id)
     if action:
         code = code or extract_acl_code(content, action, target)
         role = 'leader' if action in {'grant_leader', 'revoke_leader'} else ('deputy' if action in {'grant_deputy', 'revoke_deputy'} else 'elevated')
