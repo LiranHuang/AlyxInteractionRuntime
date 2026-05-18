@@ -866,7 +866,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             if scene == 'group':
                 result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}, mention_sender=True)
             else:
-                result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id})
+                result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context={'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')})
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
             sent.append(result)
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})

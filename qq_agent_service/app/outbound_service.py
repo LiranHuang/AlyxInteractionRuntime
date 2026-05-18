@@ -97,6 +97,10 @@ def _prepare_text(text: str, source: str) -> str:
     return guarded
 
 
+def _strip_affinity_display(text: str) -> str:
+    return AFFINITY_DISPLAY_RE.sub('', str(text or '').strip()).rstrip()
+
+
 def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
     ctx = context or {}
     if not is_group:
@@ -134,7 +138,9 @@ def _with_affinity_display(text: str, *, target_id: str, is_group: bool, context
         return body
     body = AFFINITY_DISPLAY_RE.sub('', body).rstrip()
     uid = _reply_user_id(target_id, is_group, context)
-    if uid and is_system_master(uid):
+    if not uid:
+        return body
+    if is_system_master(uid):
         return body
     score = _affinity_score_for_user(uid)
     return f'{body}\n(好感度:{score})'
@@ -282,7 +288,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
         return send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
     if not reply_has_sticker_tokens(text_body):
-        return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+        return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender, strip_affinity_display=False)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
@@ -336,7 +342,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
         audit('outbound_private_media_directive_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
         return send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
     if not reply_has_sticker_tokens(text_body):
-        return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
+        return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
@@ -350,7 +356,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     return send_private_segments(user_id, segments, source=source or 'private_sticker_reply_mixed', context=context)
 
 
-def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
+def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False, strip_affinity_display: bool = True) -> dict[str, Any]:
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
@@ -358,6 +364,8 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(text, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     prepared = _prepare_text(text, source)
+    if strip_affinity_display:
+        prepared = _strip_affinity_display(prepared)
     if '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
@@ -405,7 +413,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     return payload
 
 
-def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, strip_affinity_display: bool = True) -> dict[str, Any]:
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), user_id=safe_user_id(user_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
@@ -413,6 +421,8 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(text, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     prepared = _prepare_text(text, source)
+    if strip_affinity_display:
+        prepared = _strip_affinity_display(prepared)
     if '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}

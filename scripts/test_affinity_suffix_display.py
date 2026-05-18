@@ -112,10 +112,47 @@ def test_media_reply_text_gets_affinity_before_image():
     _with_fake(run)
 
 
+def test_group_reply_without_speaker_id_does_not_guess_default_affinity():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '系统生成内容',
+            source='test_affinity_no_speaker',
+            context={'session_id': 'missing-turn'},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == [('1072756612', '系统生成内容')]
+    _with_fake(run)
+
+
+def test_system_group_text_strips_leaked_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_group_text(
+            '1072756612',
+            '📋 HHC 第21周汇报\n后续操作：转发主群 + 结算功勋奖励\n(好感度:50)',
+            source='weekly_report_generate_finished',
+            context={'requested_by': '534612161'},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == [('1072756612', '📋 HHC 第21周汇报\n后续操作：转发主群 + 结算功勋奖励')]
+    _with_fake(run)
+
+
+def test_system_private_text_strips_leaked_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_private_text('534612161', '系统通知\n（好感度：50）', source='system_notice')
+        assert res['success'] is True
+        assert fake.private_msgs == [('534612161', '系统通知')]
+    _with_fake(run)
+
+
 if __name__ == '__main__':
     test_private_non_master_reply_gets_affinity_suffix()
     test_private_master_reply_does_not_get_affinity_suffix()
     test_group_non_master_reply_gets_one_affinity_suffix()
     test_group_master_reply_does_not_get_affinity_suffix()
     test_media_reply_text_gets_affinity_before_image()
+    test_group_reply_without_speaker_id_does_not_guess_default_affinity()
+    test_system_group_text_strips_leaked_affinity_suffix()
+    test_system_private_text_strips_leaked_affinity_suffix()
     print('OK: affinity suffix display verified')
