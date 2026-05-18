@@ -7,6 +7,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.newcomer_followup import submit_join_notice
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_mixed_text_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -168,6 +169,12 @@ def handle_group_increase(event: dict[str, Any], *, rename_result: dict[str, Any
         _save_json(WELCOME_DEDUPE_PATH, dedupe)
         _append_history({'event': 'welcome_sent', 'group_id': group_id, 'user_id': user_id, 'matched_pending': bool(pitem), 'card_update_success': bool((rename_result or {}).get('card_update_success', False))})
         audit('join_welcome_sent', {'group_id': group_id, 'user_id': user_id})
+        if bool(_cfg().get('qqma_proactive_welcome', True)):
+            try:
+                notify = submit_join_notice(group_id=group_id, user_id=user_id, welcome_text=str(msg if 'msg' in locals() else ''))
+                audit('join_welcome_qqma_followup_submitted', {'group_id': group_id, 'user_id': user_id, 'submitted': bool(notify.get('submitted')), 'session_key': str(notify.get('session_key') or '')})
+            except Exception as exc:
+                audit('join_welcome_qqma_followup_failed', {'group_id': group_id, 'user_id': user_id, 'error': str(exc)[:200]})
         return {'handled': True, 'status': 'sent'}
     audit('join_welcome_failed', {'group_id': group_id, 'user_id': user_id})
     return {'handled': True, 'status': 'failed'}

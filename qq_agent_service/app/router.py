@@ -17,6 +17,7 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.quota_overage import charge_overage_merit, is_overage_cancel_text, is_overage_confirm_text, overage_confirmation_prompt, overage_insufficient_text, pop_pending_overage, request_overage_confirmation
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -722,6 +723,20 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             )
         else:
             audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
+        if active_newcomer_followup(group_id, user_id) and cleaned:
+            try:
+                result = submit_newcomer_non_at_message(
+                    group_id=str(group_id or ''),
+                    user_id=str(user_id or ''),
+                    text=cleaned,
+                    message_id=str(message_id or ''),
+                    recent=recent,
+                    current_speaker=current_speaker,
+                )
+                audit_events.append({'event_type': 'newcomer_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'submitted': bool(result.get('submitted')), 'session_key': str(result.get('session_key') or ''), 'reason': str(result.get('reason') or '')}})
+            except Exception as exc:
+                audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
+            return '__NO_REPLY__', audit_events
         audit_events.extend(_submit_observed_non_at_to_qqma(
             content=content,
             cleaned=cleaned,
