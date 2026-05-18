@@ -381,6 +381,13 @@ def _weekly_command_text(raw_text: str, clean_content: str, segments: list[dict]
     return raw_clean
 
 
+def is_direct_weekly_subgroup_upload_command(raw_text: str, clean_content: str = '', segments: list[dict] | None = None) -> bool:
+    command_text = _weekly_command_text(raw_text, clean_content, segments)
+    if not command_text:
+        return False
+    return bool(SUBGROUP_INTENT_PATTERN.fullmatch(command_text))
+
+
 def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict] | None = None) -> bool:
     command_text = _weekly_command_text(raw_text, clean_content, segments)
     if not command_text:
@@ -389,7 +396,7 @@ def _has_weekly_keywords(raw_text: str, clean_content: str, segments: list[dict]
         return True
     if command_text in WEEKLY_TRIGGER_KEYWORDS or command_text in WEEKLY_EXPLICIT_UPLOAD_TERMS:
         return True
-    return bool(SUBGROUP_INTENT_PATTERN.fullmatch(command_text))
+    return is_direct_weekly_subgroup_upload_command(raw_text, clean_content, segments)
 
 
 def _load_subgroups() -> list[dict]:
@@ -491,8 +498,10 @@ def _detect_direct_subgroup_upload(context: dict | None) -> dict:
     raw_text = str(ctx.get('raw_text', '') or content).strip()
     segments = ctx.get('message_segments', []) or []
     images = _extract_images(ctx.get('media'), segments)
-    mention_ok = bool(ctx.get('has_bot_mention')) or _has_weekly_mention(raw_text, segments)
-    subgroup = normalize_weekly_subgroup(content)
+    direct_command_ok = is_direct_weekly_subgroup_upload_command(raw_text, content, segments)
+    mention_ok = bool(ctx.get('has_bot_mention')) or _has_weekly_mention(raw_text, segments) or direct_command_ok
+    command_text = _weekly_command_text(raw_text, content, segments)
+    subgroup = normalize_weekly_subgroup(command_text or content)
     detected = {
         'group_id': group_id,
         'user_id': str(ctx.get('user_id', '') or ''),
@@ -500,6 +509,7 @@ def _detect_direct_subgroup_upload(context: dict | None) -> dict:
         'subgroup': subgroup,
         'has_image': len(images) > 0,
         'trigger': 'direct_subgroup_image',
+        'direct_command_ok': direct_command_ok,
     }
     if mention_ok and subgroup != 'unknown':
         _log('weekly_direct_subgroup_upload_detected', detected)
