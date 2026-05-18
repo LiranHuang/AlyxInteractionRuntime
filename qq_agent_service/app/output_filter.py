@@ -12,6 +12,9 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 
+MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
+MEDIA_PLACEHOLDER_PREFIX = 'OC_MEDIA_DIRECTIVE_PLACEHOLDER_'
+
 SAFE_PATTERNS = [
     r'/home/[^\s]+',
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
@@ -111,6 +114,26 @@ def extract_clean_reply(value: object, max_depth: int = 5) -> tuple[str, bool, b
     return rn_extract_clean_reply(value, max_depth=max_depth)
 
 
+
+def protect_media_directives(text: str) -> tuple[str, dict[str, str]]:
+    protected: dict[str, str] = {}
+    out_lines: list[str] = []
+    for line in str(text or '').splitlines():
+        if MEDIA_DIRECTIVE_RE.match(line):
+            token = f'{MEDIA_PLACEHOLDER_PREFIX}{len(protected)}__'
+            protected[token] = line.strip()
+            out_lines.append(token)
+        else:
+            out_lines.append(line)
+    return '\n'.join(out_lines), protected
+
+
+def restore_media_directives(text: str, protected: dict[str, str]) -> str:
+    out = str(text or '')
+    for token, line in protected.items():
+        out = out.replace(token, line)
+    return out
+
 def safety_filter(text: str) -> tuple[str, bool]:
     value = str(text or '')
     redacted = value
@@ -171,8 +194,9 @@ def prepare_reply(reply: str, task_type: str = '', content: str = '', scene: str
             _log('reply_json_shell_unwrapped', {'input_type': type(reply).__name__, 'blocked': False, 'preview': second_pass[:80]})
             unwrapped_text = second_pass
     markdown_cleaned_text, markdown_changed = clean_markdown(unwrapped_text)
-    safe_text, safety_changed = safety_filter(markdown_cleaned_text)
-    final_text = safe_text.strip()
+    safety_input, protected_media = protect_media_directives(markdown_cleaned_text)
+    safe_text, safety_changed = safety_filter(safety_input)
+    final_text = restore_media_directives(safe_text, protected_media).strip()
     limit = max(1, int(limit_for_task(effective_task) or 1))
     truncation_applied = len(final_text) > limit
     if truncation_applied:
