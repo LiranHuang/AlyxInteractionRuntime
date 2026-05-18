@@ -33,7 +33,6 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 BRIDGE_OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
 
-# legacy fallback only; normal gating uses group_registry feature flags.
 STATE_BASE = SERVICE_ROOT / 'state/weekly_reports'
 QQAGENT_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 KB_BASE = get_qqmanager_memory_knowledge_root()

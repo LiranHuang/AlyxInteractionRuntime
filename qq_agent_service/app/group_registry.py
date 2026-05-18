@@ -52,17 +52,6 @@ def _load_registry() -> tuple[dict[str, dict[str, Any]], str]:
         _log('group_registry_loaded', {'source': source, 'group_count': len(registry), 'group_ids': sorted(registry)})
     return registry, source
 
-
-def _legacy_chat_allowed_groups() -> set[str]:
-    runtime = load_runtime_config()
-    groups: set[str] = set()
-    for item in ((runtime.get('acl') or {}).get('allowed_groups') or []):
-        gid = _normalize_group_id(item)
-        if gid:
-            groups.add(gid)
-    return groups
-
-
 def get_group_config(group_id: str | int | None) -> dict[str, Any]:
     gid = _normalize_group_id(group_id)
     if not gid:
@@ -70,20 +59,6 @@ def get_group_config(group_id: str | int | None) -> dict[str, Any]:
     registry, _ = _load_registry()
     item = registry.get(gid)
     return dict(item) if isinstance(item, dict) else {}
-
-
-def is_group_enabled(group_id: str | int | None) -> bool:
-    gid = _normalize_group_id(group_id)
-    if not gid:
-        return False
-    cfg = get_group_config(gid)
-    if cfg:
-        return bool(cfg.get('enabled', False))
-    legacy_groups = _legacy_chat_allowed_groups()
-    allowed = gid in legacy_groups
-    _log('group_registry_fallback_used', {'group_id': gid, 'feature': 'chat', 'allowed': allowed, 'source': 'legacy'})
-    return allowed
-
 
 def is_feature_enabled(group_id: str | int | None, feature_name: str) -> bool:
     gid = _normalize_group_id(group_id)

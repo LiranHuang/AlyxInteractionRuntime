@@ -175,11 +175,6 @@ def _clean_napcat_cache() -> bool:
     retcode = result.get('retcode')
     return status == 'ok' or retcode in {0, '0', None}
 
-
-def _allowed_groups() -> set[str]:
-    return set()
-
-
 def _marker_prefix() -> str:
     return str(_cfg().get('marker_prefix', '【未按正确格式命名】') or '【未按正确格式命名】')
 
