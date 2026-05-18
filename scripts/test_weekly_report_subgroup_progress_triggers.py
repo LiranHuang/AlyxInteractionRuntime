@@ -118,6 +118,31 @@ def test_text_then_image_uses_pending_subgroup_intent():
             weekly._mark_processed_message = old_mark
             weekly._store_item = old_store
 
+
+def test_delete_weekly_subgroup_record_does_not_prompt_for_upload():
+    with tempfile.TemporaryDirectory() as td:
+        old_feature = weekly.is_feature_enabled
+        old_state = weekly.STATE_BASE
+        old_pending = weekly.PENDING_UPLOAD_INTENTS_PATH
+        try:
+            weekly.STATE_BASE = Path(td)
+            weekly.PENDING_UPLOAD_INTENTS_PATH = Path(td) / 'pending_upload_intents.json'
+            weekly.is_feature_enabled = lambda group_id, feature: True
+            text = '删除本周M团汇报截图和记录'
+            assert not weekly.is_direct_weekly_subgroup_upload_command(f'@Alyx {text}', text, [{'type': 'at', 'data': {'qq': '2267236706'}}])
+            routed = non_at_group_commands.route(text, {
+                **_ctx(text),
+                'raw_text': f'@Alyx {text}',
+                'has_bot_mention': True,
+                'message_segments': [{'type': 'at', 'data': {'qq': '2267236706'}}],
+            })
+            assert not (routed and routed.get('non_at_handler') == 'weekly_control')
+            assert not weekly.has_pending_weekly_upload_intent(_ctx(text))
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.PENDING_UPLOAD_INTENTS_PATH = old_pending
+            weekly.is_feature_enabled = old_feature
+
 def test_plain_progress_chat_does_not_trigger_weekly_upload():
     old_feature = weekly.is_feature_enabled
     try:
@@ -135,5 +160,6 @@ if __name__ == '__main__':
     test_direct_subgroup_progress_prompts_for_image_without_at()
     test_headquarters_same_message_image_routes_weekly_upload()
     test_text_then_image_uses_pending_subgroup_intent()
+    test_delete_weekly_subgroup_record_does_not_prompt_for_upload()
     test_plain_progress_chat_does_not_trigger_weekly_upload()
     print('ok')

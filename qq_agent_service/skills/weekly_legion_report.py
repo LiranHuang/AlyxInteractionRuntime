@@ -48,6 +48,7 @@ WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
 WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
 WEEKLY_UPLOAD_INTENT_KEYWORDS = ('上传', '提交', '发送', '发一下', '发个', '汇报', '截图')
 DIRECT_SUBGROUP_UPLOAD_ACTION_KEYWORDS = ('添加', '提交', '上传', '登记', '记录', '汇报', '发', '发送')
+DIRECT_SUBGROUP_UPLOAD_CANCEL_KEYWORDS = ('删除', '删掉', '移除', '清除', '清空', '撤销', '取消', '作废')
 WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', '上传周报', '提交周报', '上传本周汇报', '提交本周汇报')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
@@ -467,10 +468,21 @@ def _weekly_command_text(raw_text: str, clean_content: str, segments: list[dict]
     return raw_clean
 
 
+def _has_weekly_upload_cancel_intent(command_text: str) -> bool:
+    text = str(command_text or '').strip()
+    if not text:
+        return False
+    return any(keyword in text for keyword in DIRECT_SUBGROUP_UPLOAD_CANCEL_KEYWORDS)
+
+
 def is_direct_weekly_subgroup_upload_command(raw_text: str, clean_content: str = '', segments: list[dict] | None = None) -> bool:
     command_text = _weekly_command_text(raw_text, clean_content, segments)
     if not command_text:
         return False
+    if _has_weekly_upload_cancel_intent(command_text):
+        return False
+    if _canonical_weekly_subgroup_token(command_text) != 'unknown':
+        return True
     if SUBGROUP_INTENT_PATTERN.fullmatch(command_text):
         return True
     if not SUBGROUP_INTENT_PATTERN.search(command_text):
@@ -3253,7 +3265,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             _log('weekly_pending_upload_image_routed', {'group_id': group_id, 'user_id': str(ctx.get('user_id', '') or ''), 'subgroup': pending_subgroup, 'image_count': len(images)})
 
     direct = _detect_direct_subgroup_upload(ctx)
-    if report_group and direct.get('mention_ok') and str(direct.get('subgroup') or '') != 'unknown':
+    if report_group and direct.get('direct_command_ok') and direct.get('mention_ok') and str(direct.get('subgroup') or '') != 'unknown':
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'upload', group_id)
         if not allowed:
             _log('weekly_direct_subgroup_upload_permission_denied', direct)
