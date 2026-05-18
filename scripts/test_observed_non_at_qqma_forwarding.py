@@ -61,28 +61,28 @@ def test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence():
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '这是一条超过十个字的普通群聊消息',
-            message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十个字的普通群聊消息',
+            'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
+            message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
     payload = calls[0]['payload']
     assert payload['task_type'] == 'observed_group_chat'
     assert payload['observed_group_chat']['decision_mode'] == 'autonomous_reply_or_silent'
-    assert payload['current_user_message'] == '这是一条超过十个字的普通群聊消息'
+    assert payload['current_user_message'] == '这是一条超过十五个字的普通群聊测试消息'
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
     assert 'group_memory_path' in prompt
     assert 'search or read the provided group_memory_path' in prompt
 
 
-def test_group_non_at_text_10_or_less_is_not_submitted_to_qqma():
+def test_group_non_at_text_15_or_less_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '十字以内',
-            message_id='observed-msg-2', display_name='Leon', raw_text='十字以内',
+            'group', '534612161', '1072756612', '十五字以内短消息',
+            message_id='observed-msg-2', display_name='Leon', raw_text='十五字以内短消息',
         )
     assert reply == '__NO_REPLY__'
     assert calls == []
@@ -114,8 +114,8 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
             {'message_id': 'napcat-observed-test'},
             {'message_type': 'group'},
             False,
-            '这是一条超过十个字的普通群聊消息',
-            '这是一条超过十个字的普通群聊消息',
+            '这是一条超过十五个字的普通群聊测试消息',
+            '这是一条超过十五个字的普通群聊测试消息',
             [],
             'group',
             '1174708123',
@@ -183,7 +183,7 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
         main.audit = lambda event_type, payload: events.append((event_type, payload))
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'memory-missing'}, {}, False,
-            '这是一条超过十个字但未入群记忆的消息', '这是一条超过十个字但未入群记忆的消息', [],
+            '这是一条超过十五个字但未入群记忆的消息', '这是一条超过十五个字但未入群记忆的消息', [],
             'group', 'u', '894271601', 'd', '', '', '', 0.0,
             group_memory_recorded=False,
         )
@@ -198,7 +198,7 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
 if __name__ == '__main__':
     test_observed_non_at_uses_separate_session_lane()
     test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence()
-    test_group_non_at_text_10_or_less_is_not_submitted_to_qqma()
+    test_group_non_at_text_15_or_less_is_not_submitted_to_qqma()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_does_not_queue_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()

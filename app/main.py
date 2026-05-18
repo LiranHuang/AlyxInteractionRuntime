@@ -1338,7 +1338,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'user_id': str(user_id or ''),
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
-        'reason': 'observed_non_at_text_gt_10',
+        'reason': 'observed_non_at_text_gt_15',
         'group_memory_recorded': True,
     })
     return True
