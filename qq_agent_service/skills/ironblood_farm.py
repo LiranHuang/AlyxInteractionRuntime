@@ -2229,28 +2229,25 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
     return f'购买成功：{name}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。'
 
 
-def _sell_request(text: str) -> tuple[str, int | None, str, bool]:
+def _sell_request(text: str) -> tuple[str, int | None, str]:
     raw = str(text or '').strip()
     if raw in {'出售作物', '出售农作物'}:
-        return '', None, 'crop', False
+        return '', None, 'crop'
     if raw in {'出售渔获', '出售鱼获', '出售鱼类'}:
-        return '', None, 'fish', False
+        return '', None, 'fish'
     if raw in {'出售垃圾', '出售杂物'}:
-        return '', None, 'junk', False
+        return '', None, 'junk'
     arg = raw
-    used_prefix = ''
     for prefix in SELL_PREFIXES:
         if arg.startswith(prefix):
-            used_prefix = prefix
             arg = arg[len(prefix):].strip()
             break
     if not arg:
-        return '', None, '', False
-    allow_special = used_prefix == '出售收成'
+        return '', None, ''
     m = re.match(r'^(?P<name>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d+)$', arg)
     if not m:
-        return arg, None, '', allow_special
-    return m.group('name').strip(), max(1, int(m.group('count'))), '', allow_special
+        return arg, None, ''
+    return m.group('name').strip(), max(1, int(m.group('count'))), ''
 
 
 def _sellable_value(name: str) -> int:
@@ -2269,8 +2266,8 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
     base_values.update(FISH_KING_VALUES)
     base_values.update(PROCESSED_PRODUCTS)
-    requested_name, requested_count, requested_category, allow_special = _sell_request(text)
-    wh = _farm_warehouse_items(uid, include_special=allow_special and bool(requested_name))
+    requested_name, requested_count, requested_category = _sell_request(text)
+    wh = _farm_warehouse_items(uid, include_special=bool(requested_name))
     total = 0; sold = []; removes: dict[str, int] = {}
     requested_quality, requested_base = _split_quality_name(requested_name) if requested_name else ('', '')
     requested_exact_quality = bool(requested_name and requested_quality != '普通')

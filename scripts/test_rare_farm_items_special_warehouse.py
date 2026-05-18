@@ -83,7 +83,7 @@ def test_bare_sell_only_removes_regular_farm_warehouse_items():
     assert removed == {'farm:fish:鲫鱼': 2}
 
 
-def test_regular_named_sell_cannot_remove_special_warehouse_farm_fish():
+def test_named_sell_can_remove_special_warehouse_farm_fish():
     from qq_agent_service.skills import ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
@@ -104,12 +104,12 @@ def test_regular_named_sell_cannot_remove_special_warehouse_farm_fish():
     finally:
         ironblood_farm.warehouse_get = original_get
         ironblood_farm.warehouse_apply_changes = original_apply_changes
-    assert '没有可出售的 春潮鱼王' in reply
-    assert removed == {}
-    assert user['farm_coins'] == 0
+    assert '出售成功' in reply
+    assert removed == {'farm:fish:春潮鱼王': 1}
+    assert user['farm_coins'] > 0
 
 
-def test_only_chengshou_named_sell_can_remove_special_warehouse_farm_fish():
+def test_named_quality_sell_can_remove_special_warehouse_farm_fish():
     from qq_agent_service.skills import ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
@@ -118,7 +118,7 @@ def test_only_chengshou_named_sell_can_remove_special_warehouse_farm_fish():
     try:
         ironblood_farm.warehouse_get = lambda _user_id: {
             'items': {
-                'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
+                'farm:fishq:优质:装甲鲟鱼': {'name': '优质装甲鲟鱼', 'category': '特殊仓库', 'count': 1},
             }
         }
         def fake_apply_changes(_user_id, *, removes=None, **_kwargs):
@@ -126,12 +126,13 @@ def test_only_chengshou_named_sell_can_remove_special_warehouse_farm_fish():
             return {}
         ironblood_farm.warehouse_apply_changes = fake_apply_changes
         user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
-        reply = ironblood_farm._sell('test-user', user, '出售收成 春潮鱼王 1')
+        reply = ironblood_farm._sell('test-user', user, '农场出售 优质装甲鲟鱼')
     finally:
         ironblood_farm.warehouse_get = original_get
         ironblood_farm.warehouse_apply_changes = original_apply_changes
     assert '出售成功' in reply
-    assert removed == {'farm:fish:春潮鱼王': 1}
+    assert '优质装甲鲟鱼×1' in reply
+    assert removed == {'farm:fishq:优质:装甲鲟鱼': 1}
     assert user['farm_coins'] > 0
 
 
@@ -141,6 +142,6 @@ if __name__ == '__main__':
     test_summary_orders_special_warehouse_after_farm_items()
     test_farm_warehouse_items_includes_special_farm_items_only()
     test_bare_sell_only_removes_regular_farm_warehouse_items()
-    test_regular_named_sell_cannot_remove_special_warehouse_farm_fish()
-    test_only_chengshou_named_sell_can_remove_special_warehouse_farm_fish()
-    print('OK: rare farm items classified into special warehouse with restricted selling')
+    test_named_sell_can_remove_special_warehouse_farm_fish()
+    test_named_quality_sell_can_remove_special_warehouse_farm_fish()
+    print('OK: rare farm items classified into special warehouse and named selling works')
