@@ -34,12 +34,14 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def route_key_for(scene: str, group_id: str | None = None, user_id: str | None = None) -> str:
+def route_key_for(scene: str, group_id: str | None = None, user_id: str | None = None, lane: str = '') -> str:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
+    clean_lane = str(lane or '').strip().replace(':', '_')
+    suffix = f':{clean_lane}' if clean_lane else ''
     if gid:
-        return f'group:{gid}'
-    return f'private:{uid or "unknown"}'
+        return f'group:{gid}{suffix}'
+    return f'private:{uid or "unknown"}{suffix}'
 
 
 def session_key_for_route(route_key: str, reset_generation: str = '') -> str:
@@ -48,8 +50,8 @@ def session_key_for_route(route_key: str, reset_generation: str = '') -> str:
     return f'agent:qqmanageragent:conv:{digest}'
 
 
-def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, session_id: str) -> dict[str, Any]:
-    route_key = route_key_for(scene, group_id, user_id)
+def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '') -> dict[str, Any]:
+    route_key = route_key_for(scene, group_id, user_id, lane)
     now = now_iso()
     with _LOCK:
         data = _read_json(ROUTES_PATH)
@@ -61,6 +63,7 @@ def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, sessi
                 'group_id': str(group_id or '').strip(),
                 'user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
                 'session_id': str(session_id or '').strip(),
+                'lane': str(lane or '').strip(),
                 'last_seen_output_id': '',
                 'last_seen_output_ids': [],
                 'last_seen_timestamp_ms': int(time.time() * 1000),
@@ -73,6 +76,7 @@ def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, sessi
                 'group_id': str(group_id or '').strip(),
                 'user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
                 'session_id': str(session_id or route.get('session_id') or '').strip(),
+                'lane': str(lane or route.get('lane') or '').strip(),
                 'updated_at': now,
             })
             route.setdefault('last_seen_output_id', '')

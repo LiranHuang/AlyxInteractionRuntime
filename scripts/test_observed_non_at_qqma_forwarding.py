@@ -6,6 +6,7 @@ from pathlib import Path
 
 from qq_agent_service.app import router
 from qq_agent_service.app import openclaw_persistent_backend
+from qq_agent_service.app.qqma_session_routes import route_key_for, session_key_for_route
 
 
 class Patch:
@@ -40,6 +41,19 @@ def _base_patches(calls: list[dict]):
         Patch(router, 'get_fast_path_reply', lambda *a, **k: (None, '')),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
     ]
+
+
+def test_observed_non_at_uses_separate_session_lane():
+    normal_route = route_key_for('group', '1072756612', '')
+    observed_route = route_key_for('group', '1072756612', '', 'observed')
+    assert normal_route == 'group:1072756612'
+    assert observed_route == 'group:1072756612:observed'
+    assert session_key_for_route(normal_route) != session_key_for_route(observed_route)
+
+    normal_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1')
+    observed_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', 'observed')
+    assert normal_conversation == normal_route
+    assert observed_conversation == observed_route
 
 
 def test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence():
@@ -182,6 +196,7 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
 
 
 if __name__ == '__main__':
+    test_observed_non_at_uses_separate_session_lane()
     test_group_non_at_text_over_10_is_submitted_to_qqma_and_returns_silence()
     test_group_non_at_text_10_or_less_is_not_submitted_to_qqma()
     test_napcat_non_at_group_path_queues_observed_router_worker()

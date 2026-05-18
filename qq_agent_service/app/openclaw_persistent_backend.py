@@ -197,15 +197,21 @@ def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
-def build_conversation_id(group_id: str | None, user_id: str | None) -> str:
+def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
+    return 'observed' if str((payload or {}).get('task_type') or '').strip() == 'observed_group_chat' else ''
+
+
+def build_conversation_id(group_id: str | None, user_id: str | None, lane: str = '') -> str:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
-    conversation_id = f'group:{gid}' if gid else f'private:{uid or "unknown"}'
-    _log('conversation_id_built', {'conversation_id': conversation_id, 'conversation_scope': 'group' if gid else 'private'})
+    clean_lane = str(lane or '').strip().replace(':', '_')
+    suffix = f':{clean_lane}' if clean_lane else ''
+    conversation_id = f'group:{gid}{suffix}' if gid else f'private:{uid or "unknown"}{suffix}'
+    _log('conversation_id_built', {'conversation_id': conversation_id, 'conversation_scope': 'group' if gid else 'private', 'lane': clean_lane})
     return conversation_id
 
 
-def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None) -> str:
+def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
     data = _read_json(SESSION_MAP_PATH)
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     existing = data.get(conversation_id)
@@ -214,8 +220,8 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
         existing['updated_at'] = now
         data[conversation_id] = existing
         _write_json(SESSION_MAP_PATH, data)
-        upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key)
-        _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': session_key})
+        upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key, lane=lane)
+        _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': str(lane or '')})
         return session_key
 
     reset_generation = str(existing.get('reset_generation') or '') if isinstance(existing, dict) else ''
@@ -230,8 +236,8 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
         'reset_generation': reset_generation,
     }
     _write_json(SESSION_MAP_PATH, data)
-    upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=key)
-    _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key, 'reset_generation': reset_generation})
+    upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=key, lane=lane)
+    _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key, 'reset_generation': reset_generation, 'lane': str(lane or '')})
     return key
 
 
@@ -665,7 +671,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     _log('persistent_attempted', {'timeout_seconds': timeout_seconds})
     if ingress_started_at > 0:
         _log('perf_marker', {'stage': 'persistent_start', 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
-    conversation_id = build_conversation_id((payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
+    lane = _conversation_lane_for_payload(payload)
+    conversation_id = build_conversation_id((payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'), lane)
     cfg = _cfg()
     session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
     used_custom = False
@@ -674,11 +681,11 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         session_key = session_key_override
         used_custom = True
         _log('openclaw_session_key_overridden', {'conversation_id': conversation_id, 'session_key': session_key})
-    elif bool(cfg.get('per_conversation_session', False)):
+    elif bool(cfg.get('per_conversation_session', False)) or bool(lane):
         try:
-            session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'))
+            session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'), lane)
             used_custom = True
-            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key})
+            _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': lane})
         except Exception as exc:
             _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
     system_presence_cfg = cfg.get('system_presence', {}) or {}
