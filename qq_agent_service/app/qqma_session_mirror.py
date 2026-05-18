@@ -112,7 +112,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                     group_id,
                     text,
                     source='qqma_session_mirror',
-                    context={'session_id': session_id, 'output_id': output_id, 'speaker_user_id': speaker_user_id},
+                    context={'session_id': session_id, 'output_id': output_id, 'speaker_user_id': speaker_user_id, 'qqma_reply': True},
                     dedupe_ttl_seconds=3600,
                     mention_user_ids=mention_ids,
                     mention_sender=False,
@@ -125,7 +125,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                     user_id,
                     text,
                     source='qqma_session_mirror',
-                    context={'session_id': session_id, 'output_id': output_id},
+                    context={'session_id': session_id, 'output_id': output_id, 'qqma_reply': True},
                     dedupe_ttl_seconds=3600,
                 )
             success = bool(sent.get('success', False))

@@ -43,6 +43,7 @@ def test_mirror_applies_affinity_before_delivery():
     assert calls['apply'][0]['message_id'] == 'run1'
     assert calls['send'][0][1] == '收到啦'
     assert calls['send'][0][2]['context']['speaker_user_id'] == 'u1'
+    assert calls['send'][0][2]['context']['qqma_reply'] is True
     assert calls['cursor'] == [('group:123', 'out1', 100)]
 
 

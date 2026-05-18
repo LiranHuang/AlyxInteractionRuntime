@@ -52,57 +52,78 @@ def _segment_text(segments):
     return ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
 
 
-def test_private_non_master_reply_gets_affinity_suffix():
+def test_private_qqma_reply_gets_affinity_suffix():
     def run(fake, _td):
-        res = outbound.send_private_reply('1040395659', '收到喵', source='test_affinity_private')
+        res = outbound.send_private_reply('1040395659', '收到喵', source='qqma_session_mirror', context={'qqma_reply': True})
         assert res['success'] is True
         assert fake.private_msgs == [('1040395659', '收到喵\n(好感度:64)')]
     _with_fake(run)
 
 
-def test_private_master_reply_does_not_get_affinity_suffix():
+def test_private_qqa_reply_does_not_get_affinity_suffix():
     def run(fake, _td):
-        res = outbound.send_private_reply('534612161', '主人收到喵', source='test_affinity_master')
+        res = outbound.send_private_reply('1040395659', '今天的 Alyx 对话次数用完了\n(好感度:64)', source='router_reply')
+        assert res['success'] is True
+        assert fake.private_msgs == [('1040395659', '今天的 Alyx 对话次数用完了')]
+    _with_fake(run)
+
+
+def test_private_master_qqma_reply_does_not_get_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_private_reply('534612161', '主人收到喵', source='qqma_session_mirror', context={'qqma_reply': True})
         assert res['success'] is True
         assert fake.private_msgs == [('534612161', '主人收到喵')]
     _with_fake(run)
 
 
-def test_group_non_master_reply_gets_one_affinity_suffix():
+def test_group_qqma_reply_gets_one_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
             '已经处理啦（好感度：12）',
-            source='test_affinity_group',
-            context={'sender_user_id': '1040395659'},
+            source='qqma_session_mirror',
+            context={'sender_user_id': '1040395659', 'qqma_reply': True},
         )
         assert res['success'] is True
         assert fake.group_msgs == [('1072756612', '已经处理啦\n(好感度:64)')]
     _with_fake(run)
 
 
-def test_group_master_reply_does_not_get_affinity_suffix():
+def test_group_qqa_reply_does_not_get_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '今天的 Alyx 对话次数用完了\n(好感度:64)',
+            source='router_reply',
+            context={'sender_user_id': '1040395659'},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == [('1072756612', '今天的 Alyx 对话次数用完了')]
+    _with_fake(run)
+
+
+def test_group_master_qqma_reply_does_not_get_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
             '主人已经处理啦(好感度:50)',
-            source='test_affinity_group_master',
-            context={'sender_user_id': '534612161'},
+            source='qqma_session_mirror',
+            context={'sender_user_id': '534612161', 'qqma_reply': True},
         )
         assert res['success'] is True
         assert fake.group_msgs == [('1072756612', '主人已经处理啦')]
     _with_fake(run)
 
 
-def test_media_reply_text_gets_affinity_before_image():
+def test_qqma_media_reply_text_gets_affinity_before_image():
     def run(fake, td):
         image = td / 'cat.png'
         image.write_bytes(b'fake-png')
         res = outbound.send_group_reply(
             '1072756612',
             f'图来了\nMEDIA:{image}',
-            source='test_affinity_media',
-            context={'sender_user_id': '1040395659'},
+            source='qqma_session_mirror',
+            context={'sender_user_id': '1040395659', 'qqma_reply': True},
         )
         assert res['success'] is True
         assert len(fake.group_segments) == 1
@@ -117,8 +138,8 @@ def test_group_reply_without_speaker_id_does_not_guess_default_affinity():
         res = outbound.send_group_reply(
             '1072756612',
             '系统生成内容',
-            source='test_affinity_no_speaker',
-            context={'session_id': 'missing-turn'},
+            source='qqma_session_mirror',
+            context={'session_id': 'missing-turn', 'qqma_reply': True},
         )
         assert res['success'] is True
         assert fake.group_msgs == [('1072756612', '系统生成内容')]
@@ -147,11 +168,13 @@ def test_system_private_text_strips_leaked_affinity_suffix():
 
 
 if __name__ == '__main__':
-    test_private_non_master_reply_gets_affinity_suffix()
-    test_private_master_reply_does_not_get_affinity_suffix()
-    test_group_non_master_reply_gets_one_affinity_suffix()
-    test_group_master_reply_does_not_get_affinity_suffix()
-    test_media_reply_text_gets_affinity_before_image()
+    test_private_qqma_reply_gets_affinity_suffix()
+    test_private_qqa_reply_does_not_get_affinity_suffix()
+    test_private_master_qqma_reply_does_not_get_affinity_suffix()
+    test_group_qqma_reply_gets_one_affinity_suffix()
+    test_group_qqa_reply_does_not_get_affinity_suffix()
+    test_group_master_qqma_reply_does_not_get_affinity_suffix()
+    test_qqma_media_reply_text_gets_affinity_before_image()
     test_group_reply_without_speaker_id_does_not_guess_default_affinity()
     test_system_group_text_strips_leaked_affinity_suffix()
     test_system_private_text_strips_leaked_affinity_suffix()

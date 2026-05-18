@@ -132,6 +132,11 @@ def _affinity_score_for_user(user_id: str) -> int:
         return AFFINITY_DEFAULT_SCORE
 
 
+def _should_append_affinity_display(source: str, context: dict[str, Any] | None) -> bool:
+    ctx = context or {}
+    return bool(ctx.get('qqma_reply') or ctx.get('allow_affinity_display') or str(source or '') == 'qqma_session_mirror')
+
+
 def _with_affinity_display(text: str, *, target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
     body = str(text or '').strip()
     if not body:
@@ -262,7 +267,10 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
-    text_body = _with_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
+    if _should_append_affinity_display(source, context):
+        text_body = _with_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
+    else:
+        text_body = _strip_affinity_display(text_body)
     if media_paths:
         ctx = context or {}
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
@@ -327,7 +335,10 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
-    text_body = _with_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
+    if _should_append_affinity_display(source, context):
+        text_body = _with_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
+    else:
+        text_body = _strip_affinity_display(text_body)
     if media_paths:
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
