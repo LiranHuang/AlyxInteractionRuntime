@@ -18,6 +18,7 @@ from qq_agent_service.app.manager_client import build_manager_payload, call_mana
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
+from qq_agent_service.app.quota_overage import charge_overage_merit, is_overage_cancel_text, is_overage_confirm_text, overage_confirmation_prompt, overage_insufficient_text, pop_pending_overage, request_overage_confirmation
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
@@ -296,6 +297,24 @@ def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
 
 def _quota_exceeded_reply(info: dict[str, Any]) -> str:
     return f"今天的 Alyx 对话次数用完了喵。你当前每日额度是 {int(info.get('quota', 0) or 0)} 次。加油提升你的群成员等级或者争取成为干部，能解锁更多额度哦。"
+
+
+def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
+    quota_info = check_group_level_quota(group_id, user_id)
+    audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
+    if quota_info.get('allowed', True):
+        increment_group_level_usage(group_id, user_id)
+        return True, None, quota_info
+    charge = charge_overage_merit(str(user_id or ''), str(group_id or ''), 1, quota_info=quota_info)
+    if charge.get('ok'):
+        audit_events.append({'event_type': 'quota_overage_merit_charged', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id')}})
+        return True, None, quota_info
+    if str(charge.get('error') or '') == 'confirmation_required':
+        request_overage_confirmation(str(user_id or ''), str(group_id or ''), content, message_id, quota_info=quota_info)
+        audit_events.append({'event_type': 'quota_overage_confirmation_requested', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': quota_info.get('quota'), 'used': quota_info.get('used')}})
+        return False, overage_confirmation_prompt(quota_info), quota_info
+    audit_events.append({'event_type': 'quota_overage_merit_charge_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160]}})
+    return False, overage_insufficient_text(), quota_info
 
 
 def _sender_card_compliance(sender_card: str, user_id: str | None = None) -> tuple[bool, str]:
@@ -792,6 +811,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if handled_reset:
         return reset_reply, audit_events
 
+    if scene == 'group' and is_overage_cancel_text(content):
+        pending = pop_pending_overage(str(user_id or ''), str(group_id or ''), confirm=False)
+        if isinstance(pending, dict):
+            audit_events.append({'event_type': 'quota_overage_confirmation_cancelled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
+            return '已取消继续对话喵；不会扣除功勋。', audit_events
+    if scene == 'group' and is_overage_confirm_text(content):
+        pending = pop_pending_overage(str(user_id or ''), str(group_id or ''), confirm=True)
+        if isinstance(pending, dict) and str(pending.get('content') or '').strip():
+            content = str(pending.get('content') or '').strip()
+            raw_text = content
+            audit_events.append({'event_type': 'quota_overage_confirmation_accepted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'pending_message_id': str(pending.get('message_id') or '')}})
+
     pdf_context = extract_pdf_context(content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content})
     if isinstance(pdf_context, dict) and pdf_context.get('prompt'):
         content = str(pdf_context.get('prompt') or content)
@@ -1041,12 +1072,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'async_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
             return str(async_cfg.get('busy_reply', '上一条还在想喵，等我一下。')), audit_events
         if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
-            quota_info = check_group_level_quota(group_id, user_id)
-            audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
-            if not quota_info.get('allowed', True):
+            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
+            if not quota_allowed:
                 release(conversation_id)
-                return _quota_exceeded_reply(quota_info), audit_events
-            increment_group_level_usage(group_id, user_id)
+                return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
             quota_checked = True
         audit_events.append({'event_type': 'async_reply_started', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'task_type': task_type}})
         completed_in_time, result = wait_briefly_or_defer(scene, str(user_id or ''), str(group_id or ''), content, str(message_id or ''), conversation_id, task_type)
@@ -1065,11 +1094,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     acquired_sync_lock = True
     try:
         if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
-            quota_info = check_group_level_quota(group_id, user_id)
-            audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
-            if not quota_info.get('allowed', True):
-                return _quota_exceeded_reply(quota_info), audit_events
-            increment_group_level_usage(group_id, user_id)
+            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
+            if not quota_allowed:
+                return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
             quota_checked = True
         payload = payload_preview
         identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
