@@ -16,6 +16,7 @@ from qq_agent_service.app.sticker_service import has_sticker_token, split_text_a
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 DEFAULT_TTL_SECONDS = 3
+MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -38,6 +39,27 @@ def _normalize_text(text: str) -> str:
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(_normalize_text(text).encode('utf-8')).hexdigest()[:16]
+
+
+def _split_media_directives(text: str) -> tuple[str, list[str]]:
+    kept_lines: list[str] = []
+    media_paths: list[str] = []
+    for line in str(text or '').splitlines():
+        m = MEDIA_DIRECTIVE_RE.match(line)
+        if not m:
+            kept_lines.append(line)
+            continue
+        value = str(m.group(1) or '').strip().strip('\"\'')
+        if value:
+            media_paths.append(value)
+    cleaned = '\n'.join(kept_lines).strip()
+    return cleaned, media_paths
+
+
+def _text_with_media_dedupe_value(text: str, media_paths: list[str]) -> str:
+    if not media_paths:
+        return str(text or '')
+    return str(text or '') + '\n' + '\n'.join(f'MEDIA:{p}' for p in media_paths)
 
 
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
@@ -185,19 +207,44 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 
 
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
-    if not reply_has_sticker_tokens(text):
-        return send_group_text(group_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
     prepared = _prepare_text(str(text or ''), source)
-    if not str(prepared or '').strip():
+    text_body, media_paths = _split_media_directives(prepared)
+    if media_paths:
+        ctx = context or {}
+        display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
+        current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
+        display_names.extend([current_speaker.get('display_name'), current_speaker.get('card'), current_speaker.get('nickname')])
+        text_body, stripped = strip_leading_plain_at_prefix(text_body, display_names=display_names)
+        if stripped:
+            audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
+        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
+        suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
+        if suppress:
+            audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
+            return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender) if text_body else []
+        if not text_body:
+            for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
+                segments.append({'type': 'at', 'data': {'qq': str(uid)}})
+                segments.append({'type': 'text', 'data': {'text': ' '}})
+        for path in media_paths:
+            segments.append({'type': 'image', 'data': {'file': path}})
+        if not segments:
+            return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+        audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
+        return send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
+    if not reply_has_sticker_tokens(text_body):
+        return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+    if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
     if suppress:
-        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    segments = build_reply_segments(prepared, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+    segments = build_reply_segments(text_body, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
     if not segments:
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
-    audit('outbound_mixed_sticker_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), segment_count=len(segments), message_preview=preview_text(prepared, 120))
+    audit('outbound_mixed_sticker_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
     return send_group_segments(group_id, segments, source=source or 'group_sticker_reply_mixed', context=context)
 
 
@@ -224,19 +271,33 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
 
 
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
-    if not reply_has_sticker_tokens(text):
-        return send_private_text(user_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
     prepared = _prepare_text(str(text or ''), source)
-    if not str(prepared or '').strip():
+    text_body, media_paths = _split_media_directives(prepared)
+    if media_paths:
+        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
+        suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
+        if suppress:
+            audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
+            return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        segments = build_reply_segments(text_body, source=source or 'private_media_reply_mixed', context=context) if text_body else []
+        for path in media_paths:
+            segments.append({'type': 'image', 'data': {'file': path}})
+        if not segments:
+            return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+        audit('outbound_private_media_directive_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
+        return send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
+    if not reply_has_sticker_tokens(text_body):
+        return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
+    if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
     if suppress:
-        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    segments = build_reply_segments(prepared, source=source or 'private_sticker_reply_mixed', context=context)
+    segments = build_reply_segments(text_body, source=source or 'private_sticker_reply_mixed', context=context)
     if not segments:
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
-    audit('outbound_private_mixed_sticker_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), segment_count=len(segments), message_preview=preview_text(prepared, 120))
+    audit('outbound_private_mixed_sticker_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
     return send_private_segments(user_id, segments, source=source or 'private_sticker_reply_mixed', context=context)
 
 
