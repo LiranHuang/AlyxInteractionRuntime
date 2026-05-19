@@ -41,7 +41,7 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
             'energy_date': ironblood_farm._today(),
             'energy_updated_at': ironblood_farm.beijing_iso(),
             'buildings': {'鱼塘': 3},
-            'permanent': {'fishing_rod_level': 2, 'fishing_rod_style': '巨物竿'},
+            'permanent': {'fishing_rod_level': 2},
             'skills': {'fishing': 999},
             'stats': {},
             'dex': {},
@@ -52,7 +52,7 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm._warehouse_count = original_count
         ironblood_farm.random.SystemRandom = original_random
-    assert '深水区｜夜光鱼饵｜巨物竿' in reply
+    assert '深水区｜夜光鱼饵｜铁制鱼竿' in reply
     assert '尺寸：' in reply
     assert calls['removes'] == [{'farm:item:夜光鱼饵': 1}]
     assert calls['adds'], 'fish/junk catch should be added to warehouse'
@@ -62,17 +62,14 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     assert int(user['fishing_daily']['max_size_cm']) > 0
 
 
-def test_fishing_spot_unlock_and_rod_style() -> None:
+def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
     user = {'buildings': {}, 'skills': {'fishing': 0}, 'permanent': {}, 'stats': {}, 'dex': {}}
     reply = ironblood_farm._fish('u1', {**user, 'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buffs': {}}, '钓鱼 深水区')
     assert '需要钓鱼Lv6或鱼塘Lv3' in reply
     assert '钓点' in ironblood_farm._fishing_spots_reply(user)
-    no_rod = ironblood_farm._choose_rod_style(user, '鱼竿路线 幸运竿')
-    assert '需要先' in no_rod
-    user['permanent']['fishing_rod_level'] = 1
-    switched = ironblood_farm._choose_rod_style(user, '鱼竿路线 幸运竿')
-    assert '已切换：幸运竿' in switched
-    assert user['permanent']['fishing_rod_style'] == '幸运竿'
+    shop = ironblood_farm._fishing_shop(user)
+    assert '竹制鱼竿' in shop
+    assert '鱼竿路线' not in shop
 
 
 def test_shop_splits_agriculture_and_fishing_goods() -> None:
@@ -100,7 +97,7 @@ def test_farm_rank_includes_fishing_boards() -> None:
 
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
-    test_fishing_spot_unlock_and_rod_style()
+    test_fishing_spot_unlock_and_rod_upgrade_only()
     test_shop_splits_agriculture_and_fishing_goods()
     test_farm_rank_includes_fishing_boards()
     print('OK: farm fishing v2 verified')

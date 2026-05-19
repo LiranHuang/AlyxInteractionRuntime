@@ -57,7 +57,6 @@ STEAL_COMMANDS = {'偷菜', '农场偷菜'}
 BUY_FIELD_COMMANDS = {'购买农田', '农场购买农田', '扩建农田', '农场扩建'}
 FISH_COMMANDS = {'钓鱼', '农场钓鱼'}
 FISHING_SPOT_COMMANDS = {'钓点', '农场钓点', '钓鱼点', '渔场'}
-FISHING_ROD_STYLE_COMMANDS = {'鱼竿路线', '钓竿路线', '选择鱼竿', '农场鱼竿'}
 FISHING_CONTEST_COMMANDS = {'钓鱼大赛', '农场钓鱼大赛', '今日钓鱼大赛'}
 SHOP_COMMANDS = {'农场商店'}
 FISHING_SHOP_COMMANDS = {'农场渔具', '渔具商店', '农场渔具商店', '农场渔业商店', '渔业商店'}
@@ -135,13 +134,6 @@ FISHING_SPOTS = {
     '深水区': {'level': 6, 'pond': 3, 'bonus': 3, 'junk_delta': -0.02, 'size_mult': 1.18, 'fish': {'鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'}, 'desc': '高风险高价值，适合夜光鱼饵'},
 }
 FISHING_SPOT_ALIASES = {'鱼塘': '池塘', '池子': '池塘', '河边': '河湾', '码头': '废弃码头', '深水': '深水区'}
-FISHING_ROD_STYLES = {
-    '稳定竿': {'desc': '减少垃圾和断线', 'junk_delta': -0.05, 'break_delta': -0.012, 'bonus': 0, 'size_mult': 1.00, 'energy_save': 0.0},
-    '幸运竿': {'desc': '提高稀有和鱼王感', 'junk_delta': -0.02, 'break_delta': 0.0, 'bonus': 2, 'size_mult': 1.02, 'energy_save': 0.0},
-    '巨物竿': {'desc': '更容易刷新大尺寸', 'junk_delta': 0.00, 'break_delta': 0.006, 'bonus': 1, 'size_mult': 1.18, 'energy_save': 0.0},
-    '节能竿': {'desc': '概率不消耗行动力', 'junk_delta': 0.00, 'break_delta': 0.0, 'bonus': 0, 'size_mult': 1.00, 'energy_save': 0.18},
-}
-FISHING_ROD_STYLE_ALIASES = {'稳定': '稳定竿', '幸运': '幸运竿', '巨物': '巨物竿', '节能': '节能竿'}
 FISH_SIZE_CM = {'鲫鱼': (12, 32), '鲤鱼': (25, 70), '鲈鱼': (22, 62), '鳗鱼': (35, 95), '锦鲤': (28, 88), '银鳞鱼': (45, 120), '铁血锦鲤': (70, 160), '装甲鲟鱼': (90, 220), '春潮鱼王': (180, 320), '炎夏鱼王': (180, 320), '秋汛鱼王': (180, 320), '寒渊鱼王': (180, 320)}
 SHOP = {
     '普通鱼饵': {'price': 2, 'kind': 'item', 'item': '普通鱼饵', 'desc': '下次钓鱼小幅提高稳定性'},
@@ -1179,7 +1171,7 @@ def _help() -> str:
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
         '• 收获：收取成熟作物\n'
         '• 钓鱼 [钓点] [鱼饵]：获得鱼获/杂物，例如 钓鱼 深水区 夜光鱼饵\n'
-        '• 钓点：查看钓点解锁；鱼竿路线 <稳定竿/幸运竿/巨物竿/节能竿>\n'
+        '• 钓点：查看钓点解锁；农场渔具：查看鱼饵/钓竿升级\n'
         '• 钓鱼大赛：查看今日最大鱼、总尺寸、鱼王榜\n'
         '• 出售收成：出售全部作物/鱼获/杂物\n'
         '• 出售作物 / 出售渔获 / 出售垃圾：按类别出售\n'
@@ -2172,19 +2164,6 @@ def _normalize_fishing_bait(name: str) -> str:
     return FISHING_BAIT_ALIASES.get(raw, raw)
 
 
-def _normalize_rod_style(name: str) -> str:
-    raw = str(name or '').strip()
-    return FISHING_ROD_STYLE_ALIASES.get(raw, raw)
-
-
-def _current_rod_style(u: dict[str, Any]) -> str:
-    style = _normalize_rod_style(str(u.setdefault('permanent', {}).get('fishing_rod_style') or '稳定竿'))
-    if style not in FISHING_ROD_STYLES:
-        style = '稳定竿'
-    u.setdefault('permanent', {})['fishing_rod_style'] = style
-    return style
-
-
 def _parse_fishing_request(text: str) -> tuple[str, str]:
     raw = re.sub(r'^(农场钓鱼|钓鱼)\s*', '', str(text or '').strip()).strip()
     spot = '池塘'
@@ -2224,28 +2203,6 @@ def _fishing_spots_reply(u: dict[str, Any]) -> str:
         lines.append(f'• {name}｜{lock}｜{spec.get("desc", "")}｜鱼：{fish_names}')
     lines.append('用法：钓鱼 [钓点] [鱼饵]，例：钓鱼 深水区 夜光鱼饵')
     return '\n'.join(lines)[:1200]
-
-
-def _choose_rod_style(u: dict[str, Any], text: str) -> str:
-    arg = str(text or '').strip()
-    for prefix in FISHING_ROD_STYLE_COMMANDS:
-        if arg.startswith(prefix):
-            arg = arg[len(prefix):].strip()
-            break
-    if not arg:
-        current = _current_rod_style(u)
-        lines = [f'【铁血农场｜鱼竿路线】当前：{current}｜{FISHING_ROD_STYLES[current]["desc"]}']
-        lines.extend(f'• {name}：{spec["desc"]}' for name, spec in FISHING_ROD_STYLES.items())
-        lines.append('切换：鱼竿路线 幸运竿 / 稳定竿 / 巨物竿 / 节能竿')
-        return '\n'.join(lines)[:1000]
-    style = _normalize_rod_style(arg)
-    if style not in FISHING_ROD_STYLES:
-        return '没有这个鱼竿路线喵。可选：稳定竿、幸运竿、巨物竿、节能竿。'
-    if _fishing_rod_level(u) <= 0:
-        return '需要先在农场渔具购买第一阶鱼竿，才能选择鱼竿路线喵。'
-    u.setdefault('permanent', {})['fishing_rod_style'] = style
-    u['updated_at'] = beijing_iso()
-    return f'鱼竿路线已切换：{style}｜{FISHING_ROD_STYLES[style]["desc"]}。'
 
 
 def _active_fishing_tide(data: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -2391,11 +2348,10 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         if _warehouse_count(uid, bait_name) <= 0:
             return f'资产里没有 {bait_name} 喵。可发送“农场购买 {bait_name}”购买，或直接“钓鱼 {spot_name}”。'
     rod = _current_fishing_rod(u)
-    rod_style_name = _current_rod_style(u) if rod else '无竿'
-    rod_style = FISHING_ROD_STYLES.get(rod_style_name, {}) if rod else {}
+    rod_label = str(rod.get('name') or '无竿') if rod else '无竿'
     bonus = max(0, fish_bonus) + _building_level(u, '鱼塘') + int(spot.get('bonus') or 0)
     if rod:
-        bonus += int(rod.get('bonus') or 0) + int(rod_style.get('bonus') or 0)
+        bonus += int(rod.get('bonus') or 0)
     bonus += fishing_level_before // 3
     if _disaster_penalty_active(uid, u, 'fish_penalty'):
         bonus = max(0, bonus - 2)
@@ -2406,8 +2362,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     if u.setdefault('buffs', {}).get('lucky_bucket') == _today():
         bonus += 1
     fishing_exp, fishing_level = _gain_skill(u, 'fishing')
-    break_delta = float(rod_style.get('break_delta') or 0.0)
-    if random.SystemRandom().random() < _fish_line_break_chance(bonus, bool(bait_spec), fishing_level, break_delta):
+    if random.SystemRandom().random() < _fish_line_break_chance(bonus, bool(bait_spec), fishing_level):
         if use_prepared_bait:
             u['buffs'].pop('bait_ready', None)
         elif bait_name:
@@ -2433,7 +2388,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         quality = '鱼王'
         item_name = str(item['name'])
     else:
-        junk_rate = max(0.03, min(0.35, 0.22 - bonus * 0.025 + float(spot.get('junk_delta') or 0.0) + float(bait_spec.get('junk_delta') or 0.0) + float(rod_style.get('junk_delta') or 0.0)))
+        junk_rate = max(0.03, min(0.35, 0.22 - bonus * 0.025 + float(spot.get('junk_delta') or 0.0) + float(bait_spec.get('junk_delta') or 0.0)))
         pool = FISH if random.SystemRandom().random() > junk_rate else JUNK
         if pool is FISH:
             allowed = set(spot.get('fish') or set())
@@ -2453,17 +2408,13 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         return '资产结算失败，钓鱼暂未执行喵。'
     if use_prepared_bait:
         u['buffs'].pop('bait_ready', None)
-    energy_saved = False
-    if rod_style.get('energy_save') and random.SystemRandom().random() < float(rod_style.get('energy_save') or 0.0):
-        energy_saved = True
-    if not energy_saved:
-        _consume_energy(u, energy_cost)
+    _consume_energy(u, energy_cost)
     kind = '鱼类' if pool is FISH else '杂物'
     first = _dex(u, kind, item_name)
     base_name = str(item['name'])
     record_text = ''
     if pool is FISH or item_name in FISH_KING_NAMES:
-        size_mult = float(spot.get('size_mult') or 1.0) * float(bait_spec.get('size_mult') or 1.0) * float(rod_style.get('size_mult') or 1.0)
+        size_mult = float(spot.get('size_mult') or 1.0) * float(bait_spec.get('size_mult') or 1.0)
         if weather == '暴雨':
             size_mult *= 1.12
         size_cm = _fish_size_cm(base_name, quality, size_mult=size_mult, fishing_level=fishing_level)
@@ -2486,8 +2437,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     _title(u); u['updated_at'] = beijing_iso()
     tide_text = f'\n鱼汛：{tide_target} 正在 {spot_name} 出没（30分钟内概率提升）。' if tide_target else (f'\n鱼汛：{tide.get("fish")} 在 {tide.get("spot")} 出没。' if tide else '')
     adventure_line = f'\n{adventure_text}' if adventure_text else ''
-    energy_text = f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}' + ('｜节能竿本次未消耗' if energy_saved else f'｜消耗 {energy_cost}')
-    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_style_name}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    energy_text = f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜消耗 {energy_cost}'
+    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
 
 
 def _scarecrow_price(owned_count: int) -> int:
@@ -2541,13 +2492,13 @@ def _fishing_shop(u: dict[str, Any]) -> str:
             lines.append(_shop_item_line(name, item))
     current_rod = _current_fishing_rod(u)
     if current_rod:
-        rod_text = f'当前钓竿：Lv{current_rod["level"]}/{MAX_FISHING_ROD_LEVEL}｜路线：{_current_rod_style(u)}'
+        rod_text = f'当前钓竿：Lv{current_rod["level"]}/{MAX_FISHING_ROD_LEVEL}｜{current_rod["name"]}'
     elif next_rod:
         rod_text = f'当前钓竿：无，下一阶为 {next_rod["name"]}'
     else:
-        rod_text = f'当前钓竿：已满级｜路线：{_current_rod_style(u)}'
+        rod_text = f'当前钓竿：已满级｜{FISHING_ROD_BY_LEVEL[MAX_FISHING_ROD_LEVEL]["name"]}'
     lines.append(rod_text)
-    lines.append('钓点：发送“钓点”；路线：发送“鱼竿路线 <稳定竿/幸运竿/巨物竿/节能竿>”。')
+    lines.append('钓点：发送“钓点”；钓竿按渔具商店逐级升级。')
     lines.append('购买：农场购买 鱼饵名 [数量] / 农场购买 鱼竿')
     return '\n'.join(lines)[:1200]
 
@@ -3378,7 +3329,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_ROD_STYLE_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
         or text.startswith(SPECIALIZATION_PREFIXES)
@@ -3391,7 +3342,6 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         or TV_COMMAND_PATTERN.match(text)
         or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text)
         or re.match(r'^(农场钓鱼|钓鱼)\s+\S+', text)
-        or re.match(r'^(鱼竿路线|钓竿路线|选择鱼竿|农场鱼竿)\s*\S*', text)
         or _is_care_command(text)
         or re.match(r'^(偷菜|农场偷菜)\s*\S+', text)
         or _looks_like_farm_shop_purchase(text)
@@ -3430,8 +3380,6 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _fishing_spots_reply(u)
             elif text in FISHING_CONTEST_COMMANDS:
                 reply = _fishing_contest(data)
-            elif text in FISHING_ROD_STYLE_COMMANDS or re.match(r'^(鱼竿路线|钓竿路线|选择鱼竿|农场鱼竿)\s*\S*', text):
-                reply = _choose_rod_style(u, text)
             elif text in SHOP_COMMANDS:
                 reply = _shop(u)
             elif text in FISHING_SHOP_COMMANDS:
