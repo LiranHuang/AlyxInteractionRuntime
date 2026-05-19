@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import html
 import mimetypes
 import time
 import json
@@ -369,6 +370,46 @@ def _iter_image_candidates(media: dict | None, message_segments: list[dict] | No
     return candidates
 
 
+def _parse_cq_message_segments(raw_message: str) -> list[dict]:
+    text = str(raw_message or '')
+    if not text:
+        return []
+    segments: list[dict] = []
+    pos = 0
+    for match in re.finditer(r'\[CQ:([^,\]]+)((?:,[^\]]*)?)\]', text):
+        if match.start() > pos:
+            plain = html.unescape(text[pos:match.start()])
+            if plain:
+                segments.append({'type': 'text', 'data': {'text': plain}})
+        seg_type = str(match.group(1) or '').strip()
+        raw_args = str(match.group(2) or '')
+        data: dict[str, Any] = {}
+        for part in raw_args.split(','):
+            if not part or '=' not in part:
+                continue
+            key, value = part.split('=', 1)
+            key = str(key or '').strip()
+            if key:
+                data[key] = html.unescape(str(value or ''))
+        if seg_type:
+            segments.append({'type': seg_type, 'data': data})
+        pos = match.end()
+    if pos < len(text):
+        plain = html.unescape(text[pos:])
+        if plain:
+            segments.append({'type': 'text', 'data': {'text': plain}})
+    return segments
+
+
+def _normalize_napcat_message_segments(raw_message: Any) -> list[dict]:
+    if isinstance(raw_message, list):
+        return [dict(seg) for seg in raw_message if isinstance(seg, dict)]
+    if isinstance(raw_message, str):
+        parsed = _parse_cq_message_segments(raw_message)
+        return parsed or ([{'type': 'text', 'data': {'text': raw_message}}] if raw_message else [])
+    return [{'type': 'text', 'data': {'text': str(raw_message or '')}}] if raw_message else []
+
+
 def _guess_image_mime(name: str) -> str:
     mime, _ = mimetypes.guess_type(str(name or ''))
     if isinstance(mime, str) and mime.startswith('image/'):
@@ -456,7 +497,7 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     if not isinstance(data, dict):
         return None, [], []
     raw_message = data.get('message', [])
-    quoted_segments = raw_message if isinstance(raw_message, list) else ([{'type': 'text', 'data': {'text': str(raw_message or '')}}] if raw_message else [])
+    quoted_segments = _normalize_napcat_message_segments(raw_message)
     quoted_media = _extract_media_from_segments(quoted_segments)
     quoted_attachments, attachment_audit = _prepare_image_tool_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
     text = _segments_to_text(quoted_segments)
@@ -496,7 +537,8 @@ def _build_quoted_context_payload(quoted: dict[str, Any] | None) -> dict[str, An
         return {'present': False, 'author': '', 'text': ''}
     text = str(quoted.get('text') or '').strip()
     author = str(quoted.get('sender_card') or quoted.get('nickname') or quoted.get('user_id') or '').strip()
-    return {'present': bool(text), 'author': author[:80], 'text': text[:1200]}
+    image_count = int(quoted.get('image_count', 0) or 0)
+    return {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count}
 
 
 def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str, str]:
@@ -552,6 +594,7 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
                 'index': idx,
                 'path': chosen_path,
                 'name': path_obj.name,
+                'mimeType': mime_type,
                 'mime_type': mime_type,
                 'source': source,
                 'image_context': image_context,
@@ -1037,6 +1080,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
+    image_route_needs_sync = bool(_iter_image_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
+    if async_enabled and image_route_needs_sync:
+        async_enabled = False
+        audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(_iter_image_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
     quota_checked = False
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
@@ -1248,6 +1295,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
             source_facts.extend(image_tool_sources)
             payload['source_facts'] = source_facts
+            payload['attachments'] = image_tool_sources
             current_image_sources = [x for x in image_tool_sources if not bool(x.get('is_quoted_image', False))]
             quoted_image_sources = [x for x in image_tool_sources if bool(x.get('is_quoted_image', False))]
             image_lines: list[str] = []
