@@ -241,7 +241,7 @@ def _fmt_asset_flow_detail(user_id: str, *, limit: int = 12) -> str:
 def _fmt_products() -> str:
     cats = {'arsenal_topup': '铁血军火库代充', 'qqa_item': 'Alyx 道具'}
     rows = list_products(enabled_only=True)
-    lines = ['铁血军火库商品展示：', '说明：铁血军火库自助购买入口已关闭；当前仅保留商品展示、订单查询和管理员订单处理。Alyx 对话次数不再出售；每日免费额度用完后按 1 次 = 1 功勋自动扣除。']
+    lines = ['铁血军火库商品展示：', '说明：铁血军火库自助购买入口已关闭；当前仅保留商品展示、订单查询和管理员订单处理。Alyx 对话次数不再出售；每日免费额度用完后首次超额自动扣除 1 功勋，随后当天后续对话免费。']
     for cat, title in cats.items():
         lines.append(f'【{title}】')
         for p in [x for x in rows if x.get('category') == cat]:
