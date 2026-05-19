@@ -16,6 +16,12 @@ def test_normal_fish_stay_in_farm_category():
         assert user_warehouse.item_category(f'farm:fish:{name}') == '农场仓库'
 
 
+def test_mutated_crops_are_special_warehouse_items():
+    for name in ['金芒小麦', '爆裂玉米', '巨型南瓜', '水晶草莓', '月光稻', '装甲胡萝卜', '赤晶甜菜', '铁血军需豆']:
+        assert user_warehouse.item_label(f'farm:cropm:{name}') == name
+        assert user_warehouse.item_category(f'farm:cropm:{name}') == '特殊仓库'
+
+
 def test_summary_orders_special_warehouse_after_farm_items():
     original_get = user_warehouse.get_warehouse
     try:
@@ -43,6 +49,7 @@ def test_farm_warehouse_items_includes_special_farm_items_only():
         ironblood_farm.warehouse_get = lambda _user_id: {
             'items': {
                 'farm:fish:春潮鱼王': {'name': '春潮鱼王', 'category': '特殊仓库', 'count': 1},
+                'farm:cropm:爆裂玉米': {'name': '爆裂玉米', 'category': '特殊仓库', 'count': 1},
                 'farm:fish:鲫鱼': {'name': '鲫鱼', 'category': '农场仓库', 'count': 2},
                 'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗', 'count': 3},
             }
@@ -52,7 +59,7 @@ def test_farm_warehouse_items_includes_special_farm_items_only():
     finally:
         ironblood_farm.warehouse_get = original_get
     assert regular_items == {'鲫鱼': 2}
-    assert all_farm_items == {'春潮鱼王': 1, '鲫鱼': 2}
+    assert all_farm_items == {'春潮鱼王': 1, '爆裂玉米': 1, '鲫鱼': 2}
 
 
 def test_bare_sell_only_removes_regular_farm_warehouse_items():
@@ -139,6 +146,7 @@ def test_named_quality_sell_can_remove_special_warehouse_farm_fish():
 if __name__ == '__main__':
     test_fish_kings_and_rare_fish_are_special_warehouse_items()
     test_normal_fish_stay_in_farm_category()
+    test_mutated_crops_are_special_warehouse_items()
     test_summary_orders_special_warehouse_after_farm_items()
     test_farm_warehouse_items_includes_special_farm_items_only()
     test_bare_sell_only_removes_regular_farm_warehouse_items()

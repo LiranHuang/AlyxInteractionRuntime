@@ -28,6 +28,10 @@ for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁�
     for _quality in ('优质', '精品', '极品'):
         ITEM_CATALOG[f'farm:cropq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': FARM_CATEGORY}
 FARM_RARE_FISH = {'铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'}
+FARM_MUTATED_CROPS = {'金芒小麦', '爆裂玉米', '巨型南瓜', '水晶草莓', '月光稻', '装甲胡萝卜', '赤晶甜菜', '铁血军需豆'}
+
+for _name in FARM_MUTATED_CROPS:
+    ITEM_CATALOG[f'farm:cropm:{_name}'] = {'name': _name, 'category': SPECIAL_CATEGORY}
 
 for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'):
     _category = SPECIAL_CATEGORY if _name in FARM_RARE_FISH else FARM_CATEGORY

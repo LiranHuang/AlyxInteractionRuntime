@@ -1473,14 +1473,18 @@ def _plant_rotation_effect(u: dict[str, Any], crop_name: str) -> tuple[str, int,
     return penalty, streak, disease_chance
 
 
+def _crop_mutation_chance(planting_level: int, rotation_bonus: bool = False) -> float:
+    chance = 0.008 + min(0.025, max(0, int(planting_level or 0)) * 0.003)
+    if rotation_bonus:
+        chance += 0.007
+    return chance
+
+
 def _crop_mutation_name(crop_name: str, planting_level: int, rotation_bonus: bool = False) -> str:
     spec = CROP_MUTATIONS.get(str(crop_name or ''))
     if not spec:
         return ''
-    chance = 0.025 + min(0.06, max(0, int(planting_level or 0)) * 0.008)
-    if rotation_bonus:
-        chance += 0.02
-    if random.SystemRandom().random() < chance:
+    if random.SystemRandom().random() < _crop_mutation_chance(planting_level, rotation_bonus=rotation_bonus):
         return str(spec.get('name') or '')
     return ''
 

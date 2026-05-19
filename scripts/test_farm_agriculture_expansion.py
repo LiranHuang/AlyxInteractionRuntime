@@ -27,6 +27,12 @@ def test_rotation_and_continuous_crop_state() -> None:
     assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4
 
 
+def test_crop_mutation_probability_is_rare() -> None:
+    assert ironblood_farm._crop_mutation_chance(0, rotation_bonus=False) == 0.008
+    assert ironblood_farm._crop_mutation_chance(5, rotation_bonus=True) == 0.03
+    assert ironblood_farm._crop_mutation_chance(20, rotation_bonus=True) == 0.04
+
+
 def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
     original_random = ironblood_farm.random.SystemRandom
 
@@ -72,6 +78,7 @@ def test_order_streak_unlocks_title() -> None:
 if __name__ == '__main__':
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
+    test_crop_mutation_probability_is_rare()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()
     print('OK: farm agriculture expansion verified')
