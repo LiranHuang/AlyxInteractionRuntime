@@ -71,6 +71,30 @@ def _group_memory_lines(payload: dict[str, Any]) -> list[str]:
     ]
 
 
+def _image_input_lines(payload: dict[str, Any]) -> list[str]:
+    facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+    image_facts = [
+        x for x in facts
+        if isinstance(x, dict)
+        and str(x.get('type') or '') == 'qq_chat_image_path'
+        and str(x.get('path') or '').strip()
+    ]
+    if not image_facts:
+        return []
+    lines = [
+        '【图片输入】',
+        '本轮 QQ 消息包含可读取的本地图片路径；回答涉及图片/截图/引用内容时，必须先用 image 工具读取对应 path，再结合当前用户消息作答。',
+    ]
+    for idx, item in enumerate(image_facts[:4], 1):
+        path = str(item.get('path') or '').strip()
+        context = str(item.get('image_context') or ('quoted_message' if bool(item.get('is_quoted_image')) else 'current_user_message')).strip()
+        quoted = 'true' if bool(item.get('is_quoted_image')) else 'false'
+        mime = str(item.get('mimeType') or item.get('mime_type') or '').strip()
+        name = str(item.get('name') or Path(path).name).strip()
+        lines.append(f'- image_{idx}: path={path}; context={context}; is_quoted_image={quoted}; mime={mime}; name={name}')
+    return lines
+
+
 def _user_recent_context_lines(payload: dict[str, Any]) -> list[str]:
     recent_ctx = payload.get('user_recent_context') if isinstance(payload.get('user_recent_context'), dict) else {}
     profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
@@ -555,6 +579,7 @@ def _message_text_for_payload(payload: dict) -> str:
                 ])
         ctx_lines.extend(_group_memory_lines(payload))
         ctx_lines.extend(_user_recent_context_lines(payload))
+        ctx_lines.extend(_image_input_lines(payload))
         if quoted_present:
             ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])
         if persona_context:
