@@ -82,6 +82,7 @@ DEX_COMMANDS = {'农场图鉴'}
 RANK_COMMANDS = {'农场排行', '农场排行榜'}
 TV_COMMANDS = {'农场电视', '农场TV', '铁血农场电视', '农场预报', '农场天气', '农场日历'}
 TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(TV_COMMANDS, key=len, reverse=True))})\s*\d{{1,2}}")
+DEX_DISPLAY_KINDS = ('作物', '变异作物', '加工品', '鱼类', '杂物')
 
 CROPS = [
     {'name': '小麦', 'value': 3, 'weight': 24}, {'name': '土豆', 'value': 4, 'weight': 20},
@@ -1025,6 +1026,23 @@ def _dex(u: dict[str, Any], kind: str, name: str) -> bool:
     return first
 
 
+def _dex_names_by_kind(u: dict[str, Any]) -> dict[str, list[str]]:
+    dex = u.get('dex', {}) if isinstance(u.get('dex'), dict) else {}
+    rows: dict[str, list[str]] = {}
+    for kind in DEX_DISPLAY_KINDS:
+        bucket = dex.get(kind) if isinstance(dex.get(kind), dict) else {}
+        rows[kind] = sorted(str(name) for name in bucket.keys())
+    for kind, bucket in sorted(dex.items()):
+        if kind in rows or not isinstance(bucket, dict):
+            continue
+        rows[str(kind)] = sorted(str(name) for name in bucket.keys())
+    return rows
+
+
+def _dex_total(u: dict[str, Any]) -> int:
+    return sum(len(names) for names in _dex_names_by_kind(u).values())
+
+
 def _choose_weighted(items: list[dict[str, Any]], bonus: int = 0) -> dict[str, Any]:
     weighted = []
     for item in items:
@@ -1107,7 +1125,7 @@ def _consume_energy(u: dict[str, Any], amount: int = 1) -> bool:
 
 def _title(u: dict[str, Any]) -> str:
     s = u.setdefault('stats', {})
-    dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
+    dex_count = _dex_total(u)
     title = '新手农夫'
     streak = int(s.get('order_streak', 0) or 0)
     if int(s.get('orders_done', 0)) >= 7: title = '后勤模范'
@@ -1363,7 +1381,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     crops = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in CROP_BY_NAME)
     fish = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in {str(x['name']) for x in FISH})
     seeds = sum(int(wh.get(x, 0) or 0) for x in SEED_NAMES)
-    dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
+    dex_count = _dex_total(u)
     scarecrow_count = min(SCARECROW_MAX_STACKS, max(0, int(u.setdefault('permanent', {}).get('稻草人', 0) or 0)))
     defense_text = f'稻草人 {scarecrow_count}/{SCARECROW_MAX_STACKS}｜防偷 {int(scarecrow_count * SCARECROW_STEAL_BLOCK_RATE * 100)}%'
     building_text = '｜'.join(f'{k}Lv{v}' for k, v in _normalize_buildings(u).items() if int(v or 0) > 0) or '暂无'
@@ -1852,7 +1870,7 @@ def _buy_field(uid: str, u: dict[str, Any]) -> str:
 def _house_furniture_candidates(u: dict[str, Any]) -> list[str]:
     stats = u.get('stats') if isinstance(u.get('stats'), dict) else {}
     dex = u.get('dex') if isinstance(u.get('dex'), dict) else {}
-    dex_total = sum(len(v) for v in dex.values() if isinstance(v, dict))
+    dex_total = _dex_total(u)
     owned = [name for _slot, name in sorted(_house_furniture(u).items())]
     items = owned + ['新手木桌']
     if int(stats.get('orders_done', 0) or 0) > 0:
@@ -1901,7 +1919,7 @@ def _house_reply(u: dict[str, Any]) -> str:
     hidden = max(0, len(furniture) - len(shown))
     achievements = _house_achievements(u)
     dex = u.get('dex') if isinstance(u.get('dex'), dict) else {}
-    dex_total = sum(len(v) for v in dex.values() if isinstance(v, dict))
+    dex_total = _dex_total(u)
     if level >= BUILDINGS['农场小屋']['max']:
         upgrade_text = '升级：已满级，展示位已达上限。'
     else:
@@ -3102,15 +3120,18 @@ def _logistics_submit(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: di
 
 
 def _dex_reply(u: dict[str, Any]) -> str:
-    dex = u.get('dex', {}) if isinstance(u.get('dex'), dict) else {}
     lines = ['【农场图鉴】']
     total = 0
-    for kind in ('作物', '鱼类', '杂物'):
-        names = sorted((dex.get(kind) or {}).keys()) if isinstance(dex.get(kind), dict) else []
+    for kind, names in _dex_names_by_kind(u).items():
         total += len(names)
-        lines.append(f'{kind}｜{len(names)}：' + ('、'.join(names[:20]) if names else '未解锁'))
+        if not names and kind not in DEX_DISPLAY_KINDS:
+            continue
+        suffix = '、'.join(names[:20]) if names else '未解锁'
+        if len(names) > 20:
+            suffix += f'……另{len(names) - 20}项'
+        lines.append(f'{kind}｜{len(names)}：' + suffix)
     lines.append(f'合计：{total}')
-    return '\n'.join(lines)[:1000]
+    return '\n'.join(lines)[:1200]
 
 
 def _amount_from_text(text: str, prefixes: tuple[str, ...], default: int = 1) -> int:
@@ -3307,7 +3328,7 @@ def _rank(data: dict[str, Any]) -> str:
     for uid, u in users.items():
         if not isinstance(u, dict):
             continue
-        dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
+        dex_count = _dex_total(u)
         stats = u.get('stats', {}) if isinstance(u.get('stats'), dict) else {}
         rows.append({'name': u.get('name') or uid, 'coins': int(stats.get('farm_coins_earned', 0) or 0), 'dex': dex_count, 'legend': int(stats.get('legendary_fish', 0) or 0), 'logistics': int(stats.get('logistics_contribution_points', 0) or 0), 'maxfish': int(stats.get('max_fish_size_cm', 0) or 0), 'fishkings': int(stats.get('fish_kings', 0) or 0)})
     def top_lines(key: str) -> list[str]:
