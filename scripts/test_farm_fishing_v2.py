@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from qq_agent_service.skills import ironblood_farm
+
+
+class FixedRandom:
+    def random(self):
+        return 0.5
+
+    def choices(self, population, weights=None, k=1):
+        return [population[0]]
+
+    def choice(self, seq):
+        return list(seq)[0]
+
+    def uniform(self, lo, hi):
+        return float(lo)
+
+    def randint(self, lo, hi):
+        return int(lo)
+
+
+def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_count = ironblood_farm._warehouse_count
+    original_random = ironblood_farm.random.SystemRandom
+    calls = {'removes': [], 'adds': []}
+    try:
+        def fake_apply(_uid, *, removes=None, adds=None, **_kwargs):
+            if removes:
+                calls['removes'].append(dict(removes))
+            if adds:
+                calls['adds'].append(dict(adds))
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        ironblood_farm._warehouse_count = lambda _uid, name: 1 if name == '夜光鱼饵' else 0
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        user = {
+            'energy': 10,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'buildings': {'鱼塘': 3},
+            'permanent': {'fishing_rod_level': 2, 'fishing_rod_style': '巨物竿'},
+            'skills': {'fishing': 999},
+            'stats': {},
+            'dex': {},
+            'buffs': {},
+        }
+        reply = ironblood_farm._fish('u1', user, '钓鱼 深水区 夜光鱼饵', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm._warehouse_count = original_count
+        ironblood_farm.random.SystemRandom = original_random
+    assert '深水区｜夜光鱼饵｜巨物竿' in reply
+    assert '尺寸：' in reply
+    assert calls['removes'] == [{'farm:item:夜光鱼饵': 1}]
+    assert calls['adds'], 'fish/junk catch should be added to warehouse'
+    assert user['fishing_records'], 'fish size record should be persisted in farm state'
+    assert int(user['stats']['max_fish_size_cm']) > 0
+
+
+def test_fishing_spot_unlock_and_rod_style() -> None:
+    user = {'buildings': {}, 'skills': {'fishing': 0}, 'permanent': {}, 'stats': {}, 'dex': {}}
+    reply = ironblood_farm._fish('u1', {**user, 'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buffs': {}}, '钓鱼 深水区')
+    assert '需要钓鱼Lv6或鱼塘Lv3' in reply
+    assert '钓点' in ironblood_farm._fishing_spots_reply(user)
+    no_rod = ironblood_farm._choose_rod_style(user, '鱼竿路线 幸运竿')
+    assert '需要先' in no_rod
+    user['permanent']['fishing_rod_level'] = 1
+    switched = ironblood_farm._choose_rod_style(user, '鱼竿路线 幸运竿')
+    assert '已切换：幸运竿' in switched
+    assert user['permanent']['fishing_rod_style'] == '幸运竿'
+
+
+def test_farm_rank_includes_fishing_boards() -> None:
+    data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}}}}
+    reply = ironblood_farm._rank(data)
+    assert '最大单鱼榜(cm)' in reply
+    assert '鱼王数量榜' in reply
+
+
+if __name__ == '__main__':
+    test_fishing_v2_uses_spot_bait_and_records_size()
+    test_fishing_spot_unlock_and_rod_style()
+    test_farm_rank_includes_fishing_boards()
+    print('OK: farm fishing v2 verified')
