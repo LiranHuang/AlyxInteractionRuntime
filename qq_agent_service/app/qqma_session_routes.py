@@ -155,3 +155,26 @@ def latest_turn_for_session(session_id: str) -> dict[str, Any]:
         return {}
     matches.sort(key=lambda item: str(item.get('submitted_at') or ''))
     return dict(matches[-1])
+
+
+def latest_turn_for_session_before(session_id: str, timestamp_ms: int) -> dict[str, Any]:
+    sid = str(session_id or '').strip()
+    if not sid:
+        return {}
+    cutoff = int(timestamp_ms or 0)
+    cutoff_seconds = cutoff / 1000 if cutoff > 10_000_000_000 else cutoff
+    if cutoff_seconds <= 0:
+        return latest_turn_for_session(sid)
+    cutoff_key = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(cutoff_seconds))
+    with _LOCK:
+        data = _read_json(TURNS_PATH)
+    matches = [
+        item for item in data.values()
+        if isinstance(item, dict)
+        and str(item.get('session_id') or '').strip() == sid
+        and str(item.get('submitted_at') or '') <= cutoff_key
+    ]
+    if not matches:
+        return {}
+    matches.sort(key=lambda item: str(item.get('submitted_at') or ''))
+    return dict(matches[-1])

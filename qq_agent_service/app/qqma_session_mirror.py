@@ -10,7 +10,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import all_routes, latest_turn_for_session, turn_for_run, update_route_cursor
+from qq_agent_service.app.qqma_session_routes import all_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -53,11 +53,12 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
 
 
 def _speaker_user_id(output: dict[str, Any], route: dict[str, Any]) -> str:
+    session_id = str(route.get('session_id') or '').strip()
     run_id = str(output.get('run_id') or '').strip()
     turn = turn_for_run(run_id) if run_id else {}
-    if not turn or str(turn.get('session_id') or '') != str(route.get('session_id') or ''):
-        turn = latest_turn_for_session(str(route.get('session_id') or ''))
-    if str(turn.get('session_id') or '') != str(route.get('session_id') or ''):
+    if not turn or str(turn.get('session_id') or '') != session_id:
+        turn = latest_turn_for_session_before(session_id, int(output.get('timestamp_ms') or 0))
+    if str(turn.get('session_id') or '') != session_id:
         return ''
     return str(turn.get('speaker_user_id') or '').strip()
 
@@ -107,6 +108,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 speaker_user_id = mention_ids[0] if mention_ids else ''
                 affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
                 audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
+                audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=True)
                 sent = send_group_reply(
                     group_id,
                     text,
@@ -114,7 +116,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                     context={'session_id': session_id, 'output_id': output_id, 'speaker_user_id': speaker_user_id, 'qqma_reply': True},
                     dedupe_ttl_seconds=3600,
                     mention_user_ids=mention_ids,
-                    mention_sender=False,
+                    mention_sender=True,
                 )
             else:
                 user_id = str(route.get('user_id') or '').strip()
