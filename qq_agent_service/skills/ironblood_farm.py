@@ -60,6 +60,7 @@ FISHING_SPOT_COMMANDS = {'钓点', '农场钓点', '钓鱼点', '渔场'}
 FISHING_ROD_STYLE_COMMANDS = {'鱼竿路线', '钓竿路线', '选择鱼竿', '农场鱼竿'}
 FISHING_CONTEST_COMMANDS = {'钓鱼大赛', '农场钓鱼大赛', '今日钓鱼大赛'}
 SHOP_COMMANDS = {'农场商店'}
+FISHING_SHOP_COMMANDS = {'农场渔具', '渔具商店', '农场渔具商店', '农场渔业商店', '渔业商店'}
 FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小屋家具'}
 BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
 SPECIALIZATION_COMMANDS = {'农场专精', '铁血农场专精'}
@@ -1132,7 +1133,7 @@ def _help() -> str:
         '4. 没种子或等成熟时，可以发送“钓鱼”赚农场币。\n\n'
         '常用指令\n'
         '• 我的农场 / 农场：查看状态、天气、行动力、农场币\n'
-        '• 农场商店：查看道具和种子；农场家具：查看家具\n'
+        '• 农场商店：查看农业道具和种子；农场渔具：查看鱼饵/钓竿；农场家具：查看家具\n'
         '• 农场购买 <道具/种子> [数量]：购买种子或道具，例如 农场购买 玉米 3\n'
         '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
@@ -2137,7 +2138,7 @@ def _choose_rod_style(u: dict[str, Any], text: str) -> str:
     if style not in FISHING_ROD_STYLES:
         return '没有这个鱼竿路线喵。可选：稳定竿、幸运竿、巨物竿、节能竿。'
     if _fishing_rod_level(u) <= 0:
-        return '需要先在农场商店购买第一阶鱼竿，才能选择鱼竿路线喵。'
+        return '需要先在农场渔具购买第一阶鱼竿，才能选择鱼竿路线喵。'
     u.setdefault('permanent', {})['fishing_rod_style'] = style
     u['updated_at'] = beijing_iso()
     return f'鱼竿路线已切换：{style}｜{FISHING_ROD_STYLES[style]["desc"]}。'
@@ -2389,36 +2390,61 @@ def _scarecrow_price(owned_count: int) -> int:
     return int(SHOP['稻草人']['price']) + max(0, int(owned_count or 0)) * SCARECROW_PRICE_INCREMENT
 
 
+FISHING_SHOP_ITEM_NAMES = set(FISHING_BAITS) | {str(item['name']) for item in FISHING_RODS}
+
+
+def _shop_item_line(name: str, item: dict[str, Any]) -> str:
+    extra = ''
+    price_text = f'{item["price"]} 农场币'
+    if item.get('kind') == 'seed':
+        crop_name = _seed_crop_name(str(item.get('seed') or name))
+        extra = f'｜成熟 {int(CROP_GROW_MINUTES.get(crop_name, 30))} 分钟'
+    elif item.get('kind') == 'defense':
+        price_text = f'{item["price"]} 农场币起，每个 +{SCARECROW_PRICE_INCREMENT}'
+        extra = f'｜上限 {SCARECROW_MAX_STACKS} 个'
+    elif item.get('kind') == 'rod_upgrade':
+        spec = FISHING_ROD_BY_NAME.get(name, {})
+        extra = f'｜钓竿Lv{int(spec.get("level") or 0)}/{MAX_FISHING_ROD_LEVEL}'
+    return f'• {name}｜{price_text}｜{item["desc"]}{extra}'
+
+
 def _shop(u: dict[str, Any]) -> str:
-    lines = ['【农场商店｜农场币】', '【道具/种子】']
+    lines = ['【农场商店｜农业/农场币】', '【农业道具/种子】']
+    for name, item in SHOP.items():
+        if name in FISHING_SHOP_ITEM_NAMES:
+            continue
+        if item.get('kind') in {'furniture', 'rod_upgrade'}:
+            continue
+        lines.append(_shop_item_line(name, item))
+    lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
+    lines.append('渔业道具：发送“农场渔具”查看鱼饵/钓竿。家具：发送“农场家具”。')
+    lines.append('购买：农场购买 道具名 [数量]｜使用：使用道具 道具名')
+    return '\n'.join(lines)[:1200]
+
+
+def _fishing_shop(u: dict[str, Any]) -> str:
+    lines = ['【农场渔具｜渔业/农场币】', '【鱼饵】']
+    for name in FISHING_BAITS:
+        item = SHOP.get(name)
+        if item:
+            lines.append(_shop_item_line(name, item))
+    lines.append('【钓竿升级】')
     next_rod = _next_fishing_rod(u)
     for name, item in SHOP.items():
-        if item.get('kind') in {'furniture', 'rod_upgrade'}:
-            if item.get('kind') != 'rod_upgrade' or not next_rod or name != next_rod['name']:
-                continue
-        extra = ''
-        price_text = f'{item["price"]} 农场币'
-        if item.get('kind') == 'seed':
-            crop_name = _seed_crop_name(str(item.get('seed') or name))
-            extra = f'｜成熟 {int(CROP_GROW_MINUTES.get(crop_name, 30))} 分钟'
-        elif item.get('kind') == 'defense':
-            price_text = f'{item["price"]} 农场币起，每个 +{SCARECROW_PRICE_INCREMENT}'
-            extra = f'｜上限 {SCARECROW_MAX_STACKS} 个'
-        elif item.get('kind') == 'rod_upgrade':
-            spec = FISHING_ROD_BY_NAME.get(name, {})
-            extra = f'｜钓竿Lv{int(spec.get("level") or 0)}/{MAX_FISHING_ROD_LEVEL}'
-        lines.append(f'• {name}｜{price_text}｜{item["desc"]}{extra}')
+        if item.get('kind') != 'rod_upgrade':
+            continue
+        if next_rod and name == next_rod['name']:
+            lines.append(_shop_item_line(name, item))
     current_rod = _current_fishing_rod(u)
     if current_rod:
-        rod_text = f'当前钓竿：Lv{current_rod["level"]}/{MAX_FISHING_ROD_LEVEL}'
+        rod_text = f'当前钓竿：Lv{current_rod["level"]}/{MAX_FISHING_ROD_LEVEL}｜路线：{_current_rod_style(u)}'
     elif next_rod:
         rod_text = f'当前钓竿：无，下一阶为 {next_rod["name"]}'
     else:
-        rod_text = '当前钓竿：已满级'
+        rod_text = f'当前钓竿：已满级｜路线：{_current_rod_style(u)}'
     lines.append(rod_text)
-    lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
-    lines.append('家具：发送“农场家具”查看小屋家具；购买仍用“农场购买 家具名”。')
-    lines.append('购买：农场购买 道具名 [数量]｜使用：使用道具 道具名')
+    lines.append('钓点：发送“钓点”；路线：发送“鱼竿路线 <稳定竿/幸运竿/巨物竿/节能竿>”。')
+    lines.append('购买：农场购买 鱼饵名 [数量] / 农场购买 鱼竿')
     return '\n'.join(lines)[:1200]
 
 
@@ -2455,7 +2481,7 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
     raw_name, count = _split_trailing_count(raw_arg, max_count=99)
     name = _normalize_shop_item_name(u, raw_name)
     if name not in SHOP:
-        return '没找到这个农场道具喵。发送“农场商店”查看。'
+        return '没找到这个农场道具喵。农业道具看“农场商店”，渔业道具看“农场渔具”。'
     item = SHOP[name]
     permanent = u.setdefault('permanent', {})
     if item['kind'] in {'permanent', 'rod_upgrade', 'furniture'} and count > 1:
@@ -2494,7 +2520,7 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
         permanent['fishing_rod_level'] = target_level
         u['updated_at'] = beijing_iso()
         _stat(u, 'fishing_rod_upgrades')
-        return f'钓竿升级成功：{name} Lv{target_level}/{MAX_FISHING_ROD_LEVEL}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。农场商店会显示下一阶钓竿。'
+        return f'钓竿升级成功：{name} Lv{target_level}/{MAX_FISHING_ROD_LEVEL}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。农场渔具会显示下一阶钓竿。'
     if item['kind'] == 'furniture':
         spec = FURNITURE.get(str(item.get('furniture') or name), {})
         slot = str(spec.get('slot') or '')
@@ -3115,7 +3141,7 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
             try:
                 warehouse_apply_changes(uid, removes={_farm_item_id(item_name): 1}, reason='use_global_farm_item')
             except WarehouseError:
-                return f'资产里没有 {item_name} 喵。发送“农场商店”可以购买。'
+                return f'资产里没有 {item_name} 喵。农业道具看“农场商店”，渔业道具看“农场渔具”。'
             u['energy'] = min(DAILY_ENERGY, int(u.get('energy', 0) or 0) + 1)
             if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
                 u['energy_updated_at'] = beijing_now().isoformat(timespec='seconds')
@@ -3136,7 +3162,7 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
         try:
             warehouse_apply_changes(uid, removes={_farm_item_id(item_name): 1}, reason='use_global_farm_item')
         except WarehouseError:
-            return f'资产里没有 {item_name} 喵。发送“农场商店”可以购买。'
+            return f'资产里没有 {item_name} 喵。农业道具看“农场商店”，渔业道具看“农场渔具”。'
         if item_name == '自动照料卡':
             buffs['auto_care_ready'] = True
             buffs['auto_care_date'] = _today()
@@ -3238,7 +3264,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_ROD_STYLE_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_ROD_STYLE_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
         or text.startswith(SPECIALIZATION_PREFIXES)
@@ -3294,6 +3320,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _choose_rod_style(u, text)
             elif text in SHOP_COMMANDS:
                 reply = _shop(u)
+            elif text in FISHING_SHOP_COMMANDS:
+                reply = _fishing_shop(u)
             elif text in FURNITURE_COMMANDS:
                 reply = _furniture_shop()
             elif text in BUILDING_COMMANDS:

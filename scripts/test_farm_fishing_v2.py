@@ -75,6 +75,19 @@ def test_fishing_spot_unlock_and_rod_style() -> None:
     assert user['permanent']['fishing_rod_style'] == '幸运竿'
 
 
+def test_shop_splits_agriculture_and_fishing_goods() -> None:
+    user = {'permanent': {}, 'stats': {}, 'dex': {}}
+    farm_shop = ironblood_farm._shop(user)
+    fishing_shop = ironblood_farm._fishing_shop(user)
+    assert '小麦种子' in farm_shop
+    assert '丰收肥料' in farm_shop
+    assert '普通鱼饵' not in farm_shop
+    assert '竹制鱼竿' not in farm_shop
+    assert '普通鱼饵' in fishing_shop
+    assert '竹制鱼竿' in fishing_shop
+    assert '小麦种子' not in fishing_shop
+
+
 def test_farm_rank_includes_fishing_boards() -> None:
     data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}, 'fishing_daily': {'date': ironblood_farm._today(), 'max_size_cm': 88, 'max_name': '鲤鱼', 'total_size_cm': 120, 'fish_kings': 1, 'junk_count': 2}}}}
     reply = ironblood_farm._rank(data)
@@ -88,5 +101,6 @@ def test_farm_rank_includes_fishing_boards() -> None:
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_spot_unlock_and_rod_style()
+    test_shop_splits_agriculture_and_fishing_goods()
     test_farm_rank_includes_fishing_boards()
     print('OK: farm fishing v2 verified')
