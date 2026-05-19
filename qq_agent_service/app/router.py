@@ -39,7 +39,6 @@ OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Pa
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
-OBSERVED_NON_AT_QQMA_MIN_CHARS = 15
 
 
 def _bot_self_id() -> str:
@@ -227,8 +226,7 @@ def _submit_observed_non_at_to_qqma(
         },
         'observed_group_chat': {
             'decision_mode': 'autonomous_reply_or_silent',
-            'source': 'qqa_non_at_text_gt_15',
-            'min_chars': OBSERVED_NON_AT_QQMA_MIN_CHARS,
+            'source': 'qqa_observed_non_at_text',
         },
     }
     try:
