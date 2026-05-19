@@ -88,8 +88,14 @@ def main() -> None:
     assert '当前关系语气参考' not in persona_context, 'affinity summary leaked into persona context'
 
     profile_path_text = str(user_profile_path('534612161'))
-    assert profile_path_text in group_message, 'user profile path missing from actual message text'
+    assert profile_path_text not in group_message, 'internal user profile path leaked into actual message text'
     assert 'profile_summary:' in group_message, 'profile summary missing from actual message text'
+    assert 'profile_user_id:' not in group_message, 'profile user_id duplicated current speaker user_id'
+    assert 'display_name:' not in group_message, 'profile display_name duplicated current speaker nickname'
+    assert 'groups_seen:' not in group_message, 'profile groups_seen should not bloat injection text'
+    assert 'WOTB:' not in group_message, 'profile WOTB duplicated current speaker binding'
+    assert 'roles:' not in group_message, 'profile roles duplicated current speaker roles'
+    assert '关系状态:' not in group_message, 'profile relationship level duplicated affinity_level'
     persona_block = group_message.split('【Alyx人设】', 1)[1].split('【当前用户消息】', 1)[0]
     assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
     assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'
@@ -101,9 +107,10 @@ def main() -> None:
     assert worker_req.get('user_recent_context', {}).get('path') == recent_context_path, 'user recent context missing from worker request'
 
     group_memory_text = str(group_memory_path('987654321'))
-    assert group_memory_text in group_message, 'group memory path/address missing from actual group message text'
-    assert 'group_memory_path:' in group_message and 'group_memory_address:' in group_message, 'group memory labels missing'
-    assert '本轮为私聊或无 group_id' in private_message, 'private-turn no-group-memory note missing'
+    assert group_memory_text in group_message, 'group memory address missing from actual group message text'
+    assert 'group_memory_path:' not in group_message and 'group_memory_address:' in group_message, 'group memory path/address duplicated or label missing'
+    assert '本轮为私聊或无 group_id' not in private_message, 'private-turn no-group-memory noise should be omitted'
+    assert 'group_memory_status: absent_for_private_turn' not in private_message, 'private-turn absent group memory status should be omitted'
 
     assert 'MUST first inspect, search, or call the relevant Alyx helpers/scripts' in group_system, 'Alyx helper MUST-first instruction missing'
     assert 'asking the owner to run scripts' in group_system, 'owner-run-script prohibition context missing'

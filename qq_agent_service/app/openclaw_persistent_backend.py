@@ -60,15 +60,33 @@ def _group_memory_lines(payload: dict[str, Any]) -> list[str]:
         return [
             '【群组记忆上下文】',
             f'group_id: {gid}',
-            f'group_memory_path: {path}',
             f'group_memory_address: {path}',
             '如需群内历史事实/人物关系/近况，请优先搜索或读取这份群组记忆，再结合 Alyx 实时查询。',
         ]
-    return [
-        '【群组记忆上下文】',
-        '本轮为私聊或无 group_id，本轮没有可用的 group memory path。',
-        f'group_memory_status: {status or "absent_for_private_turn"}',
-    ]
+    if status and status not in {'absent_for_private_turn', 'disabled'}:
+        return ['【群组记忆上下文】', f'group_memory_status: {status}']
+    return []
+
+
+def _compact_profile_summary_for_injection(profile_summary: str) -> str:
+    """Keep user-memory facts while dropping fields already injected elsewhere."""
+    duplicate_prefixes = (
+        'user_id:',
+        'display_name:',
+        'groups_seen:',
+        'WOTB:',
+        'roles:',
+        '关系状态:',
+    )
+    kept: list[str] = []
+    for raw_line in str(profile_summary or '').splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(duplicate_prefixes):
+            continue
+        kept.append(line)
+    return '\n'.join(kept).strip()
 
 
 def _user_recent_context_lines(payload: dict[str, Any]) -> list[str]:
@@ -538,12 +556,9 @@ def _message_text_for_payload(payload: dict) -> str:
         ]
         if isinstance(profile_ctx, dict):
             affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
-            profile_summary = str(profile_ctx.get('profile_summary') or '').strip()
-            profile_path = str(profile_ctx.get('profile_path') or '').strip()
+            profile_summary = _compact_profile_summary_for_injection(str(profile_ctx.get('profile_summary') or '').strip())
             ctx_lines.extend([
                 '【用户画像上下文】',
-                f"profile_user_id: {str(profile_ctx.get('user_id') or '')}",
-                f"profile_path: {profile_path}",
                 f"recent_memory_count: {int(profile_ctx.get('recent_user_memory_count', 0) or 0)}",
                 f"affinity_level: {str(affinity.get('level') or 'neutral')}",
                 f"affinity_summary: {str(affinity.get('summary') or '')[:120]}",
