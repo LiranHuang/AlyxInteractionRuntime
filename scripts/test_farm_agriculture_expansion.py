@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from qq_agent_service.skills import ironblood_farm
+
+
+def test_new_crops_and_processing_chains_are_registered() -> None:
+    for crop in ('水稻', '胡萝卜', '甜菜', '军需豆'):
+        assert crop in ironblood_farm.CROP_BY_NAME
+        assert f'{crop}种子' in ironblood_farm.SHOP
+        assert f'{crop}种子' in ironblood_farm.SEED_NAMES
+    for product in ('军需饭团', '胡萝卜浓汤', '甜菜糖浆', '铁血豆罐头', '突击口粮'):
+        assert product in ironblood_farm.PROCESS_RECIPES
+        assert product in ironblood_farm.PROCESSED_PRODUCTS
+
+
+def test_rotation_and_continuous_crop_state() -> None:
+    user = {'stats': {}}
+    note1, streak1, risk1 = ironblood_farm._plant_rotation_effect(user, '小麦')
+    note2, streak2, risk2 = ironblood_farm._plant_rotation_effect(user, '小麦')
+    note3, streak3, risk3 = ironblood_farm._plant_rotation_effect(user, '小麦')
+    note4, streak4, risk4 = ironblood_farm._plant_rotation_effect(user, '土豆')
+    assert note1 == ''
+    assert streak1 == 1 and risk1 == 0
+    assert streak2 == 2 and risk2 == 0
+    assert streak3 == 3 and risk3 > 0 and '连作预警' in note3
+    assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4
+
+
+def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
+    original_random = ironblood_farm.random.SystemRandom
+
+    class FixedRandom:
+        def random(self):
+            return 0.0
+        def choices(self, population, weights=None, k=1):
+            return [population[-1]]
+        def choice(self, seq):
+            return list(seq)[0]
+        def uniform(self, lo, hi):
+            return float(lo)
+        def randint(self, lo, hi):
+            return int(lo)
+
+    try:
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        adds, counts, disease_hit, mutations = ironblood_farm._crop_harvest_items('小麦', 5, 1, 2, disease_chance=1.0, rotation_bonus=True)
+    finally:
+        ironblood_farm.random.SystemRandom = original_random
+    assert disease_hit is True
+    assert mutations
+    assert '金芒小麦' in counts
+    assert adds[ironblood_farm._farm_item_id('金芒小麦')] >= 1
+
+
+def test_order_streak_unlocks_title() -> None:
+    original_remove = ironblood_farm._warehouse_remove_bases
+    original_count = ironblood_farm._warehouse_count_base
+    try:
+        ironblood_farm._warehouse_count_base = lambda _uid, _name: 99
+        ironblood_farm._warehouse_remove_bases = lambda *_args, **_kwargs: None
+        user = {'order': {'date': ironblood_farm._today(), 'req': {'小麦': 1}, 'farm_coins': 30, 'done': False}, 'stats': {'order_streak': 2, 'last_order_date': ironblood_farm._today()}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        reply = ironblood_farm._order('u1', user)
+    finally:
+        ironblood_farm._warehouse_remove_bases = original_remove
+        ironblood_farm._warehouse_count_base = original_count
+    assert '连续委托 3 天' in reply
+    assert '连续履约人' in reply
+    assert user['title'] == '连续履约人'
+
+
+if __name__ == '__main__':
+    test_new_crops_and_processing_chains_are_registered()
+    test_rotation_and_continuous_crop_state()
+    test_harvest_can_emit_mutation_and_disease_penalty()
+    test_order_streak_unlocks_title()
+    print('OK: farm agriculture expansion verified')

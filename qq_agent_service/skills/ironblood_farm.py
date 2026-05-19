@@ -90,10 +90,13 @@ CROPS = [
     {'name': '南瓜', 'value': 12, 'weight': 8}, {'name': '草莓', 'value': 16, 'weight': 6},
     {'name': '铁血辣椒', 'value': 24, 'weight': 3}, {'name': '银叶白菜', 'value': 32, 'weight': 2},
     {'name': '黄金麦穗', 'value': 60, 'weight': 1},
+    {'name': '水稻', 'value': 7, 'weight': 14}, {'name': '胡萝卜', 'value': 9, 'weight': 12},
+    {'name': '甜菜', 'value': 11, 'weight': 9}, {'name': '军需豆', 'value': 14, 'weight': 7},
 ]
 CROP_GROW_MINUTES = {
     '小麦': 10, '土豆': 15, '番茄': 20, '玉米': 30, '南瓜': 45,
     '草莓': 60, '铁血辣椒': 90, '银叶白菜': 120, '黄金麦穗': 180,
+    '水稻': 25, '胡萝卜': 35, '甜菜': 50, '军需豆': 75,
 }
 CROP_BY_NAME = {str(item['name']): item for item in CROPS}
 SEED_NAMES = {f'{name}种子' for name in CROP_BY_NAME}
@@ -155,6 +158,10 @@ SHOP = {
     '土豆种子': {'price': 10, 'kind': 'seed', 'seed': '土豆种子', 'count': 3, 'desc': '获得土豆种子×3'},
     '番茄种子': {'price': 16, 'kind': 'seed', 'seed': '番茄种子', 'count': 3, 'desc': '获得番茄种子×3'},
     '玉米种子': {'price': 20, 'kind': 'seed', 'seed': '玉米种子', 'count': 3, 'desc': '获得玉米种子×3'},
+    '水稻种子': {'price': 18, 'kind': 'seed', 'seed': '水稻种子', 'count': 3, 'desc': '获得水稻种子×3'},
+    '胡萝卜种子': {'price': 22, 'kind': 'seed', 'seed': '胡萝卜种子', 'count': 3, 'desc': '获得胡萝卜种子×3'},
+    '甜菜种子': {'price': 26, 'kind': 'seed', 'seed': '甜菜种子', 'count': 3, 'desc': '获得甜菜种子×3'},
+    '军需豆种子': {'price': 32, 'kind': 'seed', 'seed': '军需豆种子', 'count': 3, 'desc': '获得军需豆种子×3'},
 }
 
 FURNITURE = {
@@ -186,7 +193,7 @@ MAX_FISHING_ROD_LEVEL = max(FISHING_ROD_BY_LEVEL)
 for _rod in FISHING_RODS:
     SHOP[str(_rod['name'])] = {'price': int(_rod['price']), 'kind': 'rod_upgrade', 'rod': str(_rod['name']), 'desc': str(_rod['desc'])}
 
-SHOP_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵', '肥料': '丰收肥料', '水桶': '幸运水桶', '温室': '温室券', '照料卡': '自动照料卡', '饮料': '活力饮料', '活力': '活力饮料', '体力饮料': '活力饮料', '稻草': '稻草人', '防偷': '稻草人', '鱼竿': '鱼竿', '钓竿': '鱼竿', '钓鱼竿': '鱼竿', '复合竿': '复合鱼竿', '小麦': '小麦种子', '土豆': '土豆种子', '番茄': '番茄种子', '玉米': '玉米种子', '木桌': '简易木桌', '桌子': '简易木桌', '床': '草垫小床', '床铺': '草垫小床', '柜子': '旧木柜', '灯': '纸糊灯笼', '灯具': '纸糊灯笼'}
+SHOP_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵', '肥料': '丰收肥料', '水桶': '幸运水桶', '温室': '温室券', '照料卡': '自动照料卡', '饮料': '活力饮料', '活力': '活力饮料', '体力饮料': '活力饮料', '稻草': '稻草人', '防偷': '稻草人', '鱼竿': '鱼竿', '钓竿': '鱼竿', '钓鱼竿': '鱼竿', '复合竿': '复合鱼竿', '小麦': '小麦种子', '土豆': '土豆种子', '番茄': '番茄种子', '玉米': '玉米种子', '水稻': '水稻种子', '稻米': '水稻种子', '胡萝卜': '胡萝卜种子', '甜菜': '甜菜种子', '军需豆': '军需豆种子', '木桌': '简易木桌', '桌子': '简易木桌', '床': '草垫小床', '床铺': '草垫小床', '柜子': '旧木柜', '灯': '纸糊灯笼', '灯具': '纸糊灯笼'}
 
 BUILDINGS = {
     '谷仓': {'max': 3, 'costs': [80, 160, 300], 'desc': '每日订单奖励 +5%/级'},
@@ -207,14 +214,37 @@ SPECIALIZATION_ALIASES = {'种植': '种植户', '农夫': '种植户', '钓鱼'
 SPECIALIZATION_SWITCH_COST = 80
 SPECIALIZATION_SKILL = {'种植户': 'planting', '渔夫': 'fishing', '后勤官': 'logistics', '工匠': 'crafting'}
 SKILL_LABELS = {'planting': '种植', 'fishing': '钓鱼', 'logistics': '后勤', 'crafting': '工匠'}
-PROCESSED_PRODUCTS = {'军需面包': 10, '番茄鱼汤': 15, '战地炖菜': 18, '锦鲤便当': 24, '丰收餐包': 36}
+PROCESSED_PRODUCTS = {'军需面包': 10, '番茄鱼汤': 15, '战地炖菜': 18, '锦鲤便当': 24, '丰收餐包': 36, '军需饭团': 16, '胡萝卜浓汤': 20, '甜菜糖浆': 28, '铁血豆罐头': 34, '突击口粮': 52}
 PROCESS_RECIPES = {
     '军需面包': {'level': 1, 'req': {'小麦': 2}, 'out': {'军需面包': 1}},
     '番茄鱼汤': {'level': 1, 'req': {'番茄': 1, '鲫鱼': 1}, 'out': {'番茄鱼汤': 1}},
     '战地炖菜': {'level': 2, 'req': {'土豆': 1, '玉米': 1}, 'out': {'战地炖菜': 1}},
     '锦鲤便当': {'level': 2, 'req': {'鲤鱼': 2, '番茄': 1}, 'out': {'锦鲤便当': 1}},
     '丰收餐包': {'level': 3, 'req': {'军需面包': 1, '战地炖菜': 1}, 'out': {'丰收餐包': 1}},
+    '军需饭团': {'level': 1, 'req': {'水稻': 2}, 'out': {'军需饭团': 1}},
+    '胡萝卜浓汤': {'level': 2, 'req': {'胡萝卜': 2, '土豆': 1}, 'out': {'胡萝卜浓汤': 1}},
+    '甜菜糖浆': {'level': 2, 'req': {'甜菜': 2}, 'out': {'甜菜糖浆': 1}},
+    '铁血豆罐头': {'level': 3, 'req': {'军需豆': 2, '番茄': 1}, 'out': {'铁血豆罐头': 1}},
+    '突击口粮': {'level': 3, 'req': {'军需饭团': 1, '铁血豆罐头': 1, '甜菜糖浆': 1}, 'out': {'突击口粮': 1}},
 }
+CROP_MUTATIONS = {
+    '小麦': {'name': '金芒小麦', 'value': 18},
+    '玉米': {'name': '爆裂玉米', 'value': 24},
+    '南瓜': {'name': '巨型南瓜', 'value': 40},
+    '草莓': {'name': '水晶草莓', 'value': 48},
+    '水稻': {'name': '月光稻', 'value': 30},
+    '胡萝卜': {'name': '装甲胡萝卜', 'value': 34},
+    '甜菜': {'name': '赤晶甜菜', 'value': 38},
+    '军需豆': {'name': '铁血军需豆', 'value': 52},
+}
+MUTATION_VALUES = {str(v['name']): int(v['value']) for v in CROP_MUTATIONS.values()}
+CROP_ROTATION_FAMILIES = {
+    '小麦': '谷物', '玉米': '谷物', '水稻': '谷物', '黄金麦穗': '谷物',
+    '土豆': '根茎', '胡萝卜': '根茎', '甜菜': '根茎',
+    '番茄': '果菜', '南瓜': '果菜', '草莓': '果菜', '铁血辣椒': '果菜', '银叶白菜': '叶菜', '军需豆': '豆类',
+}
+
+
 NPCS = [
     {'name': '猫猫军需官', 'req': {'军需面包': 1}, 'reward': 18, 'line': '军需处需要一份能边巡逻边吃的干粮。'},
     {'name': '鹿鹿巡田员', 'req': {'番茄': 2, '土豆': 1}, 'reward': 22, 'line': '鹿鹿说田边补给要颜色好看一点。'},
@@ -702,6 +732,8 @@ def _farm_item_id(name: str) -> str:
     quality, base = _split_quality_name(text)
     if text in SEED_NAMES:
         return f'farm:seed:{_seed_crop_name(text)}'
+    if text in MUTATION_VALUES:
+        return f'farm:cropm:{text}'
     if base in CROP_BY_NAME:
         return f'farm:crop:{base}' if quality == '普通' else f'farm:cropq:{quality}:{base}'
     if base in _fish_product_names():
@@ -717,7 +749,7 @@ def _warehouse_count(user_id: str, name: str) -> int:
 
 def _is_base_product_name(name: str) -> bool:
     base = _split_quality_name(name)[1]
-    return base in CROP_BY_NAME or base in _fish_product_names() or base in {str(x['name']) for x in JUNK} or base in PROCESSED_PRODUCTS
+    return base in CROP_BY_NAME or base in _fish_product_names() or base in {str(x['name']) for x in JUNK} or base in PROCESSED_PRODUCTS or str(name or '').strip() in MUTATION_VALUES
 
 
 def _dex_kind_for_product_name(name: str) -> str:
@@ -730,6 +762,8 @@ def _dex_kind_for_product_name(name: str) -> str:
         return '杂物'
     if quality == '普通' and str(name or '').strip() in PROCESSED_PRODUCTS:
         return '加工品'
+    if quality == '普通' and str(name or '').strip() in MUTATION_VALUES:
+        return '变异作物'
     return ''
 
 
@@ -1083,11 +1117,17 @@ def _title(u: dict[str, Any]) -> str:
     s = u.setdefault('stats', {})
     dex_count = sum(len(v) for v in u.get('dex', {}).values() if isinstance(v, dict))
     title = '新手农夫'
+    streak = int(s.get('order_streak', 0) or 0)
     if int(s.get('orders_done', 0)) >= 7: title = '后勤模范'
+    if streak >= 3: title = '连续履约人'
+    if streak >= 7: title = '委托连胜王'
     if int(s.get('legendary_fish', 0)) > 0: title = '铁血钓王'
     if int(s.get('farm_coins_earned', 0)) >= 1000: title = '后勤富农'
     if dex_count >= 20: title = '图鉴收藏家'
     if int(s.get('golden_wheat', 0)) > 0: title = '黄金麦田主'
+    if int(s.get('crop_mutations', 0)) >= 3: title = '变异农艺师'
+    if int(s.get('continuous_crops', 0)) >= 5: title = '连作赌徒'
+    if int(s.get('rotation_bonus', 0)) >= 8: title = '轮作规划师'
     if int(s.get('building_upgrades', 0)) >= 5: title = '农场工程师'
     if int(s.get('npc_commissions_done', 0)) >= 10: title = '剧情跑腿王'
     u['title'] = title
@@ -1407,6 +1447,44 @@ def _plant_request(text: str) -> tuple[str, int]:
     return _split_trailing_count(requested, max_count=20)
 
 
+def _crop_family(crop_name: str) -> str:
+    return str(CROP_ROTATION_FAMILIES.get(str(crop_name or ''), str(crop_name or '')))
+
+
+def _plant_rotation_effect(u: dict[str, Any], crop_name: str) -> tuple[str, int, float]:
+    rotation = u.setdefault('rotation', {})
+    last_crop = str(rotation.get('last_crop') or '')
+    last_family = str(rotation.get('last_family') or '')
+    family = _crop_family(crop_name)
+    if last_crop == crop_name:
+        streak = int(rotation.get('same_crop_streak', 1) or 1) + 1
+    else:
+        streak = 1
+    disease_chance = 0.0
+    penalty = ''
+    if streak >= 3:
+        disease_chance = min(0.35, 0.08 * (streak - 2))
+        penalty = f'连作预警：{crop_name} 已连续 {streak} 茬，收获时有 {int(disease_chance * 100)}% 病虫害减产风险。'
+        _stat(u, 'continuous_crops')
+    elif last_family and last_family != family:
+        penalty = f'轮作加成：{last_family}→{family}，本茬作物变异率略升。'
+        _stat(u, 'rotation_bonus')
+    rotation.update({'last_crop': crop_name, 'last_family': family, 'same_crop_streak': streak, 'updated_at': beijing_iso()})
+    return penalty, streak, disease_chance
+
+
+def _crop_mutation_name(crop_name: str, planting_level: int, rotation_bonus: bool = False) -> str:
+    spec = CROP_MUTATIONS.get(str(crop_name or ''))
+    if not spec:
+        return ''
+    chance = 0.025 + min(0.06, max(0, int(planting_level or 0)) * 0.008)
+    if rotation_bonus:
+        chance += 0.02
+    if random.SystemRandom().random() < chance:
+        return str(spec.get('name') or '')
+    return ''
+
+
 def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
     fields = _normalize_fields(u)
     empty_fields = [item for item in fields if not str(item.get('crop') or '')]
@@ -1453,6 +1531,7 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_minutes = int(CROP_GROW_MINUTES.get(crop_name, 30))
     for idx in range(plant_count):
         field = empty_fields[idx]
+        rotation_note, rotation_streak, disease_chance = _plant_rotation_effect(u, crop_name)
         free = auto_care_uses_left > 0
         use_greenhouse = greenhouse_available and idx == 0
         if free:
@@ -1472,13 +1551,16 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         minutes = 0 if use_greenhouse else _growth_minutes_for_user(crop_name, planting_level, uid, u)
         ready_at = now + timedelta(minutes=minutes)
         ready_stamp = ready_at.isoformat(timespec='seconds')
-        field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': []})
+        field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': [], 'rotation_streak': rotation_streak, 'disease_chance': disease_chance})
         planted.append(f'{field["slot"]}号')
         ready_fields.append(field)
         event = random.SystemRandom().choice(FARM_EVENTS + (RARE_EVENTS if random.SystemRandom().random() < 0.05 else []))
         reward_text = _event_reward(uid, u, event, 'plant')
         if len(event_lines) < 3:
-            event_lines.append(f'{field["slot"]}号：{event}')
+            event_line = f'{field["slot"]}号：{event}'
+            if rotation_note:
+                event_line += f'｜{rotation_note}'
+            event_lines.append(event_line)
         if reward_text != '奖励：无' and len(reward_lines) < 3:
             reward_lines.append(f'{field["slot"]}号{reward_text}')
         _stat(u, 'farm_actions')
@@ -1581,20 +1663,29 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     return f'【铁血农场｜施肥浇水】{actor_text} 操作完成：\n{changed_text}\n每项操作让对应作物成熟时间缩短 {int(CARE_SPEEDUP_RATE * 100)}%，每个作物每项限一次。{withered_text}'[:1200]
 
 
-def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, qty_multiplier: int = 1) -> tuple[dict[str, int], dict[str, int]]:
+def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, qty_multiplier: int = 1, *, disease_chance: float = 0.0, rotation_bonus: bool = False) -> tuple[dict[str, int], dict[str, int], bool, list[str]]:
     # Yield bonuses are based on the original 1-unit crop value, not on each other.
     # 丰收日 alone: 1 + 1 = 2x; 丰收肥料 alone: 1 + 1 = 2x; both: 1 + 1 + 1 = 3x.
     weather_extra = max(0, int(crop_bonus or 0))
     fertilizer_extra = max(0, max(1, int(qty_multiplier or 1)) - 1)
     qty = max(1, 1 + weather_extra + fertilizer_extra)
+    disease_hit = bool(float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
+    if disease_hit and qty > 1:
+        qty -= 1
     adds: dict[str, int] = {}
     quality_counts: dict[str, int] = {}
+    mutations: list[str] = []
     for _ in range(qty):
-        quality = _choose_quality(planting_level, bonus=max(0, crop_bonus))
-        item_name = _quality_item_name(crop_name, quality)
+        mutation = _crop_mutation_name(crop_name, planting_level, rotation_bonus=rotation_bonus)
+        if mutation:
+            item_name = mutation
+            mutations.append(mutation)
+        else:
+            quality = _choose_quality(planting_level, bonus=max(0, crop_bonus))
+            item_name = _quality_item_name(crop_name, quality)
         adds[_farm_item_id(item_name)] = adds.get(_farm_item_id(item_name), 0) + 1
         quality_counts[item_name] = quality_counts.get(item_name, 0) + 1
-    return adds, quality_counts
+    return adds, quality_counts, disease_hit, mutations
 
 
 def _quality_counts_text(quality_counts: dict[str, int]) -> str:
@@ -1624,14 +1715,23 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         planting_level = _skill_level(u, 'planting')
         qty_multiplier = 2 if use_fertilizer else 1
         quality_bonus = crop_bonus
-        adds, quality_counts = _crop_harvest_items(crop_name, planting_level, quality_bonus, qty_multiplier)
+        rotation_bonus = int(field.get('rotation_streak', 1) or 1) <= 1
+        adds, quality_counts, disease_hit, mutations = _crop_harvest_items(crop_name, planting_level, quality_bonus, qty_multiplier, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus)
         for item_id, amount in adds.items():
             total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
         if use_fertilizer:
             fertilizer_used = True
         weather_bonus_qty += max(0, int(crop_bonus or 0))
         quality_text = _quality_counts_text(quality_counts)
-        harvested.append(f'{field["slot"]}号{quality_text}')
+        disease_text = '（连作病虫害-1份）' if disease_hit else ''
+        mutation_text = '｜变异' if mutations else ''
+        harvested.append(f'{field["slot"]}号{quality_text}{disease_text}{mutation_text}')
+        if disease_hit:
+            _stat(u, 'crop_disease_hits')
+        for mutation_name in mutations:
+            _stat(u, 'crop_mutations')
+            if _dex(u, '变异作物', mutation_name):
+                first_unlocks.append(mutation_name)
         harvested_fields.append(field)
         if crop_name == '黄金麦穗':
             _stat(u, 'golden_wheat')
@@ -2595,6 +2695,7 @@ def _sell_request(text: str) -> tuple[str, int | None, str]:
 def _sellable_value(name: str) -> int:
     base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
     base_values.update(FISH_KING_VALUES)
+    base_values.update(MUTATION_VALUES)
     base_values.update(PROCESSED_PRODUCTS)
     base_name = _split_quality_name(name)[1]
     if base_name in PROCESSED_PRODUCTS and _split_quality_name(name)[0] == '普通':
@@ -2607,6 +2708,7 @@ def _sellable_value(name: str) -> int:
 def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
     base_values.update(FISH_KING_VALUES)
+    base_values.update(MUTATION_VALUES)
     base_values.update(PROCESSED_PRODUCTS)
     requested_name, requested_count, requested_category = _sell_request(text)
     wh = _farm_warehouse_items(uid, include_special=bool(requested_name))
@@ -2694,8 +2796,16 @@ def _order(uid: str, u: dict[str, Any]) -> str:
         return '资产物品不足，订单交付失败喵。'
     _add_farm_coins(u, reward)
     order['done'] = True
+    stats = u.setdefault('stats', {})
+    last_order_date = str(stats.get('last_order_date') or '')
+    yesterday = (beijing_now() - timedelta(days=1)).strftime('%Y-%m-%d')
+    streak = int(stats.get('order_streak', 0) or 0) + 1 if last_order_date in {today, yesterday} else 1
+    stats['last_order_date'] = today
+    stats['order_streak'] = streak
     _stat(u, 'orders_done'); _gain_skill(u, 'logistics'); _title(u); u['updated_at'] = beijing_iso()
-    return f'订单完成！交付 {req_text}，获得农场币 {reward}{reward_note}。'
+    streak_note = f'｜连续委托 {streak} 天'
+    title_note = '，解锁称号：连续履约人' if streak == 3 else ('，解锁称号：委托连胜王' if streak == 7 else '')
+    return f'订单完成！交付 {req_text}，获得农场币 {reward}{reward_note}{streak_note}{title_note}。'
 
 
 def _logistics_scope(ctx: dict[str, Any]) -> str:
