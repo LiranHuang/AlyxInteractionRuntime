@@ -3,9 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 import html
 import mimetypes
+import os
 import time
 import json
 import re
+import shutil
 import urllib.request
 import urllib.error
 import uuid
@@ -33,7 +35,7 @@ from qq_agent_service.skills import all_members_counter, tank_stats, wotb_stats
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
 NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
-INBOUND_IMAGE_DIR = SERVICE_ROOT / 'state/inbound_images'
+OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
@@ -538,13 +540,32 @@ def _build_quoted_context_payload(quoted: dict[str, Any] | None) -> dict[str, An
     return {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count}
 
 
-def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str, str]:
-    suffix = Path(url.split('?', 1)[0]).suffix.lower() or '.jpg'
+def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:
+    stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(message_id or '').strip())[:80].strip('.-')
+    if not stem:
+        stem = f'img-{uuid.uuid4().hex[:8]}'
+    suffix = suffix.lower() if suffix else '.jpg'
     if suffix not in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif'}:
         suffix = '.jpg'
-    out_dir = INBOUND_IMAGE_DIR / (str(message_id or '').strip() or f'img-{uuid.uuid4().hex[:8]}')
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f'image_{index}{suffix}'
+    return f'qqagent-{stem}---image-{index}{suffix}'
+
+
+def _openclaw_inbound_image_path(message_id: str, index: int, suffix: str) -> Path:
+    OPENCLAW_INBOUND_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    return OPENCLAW_INBOUND_MEDIA_DIR / _safe_inbound_image_name(message_id, index, suffix)
+
+
+def _materialize_openclaw_inbound_image(source_path: Path, message_id: str, index: int) -> tuple[str, str]:
+    suffix = source_path.suffix.lower() or '.jpg'
+    out_path = _openclaw_inbound_image_path(message_id, index, suffix)
+    if source_path.resolve() != out_path.resolve():
+        shutil.copyfile(source_path, out_path)
+    return str(out_path.resolve()), out_path.name
+
+
+def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str, str]:
+    suffix = Path(url.split('?', 1)[0]).suffix.lower() or '.jpg'
+    out_path = _openclaw_inbound_image_path(message_id, index, suffix)
     req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent/1.0'})
     total = 0
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -557,7 +578,7 @@ def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str,
                 if total > MAX_INBOUND_IMAGE_BYTES:
                     raise ValueError('image_too_large')
                 f.write(chunk)
-    return str(out_path), out_path.name
+    return str(out_path.resolve()), out_path.name
 
 
 def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]:
@@ -573,8 +594,8 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
         if raw_path:
             candidate = Path(raw_path)
             if candidate.exists() and candidate.is_file():
-                chosen_path = str(candidate.resolve())
-                source = 'local_path'
+                chosen_path, _ = _materialize_openclaw_inbound_image(candidate, message_id, idx)
+                source = 'openclaw_inbound_media'
             else:
                 note = 'local_path_missing'
         if not chosen_path and raw_url.startswith(('http://', 'https://')):
