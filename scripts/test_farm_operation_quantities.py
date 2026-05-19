@@ -54,9 +54,9 @@ def test_scarecrow_uses_high_value_progressive_price() -> None:
     user = {'farm_coins': 1000, 'permanent': {}, 'stats': {}, 'dex': {}}
     reply = ironblood_farm._buy('u1', user, '农场购买 稻草人 2')
     assert '购买成功：稻草人×2' in reply
-    assert '-320 农场币' in reply
-    assert '下一个 280 农场币' in reply
-    assert user['farm_coins'] == 680
+    assert '-220 农场币' in reply
+    assert '下一个 140 农场币' in reply
+    assert user['farm_coins'] == 780
     assert user['permanent']['稻草人'] == 2
 
 
