@@ -13,6 +13,7 @@ from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
 from qq_agent_service.app.time_service import beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
+QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 5
 STATE_PATH = MERIT_STATE_DIR / 'qqma_daily_access.json'
 LOCK_PATH = MERIT_STATE_DIR / 'qqma_daily_access.lock'
 
@@ -58,7 +59,7 @@ def _save_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _empty_state() -> dict[str, Any]:
-    return {'version': 1, 'charges': []}
+    return {'version': 2, 'charges': []}
 
 
 def _day_key(day: str | None = None) -> str:
@@ -73,6 +74,24 @@ def _charges(data: dict[str, Any]) -> list[dict[str, Any]]:
     return raw
 
 
+def _daily_user_accesses(charges: list[dict[str, Any]], user_id: str, day: str) -> list[dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    return [
+        item for item in charges
+        if isinstance(item, dict)
+        and str(item.get('user_id') or '').strip() == uid
+        and str(item.get('date') or '').strip() == day
+    ]
+
+
+def _charge_due_for_access(access_index: int) -> bool:
+    try:
+        idx = int(access_index)
+    except Exception:
+        return True
+    return idx > 0 and (idx - 1) % QQMA_DAILY_ACCESS_CHARGE_INTERVAL == 0
+
+
 def has_daily_qqma_access(user_id: str, *, day: str | None = None) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
@@ -80,13 +99,7 @@ def has_daily_qqma_access(user_id: str, *, day: str | None = None) -> bool:
     quota_day = _day_key(day)
     with OverageLock():
         data = _load_json(STATE_PATH, _empty_state())
-        return any(
-            isinstance(item, dict)
-            and str(item.get('user_id') or '').strip() == uid
-            and str(item.get('date') or '').strip() == quota_day
-            and int(item.get('amount') or 0) > 0
-            for item in _charges(data)
-        )
+        return bool(_daily_user_accesses(_charges(data), uid, quota_day))
 
 
 def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -100,40 +113,43 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
         with OverageLock():
             data = _load_json(STATE_PATH, _empty_state())
             charges = _charges(data)
-            if any(
-                isinstance(item, dict)
-                and str(item.get('user_id') or '').strip() == uid
-                and str(item.get('date') or '').strip() == day
-                and int(item.get('amount') or 0) > 0
-                for item in charges
-            ):
-                append_audit('qqma_daily_access_reused', {'user_id': uid, 'group_id': gid, 'date': day})
-                return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': '', 'already_unlocked': True}
-            wallet, tx = deduct_merit(uid, amount, f'{day} Alyx 当日对话准入', 'qqma_daily_access', tx_type='qqma_daily_access')
+            access_index = len(_daily_user_accesses(charges, uid, day)) + 1
+            charge_due = _charge_due_for_access(access_index)
+            wallet: dict[str, Any] | None = None
+            tx: dict[str, Any] = {}
+            charged_amount = amount if charge_due else 0
+            if charge_due:
+                wallet, tx = deduct_merit(uid, amount, f'{day} Alyx 当日第 {access_index} 次对话准入', 'qqma_daily_access', tx_type='qqma_daily_access')
             charges.append({
                 'created_at': beijing_iso(),
                 'user_id': uid,
                 'group_id': gid,
                 'date': day,
-                'amount': amount,
+                'access_index': access_index,
+                'charge_due': charge_due,
+                'amount': charged_amount,
                 'tx_id': str(tx.get('tx_id') or ''),
                 'quota': (quota_info or {}).get('quota'),
                 'used': (quota_info or {}).get('used'),
             })
-            if len(charges) > 1000:
-                del charges[:-1000]
-            data['version'] = 1
+            if len(charges) > 5000:
+                del charges[:-5000]
+            data['version'] = 2
             _save_json(STATE_PATH, data)
     except MeritError as exc:
         return {'ok': False, 'error': str(exc), 'amount': amount}
-    append_audit('qqma_daily_access_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'amount': amount, 'tx_id': tx.get('tx_id')})
-    return {'ok': True, 'amount': amount, 'wallet_available': int(wallet.get('available', 0) or 0), 'tx_id': str(tx.get('tx_id') or '')}
+    if charged_amount > 0:
+        append_audit('qqma_daily_access_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'access_index': access_index, 'amount': charged_amount, 'tx_id': tx.get('tx_id')})
+        return {'ok': True, 'amount': charged_amount, 'wallet_available': int((wallet or {}).get('available', 0) or 0), 'tx_id': str(tx.get('tx_id') or ''), 'access_index': access_index}
+    append_audit('qqma_daily_access_reused', {'user_id': uid, 'group_id': gid, 'date': day, 'access_index': access_index})
+    return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': '', 'already_unlocked': True, 'access_index': access_index}
 
 
-def daily_access_charge_text(amount: int, wallet_available: int | None = None) -> str:
+def daily_access_charge_text(amount: int, wallet_available: int | None = None, access_index: int | None = None) -> str:
     suffix = f'当前可用功勋 {wallet_available}。' if wallet_available is not None else ''
-    return f'已自动扣除 {int(amount)} 功勋，解锁今日 Alyx 对话。{suffix}'.strip()
+    index_text = f'今日第 {int(access_index)} 次 Alyx 对话，' if access_index else ''
+    return f'{index_text}已自动扣除 {int(amount)} 功勋。{suffix}'.strip()
 
 
 def daily_access_insufficient_text() -> str:
-    return '今日 Alyx 对话需要 1 功勋解锁，但你的可用功勋不足。团长每日 10 次、副团长每日 5 次、master 不限额度；鹿管签到或参与活动可获得功勋。'
+    return '今日 Alyx 对话本次需要 1 功勋，但你的可用功勋不足。普通群友第 1、6、11… 次对话各扣 1 功勋；团长每日 10 次、副团长每日 5 次、master 不限额度。鹿管签到或参与活动可获得功勋。'
