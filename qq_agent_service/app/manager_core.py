@@ -48,7 +48,7 @@ KB_PIPELINE_VERSION = 'kb_pipeline_2024_versions_v3'
 KNOWLEDGE_SNIPPET_MAX_CHARS = 500
 KNOWLEDGE_SUMMARY_CHARS = 500
 KNOWLEDGE_REFERENCE_KEYWORDS = ['知识库', '文献库', '档案库', '资料库', '库里有什么', '有哪些内容', '收录了什么']
-QQMA_JSON_REPLY_CONTRACT = '输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。顶层字段固定为 reply、safety、reason、affinity；affinity 必须是对象，格式为 {delta:0, confidence:0.5, reason_tag:"unclear", reason:""}，没有亲密度变化时使用这些默认值。reply 为空字符串表示静默不回复。'
+QQMA_JSON_REPLY_CONTRACT = '输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。顶层字段固定为 user_id、reply、safety、reason、affinity；user_id 必须等于当前发言人的 user_id，用于 QQA 精确匹配回复/@目标；affinity 必须是对象，格式为 {delta:0, confidence:0.5, reason_tag:"unclear", reason:""}，没有亲密度变化时使用这些默认值。reply 为空字符串表示静默不回复。'
 
 
 def load_config() -> dict:

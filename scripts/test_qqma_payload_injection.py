@@ -122,6 +122,8 @@ def main() -> None:
     assert 'Available stickers and meanings' not in group_message, 'sticker catalog leaked into user message'
 
     assert QQMA_JSON_REPLY_SYSTEM_PROMPT in group_system, 'strict JSON schema contract missing'
+    assert 'Required top-level fields: user_id' in group_system, 'QQMA JSON user_id contract missing'
+    assert 'current_speaker user_id' in group_system, 'QQMA user_id source instruction missing'
     assert worker_req.get('group_memory_context', {}).get('path') == group_memory_text, 'group memory context missing from worker request'
 
     print('OK: QQMA payload injection verified')

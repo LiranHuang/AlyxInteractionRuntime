@@ -435,8 +435,8 @@ TECHNICAL_EXPLAIN_KEYWORDS = (
 QQMA_JSON_REPLY_SYSTEM_PROMPT = (
     'Output contract for QQMA: reply with exactly one valid JSON object parseable by JSON.parse; '
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
-    'The top-level schema is fixed: {"reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}. '
-    'Required top-level fields: reply (string), safety (string, usually "ok"), reason (string), affinity (object). '
+    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}. '
+    'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
     'Required affinity fields: delta (integer -3..3), confidence (number 0..1), reason_tag (string), reason (string). '
     'Use reply="" for intentional silence. If there is no affinity change, use delta=0, confidence=0.5, reason_tag="unclear", reason="".'
 )
@@ -453,13 +453,13 @@ QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
 QQMA_STICKER_REPLY_SYSTEM_PROMPT = (
     'Sticker contract for QQMA: stickers are enabled. You may choose at most one local sticker when it genuinely improves emotion, acknowledgement, teasing, comfort, or celebration. '
     'You MUST still output exactly the fixed JSON object. Put the sticker token only inside the JSON reply string, either alone or after/before short text, for example '
-    '{\"reply\":\"哼，知道啦 [[sticker:alyx_pout_tsundere_speechless]]\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
+    '{\"user_id\":\"<current_speaker user_id>\",\"reply\":\"哼，知道啦 [[sticker:alyx_pout_tsundere_speechless]]\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
     'Never output a raw sticker token outside JSON. Never create extra JSON fields such as sticker/stickers/image. Never invent sticker ids, markdown images, base64, or more than one sticker. If unsure, use no sticker.'
 )
 
 QQMA_MEDIA_REPLY_SYSTEM_PROMPT = (
     'Image/file reply contract for QQMA: when a tool generates or returns an image that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
-    'Example: {\"reply\":\"图来了喵\\nMEDIA:/absolute/or/allowed/path/image.png\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
+    'Example: {\"user_id\":\"<current_speaker user_id>\",\"reply\":\"图来了喵\\nMEDIA:/absolute/or/allowed/path/image.png\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
     'Do not use Markdown image syntax, do not create image/media fields, and do not leave generated images only as tool output; QQA reads standalone MEDIA lines from reply and sends them as QQ image segments.'
 )
 
@@ -854,7 +854,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         return result
     normalized_reply_obj = normalize_model_reply_with_metadata(parsed.get('reply_raw', parsed.get('reply', '')))
     reply = normalize_model_reply(normalized_reply_obj.get('reply', ''))
-    affinity_meta = ((normalized_reply_obj.get('metadata') or {}) if isinstance(normalized_reply_obj.get('metadata'), dict) else {}).get('affinity')
+    metadata = (normalized_reply_obj.get('metadata') or {}) if isinstance(normalized_reply_obj.get('metadata'), dict) else {}
+    affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
+    reply_user_id = str(metadata.get('user_id') or '').strip()
     _, nested_depth, blocked = _extract_clean_reply(parsed.get('reply', ''))
     if nested_depth > 0:
         _log('reply_json_shell_unwrapped', {'request_id': str(req.get('request_id', '') or ''), 'input_type': type(parsed.get('reply')).__name__, 'nested_depth': nested_depth, 'final_chars': len(reply), 'blocked': blocked, 'preview': str(reply or '')[:80]})
@@ -876,7 +878,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     manager_tools = _sanitize_manager_tool_observation(profile.get('manager_tools') if isinstance(profile.get('manager_tools'), dict) else {})
     result = {
         'reply': reply,
-        'metadata': {'affinity': affinity_meta} if isinstance(affinity_meta, dict) else {},
+        'metadata': {k: v for k, v in {'affinity': affinity_meta if isinstance(affinity_meta, dict) else None, 'user_id': reply_user_id or None}.items() if v is not None},
         'safety': str(parsed.get('safety', 'ok') or 'ok'),
         'reason': str(parsed.get('reason', '') or ''),
         'backend_used': str(parsed.get('backend_used', 'persistent_node_worker') or 'persistent_node_worker'),

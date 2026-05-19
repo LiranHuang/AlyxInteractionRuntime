@@ -61,6 +61,11 @@ def _append_media_directives_to_reply(reply: str, media_paths: list[str]) -> str
     return f'{body}\n{media_text}'.strip() if body else media_text
 
 
+def _normalize_reply_user_id(value: Any) -> str:
+    uid = str(value or '').strip()
+    return uid if re.fullmatch(r'\d{5,20}', uid) else ''
+
+
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -89,13 +94,20 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _extract_affinity_from_any(value: Any, max_depth: int = 4) -> dict[str, Any] | None:
+def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]:
     current = value
     depth = 0
+    found: dict[str, Any] = {}
     while depth < max_depth:
         if isinstance(current, dict):
-            if isinstance(current.get('affinity'), dict):
-                return _normalize_affinity_meta(current.get('affinity'))
+            if 'user_id' in current and not found.get('user_id'):
+                uid = _normalize_reply_user_id(current.get('user_id'))
+                if uid:
+                    found['user_id'] = uid
+            if isinstance(current.get('affinity'), dict) and not isinstance(found.get('affinity'), dict):
+                affinity = _normalize_affinity_meta(current.get('affinity'))
+                if affinity:
+                    found['affinity'] = affinity
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -104,11 +116,11 @@ def _extract_affinity_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 current = current.get('reply')
                 depth += 1
                 continue
-            return None
+            return found
         if isinstance(current, str):
             s = current.strip()
             if not s:
-                return None
+                return found
             peeled, _media = _peel_leading_media_directives(s)
             if peeled != s and (peeled.startswith('{') or peeled.startswith('[')):
                 s = peeled
@@ -118,10 +130,10 @@ def _extract_affinity_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                     depth += 1
                     continue
                 except Exception:
-                    return None
-            return None
-        return None
-    return None
+                    return found
+            return found
+        return found
+    return found
 
 
 def detect_json_shell(text: str) -> bool:
@@ -228,16 +240,16 @@ def normalize_model_reply(value: Any) -> str:
 
 def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
     text, detected, blocked, depth = extract_clean_reply(value)
-    affinity = _extract_affinity_from_any(value)
+    metadata = _extract_metadata_from_any(value)
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
     if blocked or not str(text or '').strip():
         if not blocked:
             audit('reply_extract_failed', preview=preview_text(str(value), 120), nested_depth=depth)
-        return {'reply': FALLBACK_TEXT, 'metadata': {'affinity': affinity}}
+        return {'reply': FALLBACK_TEXT, 'metadata': metadata}
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return {'reply': str(text).strip(), 'metadata': {'affinity': affinity}}
+    return {'reply': str(text).strip(), 'metadata': metadata}
 
 
 def final_outbound_text_guard(text: str) -> str:

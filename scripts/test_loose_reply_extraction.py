@@ -7,7 +7,7 @@ BAD_REPLY = '{reply:"好，主人再试一次", safety:"ok", reason:"casual"}'
 TRUNCATED_QUOTED_REPLY = '{"reply":"好，主人再试一次", "safety":"ok"'
 UNESCAPED_INNER_QUOTES_REPLY = '{"reply":"（看了看截图）好啦喵～已经把脚本里的"发送至总群"改成"发送至干部群"了！下周一14:00发提醒的时候就会说干部群啦～","safety":"ok","reason":"完成修改","affinity":{"delta":0,"confidence":0.9,"reason_tag":"task_completed","reason":"按要求完成修改"}}'
 PLAIN_REPLY = '好，主人再试一次'
-MEDIA_PREFIXED_JSON_REPLY = 'MEDIA:/tmp/cat.png\n\n{"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
+MEDIA_PREFIXED_JSON_REPLY = 'MEDIA:/tmp/cat.png\n\n{"user_id":"123456789","reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 MEDIA_SAME_LINE_JSON_REPLY = 'MEDIA:/tmp/cat.png {"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 
 
@@ -46,6 +46,7 @@ def test_media_prefixed_json_shell_unwraps_reply_and_keeps_media() -> None:
     normalized = normalize_model_reply_with_metadata(MEDIA_PREFIXED_JSON_REPLY)
     assert normalized['reply'] == expected
     assert normalized['metadata']['affinity']['delta'] == 1
+    assert normalized['metadata']['user_id'] == '123456789'
 
 
 def test_same_line_media_json_shell_unwraps_reply_and_keeps_media() -> None:
