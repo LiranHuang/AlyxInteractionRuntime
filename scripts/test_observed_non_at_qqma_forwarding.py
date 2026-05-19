@@ -137,6 +137,31 @@ def test_group_non_at_eleven_chars_is_submitted_to_qqma():
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
+
+def test_team_match_not_team_request_does_not_consume_observed_path():
+    from qq_agent_service.skills import team_match
+
+    logs: list[tuple[str, dict]] = []
+    patches = [
+        Patch(team_match, '_enabled_for_group', lambda group_id: True),
+        Patch(team_match, '_cleanup_expired', lambda: None),
+        Patch(team_match, '_acquire_team_lock', lambda: (True, object())),
+        Patch(team_match, '_release_team_lock', lambda lock_fd: None),
+        Patch(team_match, '_seen_message_exists', lambda *a, **k: False),
+        Patch(team_match, '_load_pending', lambda: {}),
+        Patch(team_match, '_load_active', lambda: {}),
+        Patch(team_match, '_load_passive', lambda: {}),
+        Patch(team_match, '_mark_seen_message', lambda *a, **k: None),
+        Patch(team_match, '_log', lambda event_type, payload: logs.append((event_type, payload))),
+    ]
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
+        result = team_match.observe_non_at_group_message(
+            '商店7500金币的590工程怎么样？',
+            {'group_id': '111840729', 'user_id': '1310056977', 'message_id': 'napcat-in-b2d47ea3'},
+        )
+    assert result == {'handled': False, 'action': 'not_team_request', 'reply': ''}
+    assert any(name == 'team_match_trigger_ignored' for name, _ in logs)
+
 def test_napcat_non_at_group_path_queues_observed_router_worker():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
@@ -287,6 +312,7 @@ if __name__ == '__main__':
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_group_non_at_ten_chars_is_not_submitted_to_qqma()
     test_group_non_at_eleven_chars_is_submitted_to_qqma()
+    test_team_match_not_team_request_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_skips_short_text()
     test_napcat_newcomer_non_at_group_path_queues_short_text()

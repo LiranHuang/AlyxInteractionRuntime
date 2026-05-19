@@ -1162,7 +1162,7 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
             if message_id:
                 _mark_seen_message(group_id, message_id, user_id)
             _log('team_match_trigger_ignored', {'group_id': group_id, 'user_id': user_id, 'trigger_reason': 'not_team_request'})
-            return {'handled': True, 'action': 'not_team_request', 'reply': ''}
+            return {'handled': False, 'action': 'not_team_request', 'reply': ''}
 
         _log('team_match_trigger_detected', {'group_id': group_id, 'user_id': user_id, 'trigger_reason': 'rule_match'})
 
