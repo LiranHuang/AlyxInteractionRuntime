@@ -110,17 +110,31 @@ def test_group_message_at_other_user_stays_observed_not_acl():
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
-def test_group_non_at_short_text_is_not_submitted_to_qqma():
+def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '短消息',
-            message_id='observed-msg-2', display_name='Leon', raw_text='短消息',
+            'group', '534612161', '1072756612', '一二三四五六七八九十',
+            message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五六七八九十',
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 0
-    assert any(e.get('event_type') == 'non_at_qqma_skipped_short' for e in events)
+    skip = next(e for e in events if e.get('event_type') == 'non_at_qqma_skipped_short')
+    assert skip['payload']['threshold'] == 10
+
+
+def test_group_non_at_eleven_chars_is_submitted_to_qqma():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '一二三四五六七八九十一',
+            message_id='observed-msg-2b', display_name='Leon', raw_text='一二三四五六七八九十一',
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
 def test_napcat_non_at_group_path_queues_observed_router_worker():
@@ -193,7 +207,7 @@ def test_napcat_non_at_group_path_skips_short_text():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -271,7 +285,8 @@ if __name__ == '__main__':
     test_observed_non_at_uses_bound_group_session()
     test_group_non_at_text_is_submitted_to_qqma_and_returns_silence()
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
-    test_group_non_at_short_text_is_not_submitted_to_qqma()
+    test_group_non_at_ten_chars_is_not_submitted_to_qqma()
+    test_group_non_at_eleven_chars_is_submitted_to_qqma()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_skips_short_text()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
