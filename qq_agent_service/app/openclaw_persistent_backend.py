@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import re
@@ -604,29 +603,12 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     req['group_memory_context'] = payload.get('group_memory_context') if isinstance(payload.get('group_memory_context'), dict) else {}
     req['quoted_context'] = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {'present': bool(str(payload.get('quoted_context_text') or '').strip()), 'text': str(payload.get('quoted_context_text') or '')[:1200]}
     req['current_user_message'] = str(payload.get('current_user_message') or '')
-    attachments = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
-    if attachments:
-        normalized_attachments: list[dict[str, Any]] = []
-        for item in attachments[:4]:
-            if not isinstance(item, dict):
-                continue
-            path_value = str(item.get('path', '') or '').strip()
-            mime_type = str(item.get('mimeType', '') or 'application/octet-stream').strip() or 'application/octet-stream'
-            file_name = str(item.get('name', '') or Path(path_value).name or 'attachment').strip() or 'attachment'
-            if not path_value:
-                continue
-            try:
-                raw = Path(path_value).read_bytes()
-            except Exception:
-                continue
-            normalized_attachments.append({
-                'type': 'image' if mime_type.startswith('image/') else 'file',
-                'mimeType': mime_type,
-                'fileName': file_name,
-                'content': base64.b64encode(raw).decode('ascii'),
-            })
-        if normalized_attachments:
-            req['attachments'] = normalized_attachments
+    image_facts = [
+        item for item in (payload.get('attachments') if isinstance(payload.get('attachments'), list) else [])[:4]
+        if isinstance(item, dict) and str(item.get('path') or '').strip()
+    ]
+    if image_facts:
+        req['image_tool_sources'] = image_facts
     return req
 
 
