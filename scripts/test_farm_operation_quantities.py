@@ -50,6 +50,16 @@ def test_process_with_quantity_uses_total_materials_and_energy() -> None:
     assert user['stats']['process_actions'] == 5
 
 
+def test_scarecrow_uses_high_value_progressive_price() -> None:
+    user = {'farm_coins': 1000, 'permanent': {}, 'stats': {}, 'dex': {}}
+    reply = ironblood_farm._buy('u1', user, '农场购买 稻草人 2')
+    assert '购买成功：稻草人×2' in reply
+    assert '-320 农场币' in reply
+    assert '下一个 280 农场币' in reply
+    assert user['farm_coins'] == 680
+    assert user['permanent']['稻草人'] == 2
+
+
 def test_process_quantity_checks_total_materials_before_changing() -> None:
     original_get = ironblood_farm.warehouse_get
     original_apply = ironblood_farm.warehouse_apply_changes
@@ -79,5 +89,6 @@ def test_process_quantity_checks_total_materials_before_changing() -> None:
 if __name__ == '__main__':
     test_buy_seed_alias_with_quantity()
     test_process_with_quantity_uses_total_materials_and_energy()
+    test_scarecrow_uses_high_value_progressive_price()
     test_process_quantity_checks_total_materials_before_changing()
     print('OK: farm operation quantities verified')

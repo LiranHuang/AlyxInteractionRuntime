@@ -32,7 +32,7 @@ STEAL_EXPOSE_SECONDS = 10 * 60
 STEAL_COOLDOWN_SECONDS = 10 * 60
 SCARECROW_MAX_STACKS = 4
 SCARECROW_STEAL_BLOCK_RATE = 0.20
-SCARECROW_PRICE_INCREMENT = 20
+SCARECROW_PRICE_INCREMENT = 80
 CARE_SPEEDUP_RATE = 0.10
 DAILY_WITHDRAW_MERIT_CAP = 5
 RECHARGE_FARM_COIN_PER_MERIT = 20
@@ -121,7 +121,7 @@ SHOP = {
     '温室券': {'price': 30, 'kind': 'item', 'item': '温室券', 'desc': '下次播种立即成熟'},
     '自动照料卡': {'price': 24, 'kind': 'item', 'item': '自动照料卡', 'desc': '今日前 3 次种田不消耗行动力'},
     '活力饮料': {'price': 10, 'kind': 'item', 'item': '活力饮料', 'desc': '使用后恢复 1 点行动力'},
-    '稻草人': {'price': 30, 'kind': 'defense', 'desc': '永久防偷概率 +20%，最多叠加 4 个'},
+    '稻草人': {'price': 120, 'kind': 'defense', 'desc': '永久防偷概率 +20%，最多叠加 4 个'},
     '小麦种子': {'price': 8, 'kind': 'seed', 'seed': '小麦种子', 'count': 3, 'desc': '获得小麦种子×3'},
     '土豆种子': {'price': 10, 'kind': 'seed', 'seed': '土豆种子', 'count': 3, 'desc': '获得土豆种子×3'},
     '番茄种子': {'price': 16, 'kind': 'seed', 'seed': '番茄种子', 'count': 3, 'desc': '获得番茄种子×3'},
