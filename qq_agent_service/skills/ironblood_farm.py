@@ -58,6 +58,7 @@ BUY_FIELD_COMMANDS = {'购买农田', '农场购买农田', '扩建农田', '农
 FISH_COMMANDS = {'钓鱼', '农场钓鱼'}
 FISHING_SPOT_COMMANDS = {'钓点', '农场钓点', '钓鱼点', '渔场'}
 FISHING_ROD_STYLE_COMMANDS = {'鱼竿路线', '钓竿路线', '选择鱼竿', '农场鱼竿'}
+FISHING_CONTEST_COMMANDS = {'钓鱼大赛', '农场钓鱼大赛', '今日钓鱼大赛'}
 SHOP_COMMANDS = {'农场商店'}
 FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小屋家具'}
 BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
@@ -1138,6 +1139,7 @@ def _help() -> str:
         '• 收获：收取成熟作物\n'
         '• 钓鱼 [钓点] [鱼饵]：获得鱼获/杂物，例如 钓鱼 深水区 夜光鱼饵\n'
         '• 钓点：查看钓点解锁；鱼竿路线 <稳定竿/幸运竿/巨物竿/节能竿>\n'
+        '• 钓鱼大赛：查看今日最大鱼、总尺寸、鱼王榜\n'
         '• 出售收成：出售全部作物/鱼获/杂物\n'
         '• 出售作物 / 出售渔获 / 出售垃圾：按类别出售\n'
         '• 农场出售 <物品名> [数量]：指定出售\n'
@@ -2201,6 +2203,24 @@ def _record_fish_size(u: dict[str, Any], base_name: str, item_name: str, size_cm
     return False, old
 
 
+def _record_daily_fishing(u: dict[str, Any], item_name: str, size_cm: int, *, fish_king: bool = False, junk: bool = False) -> None:
+    today = _today()
+    daily = u.setdefault('fishing_daily', {})
+    if daily.get('date') != today:
+        daily.clear(); daily['date'] = today; daily['max_size_cm'] = 0; daily['max_name'] = ''; daily['total_size_cm'] = 0; daily['fish_count'] = 0; daily['fish_kings'] = 0; daily['junk_count'] = 0
+    if junk:
+        daily['junk_count'] = int(daily.get('junk_count', 0) or 0) + 1
+        return
+    size = max(0, int(size_cm or 0))
+    daily['fish_count'] = int(daily.get('fish_count', 0) or 0) + 1
+    daily['total_size_cm'] = int(daily.get('total_size_cm', 0) or 0) + size
+    if fish_king:
+        daily['fish_kings'] = int(daily.get('fish_kings', 0) or 0) + 1
+    if size > int(daily.get('max_size_cm', 0) or 0):
+        daily['max_size_cm'] = size
+        daily['max_name'] = item_name
+
+
 def _fishing_adventure(uid: str, u: dict[str, Any], spot_name: str) -> str:
     r = random.SystemRandom().random()
     if r >= 0.13:
@@ -2345,6 +2365,9 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         is_record, old_size = _record_fish_size(u, base_name, item_name, size_cm)
         _stat(u, 'total_fish_size_cm', size_cm)
         record_text = f'｜尺寸：{size_cm}cm' + (f'｜新鱼王纪录！旧纪录{old_size}cm' if is_record and old_size else ('｜新鱼王纪录！' if is_record else ''))
+        _record_daily_fishing(u, item_name, size_cm, fish_king=item_name in FISH_KING_NAMES)
+    else:
+        _record_daily_fishing(u, item_name, 0, junk=True)
     if item['name'] in {'铁血锦鲤', '装甲鲟鱼'} or item_name in FISH_KING_NAMES:
         _stat(u, 'legendary_fish')
     if item_name in FISH_KING_NAMES:
@@ -3149,6 +3172,44 @@ def asset_snapshot(user_id: str) -> dict[str, int] | None:
         return None
 
 
+def _fishing_contest(data: dict[str, Any]) -> str:
+    users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
+    today = _today()
+    rows = []
+    for uid, u in users.items():
+        if not isinstance(u, dict):
+            continue
+        daily = u.get('fishing_daily') if isinstance(u.get('fishing_daily'), dict) else {}
+        if daily.get('date') != today:
+            continue
+        rows.append({
+            'name': u.get('name') or uid,
+            'max': int(daily.get('max_size_cm', 0) or 0),
+            'max_name': str(daily.get('max_name') or ''),
+            'total': int(daily.get('total_size_cm', 0) or 0),
+            'kings': int(daily.get('fish_kings', 0) or 0),
+            'junk': int(daily.get('junk_count', 0) or 0),
+        })
+    def lines_for(key: str, suffix: str = '') -> list[str]:
+        out = sorted(rows, key=lambda r: r[key], reverse=True)[:5]
+        if not out:
+            return ['暂无，今天还没人上称。']
+        result = []
+        for i, r in enumerate(out, start=1):
+            detail = f'｜{r["max_name"]}' if key == 'max' and r.get('max_name') else ''
+            result.append(f'{i}. {r["name"]}（{r[key]}{suffix}{detail}）')
+        return result
+    lines = ['【铁血农场｜今日钓鱼大赛】', '最大单鱼：']
+    lines.extend(lines_for('max', 'cm'))
+    lines.append('总渔获尺寸：')
+    lines.extend(lines_for('total', 'cm'))
+    lines.append('鱼王数量：')
+    lines.extend(lines_for('kings'))
+    lines.append('垃圾王：')
+    lines.extend(lines_for('junk'))
+    return '\n'.join(lines)[:1200]
+
+
 def _rank(data: dict[str, Any]) -> str:
     users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
     rows = []
@@ -3177,7 +3238,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_ROD_STYLE_COMMANDS | SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_ROD_STYLE_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
         or text.startswith(SPECIALIZATION_PREFIXES)
@@ -3227,6 +3288,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _fish(uid, u, text, data)
             elif text in FISHING_SPOT_COMMANDS:
                 reply = _fishing_spots_reply(u)
+            elif text in FISHING_CONTEST_COMMANDS:
+                reply = _fishing_contest(data)
             elif text in FISHING_ROD_STYLE_COMMANDS or re.match(r'^(鱼竿路线|钓竿路线|选择鱼竿|农场鱼竿)\s*\S*', text):
                 reply = _choose_rod_style(u, text)
             elif text in SHOP_COMMANDS:

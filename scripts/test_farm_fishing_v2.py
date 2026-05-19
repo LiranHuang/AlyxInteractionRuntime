@@ -58,6 +58,8 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     assert calls['adds'], 'fish/junk catch should be added to warehouse'
     assert user['fishing_records'], 'fish size record should be persisted in farm state'
     assert int(user['stats']['max_fish_size_cm']) > 0
+    assert user['fishing_daily']['date'] == ironblood_farm._today()
+    assert int(user['fishing_daily']['max_size_cm']) > 0
 
 
 def test_fishing_spot_unlock_and_rod_style() -> None:
@@ -74,10 +76,13 @@ def test_fishing_spot_unlock_and_rod_style() -> None:
 
 
 def test_farm_rank_includes_fishing_boards() -> None:
-    data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}}}}
+    data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}, 'fishing_daily': {'date': ironblood_farm._today(), 'max_size_cm': 88, 'max_name': '鲤鱼', 'total_size_cm': 120, 'fish_kings': 1, 'junk_count': 2}}}}
     reply = ironblood_farm._rank(data)
+    contest = ironblood_farm._fishing_contest(data)
     assert '最大单鱼榜(cm)' in reply
     assert '鱼王数量榜' in reply
+    assert '今日钓鱼大赛' in contest
+    assert '垃圾王' in contest
 
 
 if __name__ == '__main__':
