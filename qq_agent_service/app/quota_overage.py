@@ -12,9 +12,9 @@ from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, appe
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
 from qq_agent_service.app.time_service import beijing_iso
 
-OVERAGE_DAILY_UNLOCK_COST = 1
-STATE_PATH = MERIT_STATE_DIR / 'quota_overage.json'
-LOCK_PATH = MERIT_STATE_DIR / 'quota_overage.lock'
+QQMA_DAILY_ACCESS_COST = 1
+STATE_PATH = MERIT_STATE_DIR / 'qqma_daily_access.json'
+LOCK_PATH = MERIT_STATE_DIR / 'qqma_daily_access.lock'
 
 
 class OverageLock:
@@ -58,7 +58,7 @@ def _save_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _empty_state() -> dict[str, Any]:
-    return {'version': 3, 'charges': []}
+    return {'version': 1, 'charges': []}
 
 
 def _day_key(day: str | None = None) -> str:
@@ -73,7 +73,7 @@ def _charges(data: dict[str, Any]) -> list[dict[str, Any]]:
     return raw
 
 
-def has_overage_unlock(user_id: str, *, day: str | None = None) -> bool:
+def has_daily_qqma_access(user_id: str, *, day: str | None = None) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
         return False
@@ -89,10 +89,10 @@ def has_overage_unlock(user_id: str, *, day: str | None = None) -> bool:
         )
 
 
-def charge_overage_merit(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None) -> dict[str, Any]:
+def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     gid = str(group_id or '').strip()
-    amount = OVERAGE_DAILY_UNLOCK_COST
+    amount = QQMA_DAILY_ACCESS_COST
     if not uid:
         return {'ok': False, 'error': 'missing_user_id', 'amount': amount}
     day = _day_key(str((quota_info or {}).get('date') or ''))
@@ -107,9 +107,9 @@ def charge_overage_merit(user_id: str, group_id: str | None, cost: int = 1, *, q
                 and int(item.get('amount') or 0) > 0
                 for item in charges
             ):
-                append_audit('quota_overage_daily_unlock_reused', {'user_id': uid, 'group_id': gid, 'date': day})
+                append_audit('qqma_daily_access_reused', {'user_id': uid, 'group_id': gid, 'date': day})
                 return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': '', 'already_unlocked': True}
-            wallet, tx = deduct_merit(uid, amount, f'{day} Alyx 超额对话每日解锁', 'quota_overage', tx_type='quota_overage')
+            wallet, tx = deduct_merit(uid, amount, f'{day} Alyx 当日对话准入', 'qqma_daily_access', tx_type='qqma_daily_access')
             charges.append({
                 'created_at': beijing_iso(),
                 'user_id': uid,
@@ -122,23 +122,18 @@ def charge_overage_merit(user_id: str, group_id: str | None, cost: int = 1, *, q
             })
             if len(charges) > 1000:
                 del charges[:-1000]
-            data['version'] = 3
+            data['version'] = 1
             _save_json(STATE_PATH, data)
     except MeritError as exc:
         return {'ok': False, 'error': str(exc), 'amount': amount}
-    append_audit('quota_overage_merit_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'amount': amount, 'tx_id': tx.get('tx_id')})
+    append_audit('qqma_daily_access_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'amount': amount, 'tx_id': tx.get('tx_id')})
     return {'ok': True, 'amount': amount, 'wallet_available': int(wallet.get('available', 0) or 0), 'tx_id': str(tx.get('tx_id') or '')}
 
 
-def overage_confirmation_prompt(quota_info: dict[str, Any] | None = None) -> str:
-    quota = int((quota_info or {}).get('quota', 0) or 0)
-    return f'今日免费 Alyx 对话额度已用完喵。你当前每日额度是 {quota} 次；首次超额会自动扣除 1 功勋解锁今日后续 Alyx 对话。'
-
-
-def overage_confirmation_text(amount: int, wallet_available: int | None = None) -> str:
+def daily_access_charge_text(amount: int, wallet_available: int | None = None) -> str:
     suffix = f'当前可用功勋 {wallet_available}。' if wallet_available is not None else ''
-    return f'已扣除 {int(amount)} 功勋解锁今日后续 Alyx 对话。{suffix}'.strip()
+    return f'已自动扣除 {int(amount)} 功勋，解锁今日 Alyx 对话。{suffix}'.strip()
 
 
-def overage_insufficient_text() -> str:
-    return '今日免费 Alyx 对话额度已用完喵；首次超额需要 1 功勋解锁今日后续 Alyx 对话，但你的可用功勋不足。鹿管签到或参与活动可获得功勋。'
+def daily_access_insufficient_text() -> str:
+    return '今日 Alyx 对话需要 1 功勋解锁，但你的可用功勋不足。团长每日 10 次、副团长每日 5 次、master 不限额度；鹿管签到或参与活动可获得功勋。'

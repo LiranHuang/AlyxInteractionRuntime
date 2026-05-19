@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from qq_agent_service.app import group_level_quota
+
+
+class Patch:
+    def __init__(self, obj, name, value):
+        self.obj = obj
+        self.name = name
+        self.value = value
+        self.old = getattr(obj, name)
+
+    def __enter__(self):
+        setattr(self.obj, self.name, self.value)
+
+    def __exit__(self, *_):
+        setattr(self.obj, self.name, self.old)
+
+
+def _snapshot_for(role: str, used: int = 0):
+    def fake_user_role(user_id):
+        return role
+
+    def fake_member_info(group_id, user_id, refresh=False):
+        return {'ok': True, 'data': {'group_id': str(group_id), 'user_id': str(user_id), 'role': 'member', 'level': 20}, 'source': 'test'}
+
+    usage_key = f'group:g1:user:{role}'
+    usage = {'2026-05-18': {usage_key: {'used': used, 'quota': 0, 'role': 'member'}}} if used else {}
+    with Patch(group_level_quota, 'user_role', fake_user_role), Patch(group_level_quota, 'get_member_level_info', fake_member_info), Patch(group_level_quota, 'current_quota_day', lambda: '2026-05-18'), Patch(group_level_quota, '_load_json', lambda path, default: usage):
+        return group_level_quota.get_member_quota_snapshot('g1', role)
+
+
+def test_master_unlimited_quota():
+    snap = _snapshot_for('system_master')
+    assert snap['quota'] == -1
+    assert snap['remaining'] == -1
+    assert snap['acl_role'] == 'system_master'
+
+
+def test_leader_has_ten_daily_free_quota():
+    snap = _snapshot_for('leader', used=9)
+    assert snap['quota'] == 10
+    assert snap['used'] == 9
+    assert snap['remaining'] == 1
+    assert snap['acl_role'] == 'leader'
+
+
+def test_deputy_has_five_daily_free_quota():
+    snap = _snapshot_for('deputy', used=5)
+    assert snap['quota'] == 5
+    assert snap['used'] == 5
+    assert snap['remaining'] == 0
+    assert snap['acl_role'] == 'deputy'
+
+
+def test_normal_member_has_zero_free_quota_and_paid_gate():
+    snap = _snapshot_for('normal_member')
+    assert snap['quota'] == 0
+    assert snap['used'] == 0
+    assert snap['remaining'] == 0
+    assert snap['acl_role'] == 'normal_member'
+    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
+        checked = group_level_quota.check_group_level_quota('g1', 'normal_member')
+    assert checked['allowed'] is False
+
+
+def test_rules_text_matches_current_policy():
+    text = group_level_quota.quota_rules_text()
+    assert 'master：不限额度，不扣功勋' in text
+    assert '团长：10 次/天免费额度' in text
+    assert '副团长：5 次/天免费额度' in text
+    assert '其他群友：当天首次 Alyx 对话自动扣除 1 功勋' in text
+
+
+if __name__ == '__main__':
+    test_master_unlimited_quota()
+    test_leader_has_ten_daily_free_quota()
+    test_deputy_has_five_daily_free_quota()
+    test_normal_member_has_zero_free_quota_and_paid_gate()
+    test_rules_text_matches_current_policy()
+    print('OK: QQMA daily access role quotas verified')

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import yaml
 
-from qq_agent_service.app.acl import load_acl
+from qq_agent_service.app.acl import ROLE_DEPUTY, ROLE_LEADER, ROLE_NORMAL_MEMBER, ROLE_SYSTEM_MASTER, user_role
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -22,8 +22,10 @@ CACHE_PATH = STATE_DIR / 'member_level_cache.json'
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 CACHE_TTL_SECONDS = 6 * 3600
 DEFAULT_TZ = 'Asia/Shanghai'
-MASTER_USER_ID = '534612161'
 UNLIMITED_QUOTA = -1
+LEADER_DAILY_QUOTA = 10
+DEPUTY_DAILY_QUOTA = 5
+PAID_MEMBER_DAILY_QUOTA = 0
 
 SELF_QUERY_COMMANDS = {'查我的群等级', '我的群等级'}
 RULES_COMMANDS = {'群等级额度', '每日对话次数规则'}
@@ -111,53 +113,15 @@ def _parse_level_value(value: Any) -> int | None:
         return None
 
 
-def _default_quota() -> int:
-    try:
-        return int((_quota_cfg().get('default_daily_quota') or 5))
-    except Exception:
-        return 5
-
-
-def _is_master_user(user_id: str | None) -> bool:
-    uid = str(user_id or '').strip()
-    if not uid:
-        return False
-    acl = load_acl()
-    return uid == MASTER_USER_ID or uid == str(acl.get('master') or '')
-
-
-def _vip_role_quota(role: str | None) -> int | None:
-    vip = _quota_cfg().get('vip_roles', {}) or {}
-    if not isinstance(vip, dict):
-        return None
-    key = str(role or '').strip().lower()
-    if key in vip:
-        try:
-            return int(vip[key])
-        except Exception:
-            return None
-    return None
-
-
-def quota_for_member(level: int | None, role: str | None) -> int:
-    vip_quota = _vip_role_quota(role)
-    if vip_quota is not None:
-        return vip_quota
-    rules = _quota_cfg().get('level_rules', {}) or {}
-    if isinstance(rules, dict) and level is not None:
-        for band, quota in rules.items():
-            text = str(band or '').strip()
-            if '-' not in text:
-                continue
-            left, right = text.split('-', 1)
-            try:
-                start = int(left.strip())
-                end = int(right.strip())
-                if start <= level <= end:
-                    return int(quota)
-            except Exception:
-                continue
-    return _default_quota()
+def _acl_role_quota(user_id: str | None) -> tuple[str, int]:
+    role = user_role(user_id)
+    if role == ROLE_SYSTEM_MASTER:
+        return role, UNLIMITED_QUOTA
+    if role == ROLE_LEADER:
+        return role, LEADER_DAILY_QUOTA
+    if role == ROLE_DEPUTY:
+        return role, DEPUTY_DAILY_QUOTA
+    return ROLE_NORMAL_MEMBER, PAID_MEMBER_DAILY_QUOTA
 
 
 def _napcat_cfg() -> dict[str, Any]:
@@ -243,8 +207,8 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
     role = str(level_data.get('role') or 'member') if isinstance(level_data, dict) else 'member'
     level = level_data.get('level') if isinstance(level_data, dict) else None
     level_available = bool(level_info.get('ok')) and level is not None
-    is_master = _is_master_user(uid)
-    quota = UNLIMITED_QUOTA if is_master else quota_for_member(level if isinstance(level, int) else None, role)
+    acl_role, quota = _acl_role_quota(uid)
+    is_master = acl_role == ROLE_SYSTEM_MASTER
     day = current_quota_day()
     usage = _load_json(USAGE_PATH, {})
     day_bucket = usage.get(day, {}) if isinstance(usage, dict) else {}
@@ -257,6 +221,7 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
         'user_id': uid,
         'level': level if isinstance(level, int) else None,
         'role': role,
+        'acl_role': acl_role,
         'is_master': is_master,
         'quota': quota,
         'used': used,
@@ -306,17 +271,11 @@ def increment_group_level_usage(group_id: str | None, user_id: str | None) -> di
 
 
 def quota_rules_text() -> str:
-    cfg = _quota_cfg()
-    lines = ['群等级额度规则：']
-    rules = cfg.get('level_rules', {}) or {}
-    for band, quota in rules.items():
-        lines.append(f'{band}级：{quota}次/天')
-    vip = cfg.get('vip_roles', {}) or {}
-    if isinstance(vip, dict):
-        for role, quota in vip.items():
-            lines.append(f'{role}：{quota}次/天')
-    lines.append('master：不限')
-    lines.append(f'默认额度：{_default_quota()}次/天')
+    lines = ['Alyx 对话功勋/额度规则：']
+    lines.append('master：不限额度，不扣功勋')
+    lines.append(f'团长：{LEADER_DAILY_QUOTA} 次/天免费额度')
+    lines.append(f'副团长：{DEPUTY_DAILY_QUOTA} 次/天免费额度')
+    lines.append('其他群友：当天首次 Alyx 对话自动扣除 1 功勋，解锁当天后续对话')
     return '\n'.join(lines)[:1400]
 
 
