@@ -820,9 +820,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not newcomer_active and len(cleaned) <= 10:
             audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10}})
             return '__NO_REPLY__', audit_events
-        quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, cleaned, message_id, audit_events)
-        if not quota_allowed:
-            return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
         if newcomer_active:
             try:
                 result = submit_newcomer_non_at_message(

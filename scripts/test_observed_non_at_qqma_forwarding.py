@@ -72,9 +72,12 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     assert payload['observed_group_chat']['decision_mode'] == 'autonomous_reply_or_silent'
     assert payload['current_user_message'] == '这是一条超过十五个字的普通群聊测试消息'
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
     assert 'group_memory_path' in prompt
     assert 'search or read the provided group_memory_path' in prompt
+    assert 'much higher reply threshold than @ messages' in prompt
+    assert 'When uncertain, be silent' in prompt
 
 
 def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
@@ -88,6 +91,7 @@ def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
+    assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
