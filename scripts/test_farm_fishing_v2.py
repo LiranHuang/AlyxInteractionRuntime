@@ -62,6 +62,38 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     assert int(user['fishing_daily']['max_size_cm']) > 0
 
 
+
+def test_fishing_events_are_spot_specific() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_random = ironblood_farm.random.SystemRandom
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        expected = {
+            '池塘': '池塘边的浮萍轻轻分开',
+            '河湾': '河湾回流轻轻打转',
+            '废弃码头': '废弃码头的木桩晃了一下',
+            '深水区': '深水区的浮漂猛地一顿',
+        }
+        for spot, phrase in expected.items():
+            user = {
+                'energy': 10,
+                'energy_date': ironblood_farm._today(),
+                'energy_updated_at': ironblood_farm.beijing_iso(),
+                'buildings': {'鱼塘': 3},
+                'permanent': {'fishing_rod_level': 2},
+                'skills': {'fishing': 999},
+                'stats': {},
+                'dex': {},
+                'buffs': {},
+            }
+            reply = ironblood_farm._fish('u1', user, f'钓鱼 {spot}', {})
+            assert f'【铁血农场｜钓鱼】{spot}' in reply
+            assert phrase in reply
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm.random.SystemRandom = original_random
+
 def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
     user = {'buildings': {}, 'skills': {'fishing': 0}, 'permanent': {}, 'stats': {}, 'dex': {}}
     reply = ironblood_farm._fish('u1', {**user, 'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buffs': {}}, '钓鱼 深水区')
@@ -97,6 +129,7 @@ def test_farm_rank_includes_fishing_boards() -> None:
 
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
+    test_fishing_events_are_spot_specific()
     test_fishing_spot_unlock_and_rod_upgrade_only()
     test_shop_splits_agriculture_and_fishing_goods()
     test_farm_rank_includes_fishing_boards()

@@ -320,6 +320,48 @@ FISH_EVENTS = [
     '旁边的鸭子路过，留下一个不太可信的战术建议。', '你感觉鱼就在附近，只是它还没想好台词。',
     '风把水面吹皱，像一张写满待办的纸。', '鱼竿微微发沉，你和水下开始短暂谈判。',
 ]
+FISHING_SPOT_EVENTS = {
+    '池塘': [
+        '池塘边的浮萍轻轻分开，像给鱼钩让出一条小路。',
+        '浅水里冒出一串小泡泡，入门钓点今天很配合。',
+        '田边水车慢慢转着，鱼漂也跟着稳稳点头。',
+        '一只青蛙跳上岸边石头，对你的抛竿姿势表示围观。',
+        '池塘水面平得像后勤账本，偶尔被小鱼划出一条线。',
+        '岸边草叶晃了一下，像在提醒你别太用力。',
+        '小鱼在浅水区绕了一圈，像是在试探新来的钓手。',
+        '池塘边的木牌吱呀一声，写着“稳定发挥也是发挥”。',
+    ],
+    '河湾': [
+        '河湾回流轻轻打转，把鱼线带出一道弯弯的弧。',
+        '水流从石缝间穿过，像在低声通报鱼群位置。',
+        '河湾拐角泛起银光，一小群鱼顺流巡逻。',
+        '漂来的树叶绕着浮漂转了一圈，像临时侦察兵。',
+        '远处水声忽快忽慢，河湾今天有点活泼。',
+        '鱼线被缓流轻轻牵走，你顺势调整了角度。',
+        '河岸泥印很新，似乎刚有鹿来这里喝水。',
+        '回水处忽然一沉，像有什么在下面换班。',
+    ],
+    '废弃码头': [
+        '废弃码头的木桩晃了一下，水下像藏着旧补给。',
+        '锈链碰到岸边，叮当一声，把鱼群吓得重新排队。',
+        '水面漂来一小片油光，码头味和后勤味都很重。',
+        '旧缆绳缠住鱼线片刻，你把它稳稳解开。',
+        '码头阴影下闪过黑影，像一辆小坦克从水里路过。',
+        '废木板下面冒出气泡，似乎有鱼在检查库存。',
+        '一个破浮标撞上岸边，提醒你这里杂物也很多。',
+        '码头尽头传来吱呀声，像旧时代在给你打拍子。',
+    ],
+    '深水区': [
+        '深水区的浮漂猛地一顿，水下黑影慢慢掠过。',
+        '寒意从鱼线传上来，像深处有什么正在观察你。',
+        '远处水面忽然隆起又平复，大家都假装没看见。',
+        '深水回声很低，鱼竿每一次颤动都显得更认真。',
+        '银色涟漪从深处扩散，像一枚沉默的勋章。',
+        '你感觉鱼线另一端不是鱼，是一场小型拉锯战。',
+        '深水区风声变轻，浮漂却突然有了重量。',
+        '水下传来沉闷一拽，你和未知大鱼短暂对峙。',
+    ],
+}
 ENERGY_REWARD_EVENTS = {'后勤小队回来蹭饭，顺手帮你干了一点活。', '小型彩虹落在田埂上，今天适合许愿。', '一块石头被你挪开，下面全是好土。'}
 RARE_EVENTS = ['农场流星雨擦过天边，今晚适合收藏。', '隐藏鱼塘短暂开放，只有老农能看见路。', '神秘商人打了个折又消失了。', '黄金麦穗在阳光下闪了一下。', '铁血锦鲤跃出水面，像在点名。']
 
@@ -2328,6 +2370,14 @@ def _fishing_adventure(uid: str, u: dict[str, Any], spot_name: str) -> str:
     return f'奇遇：{spot_name} 有大鱼擦线而过，没上岸，但你的钓鱼熟练度涨了一点。'
 
 
+def _fishing_event_pool(spot_name: str, *, include_rare: bool = True) -> list[str]:
+    spot_events = list(FISHING_SPOT_EVENTS.get(str(spot_name or '').strip(), []))
+    events = spot_events + list(FISH_EVENTS)
+    if include_rare and random.SystemRandom().random() < 0.08:
+        events += list(RARE_EVENTS)
+    return events or list(FISH_EVENTS)
+
+
 def _fish_line_break_chance(bonus: int, use_bait: bool, fishing_level: int = 0, break_delta: float = 0.0) -> float:
     chance = 0.04
     chance += max(0, -int(bonus or 0)) * 0.01
@@ -2446,7 +2496,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         _stat(u, 'legendary_fish')
     if item_name in FISH_KING_NAMES:
         _stat(u, 'fish_kings')
-    event = random.SystemRandom().choice(FISH_EVENTS + (RARE_EVENTS if random.SystemRandom().random() < 0.08 else []))
+    event = random.SystemRandom().choice(_fishing_event_pool(spot_name))
     reward_text = _event_reward(uid, u, event, 'fish')
     adventure_text = _fishing_adventure(uid, u, spot_name)
     _stat(u, 'fish_actions')
