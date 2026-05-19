@@ -215,7 +215,9 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
-    return 'observed' if str((payload or {}).get('task_type') or '').strip() == 'observed_group_chat' else ''
+    # Group QQMA sessions are one-to-one by group_id. Non-@ observed messages
+    # share the same bound group session instead of creating a separate lane.
+    return ''
 
 
 def build_conversation_id(group_id: str | None, user_id: str | None, lane: str = '') -> str:

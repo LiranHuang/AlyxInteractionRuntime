@@ -39,27 +39,28 @@ def _base_patches(calls: list[dict]):
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
         Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
+        Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': True}}) or (True, None, {'allowed': True}))),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
     ]
 
 
-def test_observed_non_at_uses_separate_session_lane():
+def test_observed_non_at_uses_bound_group_session():
     normal_route = route_key_for('group', '1072756612', '')
     observed_route = route_key_for('group', '1072756612', '', 'observed')
     assert normal_route == 'group:1072756612'
-    assert observed_route == 'group:1072756612:observed'
-    assert session_key_for_route(normal_route) != session_key_for_route(observed_route)
+    assert observed_route == 'group:1072756612'
+    assert session_key_for_route(normal_route) == session_key_for_route(observed_route)
 
     normal_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1')
-    observed_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', 'observed')
+    observed_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat'}))
     assert normal_conversation == normal_route
-    assert observed_conversation == observed_route
+    assert observed_conversation == normal_route
 
 
 def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
             message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
@@ -79,7 +80,7 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
 def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with Patch(router, 'has_access', lambda user_id: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with Patch(router, 'has_access', lambda user_id: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
             'group', '2397221229', '766842021', '饭鸡最喜欢的玩家be like啊',
             message_id='observed-msg-acl', display_name='a7v', raw_text='饭鸡最喜欢的玩家be like啊',
@@ -97,7 +98,7 @@ def test_group_message_at_other_user_stays_observed_not_acl():
         {'type': 'at', 'data': {'qq': '123456789', 'name': 'SW-SNIPER'}},
         {'type': 'text', 'data': {'text': ' 这是一条@别人的普通群聊长消息'}},
     ]
-    with Patch(router, 'has_access', lambda user_id: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with Patch(router, 'has_access', lambda user_id: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
             'group', '2397221229', '766842021', '@123456789 这是一条@别人的普通群聊长消息',
             message_id='observed-msg-at-other', display_name='a7v', raw_text='[CQ:at,qq=123456789] 这是一条@别人的普通群聊长消息', message_segments=segments,
@@ -109,19 +110,17 @@ def test_group_message_at_other_user_stays_observed_not_acl():
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
-def test_group_non_at_short_text_is_submitted_to_qqma():
+def test_group_non_at_short_text_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14]:
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '短消息',
             message_id='observed-msg-2', display_name='Leon', raw_text='短消息',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    assert calls[0]['payload']['current_user_message'] == '短消息'
-    assert calls[0]['payload']['observed_group_chat']['source'] == 'qqa_observed_non_at_text'
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert len(calls) == 0
+    assert any(e.get('event_type') == 'non_at_qqma_skipped_short' for e in events)
 
 
 def test_napcat_non_at_group_path_queues_observed_router_worker():
@@ -142,9 +141,11 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
+    old_active = main.active_newcomer_followup
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
+        main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'napcat-observed-test'},
             {'message_type': 'group'},
@@ -165,13 +166,14 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
+        main.active_newcomer_followup = old_active
     assert queued is True
     assert len(started) == 1
     assert started[0]['target'] is main._process_napcat_message_async
     assert started[0]['args'][8] == '894271601'
 
 
-def test_napcat_non_at_group_path_queues_short_text():
+def test_napcat_non_at_group_path_skips_short_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -186,13 +188,45 @@ def test_napcat_non_at_group_path_queues_short_text():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
+    old_active = main.active_newcomer_followup
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
+        main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is False
+    assert len(started) == 0
+
+
+def test_napcat_newcomer_non_at_group_path_queues_short_text():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_newcomer_short_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            pass
+        def start(self):
+            started.append({})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda *a, **k: None
+        main.active_newcomer_followup = lambda *a, **k: {'active': True}
+        queued = main._queue_observed_non_at_group_message({'message_id': 'newcomer-short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=False)
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
     assert queued is True
     assert len(started) == 1
 
@@ -212,10 +246,12 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
+    old_active = main.active_newcomer_followup
     events: list[tuple[str, dict]] = []
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
+        main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'memory-missing'}, {}, False,
             '这是一条超过十五个字但未入群记忆的消息', '这是一条超过十五个字但未入群记忆的消息', [],
@@ -225,17 +261,19 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
+        main.active_newcomer_followup = old_active
     assert queued is False
     assert started == []
     assert any(name == 'non_at_group_observed_queue_blocked_memory_missing' for name, _ in events)
 
 
 if __name__ == '__main__':
-    test_observed_non_at_uses_separate_session_lane()
+    test_observed_non_at_uses_bound_group_session()
     test_group_non_at_text_is_submitted_to_qqma_and_returns_silence()
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
-    test_group_non_at_short_text_is_submitted_to_qqma()
+    test_group_non_at_short_text_is_not_submitted_to_qqma()
     test_napcat_non_at_group_path_queues_observed_router_worker()
-    test_napcat_non_at_group_path_queues_short_text()
+    test_napcat_non_at_group_path_skips_short_text()
+    test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
     print('OK: observed non-at QQMA forwarding verified')

@@ -802,7 +802,17 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             )
         else:
             audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
-        if active_newcomer_followup(group_id, user_id) and cleaned:
+        newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+        if not cleaned:
+            audit_events.append({'event_type': 'non_at_qqma_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
+            return '__NO_REPLY__', audit_events
+        if not newcomer_active and len(cleaned) <= 15:
+            audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 15}})
+            return '__NO_REPLY__', audit_events
+        quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, cleaned, message_id, audit_events)
+        if not quota_allowed:
+            return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
+        if newcomer_active:
             try:
                 result = submit_newcomer_non_at_message(
                     group_id=str(group_id or ''),

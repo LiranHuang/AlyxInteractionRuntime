@@ -85,6 +85,7 @@ def run() -> dict:
         orig_active = router.active_newcomer_followup
         orig_submit = router.submit_newcomer_non_at_message
         orig_observed = router._submit_observed_non_at_to_qqma
+        orig_quota = router._handle_group_quota_for_qqma
         orig_wotb = router.wotb_stats._looks_like_wotb_command
         orig_tank = router.tank_stats.is_tank_stats_command
         try:
@@ -99,6 +100,7 @@ def run() -> dict:
             router.active_newcomer_followup = lambda group_id, user_id: {'group_id': str(group_id), 'user_id': str(user_id)}
             router.submit_newcomer_non_at_message = lambda **kw: submitted.append(dict(kw)) or {'submitted': True, 'session_key': 'agent:qqmanageragent:conv:group'}
             router._submit_observed_non_at_to_qqma = lambda **kw: (_ for _ in ()).throw(AssertionError('observed lane should not be used for active newcomer'))
+            router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})
             router.wotb_stats._looks_like_wotb_command = lambda *a, **k: False
             router.tank_stats.is_tank_stats_command = lambda *a, **k: False
             reply, events = router.handle_message('group', '2598066179', '111840729', '新人发的非at消息', message_id='newcomer-msg-1', display_name='探路者', raw_text='新人发的非at消息')
@@ -117,6 +119,7 @@ def run() -> dict:
             router.active_newcomer_followup = orig_active
             router.submit_newcomer_non_at_message = orig_submit
             router._submit_observed_non_at_to_qqma = orig_observed
+            router._handle_group_quota_for_qqma = orig_quota
             router.wotb_stats._looks_like_wotb_command = orig_wotb
             router.tank_stats.is_tank_stats_command = orig_tank
 

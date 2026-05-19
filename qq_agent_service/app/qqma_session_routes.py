@@ -38,9 +38,11 @@ def route_key_for(scene: str, group_id: str | None = None, user_id: str | None =
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     clean_lane = str(lane or '').strip().replace(':', '_')
-    suffix = f':{clean_lane}' if clean_lane else ''
+    # Group QQMA routing is deliberately one-to-one by group_id; @ and non-@
+    # messages must not fork into observed/ad-hoc group sessions.
     if gid:
-        return f'group:{gid}{suffix}'
+        return f'group:{gid}'
+    suffix = f':{clean_lane}' if clean_lane else ''
     return f'private:{uid or "unknown"}{suffix}'
 
 
@@ -112,8 +114,26 @@ def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: in
 def all_routes() -> list[dict[str, Any]]:
     with _LOCK:
         data = _read_json(ROUTES_PATH)
-    routes = [v for v in data.values() if isinstance(v, dict) and str(v.get('session_id') or '').strip()]
-    return sorted(routes, key=lambda r: str(r.get('route_key') or ''))
+    by_key: dict[str, dict[str, Any]] = {}
+    for raw_key, raw in data.items():
+        if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
+            continue
+        canonical_key = route_key_for(str(raw.get('scene') or ''), raw.get('group_id'), raw.get('user_id'), '')
+        route = dict(raw)
+        route['route_key'] = canonical_key
+        if str(route.get('group_id') or '').strip():
+            route['lane'] = ''
+            if str(raw_key) != canonical_key:
+                route['session_id'] = session_key_for_route(canonical_key)
+        previous = by_key.get(canonical_key)
+        prefer_route = previous is None or str(route.get('updated_at') or '') >= str(previous.get('updated_at') or '')
+        if str(raw_key) == canonical_key:
+            prefer_route = True
+        if previous is not None and str(previous.get('route_key') or '') == canonical_key and str(raw_key) != canonical_key:
+            prefer_route = False
+        if prefer_route:
+            by_key[canonical_key] = route
+    return sorted(by_key.values(), key=lambda r: str(r.get('route_key') or ''))
 
 
 def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '') -> None:

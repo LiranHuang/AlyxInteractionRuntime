@@ -46,6 +46,7 @@ from qq_agent_service.skills import join_request_review, join_card_rename, join_
 from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
+from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -1415,7 +1416,17 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'group_memory_recorded': bool(group_memory_recorded),
         })
         return False
-    if not group_memory_recorded:
+    newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+    if not newcomer_active and len(text) <= 15:
+        audit('non_at_group_observed_queue_skipped_short', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(envelope.get('message_id', '') or ''),
+            'chars': len(text),
+            'threshold': 15,
+        })
+        return False
+    if not group_memory_recorded and not newcomer_active:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -1435,7 +1446,8 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
         'reason': 'observed_non_at_text',
-        'group_memory_recorded': True,
+        'group_memory_recorded': bool(group_memory_recorded),
+        'newcomer_active': bool(newcomer_active),
     })
     return True
 
