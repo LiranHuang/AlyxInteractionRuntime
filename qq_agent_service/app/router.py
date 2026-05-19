@@ -185,9 +185,6 @@ def _submit_observed_non_at_to_qqma(
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
         return events
-    if len(text) <= OBSERVED_NON_AT_QQMA_MIN_CHARS:
-        events.append({'event_type': 'observed_non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'min_chars': OBSERVED_NON_AT_QQMA_MIN_CHARS}})
-        return events
     user_profile = load_user_profile(str(user_id or ''))
     if not isinstance(user_profile, dict) or str(user_profile.get('user_id') or '') != str(user_id or ''):
         user_profile = {'user_id': str(user_id or '')}
