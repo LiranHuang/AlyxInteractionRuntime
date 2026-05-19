@@ -190,7 +190,7 @@ groups:
         wotb_compare: true
         wotb_clan_search: true
         tank_stats: true
-        chat_gate: true
+        chat_gate: false
         group_card_audit: true
         team_match: true
         all_members_counter: false
