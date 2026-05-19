@@ -194,7 +194,7 @@ function appendMediaDirectives(text, mediaPaths) {
 }
 
 function extractAssistantRawText(msg) {
-  if (!msg || typeof msg !== 'object' || messageHasToolCall(msg)) return '';
+  if (!msg || typeof msg !== 'object') return '';
   const mediaPaths = collectMediaDirectivesFromValue(msg, []);
   if (typeof msg.reply === 'string' && !looksUserEcho(msg.reply)) return appendMediaDirectives(msg.reply, mediaPaths);
   if (typeof msg.text === 'string' && !looksUserEcho(msg.text)) return appendMediaDirectives(msg.text, mediaPaths);
@@ -203,6 +203,7 @@ function extractAssistantRawText(msg) {
   for (let j = content.length - 1; j >= 0; j--) {
     const item = content[j];
     if (!item || typeof item !== 'object') continue;
+    if (contentItemLooksToolCall(item)) continue;
     const type = String(item.type || '').toLowerCase();
     if (type && !['text', 'final', 'message_output', 'assistant'].includes(type)) continue;
     const rawText = typeof item.text === 'string' ? item.text : '';
