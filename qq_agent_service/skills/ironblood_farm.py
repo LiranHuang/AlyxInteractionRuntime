@@ -122,10 +122,10 @@ JUNK = [
     {'name': '补给箱', 'value': 4, 'weight': 2},
 ]
 FISHING_BAITS = {
-    '普通鱼饵': {'price': 2, 'bonus': 1, 'junk_delta': -0.02, 'king_mult': 1.0, 'size_mult': 1.00, 'desc': '小幅提高鱼获稳定性'},
-    '高级鱼饵': {'price': 6, 'bonus': 3, 'junk_delta': -0.06, 'king_mult': 1.4, 'size_mult': 1.05, 'desc': '提高稀有率并略降垃圾率'},
-    '夜光鱼饵': {'price': 10, 'bonus': 2, 'junk_delta': -0.03, 'king_mult': 1.8, 'size_mult': 1.08, 'spot': '深水区', 'desc': '适合深水区，鱼王感更强'},
-    '军需鱼饵': {'price': 14, 'bonus': 4, 'junk_delta': -0.08, 'king_mult': 1.2, 'size_mult': 1.12, 'spot': '废弃码头', 'desc': '适合废弃码头，减少垃圾并偏向大鱼'},
+    '普通鱼饵': {'price': 10, 'bonus': 1, 'junk_delta': -0.02, 'king_mult': 1.0, 'size_mult': 1.00, 'desc': '小幅提高鱼获稳定性'},
+    '高级鱼饵': {'price': 30, 'bonus': 3, 'junk_delta': -0.06, 'king_mult': 1.4, 'size_mult': 1.05, 'desc': '提高稀有率并略降垃圾率'},
+    '夜光鱼饵': {'price': 50, 'bonus': 2, 'junk_delta': -0.03, 'king_mult': 1.8, 'size_mult': 1.08, 'spot': '深水区', 'desc': '适合深水区，鱼王感更强'},
+    '军需鱼饵': {'price': 70, 'bonus': 4, 'junk_delta': -0.08, 'king_mult': 1.2, 'size_mult': 1.12, 'spot': '废弃码头', 'desc': '适合废弃码头，减少垃圾并偏向大鱼'},
 }
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
@@ -139,10 +139,10 @@ FISHING_SPOTS = {
 FISHING_SPOT_ALIASES = {'鱼塘': '池塘', '池子': '池塘', '河边': '河湾', '码头': '废弃码头', '深水': '深水区'}
 FISH_SIZE_CM = {'鲫鱼': (12, 32), '鲤鱼': (25, 70), '鲈鱼': (22, 62), '鳗鱼': (35, 95), '锦鲤': (28, 88), '银鳞鱼': (45, 120), '铁血锦鲤': (70, 160), '装甲鲟鱼': (90, 220), '春潮鱼王': (180, 320), '炎夏鱼王': (180, 320), '秋汛鱼王': (180, 320), '寒渊鱼王': (180, 320)}
 SHOP = {
-    '普通鱼饵': {'price': 2, 'kind': 'item', 'item': '普通鱼饵', 'desc': '下次钓鱼小幅提高稳定性'},
-    '高级鱼饵': {'price': 6, 'kind': 'item', 'item': '高级鱼饵', 'desc': '下次钓鱼稀有率提升'},
-    '夜光鱼饵': {'price': 10, 'kind': 'item', 'item': '夜光鱼饵', 'desc': '深水区鱼王感提升'},
-    '军需鱼饵': {'price': 14, 'kind': 'item', 'item': '军需鱼饵', 'desc': '废弃码头大鱼/补给感提升'},
+    '普通鱼饵': {'price': 10, 'kind': 'item', 'item': '普通鱼饵', 'desc': '接下来10次钓鱼小幅提高稳定性'},
+    '高级鱼饵': {'price': 30, 'kind': 'item', 'item': '高级鱼饵', 'desc': '接下来10次钓鱼稀有率提升'},
+    '夜光鱼饵': {'price': 50, 'kind': 'item', 'item': '夜光鱼饵', 'desc': '接下来10次深水区鱼王感提升'},
+    '军需鱼饵': {'price': 70, 'kind': 'item', 'item': '军需鱼饵', 'desc': '接下来10次废弃码头大鱼/补给感提升'},
     '丰收肥料': {'price': 18, 'kind': 'item', 'item': '丰收肥料', 'desc': '下次收获产量×2'},
     '幸运水桶': {'price': 18, 'kind': 'buff', 'buff': 'lucky_bucket', 'desc': '今日钓鱼垃圾率下降'},
     '温室券': {'price': 30, 'kind': 'item', 'item': '温室券', 'desc': '下次播种立即成熟'},
