@@ -214,12 +214,25 @@ def test_shop_splits_agriculture_and_fishing_goods() -> None:
     assert '竹制鱼竿' not in farm_shop
     assert '普通鱼饵' in fishing_shop
     assert '普通鱼饵｜10 农场币' in fishing_shop
-    assert '高级鱼饵｜30 农场币' in fishing_shop
-    assert '夜光鱼饵｜50 农场币' in fishing_shop
-    assert '军需鱼饵｜70 农场币' in fishing_shop
+    assert '高级鱼饵｜40 农场币' in fishing_shop
+    assert '夜光鱼饵｜70 农场币' in fishing_shop
+    assert '军需鱼饵｜100 农场币' in fishing_shop
     assert '竹制鱼竿' in fishing_shop
     assert '小麦种子' not in fishing_shop
 
+
+
+def test_no_bait_fishing_has_lower_fish_probability() -> None:
+    user = {'buildings': {}, 'permanent': {}, 'skills': {'fishing': 0}, 'stats': {}, 'dex': {}}
+    spot = ironblood_farm.FISHING_SPOTS['池塘']
+    no_bait_junk = max(0.03, min(0.35, 0.22 + float(spot.get('junk_delta') or 0.0)))
+    no_bait_junk = min(0.55, no_bait_junk + ironblood_farm.NO_BAIT_JUNK_RATE_PENALTY)
+    normal_bait = ironblood_farm.FISHING_BAITS['普通鱼饵']
+    bait_bonus = int(normal_bait.get('bonus') or 0)
+    bait_junk = max(0.03, min(0.35, 0.22 - bait_bonus * 0.025 + float(spot.get('junk_delta') or 0.0) + float(normal_bait.get('junk_delta') or 0.0)))
+    assert round(no_bait_junk, 2) == 0.34
+    assert round(1 - no_bait_junk, 2) == 0.66
+    assert round(1 - bait_junk, 3) == 0.825
 
 def test_farm_rank_includes_fishing_boards() -> None:
     data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}, 'fishing_daily': {'date': ironblood_farm._today(), 'max_size_cm': 88, 'max_name': '鲤鱼', 'total_size_cm': 120, 'fish_kings': 1, 'junk_count': 2}}}}
@@ -240,5 +253,6 @@ if __name__ == '__main__':
     test_use_global_fishing_bait_sets_ten_use_buff()
     test_fishing_rod_upgrade_cap_extends_to_fish_king_rod()
     test_shop_splits_agriculture_and_fishing_goods()
+    test_no_bait_fishing_has_lower_fish_probability()
     test_farm_rank_includes_fishing_boards()
     print('OK: farm fishing v2 verified')
