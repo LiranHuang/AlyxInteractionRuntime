@@ -133,10 +133,14 @@ FISHING_BAIT_EFFECT_USES = 10
 NO_BAIT_JUNK_RATE_PENALTY = 0.12
 FISH_EMPTY_RATE_BASE = 0.08
 FISH_EMPTY_RATE_BAIT_REDUCTION = 0.03
-FISH_EMPTY_RATE_CHUM_REDUCTION = 0.04
-FISH_CHUM_BAIT_COST = 5
-FISH_CHUM_USES = 10
-FISH_CHUM_JUNK_RATE_REDUCTION = 0.08
+FISH_CHUM_BAIT_COST = 1
+FISH_CHUM_USES = 5
+FISHING_CHUM_EFFECTS = {
+    '普通鱼饵': {'empty_delta': -0.02, 'junk_delta': -0.04, 'desc': '稳窝：小幅降低空军和杂物'},
+    '高级鱼饵': {'empty_delta': -0.01, 'junk_delta': -0.03, 'rare_bonus': 2, 'quality_bonus': 2, 'king_mult': 1.25, 'desc': '精窝：提高稀有鱼/品质鱼概率'},
+    '夜光鱼饵': {'empty_delta': -0.02, 'junk_delta': -0.03, 'quality_bonus': 1, 'king_mult': 1.35, 'spot': '深水区', 'spot_quality_bonus': 1, 'spot_king_mult': 1.20, 'desc': '夜窝：鱼王感提升，深水区更强'},
+    '军需鱼饵': {'empty_delta': -0.03, 'junk_delta': -0.06, 'size_mult': 1.06, 'spot': '废弃码头', 'spot_junk_delta': -0.02, 'desc': '重窝：降低杂物并偏向大鱼'},
+}
 
 FISHING_SPOTS = {
     '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.00, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '锦鲤'}, 'desc': '稳定入门钓点'},
@@ -1251,7 +1255,7 @@ def _help() -> str:
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
         '• 收获：收取成熟作物\n'
         '• 钓鱼 [钓点] [鱼饵]：获得鱼获/杂物，也可能空军，例如 钓鱼 深水区 夜光鱼饵\n'
-        '• 打窝 [鱼饵]：一次消耗5个鱼饵，接下来10次钓鱼降低空军率并提高上钩率\n'
+        '• 打窝 [鱼饵]：消耗1个鱼饵，接下来5次钓鱼获得对应打窝效果，可和钓鱼鱼饵叠加\n'
         '• 钓点：查看钓点解锁；农场渔具：查看鱼饵/钓竿升级\n'
         '• 钓鱼大赛：查看今日最大鱼、总尺寸、鱼王榜\n'
         '• 出售收成：出售全部作物/鱼获/杂物\n'
@@ -2508,18 +2512,29 @@ def _consume_active_fishing_chum_use(u: dict[str, Any]) -> tuple[str, int]:
     return bait, uses_left
 
 
+def _fishing_chum_spec(bait_name: str, spot_name: str = '') -> dict[str, Any]:
+    spec = dict(FISHING_CHUM_EFFECTS.get(_normalize_fishing_bait(bait_name), {}))
+    if spec and spot_name and spec.get('spot') == spot_name:
+        spec['junk_delta'] = float(spec.get('junk_delta') or 0.0) + float(spec.get('spot_junk_delta') or 0.0)
+        spec['quality_bonus'] = int(spec.get('quality_bonus') or 0) + int(spec.get('spot_quality_bonus') or 0)
+        spec['king_mult'] = float(spec.get('king_mult') or 1.0) * float(spec.get('spot_king_mult') or 1.0)
+    return spec
+
+
 def _chum_effect_text(bait_name: str, uses_left: int) -> str:
     if not bait_name:
         return ''
-    return f'打窝效果：{bait_name}，剩余 {max(0, int(uses_left or 0))}/{FISH_CHUM_USES} 次。'
+    spec = _fishing_chum_spec(bait_name)
+    desc = str(spec.get('desc') or '提高上钩率') if spec else '提高上钩率'
+    return f'打窝效果：{bait_name}（{desc}），剩余 {max(0, int(uses_left or 0))}/{FISH_CHUM_USES} 次。'
 
 
-def _fish_empty_rate(*, bait_active: bool, chum_active: bool) -> float:
+def _fish_empty_rate(*, bait_active: bool, chum_spec: dict[str, Any] | None = None) -> float:
     rate = FISH_EMPTY_RATE_BASE
     if bait_active:
         rate -= FISH_EMPTY_RATE_BAIT_REDUCTION
-    if chum_active:
-        rate -= FISH_EMPTY_RATE_CHUM_REDUCTION
+    if chum_spec:
+        rate += float(chum_spec.get('empty_delta') or 0.0)
     return max(0.01, min(0.20, rate))
 
 
@@ -2534,10 +2549,12 @@ def _chum_fishing(uid: str, u: dict[str, Any], text: str) -> str:
     try:
         warehouse_apply_changes(uid, removes={_farm_item_id(bait_name): FISH_CHUM_BAIT_COST}, reason='farm_fishing_chum', source='farm_fishing')
     except WarehouseError:
-        return f'资产里 {bait_name} 不足，打窝需要一次消耗 {FISH_CHUM_BAIT_COST} 个。'
+        return f'资产里 {bait_name} 不足，打窝需要消耗 {FISH_CHUM_BAIT_COST} 个。'
     _activate_fishing_chum(u, bait_name)
     u['updated_at'] = beijing_iso()
-    return f'已打窝：消耗 {bait_name}×{FISH_CHUM_BAIT_COST}，接下来 {FISH_CHUM_USES} 次钓鱼降低空军率并提高上钩率。'
+    spec = _fishing_chum_spec(bait_name)
+    desc = str(spec.get('desc') or '提高上钩率') if spec else '提高上钩率'
+    return f'已打窝：消耗 {bait_name}×{FISH_CHUM_BAIT_COST}，接下来 {FISH_CHUM_USES} 次钓鱼生效：{desc}。可和钓鱼鱼饵叠加。'
 
 
 def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any] | None = None) -> str:
@@ -2573,6 +2590,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         bait_name = active_bait
         bait_spec = FISHING_BAITS[bait_name]
     chum_bait, _ = _active_fishing_chum(u)
+    chum_spec = _fishing_chum_spec(chum_bait, spot_name) if chum_bait else {}
     rod = _current_fishing_rod(u)
     rod_label = str(rod.get('name') or '无竿') if rod else '无竿'
     bonus = max(0, fish_bonus) + _building_level(u, '鱼塘') + int(spot.get('bonus') or 0)
@@ -2602,7 +2620,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
         chum_line = f'\n{chum_effect}' if chum_effect else ''
         return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
-    empty_rate = _fish_empty_rate(bait_active=bool(bait_spec), chum_active=bool(chum_bait))
+    empty_rate = _fish_empty_rate(bait_active=bool(bait_spec), chum_spec=chum_spec)
     if random.SystemRandom().random() < empty_rate:
         consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
         consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
@@ -2618,7 +2636,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n一无所获，空军收竿。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜空军率：{empty_rate * 100:.1f}%\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
     tide = _maybe_start_fishing_tide(data, spot_name)
     tide_target = str(tide.get('fish') or '') if tide and str(tide.get('spot') or '') == spot_name else ''
-    king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
+    king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * float(chum_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
     if weather == '寒潮':
         king_chance *= 1.5
     fish_king = random.SystemRandom().random() < min(0.08, king_chance)
@@ -2631,14 +2649,14 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         junk_rate = max(0.03, min(0.35, 0.22 - bonus * 0.025 + float(spot.get('junk_delta') or 0.0) + float(bait_spec.get('junk_delta') or 0.0)))
         if not bait_spec:
             junk_rate = min(0.55, junk_rate + NO_BAIT_JUNK_RATE_PENALTY)
-        if chum_bait:
-            junk_rate = max(0.03, junk_rate - FISH_CHUM_JUNK_RATE_REDUCTION)
+        if chum_spec:
+            junk_rate = max(0.03, junk_rate + float(chum_spec.get('junk_delta') or 0.0))
         pool = FISH if random.SystemRandom().random() > junk_rate else JUNK
         if pool is FISH:
             allowed = set(spot.get('fish') or set())
             spot_pool = [x for x in FISH if str(x.get('name')) in allowed] or FISH
-            item = _choose_weighted_fish(spot_pool, bonus=bonus + fishing_level // 5, preferred=tide_target)
-            quality = _choose_quality(fishing_level, bonus=bonus)
+            item = _choose_weighted_fish(spot_pool, bonus=bonus + fishing_level // 5 + int(chum_spec.get('rare_bonus') or 0), preferred=tide_target)
+            quality = _choose_quality(fishing_level, bonus=bonus + int(chum_spec.get('quality_bonus') or 0))
             item_name = _quality_item_name(item['name'], quality)
         else:
             item = _choose_weighted(JUNK, bonus=0)
@@ -2657,7 +2675,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     base_name = str(item['name'])
     record_text = ''
     if pool is FISH or item_name in FISH_KING_NAMES:
-        size_mult = float(spot.get('size_mult') or 1.0) * float(bait_spec.get('size_mult') or 1.0)
+        size_mult = float(spot.get('size_mult') or 1.0) * float(bait_spec.get('size_mult') or 1.0) * float(chum_spec.get('size_mult') or 1.0)
         if weather == '暴雨':
             size_mult *= 1.12
         size_cm = _fish_size_cm(base_name, quality, size_mult=size_mult, fishing_level=fishing_level)

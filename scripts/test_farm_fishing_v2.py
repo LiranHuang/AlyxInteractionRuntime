@@ -278,7 +278,7 @@ def test_fishing_empty_catch_is_separate_no_reward_result() -> None:
     assert user['stats']['fish_empty_catches'] == 1
 
 
-def test_fishing_chum_consumes_five_baits_and_boosts_hook_rate() -> None:
+def test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff() -> None:
     original_apply = ironblood_farm.warehouse_apply_changes
     original_random = ironblood_farm.random.SystemRandom
     calls = {'removes': [], 'adds': []}
@@ -300,31 +300,40 @@ def test_fishing_chum_consumes_five_baits_and_boosts_hook_rate() -> None:
             'skills': {'fishing': 0},
             'stats': {},
             'dex': {},
-            'buffs': {},
+            'buffs': {'bait_ready': '普通鱼饵', 'bait_uses_left': 10},
         }
         chum_reply = ironblood_farm._chum_fishing('u1', user, '打窝 高级鱼饵')
         fish_reply = ironblood_farm._fish('u1', user, '钓鱼 池塘', {})
     finally:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
-    assert '消耗 高级鱼饵×5' in chum_reply
-    assert calls['removes'] == [{'farm:item:高级鱼饵': 5}]
-    assert '打窝效果：高级鱼饵，剩余 9/10 次。' in fish_reply
+    assert '消耗 高级鱼饵×1' in chum_reply
+    assert '精窝：提高稀有鱼/品质鱼概率' in chum_reply
+    assert calls['removes'] == [{'farm:item:高级鱼饵': 1}]
+    assert '鱼饵效果：普通鱼饵，剩余 9/10 次。' in fish_reply
+    assert '打窝效果：高级鱼饵（精窝：提高稀有鱼/品质鱼概率），剩余 4/5 次。' in fish_reply
+    assert user['buffs']['bait_ready'] == '普通鱼饵'
+    assert user['buffs']['bait_uses_left'] == 9
     assert user['buffs']['chum_bait'] == '高级鱼饵'
-    assert user['buffs']['chum_uses_left'] == 9
-    base_empty = ironblood_farm._fish_empty_rate(bait_active=False, chum_active=False)
-    chum_empty = ironblood_farm._fish_empty_rate(bait_active=False, chum_active=True)
-    assert round(base_empty, 2) == 0.08
-    assert round(chum_empty, 2) == 0.04
+    assert user['buffs']['chum_uses_left'] == 4
 
 
-def test_fishing_chum_formula_reduces_junk_rate_without_new_drop_table() -> None:
+def test_fishing_chum_specs_change_probabilities_without_new_drop_table() -> None:
     spot = ironblood_farm.FISHING_SPOTS['池塘']
     no_bait_junk = max(0.03, min(0.35, 0.22 + float(spot.get('junk_delta') or 0.0)))
     no_bait_junk = min(0.55, no_bait_junk + ironblood_farm.NO_BAIT_JUNK_RATE_PENALTY)
-    chummed_junk = max(0.03, no_bait_junk - ironblood_farm.FISH_CHUM_JUNK_RATE_REDUCTION)
+    normal_spec = ironblood_farm._fishing_chum_spec('普通鱼饵', '池塘')
+    premium_spec = ironblood_farm._fishing_chum_spec('高级鱼饵', '池塘')
+    normal_chummed_junk = max(0.03, no_bait_junk + float(normal_spec.get('junk_delta') or 0.0))
+    premium_chummed_junk = max(0.03, no_bait_junk + float(premium_spec.get('junk_delta') or 0.0))
     assert round(no_bait_junk, 2) == 0.34
-    assert round(chummed_junk, 2) == 0.26
+    assert round(normal_chummed_junk, 2) == 0.30
+    assert round(premium_chummed_junk, 2) == 0.31
+    assert int(premium_spec.get('rare_bonus') or 0) == 2
+    assert int(premium_spec.get('quality_bonus') or 0) == 2
+    assert round(ironblood_farm._fish_empty_rate(bait_active=False, chum_spec={}), 2) == 0.08
+    assert round(ironblood_farm._fish_empty_rate(bait_active=False, chum_spec=normal_spec), 2) == 0.06
+    assert round(ironblood_farm._fish_empty_rate(bait_active=True, chum_spec=premium_spec), 2) == 0.04
 
 
 def test_farm_rank_includes_fishing_boards() -> None:
@@ -348,7 +357,7 @@ if __name__ == '__main__':
     test_shop_splits_agriculture_and_fishing_goods()
     test_no_bait_fishing_has_lower_fish_probability()
     test_fishing_empty_catch_is_separate_no_reward_result()
-    test_fishing_chum_consumes_five_baits_and_boosts_hook_rate()
-    test_fishing_chum_formula_reduces_junk_rate_without_new_drop_table()
+    test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff()
+    test_fishing_chum_specs_change_probabilities_without_new_drop_table()
     test_farm_rank_includes_fishing_boards()
     print('OK: farm fishing v2 verified')
