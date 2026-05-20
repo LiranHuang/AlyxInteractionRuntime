@@ -21,6 +21,16 @@ class FixedRandom:
         return int(lo)
 
 
+class SequenceRandom(FixedRandom):
+    def __init__(self, values):
+        self.values = list(values)
+
+    def random(self):
+        if self.values:
+            return float(self.values.pop(0))
+        return 0.5
+
+
 def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     original_apply = ironblood_farm.warehouse_apply_changes
     original_count = ironblood_farm._warehouse_count
@@ -234,6 +244,89 @@ def test_no_bait_fishing_has_lower_fish_probability() -> None:
     assert round(1 - no_bait_junk, 2) == 0.66
     assert round(1 - bait_junk, 3) == 0.825
 
+
+def test_fishing_empty_catch_is_separate_no_reward_result() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_random = ironblood_farm.random.SystemRandom
+    calls = {'adds': []}
+    try:
+        def fake_apply(_uid, *, removes=None, adds=None, **_kwargs):
+            if adds:
+                calls['adds'].append(dict(adds))
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        rng = SequenceRandom([0.99, 0.0])
+        ironblood_farm.random.SystemRandom = lambda: rng
+        user = {
+            'energy': 10,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'buildings': {},
+            'permanent': {},
+            'skills': {'fishing': 0},
+            'stats': {},
+            'dex': {},
+            'buffs': {},
+        }
+        reply = ironblood_farm._fish('u1', user, '钓鱼 池塘', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm.random.SystemRandom = original_random
+    assert '一无所获，空军收竿。' in reply
+    assert '奖励：无' in reply
+    assert calls['adds'] == []
+    assert user['stats']['fish_empty_catches'] == 1
+
+
+def test_fishing_chum_consumes_five_baits_and_boosts_hook_rate() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_random = ironblood_farm.random.SystemRandom
+    calls = {'removes': [], 'adds': []}
+    try:
+        def fake_apply(_uid, *, removes=None, adds=None, **_kwargs):
+            if removes:
+                calls['removes'].append(dict(removes))
+            if adds:
+                calls['adds'].append(dict(adds))
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        user = {
+            'energy': 10,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'buildings': {},
+            'permanent': {},
+            'skills': {'fishing': 0},
+            'stats': {},
+            'dex': {},
+            'buffs': {},
+        }
+        chum_reply = ironblood_farm._chum_fishing('u1', user, '打窝 高级鱼饵')
+        fish_reply = ironblood_farm._fish('u1', user, '钓鱼 池塘', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm.random.SystemRandom = original_random
+    assert '消耗 高级鱼饵×5' in chum_reply
+    assert calls['removes'] == [{'farm:item:高级鱼饵': 5}]
+    assert '打窝效果：高级鱼饵，剩余 9/10 次。' in fish_reply
+    assert user['buffs']['chum_bait'] == '高级鱼饵'
+    assert user['buffs']['chum_uses_left'] == 9
+    base_empty = ironblood_farm._fish_empty_rate(bait_active=False, chum_active=False)
+    chum_empty = ironblood_farm._fish_empty_rate(bait_active=False, chum_active=True)
+    assert round(base_empty, 2) == 0.08
+    assert round(chum_empty, 2) == 0.04
+
+
+def test_fishing_chum_formula_reduces_junk_rate_without_new_drop_table() -> None:
+    spot = ironblood_farm.FISHING_SPOTS['池塘']
+    no_bait_junk = max(0.03, min(0.35, 0.22 + float(spot.get('junk_delta') or 0.0)))
+    no_bait_junk = min(0.55, no_bait_junk + ironblood_farm.NO_BAIT_JUNK_RATE_PENALTY)
+    chummed_junk = max(0.03, no_bait_junk - ironblood_farm.FISH_CHUM_JUNK_RATE_REDUCTION)
+    assert round(no_bait_junk, 2) == 0.34
+    assert round(chummed_junk, 2) == 0.26
+
+
 def test_farm_rank_includes_fishing_boards() -> None:
     data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}, 'fishing_daily': {'date': ironblood_farm._today(), 'max_size_cm': 88, 'max_name': '鲤鱼', 'total_size_cm': 120, 'fish_kings': 1, 'junk_count': 2}}}}
     reply = ironblood_farm._rank(data)
@@ -254,5 +347,8 @@ if __name__ == '__main__':
     test_fishing_rod_upgrade_cap_extends_to_fish_king_rod()
     test_shop_splits_agriculture_and_fishing_goods()
     test_no_bait_fishing_has_lower_fish_probability()
+    test_fishing_empty_catch_is_separate_no_reward_result()
+    test_fishing_chum_consumes_five_baits_and_boosts_hook_rate()
+    test_fishing_chum_formula_reduces_junk_rate_without_new_drop_table()
     test_farm_rank_includes_fishing_boards()
     print('OK: farm fishing v2 verified')

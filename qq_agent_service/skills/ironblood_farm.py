@@ -56,6 +56,7 @@ CARE_BOTH_COMMANDS = {'施肥浇水', '浇水施肥', '农场施肥浇水', '农
 STEAL_COMMANDS = {'偷菜', '农场偷菜'}
 BUY_FIELD_COMMANDS = {'购买农田', '农场购买农田', '扩建农田', '农场扩建'}
 FISH_COMMANDS = {'钓鱼', '农场钓鱼'}
+FISH_CHUM_PREFIXES = ('打窝', '农场打窝')
 FISHING_SPOT_COMMANDS = {'钓点', '农场钓点', '钓鱼点', '渔场'}
 FISHING_CONTEST_COMMANDS = {'钓鱼大赛', '农场钓鱼大赛', '今日钓鱼大赛'}
 SHOP_COMMANDS = {'农场商店'}
@@ -130,6 +131,12 @@ FISHING_BAITS = {
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
 NO_BAIT_JUNK_RATE_PENALTY = 0.12
+FISH_EMPTY_RATE_BASE = 0.08
+FISH_EMPTY_RATE_BAIT_REDUCTION = 0.03
+FISH_EMPTY_RATE_CHUM_REDUCTION = 0.04
+FISH_CHUM_BAIT_COST = 5
+FISH_CHUM_USES = 10
+FISH_CHUM_JUNK_RATE_REDUCTION = 0.08
 
 FISHING_SPOTS = {
     '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.00, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '锦鲤'}, 'desc': '稳定入门钓点'},
@@ -1243,7 +1250,8 @@ def _help() -> str:
         '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
         '• 收获：收取成熟作物\n'
-        '• 钓鱼 [钓点] [鱼饵]：获得鱼获/杂物，例如 钓鱼 深水区 夜光鱼饵\n'
+        '• 钓鱼 [钓点] [鱼饵]：获得鱼获/杂物，也可能空军，例如 钓鱼 深水区 夜光鱼饵\n'
+        '• 打窝 [鱼饵]：一次消耗5个鱼饵，接下来10次钓鱼降低空军率并提高上钩率\n'
         '• 钓点：查看钓点解锁；农场渔具：查看鱼饵/钓竿升级\n'
         '• 钓鱼大赛：查看今日最大鱼、总尺寸、鱼王榜\n'
         '• 出售收成：出售全部作物/鱼获/杂物\n'
@@ -2461,6 +2469,77 @@ def _bait_effect_text(bait_name: str, uses_left: int) -> str:
     return f'鱼饵效果：{bait_name}，剩余 {max(0, int(uses_left or 0))}/{FISHING_BAIT_EFFECT_USES} 次。'
 
 
+def _active_fishing_chum(u: dict[str, Any]) -> tuple[str, int]:
+    buffs = u.setdefault('buffs', {})
+    bait = _normalize_fishing_bait(str(buffs.get('chum_bait') or '').strip())
+    if bait not in FISHING_BAITS:
+        buffs.pop('chum_bait', None)
+        buffs.pop('chum_uses_left', None)
+        return '', 0
+    try:
+        uses_left = int(buffs.get('chum_uses_left', 0) or 0)
+    except Exception:
+        uses_left = 0
+    if uses_left <= 0:
+        buffs.pop('chum_bait', None)
+        buffs.pop('chum_uses_left', None)
+        return '', 0
+    return bait, uses_left
+
+
+def _activate_fishing_chum(u: dict[str, Any], bait_name: str) -> None:
+    buffs = u.setdefault('buffs', {})
+    buffs['chum_bait'] = bait_name
+    buffs['chum_uses_left'] = FISH_CHUM_USES
+
+
+def _consume_active_fishing_chum_use(u: dict[str, Any]) -> tuple[str, int]:
+    bait, uses_left = _active_fishing_chum(u)
+    if not bait:
+        return '', 0
+    uses_left = max(0, uses_left - 1)
+    buffs = u.setdefault('buffs', {})
+    if uses_left <= 0:
+        buffs.pop('chum_bait', None)
+        buffs.pop('chum_uses_left', None)
+    else:
+        buffs['chum_bait'] = bait
+        buffs['chum_uses_left'] = uses_left
+    return bait, uses_left
+
+
+def _chum_effect_text(bait_name: str, uses_left: int) -> str:
+    if not bait_name:
+        return ''
+    return f'打窝效果：{bait_name}，剩余 {max(0, int(uses_left or 0))}/{FISH_CHUM_USES} 次。'
+
+
+def _fish_empty_rate(*, bait_active: bool, chum_active: bool) -> float:
+    rate = FISH_EMPTY_RATE_BASE
+    if bait_active:
+        rate -= FISH_EMPTY_RATE_BAIT_REDUCTION
+    if chum_active:
+        rate -= FISH_EMPTY_RATE_CHUM_REDUCTION
+    return max(0.01, min(0.20, rate))
+
+
+def _chum_fishing(uid: str, u: dict[str, Any], text: str) -> str:
+    raw = re.sub(r'^(农场打窝|打窝)\s*', '', str(text or '').strip()).strip()
+    bait_name = _normalize_fishing_bait(raw or '普通鱼饵')
+    if bait_name not in FISHING_BAITS:
+        return '没有这种鱼饵喵。打窝可用：普通鱼饵、高级鱼饵、夜光鱼饵、军需鱼饵。'
+    active_bait, uses_left = _active_fishing_chum(u)
+    if active_bait:
+        return f'{active_bait} 的窝子还在生效中，剩余 {uses_left}/{FISH_CHUM_USES} 次钓鱼。用完后再重新打窝喵。'
+    try:
+        warehouse_apply_changes(uid, removes={_farm_item_id(bait_name): FISH_CHUM_BAIT_COST}, reason='farm_fishing_chum', source='farm_fishing')
+    except WarehouseError:
+        return f'资产里 {bait_name} 不足，打窝需要一次消耗 {FISH_CHUM_BAIT_COST} 个。'
+    _activate_fishing_chum(u, bait_name)
+    u['updated_at'] = beijing_iso()
+    return f'已打窝：消耗 {bait_name}×{FISH_CHUM_BAIT_COST}，接下来 {FISH_CHUM_USES} 次钓鱼降低空军率并提高上钩率。'
+
+
 def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any] | None = None) -> str:
     fishing_level_before = _skill_level(u, 'fishing')
     spot_name, bait_name = _parse_fishing_request(text)
@@ -2493,6 +2572,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     elif active_bait:
         bait_name = active_bait
         bait_spec = FISHING_BAITS[bait_name]
+    chum_bait, _ = _active_fishing_chum(u)
     rod = _current_fishing_rod(u)
     rod_label = str(rod.get('name') or '无竿') if rod else '无竿'
     bonus = max(0, fish_bonus) + _building_level(u, '鱼塘') + int(spot.get('bonus') or 0)
@@ -2510,6 +2590,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     fishing_exp, fishing_level = _gain_skill(u, 'fishing')
     if random.SystemRandom().random() < _fish_line_break_chance(bonus, bool(bait_spec), fishing_level):
         consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
+        consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
         _consume_energy(u, energy_cost)
         event = random.SystemRandom().choice(FISH_LINE_BREAK_EVENTS)
         _stat(u, 'fish_actions')
@@ -2518,7 +2599,23 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
         bait_effect = _bait_effect_text(consumed_bait, bait_uses_left)
         bait_line = f'\n{bait_effect}' if bait_effect else ''
-        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}{bait_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+        chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
+        chum_line = f'\n{chum_effect}' if chum_effect else ''
+        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+    empty_rate = _fish_empty_rate(bait_active=bool(bait_spec), chum_active=bool(chum_bait))
+    if random.SystemRandom().random() < empty_rate:
+        consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
+        consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
+        _consume_energy(u, energy_cost)
+        _stat(u, 'fish_actions')
+        _stat(u, 'fish_empty_catches')
+        u['updated_at'] = beijing_iso()
+        spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
+        bait_effect = _bait_effect_text(consumed_bait, bait_uses_left)
+        bait_line = f'\n{bait_effect}' if bait_effect else ''
+        chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
+        chum_line = f'\n{chum_effect}' if chum_effect else ''
+        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n一无所获，空军收竿。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜空军率：{empty_rate * 100:.1f}%\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
     tide = _maybe_start_fishing_tide(data, spot_name)
     tide_target = str(tide.get('fish') or '') if tide and str(tide.get('spot') or '') == spot_name else ''
     king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
@@ -2534,6 +2631,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         junk_rate = max(0.03, min(0.35, 0.22 - bonus * 0.025 + float(spot.get('junk_delta') or 0.0) + float(bait_spec.get('junk_delta') or 0.0)))
         if not bait_spec:
             junk_rate = min(0.55, junk_rate + NO_BAIT_JUNK_RATE_PENALTY)
+        if chum_bait:
+            junk_rate = max(0.03, junk_rate - FISH_CHUM_JUNK_RATE_REDUCTION)
         pool = FISH if random.SystemRandom().random() > junk_rate else JUNK
         if pool is FISH:
             allowed = set(spot.get('fish') or set())
@@ -2551,6 +2650,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     except WarehouseError:
         return '资产结算失败，钓鱼暂未执行喵。'
     consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
+    consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
     _consume_energy(u, energy_cost)
     kind = '鱼类' if pool is FISH else '杂物'
     first = _dex(u, kind, item_name)
@@ -2584,7 +2684,9 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
     bait_effect = _bait_effect_text(consumed_bait, bait_uses_left)
     bait_line = f'\n{bait_effect}' if bait_effect else ''
-    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{spot_hint}{bait_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
+    chum_line = f'\n{chum_effect}' if chum_effect else ''
+    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{spot_hint}{bait_line}{chum_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
 
 
 def _scarecrow_price(owned_count: int) -> int:
@@ -3480,6 +3582,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
         text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        or text.startswith(FISH_CHUM_PREFIXES)
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
         or text.startswith(SPECIALIZATION_PREFIXES)
@@ -3524,6 +3627,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _steal_crop(uid, u, data, ctx, text)
             elif text in BUY_FIELD_COMMANDS:
                 reply = _buy_field(uid, u)
+            elif text.startswith(FISH_CHUM_PREFIXES):
+                reply = _chum_fishing(uid, u, text)
             elif text in FISH_COMMANDS or re.match(r'^(农场钓鱼|钓鱼)\s+\S+', text):
                 reply = _fish(uid, u, text, data)
             elif text in FISHING_SPOT_COMMANDS:
