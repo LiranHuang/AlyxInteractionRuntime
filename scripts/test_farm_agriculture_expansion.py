@@ -16,15 +16,28 @@ def test_new_crops_and_processing_chains_are_registered() -> None:
 
 def test_rotation_and_continuous_crop_state() -> None:
     user = {'stats': {}}
-    note1, streak1, risk1 = ironblood_farm._plant_rotation_effect(user, '小麦')
-    note2, streak2, risk2 = ironblood_farm._plant_rotation_effect(user, '小麦')
-    note3, streak3, risk3 = ironblood_farm._plant_rotation_effect(user, '小麦')
-    note4, streak4, risk4 = ironblood_farm._plant_rotation_effect(user, '土豆')
+    field = {'slot': 1}
+    note1, streak1, risk1, bonus1 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
+    note2, streak2, risk2, bonus2 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
+    note3, streak3, risk3, bonus3 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
+    note4, streak4, risk4, bonus4 = ironblood_farm._plant_rotation_effect(user, field, '土豆')
     assert note1 == ''
-    assert streak1 == 1 and risk1 == 0
-    assert streak2 == 2 and risk2 == 0
-    assert streak3 == 3 and risk3 > 0 and '连作预警' in note3
-    assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4
+    assert streak1 == 1 and risk1 == 0 and bonus1 is False
+    assert streak2 == 2 and risk2 == 0 and bonus2 is False
+    assert streak3 == 3 and risk3 > 0 and '连作预警' in note3 and bonus3 is False
+    assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4 and bonus4 is True
+
+
+def test_rotation_is_per_field_not_across_field_slots() -> None:
+    user = {'stats': {}}
+    field1 = {'slot': 1}
+    field2 = {'slot': 2}
+    note1, _streak1, _risk1, bonus1 = ironblood_farm._plant_rotation_effect(user, field1, '小麦')
+    note2, _streak2, _risk2, bonus2 = ironblood_farm._plant_rotation_effect(user, field2, '土豆')
+    assert note1 == '' and bonus1 is False
+    assert note2 == '' and bonus2 is False
+    note3, streak3, risk3, bonus3 = ironblood_farm._plant_rotation_effect(user, field1, '土豆')
+    assert streak3 == 1 and risk3 == 0 and '轮作加成' in note3 and bonus3 is True
 
 
 def test_crop_mutation_probability_is_rare() -> None:
@@ -78,6 +91,7 @@ def test_order_streak_unlocks_title() -> None:
 if __name__ == '__main__':
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
+    test_rotation_is_per_field_not_across_field_slots()
     test_crop_mutation_probability_is_rare()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()

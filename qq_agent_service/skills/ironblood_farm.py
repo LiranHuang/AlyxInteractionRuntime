@@ -721,6 +721,12 @@ def _normalize_fields(u: dict[str, Any]) -> list[dict[str, Any]]:
             'ready_at': str(item.get('ready_at') or ''),
             'base_ready_at': str(item.get('base_ready_at') or ''),
             'care_speedups': [str(v) for v in item.get('care_speedups', []) if str(v) in {'施肥', '浇水'}] if isinstance(item.get('care_speedups'), list) else [],
+            'last_crop': str(item.get('last_crop') or ''),
+            'last_family': str(item.get('last_family') or ''),
+            'same_crop_streak': _safe_positive_int(item.get('same_crop_streak'), 0),
+            'rotation_streak': _safe_positive_int(item.get('rotation_streak'), 1),
+            'rotation_bonus': bool(item.get('rotation_bonus', False)),
+            'disease_chance': max(0.0, min(0.35, float(item.get('disease_chance') or 0.0))),
         })
     if not fields:
         fields = _starter_fields()
@@ -1507,26 +1513,27 @@ def _crop_family(crop_name: str) -> str:
     return str(CROP_ROTATION_FAMILIES.get(str(crop_name or ''), str(crop_name or '')))
 
 
-def _plant_rotation_effect(u: dict[str, Any], crop_name: str) -> tuple[str, int, float]:
-    rotation = u.setdefault('rotation', {})
-    last_crop = str(rotation.get('last_crop') or '')
-    last_family = str(rotation.get('last_family') or '')
+def _plant_rotation_effect(u: dict[str, Any], field: dict[str, Any], crop_name: str) -> tuple[str, int, float, bool]:
+    last_crop = str(field.get('last_crop') or '')
+    last_family = str(field.get('last_family') or '')
     family = _crop_family(crop_name)
     if last_crop == crop_name:
-        streak = int(rotation.get('same_crop_streak', 1) or 1) + 1
+        streak = int(field.get('same_crop_streak', 1) or 1) + 1
     else:
         streak = 1
     disease_chance = 0.0
-    penalty = ''
+    rotation_bonus = False
+    note = ''
     if streak >= 3:
         disease_chance = min(0.35, 0.08 * (streak - 2))
-        penalty = f'连作预警：{crop_name} 已连续 {streak} 茬，收获时有 {int(disease_chance * 100)}% 病虫害减产风险。'
+        note = f'连作预警：{crop_name} 已连续 {streak} 茬，收获时有 {int(disease_chance * 100)}% 病虫害减产风险。'
         _stat(u, 'continuous_crops')
     elif last_family and last_family != family:
-        penalty = f'轮作加成：{last_family}→{family}，本茬作物变异率略升。'
+        rotation_bonus = True
+        note = f'轮作加成：{last_family}→{family}，本茬作物变异率略升。'
         _stat(u, 'rotation_bonus')
-    rotation.update({'last_crop': crop_name, 'last_family': family, 'same_crop_streak': streak, 'updated_at': beijing_iso()})
-    return penalty, streak, disease_chance
+    field.update({'last_crop': crop_name, 'last_family': family, 'same_crop_streak': streak})
+    return note, streak, disease_chance, rotation_bonus
 
 
 def _crop_mutation_chance(planting_level: int, rotation_bonus: bool = False) -> float:
@@ -1591,7 +1598,7 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_minutes = int(CROP_GROW_MINUTES.get(crop_name, 30))
     for idx in range(plant_count):
         field = empty_fields[idx]
-        rotation_note, rotation_streak, disease_chance = _plant_rotation_effect(u, crop_name)
+        rotation_note, rotation_streak, disease_chance, rotation_bonus = _plant_rotation_effect(u, field, crop_name)
         free = auto_care_uses_left > 0
         use_greenhouse = greenhouse_available and idx == 0
         if free:
@@ -1611,7 +1618,7 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         minutes = 0 if use_greenhouse else _growth_minutes_for_user(crop_name, planting_level, uid, u)
         ready_at = now + timedelta(minutes=minutes)
         ready_stamp = ready_at.isoformat(timespec='seconds')
-        field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': [], 'rotation_streak': rotation_streak, 'disease_chance': disease_chance})
+        field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': [], 'rotation_streak': rotation_streak, 'rotation_bonus': rotation_bonus, 'disease_chance': disease_chance})
         planted.append(f'{field["slot"]}号')
         ready_fields.append(field)
         event = random.SystemRandom().choice(FARM_EVENTS + (RARE_EVENTS if random.SystemRandom().random() < 0.05 else []))
@@ -1775,7 +1782,7 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         planting_level = _skill_level(u, 'planting')
         qty_multiplier = 2 if use_fertilizer else 1
         quality_bonus = crop_bonus
-        rotation_bonus = int(field.get('rotation_streak', 1) or 1) <= 1
+        rotation_bonus = bool(field.get('rotation_bonus', False))
         adds, quality_counts, disease_hit, mutations = _crop_harvest_items(crop_name, planting_level, quality_bonus, qty_multiplier, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus)
         for item_id, amount in adds.items():
             total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
