@@ -132,14 +132,19 @@ FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '
 FISHING_BAIT_EFFECT_USES = 10
 NO_BAIT_JUNK_RATE_PENALTY = 0.12
 FISH_EMPTY_RATE_BASE = 0.50
-FISH_EMPTY_RATE_BAIT_REDUCTION = 0.03
+FISHING_EMPTY_RATE_BAIT_MULTIPLIERS = {
+    '普通鱼饵': 0.40,
+    '高级鱼饵': 0.30,
+    '夜光鱼饵': 0.20,
+    '军需鱼饵': 0.10,
+}
 FISH_CHUM_BAIT_COST = 1
 FISH_CHUM_USES = 5
 FISHING_CHUM_EFFECTS = {
-    '普通鱼饵': {'empty_delta': -0.02, 'junk_delta': -0.04, 'desc': '稳窝：小幅降低空军和杂物'},
-    '高级鱼饵': {'empty_delta': -0.01, 'junk_delta': -0.03, 'rare_bonus': 2, 'quality_bonus': 2, 'king_mult': 1.25, 'desc': '精窝：提高稀有鱼/品质鱼概率'},
-    '夜光鱼饵': {'empty_delta': -0.02, 'junk_delta': -0.03, 'quality_bonus': 1, 'king_mult': 1.35, 'spot': '深水区', 'spot_quality_bonus': 1, 'spot_king_mult': 1.20, 'desc': '夜窝：鱼王感提升，深水区更强'},
-    '军需鱼饵': {'empty_delta': -0.03, 'junk_delta': -0.06, 'size_mult': 1.06, 'spot': '废弃码头', 'spot_junk_delta': -0.02, 'desc': '重窝：降低杂物并偏向大鱼'},
+    '普通鱼饵': {'empty_mult': 0.50, 'junk_delta': -0.04, 'desc': '稳窝：空军率减半并小幅降低杂物'},
+    '高级鱼饵': {'empty_mult': 0.40, 'junk_delta': -0.03, 'rare_bonus': 2, 'quality_bonus': 2, 'king_mult': 1.25, 'desc': '精窝：更低空军并提高稀有鱼/品质鱼概率'},
+    '夜光鱼饵': {'empty_mult': 0.30, 'junk_delta': -0.03, 'quality_bonus': 1, 'king_mult': 1.35, 'spot': '深水区', 'spot_quality_bonus': 1, 'spot_king_mult': 1.20, 'desc': '夜窝：显著降低空军，鱼王感提升，深水区更强'},
+    '军需鱼饵': {'empty_mult': 0.20, 'junk_delta': -0.06, 'size_mult': 1.06, 'spot': '废弃码头', 'spot_junk_delta': -0.02, 'desc': '重窝：大幅降低空军/杂物并偏向大鱼'},
 }
 
 FISHING_SPOTS = {
@@ -2529,12 +2534,13 @@ def _chum_effect_text(bait_name: str, uses_left: int) -> str:
     return f'打窝效果：{bait_name}（{desc}），剩余 {max(0, int(uses_left or 0))}/{FISH_CHUM_USES} 次。'
 
 
-def _fish_empty_rate(*, bait_active: bool, chum_spec: dict[str, Any] | None = None) -> float:
+def _fish_empty_rate(*, bait_name: str = '', chum_spec: dict[str, Any] | None = None) -> float:
     rate = FISH_EMPTY_RATE_BASE
-    if bait_active:
-        rate -= FISH_EMPTY_RATE_BAIT_REDUCTION
     if chum_spec:
-        rate += float(chum_spec.get('empty_delta') or 0.0)
+        rate *= float(chum_spec.get('empty_mult') or 1.0)
+    normalized_bait = _normalize_fishing_bait(bait_name)
+    if normalized_bait:
+        rate *= float(FISHING_EMPTY_RATE_BAIT_MULTIPLIERS.get(normalized_bait, 1.0))
     return max(0.01, min(0.80, rate))
 
 
@@ -2620,7 +2626,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
         chum_line = f'\n{chum_effect}' if chum_effect else ''
         return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
-    empty_rate = _fish_empty_rate(bait_active=bool(bait_spec), chum_spec=chum_spec)
+    empty_rate = _fish_empty_rate(bait_name=bait_name if bait_spec else '', chum_spec=chum_spec)
     if random.SystemRandom().random() < empty_rate:
         consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
         consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
