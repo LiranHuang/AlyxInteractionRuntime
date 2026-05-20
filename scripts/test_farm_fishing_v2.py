@@ -108,10 +108,10 @@ def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
 def test_fishing_rod_upgrade_cap_extends_to_fish_king_rod() -> None:
     user = {'farm_coins': 2000, 'permanent': {'fishing_rod_level': 4}, 'stats': {}, 'dex': {}}
     shop = ironblood_farm._fishing_shop(user)
-    assert '碳纤维鱼竿' in shop
+    assert '金色鱼竿' in shop
     assert '钓竿Lv5/8' in shop
-    reply = ironblood_farm._buy('u1', user, '农场购买 碳纤维鱼竿')
-    assert '钓竿升级成功：碳纤维鱼竿 Lv5/8' in reply
+    reply = ironblood_farm._buy('u1', user, '农场购买 金色鱼竿')
+    assert '钓竿升级成功：金色鱼竿 Lv5/8' in reply
     assert user['permanent']['fishing_rod_level'] == 5
 
     maxed = {'farm_coins': 2000, 'permanent': {'fishing_rod_level': 8}, 'stats': {}, 'dex': {}}
