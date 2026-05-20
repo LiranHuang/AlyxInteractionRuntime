@@ -128,6 +128,8 @@ FISHING_BAITS = {
     '军需鱼饵': {'price': 14, 'bonus': 4, 'junk_delta': -0.08, 'king_mult': 1.2, 'size_mult': 1.12, 'spot': '废弃码头', 'desc': '适合废弃码头，减少垃圾并偏向大鱼'},
 }
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
+FISHING_BAIT_EFFECT_USES = 10
+
 FISHING_SPOTS = {
     '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.00, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '锦鲤'}, 'desc': '稳定入门钓点'},
     '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.03, 'size_mult': 1.04, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤'}, 'desc': '鱼种更丰富'},
@@ -2412,6 +2414,52 @@ def _fish_line_break_chance(bonus: int, use_bait: bool, fishing_level: int = 0, 
     return max(0.005, min(0.08, chance))
 
 
+def _active_fishing_bait(u: dict[str, Any]) -> tuple[str, int]:
+    buffs = u.setdefault('buffs', {})
+    bait = _normalize_fishing_bait(str(buffs.get('bait_ready') or '').strip())
+    if bait not in FISHING_BAITS:
+        buffs.pop('bait_ready', None)
+        buffs.pop('bait_uses_left', None)
+        return '', 0
+    try:
+        uses_left = int(buffs.get('bait_uses_left', 0) or 0)
+    except Exception:
+        uses_left = 0
+    # Legacy bait_ready entries were single-use. Keep that explicit migration
+    # bounded to the active bait state instead of adding a second bait path.
+    if uses_left <= 0:
+        uses_left = 1
+        buffs['bait_uses_left'] = uses_left
+    return bait, uses_left
+
+
+def _activate_fishing_bait(u: dict[str, Any], bait_name: str) -> None:
+    buffs = u.setdefault('buffs', {})
+    buffs['bait_ready'] = bait_name
+    buffs['bait_uses_left'] = FISHING_BAIT_EFFECT_USES
+
+
+def _consume_active_fishing_bait_use(u: dict[str, Any]) -> tuple[str, int]:
+    bait, uses_left = _active_fishing_bait(u)
+    if not bait:
+        return '', 0
+    uses_left = max(0, uses_left - 1)
+    buffs = u.setdefault('buffs', {})
+    if uses_left <= 0:
+        buffs.pop('bait_ready', None)
+        buffs.pop('bait_uses_left', None)
+    else:
+        buffs['bait_ready'] = bait
+        buffs['bait_uses_left'] = uses_left
+    return bait, uses_left
+
+
+def _bait_effect_text(bait_name: str, uses_left: int) -> str:
+    if not bait_name:
+        return ''
+    return f'鱼饵效果：{bait_name}，剩余 {max(0, int(uses_left or 0))}/{FISHING_BAIT_EFFECT_USES} 次。'
+
+
 def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any] | None = None) -> str:
     fishing_level_before = _skill_level(u, 'fishing')
     spot_name, bait_name = _parse_fishing_request(text)
@@ -2424,20 +2472,26 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         return f'行动力不足，本次钓鱼需要 {energy_cost} 点，{_energy_next_recover_text(u)}。'
     spot = FISHING_SPOTS.get(spot_name, FISHING_SPOTS['池塘'])
     bait_spec: dict[str, Any] = {}
-    prepared_bait_value = u.setdefault('buffs', {}).get('bait_ready')
-    use_prepared_bait = bool(prepared_bait_value) and not bait_name
-    if use_prepared_bait:
-        bait_name = _normalize_fishing_bait(str(prepared_bait_value)) if isinstance(prepared_bait_value, str) else '高级鱼饵'
-        if bait_name not in FISHING_BAITS:
-            bait_name = '高级鱼饵'
-        bait_spec = FISHING_BAITS[bait_name]
-    elif bait_name:
-        bait_name = _normalize_fishing_bait(bait_name)
-        bait_spec = FISHING_BAITS.get(bait_name, {})
+    active_bait, active_bait_uses = _active_fishing_bait(u)
+    requested_bait = _normalize_fishing_bait(bait_name) if bait_name else ''
+    if requested_bait:
+        bait_spec = FISHING_BAITS.get(requested_bait, {})
         if not bait_spec:
             return '没有这种鱼饵喵。可用：普通鱼饵、高级鱼饵、夜光鱼饵、军需鱼饵。'
-        if _warehouse_count(uid, bait_name) <= 0:
-            return f'资产里没有 {bait_name} 喵。可发送“农场购买 {bait_name}”购买，或直接“钓鱼 {spot_name}”。'
+        if active_bait and active_bait != requested_bait:
+            return f'{active_bait} 还在生效中，剩余 {active_bait_uses}/{FISHING_BAIT_EFFECT_USES} 次。用完后再切换鱼饵喵。'
+        if not active_bait:
+            try:
+                warehouse_apply_changes(uid, removes={_farm_item_id(requested_bait): 1}, reason='farm_fishing_bait_activate', source='farm_fishing')
+            except WarehouseError:
+                return f'资产里没有 {requested_bait} 喵。可发送“农场购买 {requested_bait}”购买，或直接“钓鱼 {spot_name}”。'
+            _activate_fishing_bait(u, requested_bait)
+            active_bait, active_bait_uses = requested_bait, FISHING_BAIT_EFFECT_USES
+        bait_name = active_bait
+        bait_spec = FISHING_BAITS[bait_name]
+    elif active_bait:
+        bait_name = active_bait
+        bait_spec = FISHING_BAITS[bait_name]
     rod = _current_fishing_rod(u)
     rod_label = str(rod.get('name') or '无竿') if rod else '无竿'
     bonus = max(0, fish_bonus) + _building_level(u, '鱼塘') + int(spot.get('bonus') or 0)
@@ -2454,20 +2508,16 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         bonus += 1
     fishing_exp, fishing_level = _gain_skill(u, 'fishing')
     if random.SystemRandom().random() < _fish_line_break_chance(bonus, bool(bait_spec), fishing_level):
-        if use_prepared_bait:
-            u['buffs'].pop('bait_ready', None)
-        elif bait_name:
-            try:
-                warehouse_apply_changes(uid, removes={_farm_item_id(bait_name): 1}, reason='farm_fishing_bait_break', source='farm_fishing')
-            except WarehouseError:
-                return f'资产里没有 {bait_name} 喵。可发送“农场购买 {bait_name}”购买，或直接“钓鱼 {spot_name}”。'
+        consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
         _consume_energy(u, energy_cost)
         event = random.SystemRandom().choice(FISH_LINE_BREAK_EVENTS)
         _stat(u, 'fish_actions')
         _stat(u, 'fish_line_breaks')
         u['updated_at'] = beijing_iso()
         spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
-        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+        bait_effect = _bait_effect_text(consumed_bait, bait_uses_left)
+        bait_line = f'\n{bait_effect}' if bait_effect else ''
+        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}{bait_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
     tide = _maybe_start_fishing_tide(data, spot_name)
     tide_target = str(tide.get('fish') or '') if tide and str(tide.get('spot') or '') == spot_name else ''
     king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
@@ -2493,13 +2543,11 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
             quality = '杂物'
             item_name = str(item['name'])
     qty = 1
-    removes = {_farm_item_id(bait_name): 1} if bait_name and not use_prepared_bait else None
     try:
-        warehouse_apply_changes(uid, adds={_farm_item_id(item_name): qty}, removes=removes, reason='farm_fishing', source='farm_fishing')
+        warehouse_apply_changes(uid, adds={_farm_item_id(item_name): qty}, reason='farm_fishing', source='farm_fishing')
     except WarehouseError:
         return '资产结算失败，钓鱼暂未执行喵。'
-    if use_prepared_bait:
-        u['buffs'].pop('bait_ready', None)
+    consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
     _consume_energy(u, energy_cost)
     kind = '鱼类' if pool is FISH else '杂物'
     first = _dex(u, kind, item_name)
@@ -2531,7 +2579,9 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     adventure_line = f'\n{adventure_text}' if adventure_text else ''
     energy_text = f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜消耗 {energy_cost}'
     spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
-    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{spot_hint}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    bait_effect = _bait_effect_text(consumed_bait, bait_uses_left)
+    bait_line = f'\n{bait_effect}' if bait_effect else ''
+    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{spot_hint}{bait_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
 
 
 def _scarecrow_price(owned_count: int) -> int:
@@ -3263,10 +3313,10 @@ def _withdraw(uid: str, u: dict[str, Any], text: str) -> str:
 
 
 FARM_USABLE_ITEMS = {
-    '普通鱼饵': ('bait_ready', '下次钓鱼小幅提高稳定性'),
-    '高级鱼饵': ('bait_ready', '下次钓鱼稀有率提升'),
-    '夜光鱼饵': ('bait_ready', '下次钓鱼深水区鱼王感提升'),
-    '军需鱼饵': ('bait_ready', '下次钓鱼废弃码头大鱼/补给感提升'),
+    '普通鱼饵': ('bait_ready', '接下来 10 次钓鱼小幅提高稳定性'),
+    '高级鱼饵': ('bait_ready', '接下来 10 次钓鱼稀有率提升'),
+    '夜光鱼饵': ('bait_ready', '接下来 10 次钓鱼深水区鱼王感提升'),
+    '军需鱼饵': ('bait_ready', '接下来 10 次钓鱼废弃码头大鱼/补给感提升'),
     '丰收肥料': ('fertilizer_ready', '下次收获产量×2'),
     '温室券': ('greenhouse_ready', '下次播种立即成熟'),
     '自动照料卡': ('auto_care_ready', '今日前 3 次种田不消耗行动力'),
@@ -3317,7 +3367,8 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
             if buffs.get('auto_care_used') == _today():
                 return '自动照料卡今天已经触发过了喵，明天再用。'
         if item_name in FISHING_BAITS and buffs.get(buff_key):
-            return f'{buffs.get(buff_key)} 已经准备好了喵，先触发这次效果再继续使用。'
+            active_bait, uses_left = _active_fishing_bait(u)
+            return f'{active_bait or buffs.get(buff_key)} 正在生效中，剩余 {uses_left}/{FISHING_BAIT_EFFECT_USES} 次，用完后再继续使用。'
         if item_name not in FISHING_BAITS and item_name != '幸运水桶' and item_name != '自动照料卡' and buffs.get(buff_key):
             return f'{item_name} 已经准备好了喵，先触发这次效果再继续使用。'
         try:
@@ -3330,7 +3381,7 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
             buffs['auto_care_uses_left'] = 3
             buffs.pop('auto_care_used', None)
         elif item_name in FISHING_BAITS:
-            u.setdefault('buffs', {})[buff_key] = item_name
+            _activate_fishing_bait(u, item_name)
         else:
             u.setdefault('buffs', {})[buff_key] = _today() if item_name == '幸运水桶' else True
         u['updated_at'] = beijing_iso()

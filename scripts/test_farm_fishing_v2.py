@@ -56,6 +56,9 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     assert '其他钓点：池塘、河湾、废弃码头。发送“钓鱼 钓点名”切换。' in reply
     assert '尺寸：' in reply
     assert calls['removes'] == [{'farm:item:夜光鱼饵': 1}]
+    assert '鱼饵效果：夜光鱼饵，剩余 9/10 次。' in reply
+    assert user['buffs']['bait_ready'] == '夜光鱼饵'
+    assert user['buffs']['bait_uses_left'] == 9
     assert calls['adds'], 'fish/junk catch should be added to warehouse'
     assert user['fishing_records'], 'fish size record should be persisted in farm state'
     assert int(user['stats']['max_fish_size_cm']) > 0
@@ -133,6 +136,60 @@ def test_fishing_reply_shows_other_unlocked_spots() -> None:
 
 
 
+
+def test_fishing_bait_one_item_covers_ten_attempts() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_count = ironblood_farm._warehouse_count
+    original_random = ironblood_farm.random.SystemRandom
+    calls = {'removes': [], 'adds': []}
+    try:
+        def fake_apply(_uid, *, removes=None, adds=None, **_kwargs):
+            if removes:
+                calls['removes'].append(dict(removes))
+            if adds:
+                calls['adds'].append(dict(adds))
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply
+        ironblood_farm._warehouse_count = lambda _uid, name: 1 if name == '高级鱼饵' else 0
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        user = {
+            'energy': 20,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'buildings': {'鱼塘': 3},
+            'permanent': {'fishing_rod_level': 2},
+            'skills': {'fishing': 999},
+            'stats': {},
+            'dex': {},
+            'buffs': {},
+        }
+        first = ironblood_farm._fish('u1', user, '钓鱼 池塘 高级鱼饵', {})
+        second = ironblood_farm._fish('u1', user, '钓鱼 池塘', {})
+        for _ in range(8):
+            last = ironblood_farm._fish('u1', user, '钓鱼 池塘', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm._warehouse_count = original_count
+        ironblood_farm.random.SystemRandom = original_random
+    assert calls['removes'] == [{'farm:item:高级鱼饵': 1}]
+    assert '鱼饵效果：高级鱼饵，剩余 9/10 次。' in first
+    assert '鱼饵效果：高级鱼饵，剩余 8/10 次。' in second
+    assert '鱼饵效果：高级鱼饵，剩余 0/10 次。' in last
+    assert 'bait_ready' not in user['buffs']
+    assert 'bait_uses_left' not in user['buffs']
+
+
+def test_use_global_fishing_bait_sets_ten_use_buff() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        user = {'buffs': {}}
+        ironblood_farm._activate_fishing_bait(user, '普通鱼饵')
+        assert user['buffs']['bait_ready'] == '普通鱼饵'
+        assert user['buffs']['bait_uses_left'] == 10
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+
 def test_fishing_rod_upgrade_cap_extends_to_fish_king_rod() -> None:
     user = {'farm_coins': 2000, 'permanent': {'fishing_rod_level': 4}, 'stats': {}, 'dex': {}}
     shop = ironblood_farm._fishing_shop(user)
@@ -175,6 +232,8 @@ if __name__ == '__main__':
     test_fishing_events_are_spot_specific()
     test_fishing_spot_unlock_and_rod_upgrade_only()
     test_fishing_reply_shows_other_unlocked_spots()
+    test_fishing_bait_one_item_covers_ten_attempts()
+    test_use_global_fishing_bait_sets_ten_use_buff()
     test_fishing_rod_upgrade_cap_extends_to_fish_king_rod()
     test_shop_splits_agriculture_and_fishing_goods()
     test_farm_rank_includes_fishing_boards()
