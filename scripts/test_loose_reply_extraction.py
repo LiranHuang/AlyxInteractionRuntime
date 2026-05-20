@@ -9,6 +9,7 @@ UNESCAPED_INNER_QUOTES_REPLY = '{"reply":"（看了看截图）好啦喵～已�
 PLAIN_REPLY = '好，主人再试一次'
 MEDIA_PREFIXED_JSON_REPLY = 'MEDIA:/tmp/cat.png\n\n{"user_id":"123456789","reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 MEDIA_SAME_LINE_JSON_REPLY = 'MEDIA:/tmp/cat.png {"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
+EMPTY_JSON_REPLY = '{"user_id":"1310066977","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}'
 
 
 def test_non_json_reply_shell_extracts_reply_text() -> None:
@@ -53,6 +54,16 @@ def test_same_line_media_json_shell_unwraps_reply_and_keeps_media() -> None:
     assert normalize_model_reply(MEDIA_SAME_LINE_JSON_REPLY) == '图来了喵\nMEDIA:/tmp/cat.png'
 
 
+def test_empty_json_reply_is_silence_not_format_error() -> None:
+    assert normalize_model_reply(EMPTY_JSON_REPLY) == 'NO_REPLY'
+    normalized = normalize_model_reply_with_metadata(EMPTY_JSON_REPLY)
+    assert normalized['reply'] == 'NO_REPLY'
+    assert normalized['metadata']['user_id'] == '1310066977'
+    outbound = normalize_outbound_reply(normalized['reply'])
+    assert outbound['no_reply'] is True
+    assert outbound['reply'] == ''
+
+
 if __name__ == '__main__':
     test_non_json_reply_shell_extracts_reply_text()
     test_truncated_json_like_reply_extracts_reply_text()
@@ -60,4 +71,5 @@ if __name__ == '__main__':
     test_plain_text_still_passes_through()
     test_media_prefixed_json_shell_unwraps_reply_and_keeps_media()
     test_same_line_media_json_shell_unwraps_reply_and_keeps_media()
+    test_empty_json_reply_is_silence_not_format_error()
     print('OK: loose reply extraction verified')

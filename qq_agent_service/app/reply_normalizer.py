@@ -232,7 +232,7 @@ def normalize_model_reply(value: Any) -> str:
     if blocked or not str(text or '').strip():
         if not blocked:
             audit('reply_extract_failed', preview=preview_text(str(value), 120), nested_depth=depth)
-        return FALLBACK_TEXT
+        return 'NO_REPLY'
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
     return str(text).strip()
@@ -246,7 +246,7 @@ def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
     if blocked or not str(text or '').strip():
         if not blocked:
             audit('reply_extract_failed', preview=preview_text(str(value), 120), nested_depth=depth)
-        return {'reply': FALLBACK_TEXT, 'metadata': metadata}
+        return {'reply': 'NO_REPLY', 'metadata': metadata}
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
     return {'reply': str(text).strip(), 'metadata': metadata}
