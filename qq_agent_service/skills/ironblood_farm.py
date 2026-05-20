@@ -131,7 +131,7 @@ FISHING_BAITS = {
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
 NO_BAIT_JUNK_RATE_PENALTY = 0.12
-FISH_EMPTY_RATE_BASE = 0.08
+FISH_EMPTY_RATE_BASE = 0.50
 FISH_EMPTY_RATE_BAIT_REDUCTION = 0.03
 FISH_CHUM_BAIT_COST = 1
 FISH_CHUM_USES = 5
@@ -2535,7 +2535,7 @@ def _fish_empty_rate(*, bait_active: bool, chum_spec: dict[str, Any] | None = No
         rate -= FISH_EMPTY_RATE_BAIT_REDUCTION
     if chum_spec:
         rate += float(chum_spec.get('empty_delta') or 0.0)
-    return max(0.01, min(0.20, rate))
+    return max(0.01, min(0.80, rate))
 
 
 def _chum_fishing(uid: str, u: dict[str, Any], text: str) -> str:
