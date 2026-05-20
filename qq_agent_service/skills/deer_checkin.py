@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
 from qq_agent_service.app.merit_wallet import MeritError
 from qq_agent_service.app.outbound_service import send_group_image
@@ -175,6 +176,14 @@ def _merge_user_state(dst: dict[str, Any], src: dict[str, Any]) -> None:
                 target[str(key)] = max(int(target.get(str(key)) or 0), int(value or 0))
             except Exception:
                 continue
+    merit_granted = dst.setdefault('merit_granted', {})
+    for key, value in (src.get('merit_granted') or {}).items():
+        date_key = str(key or '').strip()
+        if not date_key:
+            continue
+        stamp = str(value or '').strip() or _iso()
+        old_stamp = str(merit_granted.get(date_key) or '')
+        merit_granted[date_key] = max(old_stamp, stamp) if old_stamp else stamp
     _recount_user(dst)
 
 
@@ -189,6 +198,7 @@ def _normalize_user_row(user_id: str, name: str = '') -> dict[str, Any]:
         'total_all_time': 0,
         'help_given': {},
         'cancel_used': {},
+        'merit_granted': {},
     }
 
 
@@ -240,6 +250,7 @@ def _user(data: dict[str, Any], user_id: str, name: str = '') -> dict[str, Any]:
     user.setdefault('total_all_time', 0)
     user.setdefault('help_given', {})
     user.setdefault('cancel_used', {})
+    user.setdefault('merit_granted', {})
     return user
 
 
@@ -306,6 +317,43 @@ def _grant_deer_merit(user_id: str, streak: int) -> tuple[int, int, int | None]:
         reason += f'，含连续签到额外奖励 {bonus} 功勋'
     wallet, _tx = fund_grant_user(user_id, amount, reason, user_id, tx_type='checkin')
     return amount, bonus, int(wallet.get('available', 0) or 0)
+
+
+def _asset_has_deer_merit_grant(user_id: str, date_key: str) -> bool:
+    uid = str(user_id or '').strip()
+    day = str(date_key or '').strip()
+    if not uid or not day:
+        return False
+    try:
+        with asset_service.AssetLock():
+            data = asset_service.load_unlocked()
+            txs = data.get('transactions') if isinstance(data.get('transactions'), list) else []
+            for row in txs:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get('user_id') or '') != uid:
+                    continue
+                if str(row.get('type') or '') != 'checkin':
+                    continue
+                if not str(row.get('created_at') or '').startswith(day):
+                    continue
+                if str(row.get('reason') or '').startswith('鹿管每日签到'):
+                    return True
+    except Exception as exc:
+        audit('deer_merit_existing_check_failed', target_id=safe_user_id(uid), date_key=day, reason=type(exc).__name__)
+    return False
+
+
+def _mark_deer_merit_granted(user_id: str, name: str, date_key: str) -> None:
+    uid = str(user_id or '').strip()
+    day = str(date_key or '').strip()
+    if not uid or not day:
+        return
+    with _StateLock():
+        data = _load_unlocked()
+        user = _user(data, uid, name)
+        user.setdefault('merit_granted', {})[day] = _iso()
+        _save_unlocked(data)
 
 
 def _display_name(ctx: dict[str, Any], fallback: str = '') -> str:
@@ -786,6 +834,8 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
                 _recount_user(actor)
             today_date = _now().date()
             streak = _current_streak_days(target, today_date)
+            merit_date_key = today_date.isoformat()
+            merit_already_granted = bool(target.setdefault('merit_granted', {}).get(merit_date_key))
             _save_unlocked(data)
     if duplicate_prefix:
         niuniu_text = _build_duplicate_deer_niuniu_text(group_id, target_id, niuniu_name)
@@ -793,12 +843,17 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
             return niuniu_text
         return duplicate_prefix
     audit('deer_checkin_success', group_id=safe_group_id(group_id), actor_id=safe_user_id(actor_id), target_id=safe_user_id(target_id), is_help=bool(is_help))
-    try:
-        merit_amount, merit_bonus, merit_available = _grant_deer_merit(target_id, streak)
-        merit_text = f'功勋 +{merit_amount}' + (f'（含连签奖励 +{merit_bonus}）' if merit_bonus else '') + f'，当前可用 {merit_available}。'
-    except (MeritError, EconomyError) as exc:
-        audit('deer_merit_grant_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
-        merit_text = '功勋发放暂时失败，已记录待查。'
+    if merit_already_granted or _asset_has_deer_merit_grant(target_id, merit_date_key):
+        _mark_deer_merit_granted(target_id, target_name, merit_date_key)
+        merit_text = '今日鹿管功勋已发放过，本次不重复发放。'
+    else:
+        try:
+            merit_amount, merit_bonus, merit_available = _grant_deer_merit(target_id, streak)
+            _mark_deer_merit_granted(target_id, target_name, merit_date_key)
+            merit_text = f'功勋 +{merit_amount}' + (f'（含连签奖励 +{merit_bonus}）' if merit_bonus else '') + f'，当前可用 {merit_available}。'
+        except (MeritError, EconomyError) as exc:
+            audit('deer_merit_grant_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
+            merit_text = '功勋发放暂时失败，已记录待查。'
     niuniu_text = ''
     if is_feature_enabled(group_id, 'niuniu_duel'):
         try:

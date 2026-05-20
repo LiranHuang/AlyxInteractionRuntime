@@ -19,8 +19,43 @@ def test_help_text_lists_signin_alias():
     assert '签到 / 鹿 / 🦌 / 鹿管' in text
 
 
+def test_cancel_then_resign_does_not_grant_merit_twice(tmp_path):
+    original_state_path = deer_checkin.STATE_PATH
+    original_lock_path = deer_checkin.LOCK_PATH
+    original_grant = deer_checkin.fund_grant_user
+    original_feature = deer_checkin.is_feature_enabled
+    original_asset_check = deer_checkin._asset_has_deer_merit_grant
+    calls = []
+    try:
+        deer_checkin.STATE_PATH = tmp_path / 'deer_checkin.json'
+        deer_checkin.LOCK_PATH = tmp_path / 'deer_checkin.lock'
+        deer_checkin.is_feature_enabled = lambda _group_id, _feature: False
+        deer_checkin._asset_has_deer_merit_grant = lambda _uid, _date_key: False
+        def fake_grant(user_id, amount, reason, operator_user_id, tx_type='checkin'):
+            calls.append((user_id, amount, reason, operator_user_id, tx_type))
+            return {'available': 100 + len(calls)}, {'tx_id': f'tx{len(calls)}'}
+        deer_checkin.fund_grant_user = fake_grant
+        first = deer_checkin._sign('g1', 'u1', 'Alice', 'u1', 'Alice', is_help=False)
+        cancel = deer_checkin._cancel('g1', 'u1', 'Alice', deer_checkin._now().day)
+        second = deer_checkin._sign('g1', 'u1', 'Alice', 'u1', 'Alice', is_help=False)
+    finally:
+        deer_checkin.STATE_PATH = original_state_path
+        deer_checkin.LOCK_PATH = original_lock_path
+        deer_checkin.fund_grant_user = original_grant
+        deer_checkin.is_feature_enabled = original_feature
+        deer_checkin._asset_has_deer_merit_grant = original_asset_check
+    assert '功勋 +1' in first
+    assert '已戒掉' in cancel
+    assert '今日鹿管功勋已发放过，本次不重复发放。' in second
+    assert len(calls) == 1
+
+
 if __name__ == '__main__':
     test_signin_alias_parses_as_self_sign()
     test_signin_alias_with_mention_parses_as_help_sign()
     test_help_text_lists_signin_alias()
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        test_cancel_then_resign_does_not_grant_merit_twice(Path(d))
     print('ok')
