@@ -11,7 +11,7 @@ from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
-from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow
+from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow
 from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, complete_order, get_order, list_orders, refund_order
 from qq_agent_service.app.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
@@ -25,6 +25,7 @@ BOT_QQ_IDS = {'2267236706'}
 MERIT_COMMAND_HINTS = (
     '资产', '功勋', '仓库', '铁血军火库', '军火库', '签到', '每日签到', '订单',
     '购买', '买',
+    '军团基金收入', '军团基金支出',
     '发放本周干部工资', '查看商品', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济', '收支明细', '资产明细', '资产流水'
 )
 
@@ -349,6 +350,14 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if admin:
         return admin
 
+    if text in {'军团基金支出', '查看军团基金支出', '基金支出', '查看基金支出'}:
+        if not is_leader_or_above(user_id):
+            return {'handled': True, 'reply': '只有团长及以上可以查看军团基金支出喵。'}
+        return {'handled': True, 'reply': get_fund_recent_flow('expense')}
+    if text in {'军团基金收入', '查看军团基金收入', '基金收入', '查看基金收入'}:
+        if not is_leader_or_above(user_id):
+            return {'handled': True, 'reply': '只有团长及以上可以查看军团基金收入喵。'}
+        return {'handled': True, 'reply': get_fund_recent_flow('income')}
     if text in {'查看军团基金流水', '军团基金流水', '查看军团基金每月流水', '军团基金每月流水', '军团基金收支', '查看军团基金收支'}:
         if not is_leader_or_above(user_id):
             return {'handled': True, 'reply': '只有团长及以上可以查看军团基金流水喵。'}

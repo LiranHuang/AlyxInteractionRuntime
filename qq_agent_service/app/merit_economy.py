@@ -243,6 +243,32 @@ def _fund_month_detail_rows(data: dict[str, Any], month: str, limit: int = 8) ->
     return rows[:max(1, int(limit or 8))]
 
 
+def _fund_recent_rows(data: dict[str, Any], direction: str, limit: int = 12) -> list[dict[str, Any]]:
+    want = '收入' if str(direction or '').strip() == 'income' else '支出'
+    rows = [
+        row for row in data.get('transactions', []) if isinstance(row, dict)
+        and _fund_tx_direction(row) == want
+    ]
+    rows.sort(key=lambda item: str(item.get('created_at') or ''), reverse=True)
+    return rows[:max(1, int(limit or 12))]
+
+
+def get_fund_recent_flow(direction: str, limit: int = 12) -> str:
+    want = '收入' if str(direction or '').strip() == 'income' else '支出'
+    with EconomyLock():
+        data = load_economy_unlocked()
+        fund = data['fund']
+        rows = _fund_recent_rows(data, direction, limit=limit)
+    total = sum(_fmt_amount(row.get('amount')) for row in rows)
+    lines = [f'【军团基金近期{want}】', f'当前余额：{_fmt_amount(fund.get("balance"))} 功勋']
+    if not rows:
+        lines.append(f'暂无军团基金{want}流水。')
+    else:
+        lines.append(f'最近 {len(rows)} 条合计：{total} 功勋')
+        lines.extend(_fund_tx_detail_text(row) for row in rows)
+    return '\n'.join(lines)[:1800]
+
+
 def get_fund_monthly_flow(limit: int = 12, detail_limit_per_month: int = 8) -> str:
     with EconomyLock():
         data = load_economy_unlocked()
