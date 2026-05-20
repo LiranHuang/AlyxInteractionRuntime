@@ -2263,6 +2263,18 @@ def _fish_spot_unlocked(u: dict[str, Any], spot_name: str, fishing_level: int) -
     return False, f'{spot_name} 需要钓鱼Lv{req_level}或鱼塘Lv{req_pond}，当前钓鱼Lv{fishing_level}、鱼塘Lv{pond}。'
 
 
+def _unlocked_fishing_spot_names(u: dict[str, Any], fishing_level: int | None = None) -> list[str]:
+    level = _skill_level(u, 'fishing') if fishing_level is None else int(fishing_level or 0)
+    return [name for name in FISHING_SPOTS if _fish_spot_unlocked(u, name, level)[0]]
+
+
+def _other_fishing_spots_hint(u: dict[str, Any], current_spot: str, fishing_level: int | None = None) -> str:
+    others = [name for name in _unlocked_fishing_spot_names(u, fishing_level) if name != current_spot]
+    if not others:
+        return '其他钓点：暂无，发送“钓点”查看解锁条件。'
+    return f'其他钓点：{"、".join(others)}。发送“钓鱼 钓点名”切换。'
+
+
 def _fishing_spots_reply(u: dict[str, Any]) -> str:
     level = _skill_level(u, 'fishing')
     pond = _building_level(u, '鱼塘')
@@ -2454,7 +2466,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         _stat(u, 'fish_actions')
         _stat(u, 'fish_line_breaks')
         u['updated_at'] = beijing_iso()
-        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+        spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
+        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
     tide = _maybe_start_fishing_tide(data, spot_name)
     tide_target = str(tide.get('fish') or '') if tide and str(tide.get('spot') or '') == spot_name else ''
     king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
@@ -2517,7 +2530,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     tide_text = f'\n鱼汛：{tide_target} 正在 {spot_name} 出没（30分钟内概率提升）。' if tide_target else (f'\n鱼汛：{tide.get("fish")} 在 {tide.get("spot")} 出没。' if tide else '')
     adventure_line = f'\n{adventure_text}' if adventure_text else ''
     energy_text = f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜消耗 {energy_cost}'
-    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
+    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{spot_hint}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
 
 
 def _scarecrow_price(owned_count: int) -> int:

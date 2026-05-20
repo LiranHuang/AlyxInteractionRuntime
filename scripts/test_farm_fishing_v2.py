@@ -53,6 +53,7 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
         ironblood_farm._warehouse_count = original_count
         ironblood_farm.random.SystemRandom = original_random
     assert '深水区｜夜光鱼饵｜铁制鱼竿' in reply
+    assert '其他钓点：池塘、河湾、废弃码头。发送“钓鱼 钓点名”切换。' in reply
     assert '尺寸：' in reply
     assert calls['removes'] == [{'farm:item:夜光鱼饵': 1}]
     assert calls['adds'], 'fish/junk catch should be added to warehouse'
@@ -104,6 +105,33 @@ def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
     assert '鱼竿路线' not in shop
 
 
+def test_fishing_reply_shows_other_unlocked_spots() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_random = ironblood_farm.random.SystemRandom
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        user = {
+            'energy': 10,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'buildings': {'鱼塘': 1},
+            'permanent': {'fishing_rod_level': 1},
+            'skills': {'fishing': 100},
+            'stats': {},
+            'dex': {},
+            'buffs': {},
+        }
+        reply = ironblood_farm._fish('u1', user, '钓鱼 池塘', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm.random.SystemRandom = original_random
+    assert '其他钓点：河湾。发送“钓鱼 钓点名”切换。' in reply
+
+    beginner = {'skills': {'fishing': 0}, 'buildings': {}, 'stats': {}, 'dex': {}}
+    assert ironblood_farm._other_fishing_spots_hint(beginner, '池塘', 0) == '其他钓点：暂无，发送“钓点”查看解锁条件。'
+
+
 
 def test_fishing_rod_upgrade_cap_extends_to_fish_king_rod() -> None:
     user = {'farm_coins': 2000, 'permanent': {'fishing_rod_level': 4}, 'stats': {}, 'dex': {}}
@@ -146,6 +174,7 @@ if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_events_are_spot_specific()
     test_fishing_spot_unlock_and_rod_upgrade_only()
+    test_fishing_reply_shows_other_unlocked_spots()
     test_fishing_rod_upgrade_cap_extends_to_fish_king_rod()
     test_shop_splits_agriculture_and_fishing_goods()
     test_farm_rank_includes_fishing_boards()
