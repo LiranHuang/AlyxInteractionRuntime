@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -114,6 +115,67 @@ def test_group_message_at_other_user_stays_observed_not_acl():
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
+
+def test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it():
+    calls: list[dict] = []
+    gate_calls: list[dict] = []
+    patches = _base_patches(calls)
+    patches[1] = Patch(router, 'is_feature_enabled', lambda group_id, feature: feature == 'chat_gate')
+
+    def deny_gate(context, content):
+        gate_calls.append({'context': context, 'content': content})
+        return {'allowed': False, 'reply': '你的群名片游戏ID与绑定账号不一致喵。', 'decision': 'deny'}
+
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        stack.enter_context(Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', deny_gate))
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
+            message_id='observed-msg-chat-gate', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
+            observed_non_at=True,
+        )
+    assert reply == '__NO_REPLY__'
+    assert gate_calls == []
+    assert len(calls) == 1
+    assert any(e.get('event_type') == 'chat_gate_identity_skipped_for_observed_non_at' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+    calls.clear()
+    gate_calls.clear()
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        stack.enter_context(Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', deny_gate))
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
+            message_id='regular-msg-chat-gate', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
+        )
+    assert reply == '你的群名片游戏ID与绑定账号不一致喵。'
+    assert len(gate_calls) == 1
+    assert calls == []
+
+
+def test_non_at_wotb_command_still_keeps_identity_gate():
+    gate_calls: list[dict] = []
+
+    def deny_identity_gate(group_id, user_id, text, explicit_query=False):
+        gate_calls.append({'group_id': group_id, 'user_id': user_id, 'text': text, 'explicit_query': explicit_query})
+        return {'allowed': False, 'reply': '身份校验未通过喵。'}
+
+    with Patch(router.wotb_stats, 'is_feature_enabled', lambda group_id, feature: True), \
+         Patch(router.wotb_stats, 'has_user_binding', lambda ctx, user_id: True), \
+         Patch(router.wotb_stats, 'identity_gate_check', deny_identity_gate):
+        result = router.wotb_stats.try_handle('我的战绩', {
+            'scene': 'group',
+            'group_id': '1072756612',
+            'user_id': '534612161',
+            'sender_card': 'B团 otherName',
+            'nickname': 'Leon',
+        })
+    assert result == {'handled': True, 'reply': '身份校验未通过喵。'}
+    assert gate_calls == [{'group_id': '1072756612', 'user_id': '534612161', 'text': '我的战绩', 'explicit_query': False}]
+
 def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
@@ -214,6 +276,7 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
     assert len(started) == 1
     assert started[0]['target'] is main._process_napcat_message_async
     assert started[0]['args'][8] == '894271601'
+    assert started[0]['args'][-1] is True
 
 
 def test_napcat_non_at_group_path_skips_short_text():
@@ -314,6 +377,8 @@ if __name__ == '__main__':
     test_observed_non_at_uses_bound_group_session()
     test_group_non_at_text_is_submitted_to_qqma_and_returns_silence()
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
+    test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
+    test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_ten_chars_is_not_submitted_to_qqma()
     test_group_non_at_eleven_chars_is_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()

@@ -883,7 +883,7 @@ def _tail_runtime_from_log() -> dict[str, Any]:
     return runtime
 
 
-def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float) -> None:
+def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float, observed_non_at: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
     audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
@@ -906,6 +906,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         timestamp=str(envelope.get('timestamp', '') or ''),
         debug_skip_rate_limit=allow_debug_skip_rate_limit,
         dry_run=staging_outbound_dry_run(),
+        observed_non_at=observed_non_at,
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:
@@ -1437,7 +1438,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         return False
     threading.Thread(
         target=_process_napcat_message_async,
-        args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at),
+        args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at, True),
         daemon=True,
     ).start()
     audit('non_at_group_observed_queued', {
