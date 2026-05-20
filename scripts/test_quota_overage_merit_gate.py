@@ -91,14 +91,14 @@ def test_leader_or_deputy_free_quota_does_not_charge():
 def test_charge_daily_qqma_access_charges_first_then_every_five_conversations():
     deductions: list[dict] = []
 
-    def fake_deduct(user_id, amount, reason, operator_user_id, tx_type='deduct'):
+    def fake_fund_receive_user(user_id, amount, reason, operator_user_id, tx_type='fund_receive'):
         deductions.append({'user_id': user_id, 'amount': amount, 'reason': reason, 'operator_user_id': operator_user_id, 'tx_type': tx_type})
         return {'available': 41}, {'tx_id': f'tx{len(deductions)}'}
 
     with TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'qqma_daily_access.json'
         lock_path = Path(tmp) / 'qqma_daily_access.lock'
-        with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'deduct_merit', fake_deduct), Patch(quota_overage, 'append_audit', lambda *a, **k: None):
+        with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), Patch(quota_overage, 'append_audit', lambda *a, **k: None):
             results = [quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-18', 'quota': 0, 'used': 0}) for _ in range(6)]
             next_day = quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-19', 'quota': 0, 'used': 0})
             state = quota_overage._load_json(state_path, {})

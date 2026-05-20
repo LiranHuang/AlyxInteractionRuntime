@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.group_level_quota import current_quota_day
+from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, append_audit
-from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
 from qq_agent_service.app.time_service import beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
@@ -119,7 +119,7 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
             tx: dict[str, Any] = {}
             charged_amount = amount if charge_due else 0
             if charge_due:
-                wallet, tx = deduct_merit(uid, amount, f'{day} Alyx 当日第 {access_index} 次对话准入', 'qqma_daily_access', tx_type='qqma_daily_access')
+                wallet, tx = fund_receive_user(uid, amount, f'{day} Alyx 当日第 {access_index} 次对话准入', 'qqma_daily_access', tx_type='qqma_daily_access')
             charges.append({
                 'created_at': beijing_iso(),
                 'user_id': uid,
@@ -136,7 +136,7 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
                 del charges[:-5000]
             data['version'] = 2
             _save_json(STATE_PATH, data)
-    except MeritError as exc:
+    except EconomyError as exc:
         return {'ok': False, 'error': str(exc), 'amount': amount}
     if charged_amount > 0:
         append_audit('qqma_daily_access_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'access_index': access_index, 'amount': charged_amount, 'tx_id': tx.get('tx_id')})
