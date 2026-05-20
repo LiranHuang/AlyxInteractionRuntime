@@ -572,13 +572,13 @@ def _message_text_for_payload(payload: dict) -> str:
                 ])
         ctx_lines.extend(_group_memory_lines(payload))
         ctx_lines.extend(_user_recent_context_lines(payload))
-        if quoted_present:
-            ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])
         if persona_context:
             ctx_lines.extend([
                 '【Alyx人设】',
                 persona_context[:9999],
             ])
+        if quoted_present:
+            ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])
         ctx_lines.extend([
             '【当前用户消息】',
             base,

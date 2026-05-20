@@ -62,9 +62,9 @@ def build_payload(*, group_id: str) -> dict:
                 {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '记住了，会短一点'},
             ],
         },
-        'memory': {'persona_context': build_memory_context(user_id, group_id).get('persona_context', '')},
-        'quoted_context': {'present': False, 'text': ''},
-        'quoted_context_text': '',
+        'memory': {'persona_context': 'Alyx 是 QQ 群里的猫娘助手，回复应简洁、可靠、有边界。'},
+        'quoted_context': {'present': True, 'text': '这是一段被引用内容'},
+        'quoted_context_text': '这是一段被引用内容',
         'knowledge_context': [],
         'source_facts': [],
         'attachments': [],
@@ -96,7 +96,9 @@ def main() -> None:
     assert 'WOTB:' not in group_message, 'profile WOTB duplicated current speaker binding'
     assert 'roles:' not in group_message, 'profile roles duplicated current speaker roles'
     assert '关系状态:' not in group_message, 'profile relationship level duplicated affinity_level'
-    persona_block = group_message.split('【Alyx人设】', 1)[1].split('【当前用户消息】', 1)[0]
+    assert '【被引用内容】' in group_message, 'quoted context block missing'
+    assert group_message.index('【Alyx人设】') < group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'persona block should precede quoted context, both before current message'
+    persona_block = group_message.split('【Alyx人设】', 1)[1].split('【被引用内容】', 1)[0]
     assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
     assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'
 
