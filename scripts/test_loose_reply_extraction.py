@@ -10,6 +10,7 @@ PLAIN_REPLY = '好，主人再试一次'
 MEDIA_PREFIXED_JSON_REPLY = 'MEDIA:/tmp/cat.png\n\n{"user_id":"123456789","reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 MEDIA_SAME_LINE_JSON_REPLY = 'MEDIA:/tmp/cat.png {"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 EMPTY_JSON_REPLY = '{"user_id":"1310066977","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}'
+EMBEDDED_STICKER_JSON_REPLY = 'This is the "疯狂星期四 v50" meme written in classical Chinese. Quite creative actually. Let me respond in character.\n\n{"user_id":"1239258344","reply":"好家伙，连疯狂星期四v50都能写成古文祭文了是吧？\n[[sticker:cat_meme_tease]]\n你这不是求V50，你这是要开坛作法召唤肯德基祖师爷喵。","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"humor","reason":"幽默回应文言文版 v50 梗"}}'
 
 
 def test_non_json_reply_shell_extracts_reply_text() -> None:
@@ -64,6 +65,18 @@ def test_empty_json_reply_is_silence_not_format_error() -> None:
     assert outbound['reply'] == ''
 
 
+def test_embedded_json_shell_discards_preamble_and_keeps_sticker_token() -> None:
+    expected = '好家伙，连疯狂星期四v50都能写成古文祭文了是吧？\n[[sticker:cat_meme_tease]]\n你这不是求V50，你这是要开坛作法召唤肯德基祖师爷喵。'
+    assert normalize_model_reply(EMBEDDED_STICKER_JSON_REPLY) == expected
+    prepared = normalize_outbound_reply(EMBEDDED_STICKER_JSON_REPLY)
+    assert prepared['reply'] == expected
+    assert prepared['json_shell_detected'] is True
+    normalized = normalize_model_reply_with_metadata(EMBEDDED_STICKER_JSON_REPLY)
+    assert normalized['reply'] == expected
+    assert normalized['metadata']['user_id'] == '1239258344'
+    assert normalized['metadata']['affinity']['reason_tag'] == 'humor'
+
+
 if __name__ == '__main__':
     test_non_json_reply_shell_extracts_reply_text()
     test_truncated_json_like_reply_extracts_reply_text()
@@ -72,4 +85,5 @@ if __name__ == '__main__':
     test_media_prefixed_json_shell_unwraps_reply_and_keeps_media()
     test_same_line_media_json_shell_unwraps_reply_and_keeps_media()
     test_empty_json_reply_is_silence_not_format_error()
+    test_embedded_json_shell_discards_preamble_and_keeps_sticker_token()
     print('OK: loose reply extraction verified')

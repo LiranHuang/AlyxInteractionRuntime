@@ -124,12 +124,14 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
             peeled, _media = _peel_leading_media_directives(s)
             if peeled != s and (peeled.startswith('{') or peeled.startswith('[')):
                 s = peeled
-            if s.startswith('{') or s.startswith('['):
+            shell = s if (s.startswith('{') or s.startswith('[')) else _find_embedded_json_shell(s)
+            if shell.startswith('{') or shell.startswith('['):
                 try:
-                    current = json.loads(s)
+                    current = json.loads(shell)
                     depth += 1
                     continue
                 except Exception:
+                    found.update({k: v for k, v in _extract_loose_metadata_from_text(shell).items() if k not in found})
                     return found
             return found
         return found
@@ -141,6 +143,17 @@ def detect_json_shell(text: str) -> bool:
     if not s:
         return False
     return s.startswith('{') and any(k in s for k in ['"reply"', '"safety"', '"reason"', '"ok"'])
+
+
+def _find_embedded_json_shell(text: str) -> str:
+    s = str(text or '').strip()
+    if not s:
+        return ''
+    for match in re.finditer(r'\{', s):
+        candidate = s[match.start():].strip()
+        if '"reply"' in candidate and any(k in candidate for k in ['"safety"', '"reason"', '"affinity"']):
+            return candidate
+    return ''
 
 
 def _unescape_jsonish_string(value: str) -> str:
@@ -174,6 +187,25 @@ def _extract_loose_reply_text(text: str) -> str:
     return s
 
 
+def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
+    s = str(text or '')
+    found: dict[str, Any] = {}
+    m = re.search(r'(?is)["\']user_id["\']\s*[:：]\s*(["\'])(\d{5,20})\1', s)
+    if m:
+        uid = _normalize_reply_user_id(m.group(2))
+        if uid:
+            found['user_id'] = uid
+    m = re.search(r'(?is)["\']affinity["\']\s*[:：]\s*(\{.*?\})\s*(?:\}|$)', s)
+    if m:
+        try:
+            affinity = _normalize_affinity_meta(json.loads(m.group(1)))
+        except Exception:
+            affinity = None
+        if affinity:
+            found['affinity'] = affinity
+    return found
+
+
 def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool, int]:
     current = value
     depth = 0
@@ -201,16 +233,17 @@ def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool
             if media_paths and (peeled.startswith('{') or peeled.startswith('[')):
                 reply, nested_detected, blocked, nested_depth = extract_clean_reply(peeled, max_depth=max_depth - depth)
                 return _append_media_directives_to_reply(reply, media_paths), True or nested_detected, blocked, depth + nested_depth
-            if s.startswith('{') or s.startswith('['):
+            shell = s if (s.startswith('{') or s.startswith('[')) else _find_embedded_json_shell(s)
+            if shell.startswith('{') or shell.startswith('['):
                 try:
-                    current = json.loads(s)
+                    current = json.loads(shell)
                     detected = True
                     depth += 1
                     continue
                 except Exception:
-                    loose = _extract_loose_reply_text(s)
-                    if detect_json_shell(s):
-                        audit('reply_json_shell_loose_unwrapped', preview=preview_text(s, 120), output_preview=preview_text(loose, 120))
+                    loose = _extract_loose_reply_text(shell)
+                    if detect_json_shell(shell):
+                        audit('reply_json_shell_loose_unwrapped', preview=preview_text(shell, 120), output_preview=preview_text(loose, 120))
                         return loose, True, False, depth
                     return loose, detected, False, depth
             return s, detected, False, depth
