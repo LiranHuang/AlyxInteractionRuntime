@@ -88,6 +88,18 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp() -> None:
+    user = {'specialization': '种植户', 'skills': {'fishing': 999}}
+    exp, level = ironblood_farm._gain_skill(user, 'fishing')
+    assert exp == 1000
+    assert level == ironblood_farm.NON_SPECIALIZED_SKILL_LEVEL_CAP
+    assert ironblood_farm._skill_level(user, 'fishing') == ironblood_farm.NON_SPECIALIZED_SKILL_LEVEL_CAP
+    assert ironblood_farm._skill_level_from_exp(exp) == ironblood_farm.MAX_SKILL_LEVEL
+
+    user['specialization'] = '渔夫'
+    assert ironblood_farm._skill_level(user, 'fishing') == ironblood_farm.MAX_SKILL_LEVEL
+
+
 if __name__ == '__main__':
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
@@ -95,4 +107,5 @@ if __name__ == '__main__':
     test_crop_mutation_probability_is_rare()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()
+    test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')

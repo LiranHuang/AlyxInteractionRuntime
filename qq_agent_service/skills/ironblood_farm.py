@@ -1034,7 +1034,7 @@ def _gain_skill(u: dict[str, Any], skill: str, amount: int = SKILL_EXP_PER_ACTIO
         gained += bonus
     exp = _skill_exp(u, skill) + gained
     skills[skill] = exp
-    return exp, _skill_level_from_exp(exp)
+    return exp, _effective_skill_level(u, skill)
 
 
 def _skill_text(u: dict[str, Any]) -> str:
