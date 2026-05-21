@@ -654,9 +654,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if action and not target:
         target = extract_acl_target_from_segments(message_segments, self_id=bot_self_id)
     if action:
-        if action == 'list':
-            audit_events.append({'event_type': 'acl_list_query_handled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'target': str(target or ''), 'message_id': str(message_id or '')}})
-            return acl_summary(target), audit_events
         code = code or extract_acl_code(content, action, target)
         role = 'leader' if action in {'grant_leader', 'revoke_leader'} else ('deputy' if action in {'grant_deputy', 'revoke_deputy'} else 'elevated')
         auth_action = 'grant' if action.startswith('grant') else ('revoke' if action.startswith('revoke') else action)
@@ -722,6 +719,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             revoke(target)
             audit_events.append({"event_type": "acl_revoke", "payload": {"operator": user_id, "target": target}})
             return f'已撤销 {target}', audit_events
+        if action == 'list':
+            return acl_summary(target), audit_events
 
     cfg = load_config()
     chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
