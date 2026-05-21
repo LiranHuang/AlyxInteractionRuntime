@@ -17,33 +17,42 @@ def test_new_crops_and_processing_chains_are_registered() -> None:
 def test_rotation_and_continuous_crop_state() -> None:
     user = {'stats': {}}
     field = {'slot': 1}
-    note1, streak1, risk1, bonus1 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
-    note2, streak2, risk2, bonus2 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
-    note3, streak3, risk3, bonus3 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
-    note4, streak4, risk4, bonus4 = ironblood_farm._plant_rotation_effect(user, field, '土豆')
+    note1, streak1, risk1, bonus1, penalty1 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
+    note2, streak2, risk2, bonus2, penalty2 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
+    note3, streak3, risk3, bonus3, penalty3 = ironblood_farm._plant_rotation_effect(user, field, '小麦')
+    note4, streak4, risk4, bonus4, penalty4 = ironblood_farm._plant_rotation_effect(user, field, '土豆')
     assert note1 == ''
-    assert streak1 == 1 and risk1 == 0 and bonus1 is False
-    assert streak2 == 2 and risk2 == 0 and bonus2 is False
-    assert streak3 == 3 and risk3 > 0 and '连作预警' in note3 and bonus3 is False
-    assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4 and bonus4 is True
+    assert streak1 == 1 and risk1 == 0 and bonus1 is False and penalty1 == 0
+    assert streak2 == 2 and risk2 == 0 and bonus2 is False and penalty2 == 0
+    assert streak3 == 3 and risk3 == 0.15 and penalty3 == 1 and '固定减产最多 1 份' in note3 and bonus3 is False
+    assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4 and bonus4 is True and penalty4 == 0
 
 
 def test_rotation_is_per_field_not_across_field_slots() -> None:
     user = {'stats': {}}
     field1 = {'slot': 1}
     field2 = {'slot': 2}
-    note1, _streak1, _risk1, bonus1 = ironblood_farm._plant_rotation_effect(user, field1, '小麦')
-    note2, _streak2, _risk2, bonus2 = ironblood_farm._plant_rotation_effect(user, field2, '土豆')
+    note1, _streak1, _risk1, bonus1, _penalty1 = ironblood_farm._plant_rotation_effect(user, field1, '小麦')
+    note2, _streak2, _risk2, bonus2, _penalty2 = ironblood_farm._plant_rotation_effect(user, field2, '土豆')
     assert note1 == '' and bonus1 is False
     assert note2 == '' and bonus2 is False
-    note3, streak3, risk3, bonus3 = ironblood_farm._plant_rotation_effect(user, field1, '土豆')
-    assert streak3 == 1 and risk3 == 0 and '轮作加成' in note3 and bonus3 is True
+    note3, streak3, risk3, bonus3, penalty3 = ironblood_farm._plant_rotation_effect(user, field1, '土豆')
+    assert streak3 == 1 and risk3 == 0 and '轮作加成' in note3 and bonus3 is True and penalty3 == 0
 
 
 def test_crop_mutation_probability_is_rare() -> None:
     assert ironblood_farm._crop_mutation_chance(0, rotation_bonus=False) == 0.008
     assert ironblood_farm._crop_mutation_chance(5, rotation_bonus=True) == 0.03
     assert ironblood_farm._crop_mutation_chance(20, rotation_bonus=True) == 0.04
+
+
+def test_continuous_crop_yield_penalty_is_deterministic() -> None:
+    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, 2, disease_chance=0.0, continuous_yield_penalty=1)
+    assert applied_penalty == 1
+    assert disease_hit is False
+    assert not mutations
+    assert sum(counts.values()) == 2
+    assert sum(adds.values()) == 2
 
 
 def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
@@ -63,10 +72,11 @@ def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
 
     try:
         ironblood_farm.random.SystemRandom = lambda: FixedRandom()
-        adds, counts, disease_hit, mutations = ironblood_farm._crop_harvest_items('小麦', 5, 1, 2, disease_chance=1.0, rotation_bonus=True)
+        adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, 2, disease_chance=1.0, rotation_bonus=True)
     finally:
         ironblood_farm.random.SystemRandom = original_random
     assert disease_hit is True
+    assert applied_penalty == 0
     assert mutations
     assert '金芒小麦' in counts
     assert adds[ironblood_farm._farm_item_id('金芒小麦')] >= 1
