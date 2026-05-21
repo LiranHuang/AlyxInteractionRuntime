@@ -168,6 +168,159 @@ def _build_current_speaker(scene: str, user_id: str | None, group_id: str | None
 
 
 
+def _build_qqma_prompt_payload(
+    *,
+    base_payload: dict[str, Any] | None,
+    task_type: str,
+    current_text: str,
+    raw_content: str,
+    user_id: str | None,
+    group_id: str | None,
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    current_speaker: dict[str, Any],
+    recent: list[dict] | None,
+    quoted_context_obj: dict[str, Any] | None = None,
+    quoted_context: str = '',
+    debug_backend: str = '',
+    debug_force_persistent_fail: bool = False,
+    audit_events: list[dict] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build the shared QQMA prompt payload used by @ and observed non-@ lanes."""
+    payload: dict[str, Any] = dict(base_payload or {})
+    current_text = str(current_text or '').strip()
+    quoted_context_obj = quoted_context_obj if isinstance(quoted_context_obj, dict) else {'present': False, 'text': ''}
+    quoted_context = str(quoted_context or '')
+    recent_list = recent if isinstance(recent, list) else []
+
+    identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
+    composed_user_input = f"{identity_context} 当前用户消息：{current_text}"
+    if quoted_context:
+        composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
+
+    user_profile = load_user_profile(str(user_id or ''))
+    loaded_profile_user_id = str(user_profile.get('user_id') or '') if isinstance(user_profile, dict) else ''
+    sender_uid = str(user_id or '')
+    profile_match = bool(loaded_profile_user_id and loaded_profile_user_id == sender_uid)
+    if audit_events is not None:
+        audit_events.append({'event_type': 'user_profile_context_user_id_selected', 'payload': {
+            'sender_user_id': sender_uid,
+            'profile_user_id_loaded': loaded_profile_user_id,
+            'match': profile_match,
+        }})
+    if not profile_match:
+        if audit_events is not None:
+            audit_events.append({'event_type': 'identity_context_mismatch_detected', 'payload': {'sender_user_id': sender_uid, 'loaded_profile_user_id': loaded_profile_user_id, 'decision': 'llm'}})
+            audit_events.append({'event_type': 'stale_identity_memory_ignored', 'payload': {'sender_user_id': sender_uid, 'loaded_profile_user_id': loaded_profile_user_id}})
+        user_profile = {'user_id': sender_uid}
+        if audit_events is not None:
+            audit_events.append({'event_type': 'user_profile_context_missing_minimal_used', 'payload': {'sender_user_id': sender_uid, 'profile_user_id_loaded': loaded_profile_user_id, 'match': False}})
+
+    profile_summary = summarize_user_profile(user_profile, include_private=True)
+    recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
+    affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
+    persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
+    user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
+    group_memory_ctx = {
+        'enabled': bool(str(group_id or '').strip()),
+        'group_id': str(group_id or ''),
+        'path': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
+        'address': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
+        'status': 'available' if str(group_id or '').strip() else 'absent_for_private_turn',
+    }
+    direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
+    long_openclaw_mode = bool(task_type in {'search', 'analysis', 'explain'} or len(current_text) > 60 or any(term in current_text for term in ['查', '搜', '最新', '下载', '测试版', '资格', '开放', 'iOS']))
+    compact_profile_summary = profile_summary[:800] if long_openclaw_mode else profile_summary
+    compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else []) if long_openclaw_mode else (list((user_profile.get('groups_seen') or {}).keys())[:8] if isinstance(user_profile.get('groups_seen'), dict) else [])
+    compact_recent = recent_list[-1:] if long_openclaw_mode else recent_list[-3:]
+    compact_quoted_context_obj = {
+        'present': bool(quoted_context_obj.get('present')),
+        'text': str(quoted_context_obj.get('text') or '')[:300],
+    } if long_openclaw_mode else quoted_context_obj
+    compact_quoted_text = str(quoted_context or '')[:300] if long_openclaw_mode else quoted_context
+    before_chars_est = len(str(current_text or '')) + len(str(profile_summary or '')) + len(str(quoted_context or '')) + sum(len(str(x)) for x in recent_list[-3:])
+    hard_compact = bool(long_openclaw_mode and (before_chars_est > 6000 or len(current_text) > 200 or 'iOS' in current_text))
+    if hard_compact:
+        compact_profile_summary = profile_summary[:500]
+        compact_recent = recent_list[-1:] if recent_list else []
+        compact_quoted_context_obj = {'present': bool(quoted_context_obj.get('present')), 'text': str(quoted_context_obj.get('text') or '')[:500]}
+        compact_quoted_text = str(quoted_context or '')[:500]
+
+    effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
+    payload.update({
+        '_ingress_started_at': time.time(),
+        'task_type': effective_task_type,
+        'content': str(payload.get('content') or current_text),
+        'raw_content': current_text if long_openclaw_mode else str(raw_content or current_text),
+        'user_profile': {
+            'user_id': str(user_id or ''),
+            'display_name': str(display_name or ''),
+            'nickname': str(nickname or ''),
+            'sender_card': str(sender_card or ''),
+            'group_id': str(group_id or ''),
+        },
+        'user_profile_context': {
+            'enabled': True,
+            'user_id': str(user_id or ''),
+            'profile_path': str(user_profile_path(str(user_id or ''))),
+            'profile_summary': compact_profile_summary,
+            'recent_context_path': str(user_recent_ctx.get('path') or ''),
+            'recent_context_entries': list(user_recent_ctx.get('entries') or []),
+            'recent_user_memory_count': recent_user_memory_count,
+            'groups_seen': compact_groups_seen,
+            'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
+            'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
+            'affinity': affinity_ctx,
+        },
+        'current_speaker': current_speaker,
+        'user_input_with_ids': '' if hard_compact else (composed_user_input[:1200] if long_openclaw_mode else composed_user_input),
+        'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
+        'current_user_message': current_text,
+        'quoted_context': compact_quoted_context_obj,
+        'quoted_context_text': compact_quoted_text,
+        'debug_backend': '' if hard_compact else (debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent'),
+        'debug_force_persistent_fail': False if hard_compact else bool(debug_force_persistent_fail),
+        'conversation_context': {'recent': compact_recent, 'summary': ''},
+        'recent': compact_recent,
+        'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
+        'user_recent_context': user_recent_ctx,
+        'group_memory_context': group_memory_ctx,
+        'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
+        'answer_draft': str(payload.get('answer_draft') or ''),
+        'knowledge_memory_miss': bool(payload.get('knowledge_memory_miss', False)),
+        'knowledge_mode': str(payload.get('knowledge_mode') or 'native_tool'),
+        'knowledge_native_tool_expected': bool(effective_task_type == 'knowledge_native'),
+        'knowledge_native_tool_status': payload.get('knowledge_native_tool_status') if isinstance(payload.get('knowledge_native_tool_status'), dict) else {'available': True, 'called': False, 'error': '', 'hit': False},
+        'source_facts': payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else [],
+        'answer_constraints': {
+            'must_use_knowledge_context': False,
+            'must_not_contradict_source_facts': False,
+            'no_external_homonym': bool(effective_task_type == 'knowledge_native'),
+        },
+    })
+    if hard_compact:
+        after_chars_est = len(str(current_text[:4000] or '')) + len(str(compact_profile_summary or '')) + len(str(compact_quoted_text or '')) + sum(len(str(x)) for x in compact_recent)
+        payload['long_hard_compact_applied'] = True
+        payload['long_hard_compact_before_chars'] = before_chars_est
+        payload['long_hard_compact_after_chars'] = after_chars_est
+        if audit_events is not None:
+            audit_events.append({'event_type': 'qqagent_long_hard_compact_applied', 'payload': {'before_chars': before_chars_est, 'after_chars': after_chars_est, 'recent_before': len(recent_list[-3:]), 'recent_after': len(compact_recent)}})
+
+    return payload, {
+        'profile_summary': profile_summary,
+        'recent_user_memory_count': recent_user_memory_count,
+        'affinity_ctx': affinity_ctx,
+        'loaded_profile_user_id': loaded_profile_user_id,
+        'profile_match': profile_match,
+        'direct_reply': direct_reply,
+        'direct_fact': direct_fact,
+        'compact_recent': compact_recent,
+        'quoted_context_obj': quoted_context_obj,
+        'quoted_context': quoted_context,
+    }
+
+
 def _submit_observed_non_at_to_qqma(
     *,
     content: str,
@@ -186,17 +339,7 @@ def _submit_observed_non_at_to_qqma(
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
         return events
-    user_profile = load_user_profile(str(user_id or ''))
-    if not isinstance(user_profile, dict) or str(user_profile.get('user_id') or '') != str(user_id or ''):
-        user_profile = {'user_id': str(user_id or '')}
-    profile_summary = summarize_user_profile(user_profile, include_private=True)
-    user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
-    affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
-    persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
-    identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
-    composed_user_input = f"{identity_context} 当前用户消息：{text}"
-    payload = {
-        '_ingress_started_at': time.time(),
+    base_payload = {
         'task_type': 'observed_group_chat',
         'content': text,
         'raw_content': text,
@@ -206,55 +349,25 @@ def _submit_observed_non_at_to_qqma(
         'recent': recent[-3:] if isinstance(recent, list) else [],
         'user': {'user_id': str(user_id or ''), 'role': 'user'},
         'group': {'group_id': str(group_id or ''), 'allowed': True},
-        'user_profile': {
-            'user_id': str(user_id or ''),
-            'display_name': str(display_name or ''),
-            'nickname': str(nickname or ''),
-            'sender_card': str(sender_card or ''),
-            'group_id': str(group_id or ''),
-        },
-        'current_speaker': current_speaker,
-        'user_input_with_ids': composed_user_input,
-        'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{text}",
-        'user_profile_context': {
-            'enabled': True,
-            'user_id': str(user_id or ''),
-            'profile_path': str(user_profile_path(str(user_id or ''))),
-            'profile_summary': profile_summary[:800],
-            'recent_context_path': str(user_recent_ctx.get('path') or ''),
-            'recent_context_entries': list(user_recent_ctx.get('entries') or []),
-            'recent_user_memory_count': int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0),
-            'groups_seen': list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else [],
-            'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
-            'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
-            'affinity': affinity_ctx,
-        },
-        'user_recent_context': user_recent_ctx,
-        'group_memory_context': {
-            'enabled': True,
-            'group_id': str(group_id or ''),
-            'path': str(group_memory_path(str(group_id or ''))),
-            'address': str(group_memory_path(str(group_id or ''))),
-            'status': 'available',
-        },
-        'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
-        'knowledge_context': [],
-        'source_facts': [],
-        'answer_draft': '',
-        'knowledge_memory_miss': False,
-        'knowledge_mode': 'native_tool',
-        'knowledge_native_tool_expected': False,
-        'knowledge_native_tool_status': {'available': True, 'called': False, 'error': '', 'hit': False},
-        'answer_constraints': {
-            'must_use_knowledge_context': False,
-            'must_not_contradict_source_facts': False,
-            'no_external_homonym': False,
-        },
         'observed_group_chat': {
             'decision_mode': 'autonomous_reply_or_silent',
             'source': 'qqa_observed_non_at_text',
         },
     }
+    payload, _payload_context = _build_qqma_prompt_payload(
+        base_payload=base_payload,
+        task_type='observed_group_chat',
+        current_text=text,
+        raw_content=text,
+        user_id=user_id,
+        group_id=group_id,
+        display_name=display_name,
+        sender_card=sender_card,
+        nickname=nickname,
+        current_speaker=current_speaker,
+        recent=recent,
+        audit_events=events,
+    )
     try:
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
@@ -1182,7 +1295,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
             quota_checked = True
         payload = payload_preview
-        identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
         quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
         if _extract_quoted_message_id(message_segments):
             audit_events.append({'event_type': 'quoted_message_detected', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
@@ -1201,100 +1313,31 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         else:
             audit_events.append({'event_type': 'quoted_context_absent', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
         current_text = str(content or '').strip()
-        composed_user_input = f"{identity_context} 当前用户消息：{current_text}"
-        if quoted_context:
-            composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
-        user_profile = load_user_profile(str(user_id or ''))
-        loaded_profile_user_id = str(user_profile.get('user_id') or '') if isinstance(user_profile, dict) else ''
-        sender_uid = str(user_id or '')
-        profile_match = bool(loaded_profile_user_id and loaded_profile_user_id == sender_uid)
-        audit_events.append({'event_type': 'user_profile_context_user_id_selected', 'payload': {
-            'sender_user_id': sender_uid,
-            'profile_user_id_loaded': loaded_profile_user_id,
-            'match': profile_match,
-        }})
-        if not profile_match:
-            audit_events.append({'event_type': 'identity_context_mismatch_detected', 'payload': {'sender_user_id': sender_uid, 'loaded_profile_user_id': loaded_profile_user_id, 'decision': 'llm'}})
-            audit_events.append({'event_type': 'stale_identity_memory_ignored', 'payload': {'sender_user_id': sender_uid, 'loaded_profile_user_id': loaded_profile_user_id}})
-            user_profile = {'user_id': sender_uid}
-            audit_events.append({'event_type': 'user_profile_context_missing_minimal_used', 'payload': {'sender_user_id': sender_uid, 'profile_user_id_loaded': loaded_profile_user_id, 'match': False}})
-        profile_summary = summarize_user_profile(user_profile, include_private=True)
-        recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
-        affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
-        persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
-        user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
-        group_memory_ctx = {
-            'enabled': bool(str(group_id or '').strip()),
-            'group_id': str(group_id or ''),
-            'path': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
-            'address': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
-            'status': 'available' if str(group_id or '').strip() else 'absent_for_private_turn',
-        }
-        direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
-        long_openclaw_mode = bool(task_type in {'search', 'analysis', 'explain'} or len(current_text) > 60 or any(term in current_text for term in ['查', '搜', '最新', '下载', '测试版', '资格', '开放', 'iOS']))
-        compact_profile_summary = profile_summary[:800] if long_openclaw_mode else profile_summary
-        compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else []) if long_openclaw_mode else (list((user_profile.get('groups_seen') or {}).keys())[:8] if isinstance(user_profile.get('groups_seen'), dict) else [])
-        compact_recent = recent[-1:] if long_openclaw_mode else recent[-3:]
-        compact_quoted_context_obj = {
-            'present': bool(quoted_context_obj.get('present')),
-            'text': str(quoted_context_obj.get('text') or '')[:300],
-        } if long_openclaw_mode else quoted_context_obj
-        compact_quoted_text = str(quoted_context or '')[:300] if long_openclaw_mode else quoted_context
-        before_chars_est = len(str(content or '')) + len(str(profile_summary or '')) + len(str(quoted_context or '')) + sum(len(str(x)) for x in recent[-3:])
-        hard_compact = bool(long_openclaw_mode and (before_chars_est > 6000 or len(current_text) > 200 or 'iOS' in current_text))
-        if hard_compact:
-            compact_profile_summary = profile_summary[:500]
-            compact_recent = recent[-1:] if recent else []
-            compact_quoted_context_obj = {'present': bool(quoted_context_obj.get('present')), 'text': str(quoted_context_obj.get('text') or '')[:500]}
-            compact_quoted_text = str(quoted_context or '')[:500]
-        payload.update({
-            '_ingress_started_at': time.time(),
-            'raw_content': current_text if long_openclaw_mode else content,
-            'user_profile': {
-                'user_id': str(user_id or ''),
-                'display_name': str(display_name or ''),
-                'nickname': str(nickname or ''),
-                'sender_card': str(sender_card or ''),
-                'group_id': str(group_id or ''),
-            },
-            'user_profile_context': {
-                'enabled': True,
-                'user_id': str(user_id or ''),
-                'profile_path': str(user_profile_path(str(user_id or ''))),
-                'profile_summary': compact_profile_summary,
-                'recent_context_path': str(user_recent_ctx.get('path') or ''),
-                'recent_context_entries': list(user_recent_ctx.get('entries') or []),
-                'recent_user_memory_count': recent_user_memory_count,
-                'groups_seen': compact_groups_seen,
-                'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
-                'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
-                'affinity': affinity_ctx,
-            },
-            'current_speaker': current_speaker,
-            'user_input_with_ids': '' if hard_compact else (composed_user_input[:1200] if long_openclaw_mode else composed_user_input),
-            'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
-            'current_user_message': current_text,
-            'quoted_context': compact_quoted_context_obj,
-            'quoted_context_text': compact_quoted_text,
-            'debug_backend': '' if hard_compact else (debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent'),
-            'debug_force_persistent_fail': False if hard_compact else bool(debug_force_persistent_fail),
-            'conversation_context': {'recent': compact_recent, 'summary': ''},
-            'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
-            'user_recent_context': user_recent_ctx,
-            'group_memory_context': group_memory_ctx,
-            'knowledge_context': [],
-            'answer_draft': '',
-            'knowledge_memory_miss': False,
-            'knowledge_mode': 'native_tool',
-            'knowledge_native_tool_expected': bool(str(payload.get('task_type', '') or '') == 'knowledge_native'),
-            'knowledge_native_tool_status': {'available': True, 'called': False, 'error': '', 'hit': False},
-            'source_facts': [],
-            'answer_constraints': {
-                'must_use_knowledge_context': False,
-                'must_not_contradict_source_facts': False,
-                'no_external_homonym': bool(str(payload.get('task_type', '') or '') == 'knowledge_native'),
-            },
-        })
+        payload, payload_context = _build_qqma_prompt_payload(
+            base_payload=payload,
+            task_type=task_type,
+            current_text=current_text,
+            raw_content=content,
+            user_id=user_id,
+            group_id=group_id,
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            current_speaker=current_speaker,
+            recent=recent,
+            quoted_context_obj=quoted_context_obj,
+            quoted_context=quoted_context,
+            debug_backend=debug_backend,
+            debug_force_persistent_fail=debug_force_persistent_fail,
+            audit_events=audit_events,
+        )
+        profile_summary = str(payload_context.get('profile_summary') or '')
+        recent_user_memory_count = int(payload_context.get('recent_user_memory_count') or 0)
+        affinity_ctx = payload_context.get('affinity_ctx') if isinstance(payload_context.get('affinity_ctx'), dict) else {}
+        loaded_profile_user_id = str(payload_context.get('loaded_profile_user_id') or '')
+        profile_match = bool(payload_context.get('profile_match'))
+        direct_reply = str(payload_context.get('direct_reply') or '')
+        direct_fact = str(payload_context.get('direct_fact') or '')
         audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
         audit_events.append({'event_type': 'user_profile_context_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'operation': 'read', 'recent_user_memory_count': recent_user_memory_count}})
         audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
@@ -1302,12 +1345,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persistent_payload_user_profile_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'profile_user_id_loaded': loaded_profile_user_id, 'match': profile_match}})
         audit_events.append({'event_type': 'affinity_context_attached', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'score': int(affinity_ctx.get('score', 50) or 50), 'level': str(affinity_ctx.get('level', 'neutral') or 'neutral')}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
-        if hard_compact:
-            after_chars_est = len(str(current_text[:4000] or '')) + len(str(compact_profile_summary or '')) + len(str(compact_quoted_text or '')) + sum(len(str(x)) for x in compact_recent)
-            payload['long_hard_compact_applied'] = True
-            payload['long_hard_compact_before_chars'] = before_chars_est
-            payload['long_hard_compact_after_chars'] = after_chars_est
-            audit_events.append({'event_type': 'qqagent_long_hard_compact_applied', 'payload': {'before_chars': before_chars_est, 'after_chars': after_chars_est, 'recent_before': len(recent[-3:]), 'recent_after': len(compact_recent)}})
         audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': current_text[:300], 'current_text_chars': len(current_text)}})
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
