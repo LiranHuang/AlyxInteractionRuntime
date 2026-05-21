@@ -32,3 +32,4 @@
 | `cat_speechless_blank` | `cat_speechless_blank.webp` | nonself | 无语空白 | cat, speechless, blank, awkward, silent, unimpressed, meh, nonself | 非 Alyx 本体泛用表情：无语、空白、沉默、呆住。语义以文件名 cat_speechless_blank 为准。 |
 | `cat_turn_transform_ominous` | `cat_turn_warning.webp` | nonself | 轮到你变了 | cat, turn, transform, ominous, your_turn, mild_threat, meme, nonself | 非 Alyx 本体泛用表情：猫图文字是“轮到你变了”，适合诡异转折、整活式轮到你、轻度威胁感。 |
 | `cat_welcome_hug` | `cat_welcome_hug.webp` | nonself | 欢迎抱抱 | cat, welcome, hug, happy, friendly, comfort, greeting, nonself | 非 Alyx 本体泛用表情：欢迎、抱抱、友好、安抚。语义以文件名 cat_welcome_hug 为准。 |
+| `group_meme_blue_catgirl_shy_thinking` | `group_meme_blue_catgirl_shy_thinking.jpg` | nonself | 群聊可爱害羞思考 | group_meme, nonself, anime, catgirl, cute, shy, blush, thinking, hesitant, soft, meme | 群聊泛用蓝发猫耳小女孩表情：脸红抿嘴托腮，适合可爱卖萌、害羞犹豫、乖巧装傻。 |

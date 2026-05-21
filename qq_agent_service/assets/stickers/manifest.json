@@ -199,6 +199,21 @@
       "alyx_bestfriend_osakaka_shy_nervous",
       "alyx_bestfriend_osakaka_shy_flustered",
       "alyx_bestfriend_osakaka_shy_bedroom"
+    ],
+    "group_meme_blue_catgirl_shy_thinking": [
+      "group_meme_blue_catgirl_shy_thinking"
+    ],
+    "group_meme_cute_shy_thinking": [
+      "group_meme_blue_catgirl_shy_thinking"
+    ],
+    "group_meme_cute": [
+      "group_meme_blue_catgirl_shy_thinking"
+    ],
+    "group_meme_shy": [
+      "group_meme_blue_catgirl_shy_thinking"
+    ],
+    "group_meme_thinking": [
+      "group_meme_blue_catgirl_shy_thinking"
     ]
   },
   "stickers": {
@@ -1551,6 +1566,31 @@
       "min_affinity_level": "best_friend",
       "affinity_gate": "best_friend_plus_only",
       "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+    },
+    "group_meme_blue_catgirl_shy_thinking": {
+      "file": "group_meme_blue_catgirl_shy_thinking.jpg",
+      "category": "group_meme_cute_shy_thinking",
+      "description": "群聊泛用蓝发猫耳小女孩表情：脸红、抿嘴托腮/思考，偏可爱害羞、乖巧卖萌、轻微犹豫。",
+      "tags": [
+        "group_meme",
+        "nonself",
+        "anime",
+        "catgirl",
+        "cute",
+        "shy",
+        "blush",
+        "thinking",
+        "hesitant",
+        "soft",
+        "meme"
+      ],
+      "source": "user_added_2026-05-21_from_chat_screenshot",
+      "source_file": "file_273---b232b3d9-a7a2-4914-8138-63c395bc405a.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体的群聊泛用动漫猫娘表情包",
+      "mood": "cute_shy_thinking",
+      "fit_when": "群聊里可爱卖萌、害羞犹豫、乖巧装傻、轻松回应“诶嘿/想想/不好意思”一类语境",
+      "avoid_when": "需要严肃管理、明确表达愤怒/警告/悲伤，或需要 Alyx 本体亲密表情时。"
     }
   }
 }
