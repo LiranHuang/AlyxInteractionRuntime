@@ -176,27 +176,28 @@ def test_non_at_wotb_command_still_keeps_identity_gate():
     assert result == {'handled': True, 'reply': '身份校验未通过喵。'}
     assert gate_calls == [{'group_id': '1072756612', 'user_id': '534612161', 'text': '我的战绩', 'explicit_query': False}]
 
-def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
+def test_group_non_at_nine_chars_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '一二三四五六七八九十',
-            message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五六七八九十',
+            'group', '534612161', '1072756612', '一二三四五六七八九',
+            message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五六七八九',
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 0
     skip = next(e for e in events if e.get('event_type') == 'non_at_qqma_skipped_short')
     assert skip['payload']['threshold'] == 10
+    assert skip['payload']['operator'] == '>='
 
 
-def test_group_non_at_eleven_chars_is_submitted_to_qqma():
+def test_group_non_at_ten_chars_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '一二三四五六七八九十一',
-            message_id='observed-msg-2b', display_name='Leon', raw_text='一二三四五六七八九十一',
+            'group', '534612161', '1072756612', '一二三四五六七八九十',
+            message_id='observed-msg-2b', display_name='Leon', raw_text='一二三四五六七八九十',
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
@@ -379,8 +380,8 @@ if __name__ == '__main__':
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
-    test_group_non_at_ten_chars_is_not_submitted_to_qqma()
-    test_group_non_at_eleven_chars_is_submitted_to_qqma()
+    test_group_non_at_nine_chars_is_not_submitted_to_qqma()
+    test_group_non_at_ten_chars_is_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_skips_short_text()

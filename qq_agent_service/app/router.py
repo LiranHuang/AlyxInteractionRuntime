@@ -819,8 +819,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not cleaned:
             audit_events.append({'event_type': 'non_at_qqma_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events
-        if not newcomer_active and len(cleaned) <= 10:
-            audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10}})
+        if not newcomer_active and len(cleaned) < 10:
+            audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>='}})
             return '__NO_REPLY__', audit_events
         if newcomer_active:
             try:
