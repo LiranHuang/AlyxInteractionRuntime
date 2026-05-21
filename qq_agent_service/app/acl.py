@@ -211,8 +211,24 @@ def extract_acl_target_from_segments(message_segments: list[dict] | None, self_i
     return None
 
 
+def parse_acl_natural_list_query(content: str) -> str | None:
+    text = re.sub(r'\s+', '', str(content or '').strip())
+    if not text:
+        return None
+    if not (('团长' in text or '团副' in text or '副团长' in text or '干部' in text) and ('谁' in text or '几个' in text or '多少' in text or '列表' in text or '哪些' in text)):
+        return None
+    for match in re.finditer(r'(HHC|HH)-?([ABCKLMRSUV])|([ABCKLMRSUV])团', text, flags=re.I):
+        raw = match.group(0)
+        if _division_alias(raw):
+            return raw
+    return None
+
+
 def parse_acl_command(content: str) -> tuple[str | None, str | None, str | None]:
     text = (content or '').strip()
+    natural_list_target = parse_acl_natural_list_query(text)
+    if natural_list_target:
+        return 'list', natural_list_target, None
     parts = text.split()
     if parts and parts[0] in {'干部列表', '干部天团'}:
         return 'list', (parts[1] if len(parts) > 1 else None), None
@@ -376,7 +392,7 @@ def _division_alias(value: str | None) -> str | None:
         'B团': 'HHC-B', 'B': 'HHC-B', 'HHC-B': 'HHC-B',
         'C团': 'HHC-C', 'C': 'HHC-C', 'HHC-C': 'HHC-C',
         'K团': 'HHC-K', 'K': 'HHC-K', 'HHC-K': 'HHC-K',
-        'L团': 'HHC-L', 'L': 'HHC-L', 'HHC-L': 'HHC-L',
+        'L团': 'HHC-L', 'L': 'HHC-L', 'HHC-L': 'HHC-L', 'HH-L': 'HHC-L',
         'M团': 'HHC-M', 'M': 'HHC-M', 'HHC-M': 'HHC-M',
         'R团': 'HHC-R', 'R': 'HHC-R', 'HHC-R': 'HHC-R',
         'S团': 'HHC-S', 'S': 'HHC-S', 'HHC-S': 'HHC-S',
