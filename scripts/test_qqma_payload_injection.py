@@ -98,6 +98,15 @@ def main() -> None:
     assert '关系状态:' not in group_message, 'profile relationship level duplicated affinity_level'
     assert '【被引用内容】' in group_message, 'quoted context block missing'
     assert group_message.index('【Alyx人设】') < group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'persona block should precede quoted context, both before current message'
+    observed_payload = build_payload(group_id='987654321')
+    observed_payload['task_type'] = 'observed_group_chat'
+    observed_payload.pop('quoted_context', None)
+    observed_payload.pop('quoted_context_text', None)
+    observed_message = _message_text_for_payload(observed_payload)
+    observed_system = _extra_system_prompt_for_payload(observed_payload)
+    assert '【Alyx人设】' in observed_message and '【当前用户消息】' in observed_message, 'observed non-at should use the same persona/current-message injection path'
+    assert observed_message.index('【Alyx人设】') < observed_message.index('【当前用户消息】')
+    assert 'observed non-@ group chat message' in observed_system, 'observed non-at passive prompt missing'
     persona_block = group_message.split('【Alyx人设】', 1)[1].split('【被引用内容】', 1)[0]
     assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
     assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'

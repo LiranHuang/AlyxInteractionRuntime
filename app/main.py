@@ -1418,13 +1418,14 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
         return False
     newcomer_active = bool(active_newcomer_followup(group_id, user_id))
-    if not newcomer_active and len(text) <= 10:
+    if not newcomer_active and len(text) < 10:
         audit('non_at_group_observed_queue_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
             'chars': len(text),
             'threshold': 10,
+            'operator': '>=',
         })
         return False
     if not group_memory_recorded and not newcomer_active:

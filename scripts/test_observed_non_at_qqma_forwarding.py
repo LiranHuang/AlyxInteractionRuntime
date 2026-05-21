@@ -72,6 +72,10 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     assert payload['task_type'] == 'observed_group_chat'
     assert payload['observed_group_chat']['decision_mode'] == 'autonomous_reply_or_silent'
     assert payload['current_user_message'] == '这是一条超过十五个字的普通群聊测试消息'
+    assert payload['memory']['persona_context']
+    assert payload['user_input_with_ids'].startswith('[user_id:534612161]')
+    assert payload['user_input_with_user_id'] == '[user_id:534612161] 当前用户消息：这是一条超过十五个字的普通群聊测试消息'
+    assert payload['answer_constraints']['no_external_homonym'] is False
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
     assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
@@ -300,13 +304,44 @@ def test_napcat_non_at_group_path_skips_short_text():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九', '一二三四五六七八九', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
     assert queued is False
     assert len(started) == 0
+
+
+def test_napcat_non_at_group_path_queues_ten_chars():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_ten', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda *a, **k: None
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message({'message_id': 'ten'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is True
+    assert len(started) == 1
 
 
 def test_napcat_newcomer_non_at_group_path_queues_short_text():
@@ -385,6 +420,7 @@ if __name__ == '__main__':
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_skips_short_text()
+    test_napcat_non_at_group_path_queues_ten_chars()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
     print('OK: observed non-at QQMA forwarding verified')

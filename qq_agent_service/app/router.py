@@ -192,17 +192,30 @@ def _submit_observed_non_at_to_qqma(
     profile_summary = summarize_user_profile(user_profile, include_private=True)
     user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
     affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
+    persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
+    identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
+    composed_user_input = f"{identity_context} 当前用户消息：{text}"
     payload = {
+        '_ingress_started_at': time.time(),
         'task_type': 'observed_group_chat',
         'content': text,
-        'raw_content': str(content or ''),
+        'raw_content': text,
         'current_user_message': text,
         'message_id': str(message_id or ''),
         'conversation_context': {'recent': recent[-3:] if isinstance(recent, list) else [], 'summary': ''},
         'recent': recent[-3:] if isinstance(recent, list) else [],
         'user': {'user_id': str(user_id or ''), 'role': 'user'},
         'group': {'group_id': str(group_id or ''), 'allowed': True},
+        'user_profile': {
+            'user_id': str(user_id or ''),
+            'display_name': str(display_name or ''),
+            'nickname': str(nickname or ''),
+            'sender_card': str(sender_card or ''),
+            'group_id': str(group_id or ''),
+        },
         'current_speaker': current_speaker,
+        'user_input_with_ids': composed_user_input,
+        'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{text}",
         'user_profile_context': {
             'enabled': True,
             'user_id': str(user_id or ''),
@@ -223,6 +236,19 @@ def _submit_observed_non_at_to_qqma(
             'path': str(group_memory_path(str(group_id or ''))),
             'address': str(group_memory_path(str(group_id or ''))),
             'status': 'available',
+        },
+        'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
+        'knowledge_context': [],
+        'source_facts': [],
+        'answer_draft': '',
+        'knowledge_memory_miss': False,
+        'knowledge_mode': 'native_tool',
+        'knowledge_native_tool_expected': False,
+        'knowledge_native_tool_status': {'available': True, 'called': False, 'error': '', 'hit': False},
+        'answer_constraints': {
+            'must_use_knowledge_context': False,
+            'must_not_contradict_source_facts': False,
+            'no_external_homonym': False,
         },
         'observed_group_chat': {
             'decision_mode': 'autonomous_reply_or_silent',
