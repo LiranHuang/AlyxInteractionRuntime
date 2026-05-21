@@ -83,6 +83,36 @@ def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
     assert not calls['send'][0][1].lstrip().startswith('{')
 
 
+def test_mirror_suppresses_internal_delivery_status_after_tool_reply():
+    calls = {'send': [], 'cursor': []}
+    route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
+    outputs = [
+        {'id': 'tool-visible', 'timestamp_ms': 100, 'text': '军团信息查到了喵，主人请看～'},
+        {'id': 'internal-status', 'timestamp_ms': 101, 'text': 'No further action needed — already delivered the clan info in the group chat.'},
+    ]
+    old_all = mirror.all_routes
+    old_post = mirror._post_json
+    old_apply = mirror.apply_affinity_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    try:
+        mirror.all_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False, 'reason': 'missing_affinity_or_user'}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.all_routes = old_all
+        mirror._post_json = old_post
+        mirror.apply_affinity_delta = old_apply
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert delivered == 1
+    assert [call[1] for call in calls['send']] == ['军团信息查到了喵，主人请看～']
+    assert calls['cursor'] == [('group:123', 'tool-visible', 100), ('group:123', 'internal-status', 101)]
+
+
 def test_mirror_does_not_guess_mention_when_json_user_id_missing():
     calls = {'apply': [], 'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
@@ -116,5 +146,6 @@ def test_mirror_does_not_guess_mention_when_json_user_id_missing():
 if __name__ == '__main__':
     test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery()
     test_mirror_sends_clean_reply_when_media_precedes_json_shell()
+    test_mirror_suppresses_internal_delivery_status_after_tool_reply()
     test_mirror_does_not_guess_mention_when_json_user_id_missing()
     print('OK: QQMA mirror affinity/user_id routing verified')

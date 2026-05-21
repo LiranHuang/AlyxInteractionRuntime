@@ -16,6 +16,17 @@ STOP = threading.Event()
 THREAD: threading.Thread | None = None
 
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
+INTERNAL_DELIVERY_STATUS_PREFIXES = (
+    'no further action needed',
+    'already delivered',
+)
+
+
+def _is_internal_delivery_status(text: str) -> bool:
+    clean = ' '.join(str(text or '').strip().lower().split())
+    if not clean:
+        return False
+    return any(clean.startswith(prefix) for prefix in INTERNAL_DELIVERY_STATUS_PREFIXES) and 'delivered' in clean
 
 
 def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> dict[str, Any]:
@@ -31,7 +42,7 @@ def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     normalized = normalize_model_reply_with_metadata(raw)
     text = str(normalized.get('reply') or '').strip()
     metadata = normalized.get('metadata') if isinstance(normalized.get('metadata'), dict) else {}
-    if text in SILENCE_TOKENS:
+    if text in SILENCE_TOKENS or _is_internal_delivery_status(text):
         return '', metadata
     return text, metadata
 
