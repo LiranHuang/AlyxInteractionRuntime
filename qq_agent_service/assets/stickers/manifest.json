@@ -1568,9 +1568,9 @@
       "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
     },
     "group_meme_blue_catgirl_shy_thinking": {
-      "file": "group_meme_blue_catgirl_shy_thinking.jpg",
+      "file": "group_meme_blue_catgirl_shy_thinking.gif",
       "category": "group_meme_cute_shy_thinking",
-      "description": "群聊泛用蓝发猫耳小女孩表情：脸红、抿嘴托腮/思考，偏可爱害羞、乖巧卖萌、轻微犹豫。",
+      "description": "群聊泛用蓝发猫耳小女孩 GIF 表情：脸红、抿嘴托腮/思考，偏可爱害羞、乖巧卖萌、轻微犹豫。",
       "tags": [
         "group_meme",
         "nonself",
@@ -1584,8 +1584,8 @@
         "soft",
         "meme"
       ],
-      "source": "user_added_2026-05-21_from_chat_screenshot",
-      "source_file": "file_273---b232b3d9-a7a2-4914-8138-63c395bc405a.jpg",
+      "source": "napcat_message_2026-05-21",
+      "source_file": "group:111840729 message_id:538670690 file:ECCF1F58726F4D25340309EC8E7D631C.jpg content-type:image/gif",
       "identity": "nonself",
       "identity_description": "非 Alyx 本体的群聊泛用动漫猫娘表情包",
       "mood": "cute_shy_thinking",
