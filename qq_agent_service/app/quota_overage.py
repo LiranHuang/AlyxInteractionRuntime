@@ -152,4 +152,4 @@ def daily_access_charge_text(amount: int, wallet_available: int | None = None, a
 
 
 def daily_access_insufficient_text() -> str:
-    return '今日 Alyx 对话本次需要 1 功勋，但你的可用功勋不足。普通群友第 1、6、11… 次对话各扣 1 功勋；团长每日 10 次、副团长每日 5 次、master 不限额度。鹿管签到或参与活动可获得功勋。'
+    return '功勋不足：本次对话需 1 功勋。鹿管签到/活动可获得。'
