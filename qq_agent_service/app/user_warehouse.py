@@ -22,7 +22,7 @@ ITEM_CATALOG: dict[str, dict[str, str]] = {
     'qqa:group_card_decoration_ticket': {'name': '群名片装饰券', 'category': 'Alyx 道具'},
 }
 
-for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁血辣椒', '银叶白菜', '黄金麦穗'):
+for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁血辣椒', '银叶白菜', '黄金麦穗', '水稻', '胡萝卜', '甜菜', '军需豆'):
     ITEM_CATALOG[f'farm:seed:{_name}'] = {'name': f'{_name}种子', 'category': FARM_CATEGORY}
     ITEM_CATALOG[f'farm:crop:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
     for _quality in ('优质', '精品', '极品'):
@@ -42,7 +42,7 @@ for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
     ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
 for _name in ('高级鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
     ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
-for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包'):
+for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包', '军需饭团', '胡萝卜浓汤', '甜菜糖浆', '铁血豆罐头', '突击口粮'):
     ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
 
 
