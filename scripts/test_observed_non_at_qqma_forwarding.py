@@ -269,11 +269,8 @@ def test_group_non_at_ten_chars_is_submitted_to_qqma():
 
 
 
-def test_team_match_not_team_request_does_not_consume_observed_path():
-    from qq_agent_service.skills import team_match
-
-    logs: list[tuple[str, dict]] = []
-    patches = [
+def _team_match_observe_patches(team_match, logs: list[tuple[str, dict]]):
+    return [
         Patch(team_match, '_enabled_for_group', lambda group_id: True),
         Patch(team_match, '_cleanup_expired', lambda: None),
         Patch(team_match, '_acquire_team_lock', lambda: (True, object())),
@@ -285,6 +282,13 @@ def test_team_match_not_team_request_does_not_consume_observed_path():
         Patch(team_match, '_mark_seen_message', lambda *a, **k: None),
         Patch(team_match, '_log', lambda event_type, payload: logs.append((event_type, payload))),
     ]
+
+
+def test_team_match_not_team_request_does_not_consume_observed_path():
+    from qq_agent_service.skills import team_match
+
+    logs: list[tuple[str, dict]] = []
+    patches = _team_match_observe_patches(team_match, logs)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
         result = team_match.observe_non_at_group_message(
             '商店7500金币的590工程怎么样？',
@@ -292,6 +296,21 @@ def test_team_match_not_team_request_does_not_consume_observed_path():
         )
     assert result == {'handled': False, 'action': 'not_team_request', 'reply': ''}
     assert any(name == 'team_match_trigger_ignored' for name, _ in logs)
+
+
+def test_team_match_negative_join_guard_does_not_consume_observed_path():
+    from qq_agent_service.skills import team_match
+
+    logs: list[tuple[str, dict]] = []
+    patches = _team_match_observe_patches(team_match, logs)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
+        result = team_match.observe_non_at_group_message(
+            '520，521都收了不少红包吧？疯狂星期四文案都不发了，你们真是好起来了',
+            {'group_id': '111840729', 'user_id': '3268854023', 'message_id': 'napcat-in-negative-join'},
+        )
+    assert result == {'handled': False, 'action': 'join_rejected_negative'}
+    assert any(name == 'team_match_join_rejected_negative' for name, _ in logs)
+
 
 def test_napcat_non_at_group_path_queues_observed_router_worker():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -480,6 +499,7 @@ if __name__ == '__main__':
     test_observed_non_at_quoted_image_uses_reference_image_injection()
     test_group_non_at_ten_chars_is_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()
+    test_team_match_negative_join_guard_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_skips_short_text()
     test_napcat_non_at_group_path_queues_ten_chars()

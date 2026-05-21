@@ -1049,13 +1049,13 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
                 _log('team_match_cancelled', {'group_id': group_id, 'user_id': user_id, 'reason': 'cancel_intent' if cancel_intent else 'negative_intent'})
                 return {'handled': True, 'action': 'cancelled'}
             _log('team_match_trigger_suppressed_negative', {'group_id': group_id, 'user_id': user_id, 'content_preview': text[:120], 'reason': 'cancel_intent' if cancel_intent else 'negative_intent'})
-            return {'handled': True, 'action': 'suppressed_negative'}
+            return {'handled': False, 'action': 'suppressed_negative'}
 
         active_candidates = _active_requests_for_group(group_id, user_id)
         join_candidate, join_trigger_word = _is_join_candidate_message(text, has_active_request=bool(active_candidates))
         if _has_join_negative_guard(text):
             _log('team_match_join_rejected_negative', {'group_id': group_id, 'join_user_id': user_id, 'request_user_id': '', 'trigger_word': '', 'active_request_count': len(active_candidates)})
-            return {'handled': True, 'action': 'join_rejected_negative'}
+            return {'handled': False, 'action': 'join_rejected_negative'}
         if join_candidate:
             _log('team_match_join_candidate_detected', {'group_id': group_id, 'join_user_id': user_id, 'request_user_id': '', 'trigger_word': join_trigger_word, 'active_request_count': len(active_candidates)})
             if not active_candidates:
