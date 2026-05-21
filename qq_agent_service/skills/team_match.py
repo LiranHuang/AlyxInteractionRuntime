@@ -498,6 +498,36 @@ def is_team_request_message(content: str) -> bool:
     return any(term in text for term in [item.lower() for item in TRIGGER_TERMS])
 
 
+def is_team_match_keyword_message(content: str, context: dict[str, Any] | None = None) -> bool:
+    """Return True for non-mutating team-match keyword hits that should be reviewed by QQMA."""
+    text = _clean_text(content)
+    if not text or is_team_match_bot_template(str(content or '')):
+        return False
+    ctx = context or {}
+    group_id = str(ctx.get('group_id') or '').strip()
+    user_id = str(ctx.get('user_id') or '').strip()
+    active_exists = bool(
+        group_id
+        and (
+            bool(_active_requests_for_group(group_id, user_id))
+            or bool(_load_pending().get(_key(group_id, user_id)))
+            or bool(_load_passive().get(_key(group_id, user_id)))
+        )
+    )
+    if is_team_request_message(text):
+        return True
+    if text in {item.lower() for item in CANCEL_COMMANDS | STATUS_COMMANDS | CLEAR_COMMANDS}:
+        return True
+    if text in {'组队', '找队友', '开黑', '双排', '三排', '来组队', '组队匹配'}:
+        return True
+    join_hit, _ = _is_join_candidate_message(text, has_active_request=active_exists)
+    if join_hit:
+        return True
+    if active_exists and (_is_confirm_message(text) or _has_team_cancel_intent(text) or _has_team_negative_intent(text)):
+        return True
+    return False
+
+
 def _is_strong_confirm_message(content: str) -> bool:
     text = _clean_text(content)
     return text in {item.lower() for item in STRONG_CONFIRM_WORDS}

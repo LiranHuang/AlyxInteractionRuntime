@@ -1381,11 +1381,10 @@ async def napcat_webhook(request: Request):
             except Exception as exc:
                 audit('non_at_group_command_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
-                handled = team_match.observe_non_at_group_message(clean_content, tm_ctx)
-                if isinstance(handled, dict) and handled.get('handled'):
-                    return JSONResponse({'accepted': True, 'handled': True, 'reason': str(handled.get('action') or 'team_match')})
+                if team_match.is_team_match_keyword_message(clean_content, tm_ctx):
+                    audit('team_match_non_at_forwarding_to_qqma', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:120]})
             except Exception as exc:
-                audit('team_match_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+                audit('team_match_keyword_detection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
         if scene == 'group' and str(user_id or '') != str(self_id or ''):
             queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at, group_memory_recorded=group_memory_recorded)
             if queued:
@@ -1418,7 +1417,17 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
         return False
     newcomer_active = bool(active_newcomer_followup(group_id, user_id))
-    if not newcomer_active and len(text) < 10:
+    team_match_keyword_hit = False
+    try:
+        team_match_keyword_hit = team_match.is_team_match_keyword_message(text, {
+            'scene': scene,
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(envelope.get('message_id', '') or ''),
+        })
+    except Exception as exc:
+        audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
+    if not newcomer_active and len(text) < 10 and not team_match_keyword_hit:
         audit('non_at_group_observed_queue_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -1428,7 +1437,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'operator': '>=',
         })
         return False
-    if not group_memory_recorded and not newcomer_active:
+    if not group_memory_recorded and not newcomer_active and not team_match_keyword_hit:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -1447,9 +1456,10 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'user_id': str(user_id or ''),
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
-        'reason': 'observed_non_at_text',
+        'reason': 'team_match_keyword' if team_match_keyword_hit else 'observed_non_at_text',
         'group_memory_recorded': bool(group_memory_recorded),
         'newcomer_active': bool(newcomer_active),
+        'team_match_keyword_hit': bool(team_match_keyword_hit),
     })
     return True
 

@@ -487,6 +487,68 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
     assert started == []
     assert any(name == 'non_at_group_observed_queue_blocked_memory_missing' for name, _ in events)
 
+def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '组队',
+            message_id='observed-team-keyword', display_name='Leon', raw_text='组队',
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['task_type'] == 'observed_group_chat'
+    assert payload['observed_group_chat']['team_match_keyword_hit'] is True
+    assert payload['team_match_tool']['enabled'] is True
+    assert payload['team_match_tool']['tool_script'].endswith('scripts/qqma_team_match_tool.py')
+    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
+    assert 'MUST call the QQA team-match helper script' in prompt
+    assert 'python3 scripts/qqma_team_match_tool.py' in prompt
+    assert any(e.get('event_type') == 'team_match_keyword_forwarded_to_qqma' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
+def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_team_keyword_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda event_type, payload: events.append((event_type, payload))
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'team-keyword-short'}, {}, False,
+            '组队', '组队', [], 'group', '534612161', '1072756612', 'Leon', '', '', '', 0.0,
+            group_memory_recorded=False,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is True
+    assert len(started) == 1
+    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
+    assert queued_event['reason'] == 'team_match_keyword'
+    assert queued_event['team_match_keyword_hit'] is True
+
 
 if __name__ == '__main__':
     test_observed_non_at_uses_bound_group_session()
@@ -505,4 +567,6 @@ if __name__ == '__main__':
     test_napcat_non_at_group_path_queues_ten_chars()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
+    test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()
+    test_napcat_team_match_keyword_short_text_queues_even_without_memory_record()
     print('OK: observed non-at QQMA forwarding verified')

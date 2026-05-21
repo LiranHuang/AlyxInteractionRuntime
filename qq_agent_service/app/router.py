@@ -30,7 +30,7 @@ from qq_agent_service.app.user_recent_context_service import get_user_recent_con
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
-from qq_agent_service.skills import all_members_counter, tank_stats, wotb_stats
+from qq_agent_service.skills import all_members_counter, tank_stats, team_match, wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -362,11 +362,23 @@ def _submit_observed_non_at_to_qqma(
     recent: list[dict],
     media: dict | None = None,
     message_segments: list[dict] | None = None,
+    force_team_match_tool: bool = False,
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
         return events
+    team_tool_context = {
+        'enabled': True,
+        'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_team_match_tool.py'),
+        'content': text,
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
+        'message_id': str(message_id or ''),
+    } if force_team_match_tool else {}
     base_payload = {
         'task_type': 'observed_group_chat',
         'content': text,
@@ -380,7 +392,9 @@ def _submit_observed_non_at_to_qqma(
         'observed_group_chat': {
             'decision_mode': 'autonomous_reply_or_silent',
             'source': 'qqa_observed_non_at_text',
+            'team_match_keyword_hit': bool(force_team_match_tool),
         },
+        'team_match_tool': team_tool_context,
     }
     quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
     quoted_context = _quoted_prompt_context(quoted_message)
@@ -1002,7 +1016,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not cleaned:
             audit_events.append({'event_type': 'non_at_qqma_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events
-        if not newcomer_active and len(cleaned) < 10:
+        team_match_keyword_hit = team_match.is_team_match_keyword_message(cleaned, {
+            'scene': scene,
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+        })
+        if not newcomer_active and len(cleaned) < 10 and not team_match_keyword_hit:
             audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>='}})
             return '__NO_REPLY__', audit_events
         if newcomer_active:
@@ -1019,6 +1039,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
+        if team_match_keyword_hit:
+            audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
         audit_events.extend(_submit_observed_non_at_to_qqma(
             content=content,
             cleaned=cleaned,
@@ -1033,6 +1055,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             recent=recent,
             media=media,
             message_segments=message_segments,
+            force_team_match_tool=team_match_keyword_hit,
         ))
         return '__NO_REPLY__', audit_events
 
