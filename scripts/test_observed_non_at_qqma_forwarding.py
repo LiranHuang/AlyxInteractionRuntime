@@ -195,6 +195,66 @@ def test_group_non_at_nine_chars_is_not_submitted_to_qqma():
     assert skip['payload']['operator'] == '>='
 
 
+def test_observed_non_at_current_image_uses_image_tool_injection():
+    image = Path('/tmp/qqagent-observed-current-image.jpg')
+    image.write_bytes(b'fake image bytes')
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    old_download = router._download_inbound_image
+    try:
+        router._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+            reply, events = router.handle_message(
+                'group', '534612161', '1072756612', '看看这张图怎么样细说',
+                message_id='observed-image', display_name='Leon', raw_text='看看这张图怎么样细说',
+                media={'images': [{'url': 'https://example.invalid/current.jpg'}], 'audio': [], 'files': []},
+                message_segments=[{'type': 'text', 'data': {'text': '看看这张图怎么样细说'}}, {'type': 'image', 'data': {'url': 'https://example.invalid/current.jpg'}}],
+            )
+    finally:
+        router._download_inbound_image = old_download
+        image.unlink(missing_ok=True)
+    assert reply == '__NO_REPLY__'
+    payload = calls[0]['payload']
+    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert len(image_facts) == 1
+    assert image_facts[0]['image_context'] == 'current_user_message'
+    assert payload['image_tool_required'] is True
+    assert '用户自己发送了图片' in payload['current_user_message']
+    assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
+
+
+def test_observed_non_at_quoted_image_uses_reference_image_injection():
+    image = Path('/tmp/qqagent-observed-quoted-image.jpg')
+    image.write_bytes(b'fake quoted image bytes')
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    old_resolve = router._resolve_quoted_message
+    quoted = {'quoted_message_id': '9988', 'text': '', 'user_id': '2267236706', 'nickname': 'Alyx', 'sender_card': 'Alyx', 'image_count': 1}
+    quoted_source = {'type': 'qq_chat_image_path', 'index': 0, 'path': str(image), 'name': image.name, 'mime_type': 'image/jpeg', 'source': 'local_path', 'image_context': 'quoted_message', 'is_quoted_image': True}
+    try:
+        router._resolve_quoted_message = lambda _segments, _message_id: (quoted, [quoted_source], [{'source': 'local_path', 'name': image.name, 'mime_type': 'image/jpeg', 'image_context': 'quoted_message', 'is_quoted_image': True}])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+            reply, events = router.handle_message(
+                'group', '534612161', '1072756612', '评价一下引用图细说',
+                message_id='observed-quoted-image', display_name='Leon', raw_text='[CQ:reply,id=9988]评价一下引用图细说',
+                media={'images': [], 'audio': [], 'files': []},
+                message_segments=[{'type': 'reply', 'data': {'id': '9988'}}, {'type': 'text', 'data': {'text': '评价一下引用图细说'}}],
+            )
+    finally:
+        router._resolve_quoted_message = old_resolve
+        image.unlink(missing_ok=True)
+    assert reply == '__NO_REPLY__'
+    payload = calls[0]['payload']
+    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert len(image_facts) == 1
+    assert image_facts[0]['image_context'] == 'quoted_message'
+    assert image_facts[0]['is_quoted_image'] is True
+    assert payload['image_tool_required'] is False
+    assert payload['quoted_image_tool_available'] is True
+    assert '引用内容中包含图片' in payload['current_user_message']
+    assert any(e.get('event_type') == 'quoted_message_resolved' for e in events)
+
+
 def test_group_non_at_ten_chars_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
@@ -416,6 +476,8 @@ if __name__ == '__main__':
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_nine_chars_is_not_submitted_to_qqma()
+    test_observed_non_at_current_image_uses_image_tool_injection()
+    test_observed_non_at_quoted_image_uses_reference_image_injection()
     test_group_non_at_ten_chars_is_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()

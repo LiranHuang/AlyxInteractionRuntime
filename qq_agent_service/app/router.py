@@ -321,6 +321,32 @@ def _build_qqma_prompt_payload(
     }
 
 
+
+def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, image_tool_sources: list[dict]) -> dict:
+    if not image_tool_sources:
+        return payload
+    source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+    source_facts.extend(image_tool_sources)
+    payload['source_facts'] = source_facts
+    current_image_sources = [x for x in image_tool_sources if not bool(x.get('is_quoted_image', False))]
+    quoted_image_sources = [x for x in image_tool_sources if bool(x.get('is_quoted_image', False))]
+    image_lines: list[str] = []
+    if current_image_sources:
+        image_lines.append('本轮用户自己发送了图片。不要要求用户重发，也不要说你看不到图；请调用 image 工具读取这些本地图片路径，并结合当前文字作答：')
+        for item in current_image_sources:
+            image_lines.append(f"- current_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
+    if quoted_image_sources:
+        image_lines.append('本轮引用内容中包含图片；这些是被引用消息里的图片，不是当前用户自己新发送的图片。只有当当前文字要求查看/评价/分析引用内容时，才把它们作为引用图片读取：')
+        for item in quoted_image_sources:
+            image_lines.append(f"- quoted_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
+    payload['current_user_message'] = f"{current_text}\n\n" + '\n'.join(image_lines)
+    payload['content'] = str(payload.get('current_user_message') or current_text)
+    payload['raw_content'] = str(payload.get('current_user_message') or current_text)
+    payload['image_tool_required'] = bool(current_image_sources)
+    payload['quoted_image_tool_available'] = bool(quoted_image_sources)
+    return payload
+
+
 def _submit_observed_non_at_to_qqma(
     *,
     content: str,
@@ -334,6 +360,8 @@ def _submit_observed_non_at_to_qqma(
     nickname: str,
     current_speaker: dict[str, Any],
     recent: list[dict],
+    media: dict | None = None,
+    message_segments: list[dict] | None = None,
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
@@ -354,6 +382,15 @@ def _submit_observed_non_at_to_qqma(
             'source': 'qqa_observed_non_at_text',
         },
     }
+    quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
+    quoted_context = _quoted_prompt_context(quoted_message)
+    quoted_context_obj = _build_quoted_context_payload(quoted_message)
+    if _extract_quoted_message_id(message_segments):
+        events.append({'event_type': 'quoted_message_detected', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'route': 'observed_non_at'}})
+    if quoted_message:
+        events.append({'event_type': 'quoted_message_resolved', 'payload': {'quote_message_id': str(quoted_message.get('quoted_message_id') or ''), 'quoted_text_chars': len(str(quoted_message.get('text') or '')), 'quoted_image_source_count': len(quoted_attachments), 'route': 'observed_non_at'}})
+    elif _extract_quoted_message_id(message_segments):
+        events.append({'event_type': 'quoted_context_fetch_failed', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'route': 'observed_non_at'}})
     payload, _payload_context = _build_qqma_prompt_payload(
         base_payload=base_payload,
         task_type='observed_group_chat',
@@ -366,8 +403,15 @@ def _submit_observed_non_at_to_qqma(
         nickname=nickname,
         current_speaker=current_speaker,
         recent=recent,
+        quoted_context_obj=quoted_context_obj,
+        quoted_context=quoted_context,
         audit_events=events,
     )
+    inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
+    if attachment_audit or quoted_attachment_audit:
+        events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(quoted_attachments), 'items': (attachment_audit + quoted_attachment_audit)[:4], 'route': 'observed_non_at'}})
+    image_tool_sources = (inbound_attachments + quoted_attachments)[:4]
+    payload = _attach_image_tool_sources_to_payload(payload, current_text=text, image_tool_sources=image_tool_sources)
     try:
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
@@ -987,6 +1031,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             nickname=nickname,
             current_speaker=current_speaker,
             recent=recent,
+            media=media,
+            message_segments=message_segments,
         ))
         return '__NO_REPLY__', audit_events
 
@@ -1378,27 +1424,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'answer_no_direct_record', 'payload': {'current_text': current_text[:120]}})
                 return '我目前没有找到“水母陆战队”来源的明确记录喵。你可以补充一条来源，我可以帮你记下来。', audit_events
         image_tool_sources = (inbound_attachments + quoted_attachments)[:4]
-        if image_tool_sources:
-            source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
-            source_facts.extend(image_tool_sources)
-            payload['source_facts'] = source_facts
-            payload['attachments'] = image_tool_sources
-            current_image_sources = [x for x in image_tool_sources if not bool(x.get('is_quoted_image', False))]
-            quoted_image_sources = [x for x in image_tool_sources if bool(x.get('is_quoted_image', False))]
-            image_lines: list[str] = []
-            if current_image_sources:
-                image_lines.append('本轮用户自己发送了图片。不要要求用户重发，也不要说你看不到图；请调用 image 工具读取这些本地图片路径，并结合当前文字作答：')
-                for item in current_image_sources:
-                    image_lines.append(f"- current_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
-            if quoted_image_sources:
-                image_lines.append('本轮引用内容中包含图片；这些是被引用消息里的图片，不是当前用户自己新发送的图片。只有当当前文字要求查看/评价/分析引用内容时，才把它们作为引用图片读取：')
-                for item in quoted_image_sources:
-                    image_lines.append(f"- quoted_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
-            payload['current_user_message'] = f"{current_text}\n\n" + '\n'.join(image_lines)
-            payload['content'] = str(payload.get('current_user_message') or current_text)
-            payload['raw_content'] = str(payload.get('current_user_message') or current_text)
-            payload['image_tool_required'] = bool(current_image_sources)
-            payload['quoted_image_tool_available'] = bool(quoted_image_sources)
+        payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
         audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'image_source_count': len(image_tool_sources), 'quoted_message_attached': bool(quoted_message)}})
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
