@@ -74,7 +74,7 @@ def test_paid_member_blocks_when_daily_access_charge_fails():
     calls: list[dict] = []
     patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '解锁今日对话需要1功勋。签到/活动/游戏可获得。'
+    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。签到/活动/游戏可获得。'
     assert calls == []
     assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
 

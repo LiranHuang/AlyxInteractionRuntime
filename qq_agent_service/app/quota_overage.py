@@ -152,4 +152,4 @@ def daily_access_charge_text(amount: int, wallet_available: int | None = None, a
 
 
 def daily_access_insufficient_text() -> str:
-    return '解锁今日对话需要1功勋。签到/活动/游戏可获得。'
+    return '功勋余额不足喵，解锁今日对话需要1功勋。签到/活动/游戏可获得。'
