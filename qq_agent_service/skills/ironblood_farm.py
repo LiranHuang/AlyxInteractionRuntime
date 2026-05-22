@@ -233,6 +233,15 @@ SPECIALIZATION_ALIASES = {'种植': '种植户', '农夫': '种植户', '钓鱼'
 SPECIALIZATION_SWITCH_COST = 80
 SPECIALIZATION_SKILL = {'种植户': 'planting', '渔夫': 'fishing', '后勤官': 'logistics', '工匠': 'crafting'}
 SKILL_LABELS = {'planting': '种植', 'fishing': '钓鱼', 'logistics': '后勤', 'crafting': '工匠'}
+PLANTING_SPECIALIZATION_CROP_UNLOCKS = {
+    '南瓜': 3,
+    '甜菜': 3,
+    '草莓': 5,
+    '军需豆': 5,
+    '铁血辣椒': 7,
+    '银叶白菜': 8,
+    '黄金麦穗': 10,
+}
 PROCESSED_PRODUCTS = {'军需面包': 10, '番茄鱼汤': 15, '战地炖菜': 18, '锦鲤便当': 24, '丰收餐包': 36, '军需饭团': 16, '胡萝卜浓汤': 20, '甜菜糖浆': 28, '铁血豆罐头': 34, '突击口粮': 52}
 PROCESS_RECIPES = {
     '军需面包': {'level': 1, 'req': {'小麦': 2}, 'out': {'军需面包': 1}},
@@ -1052,6 +1061,26 @@ def _skill_text(u: dict[str, Any]) -> str:
     return '｜'.join(parts)
 
 
+def _crop_unlock_level(crop_name: str) -> int:
+    return int(PLANTING_SPECIALIZATION_CROP_UNLOCKS.get(str(crop_name or ''), 0) or 0)
+
+
+def _crop_unlock_text(crop_name: str) -> str:
+    level = _crop_unlock_level(crop_name)
+    return f'种植户Lv{level}' if level > 0 else '无门槛'
+
+
+def _crop_unlock_block_reason(u: dict[str, Any], crop_name: str) -> str:
+    level = _crop_unlock_level(crop_name)
+    if level <= 0:
+        return ''
+    current_spec = _specialization(u) or '未选择'
+    current_level = _skill_level(u, 'planting')
+    if current_spec == '种植户' and current_level >= level:
+        return ''
+    return f'{crop_name} 属于高收益作物，需要种植户Lv{level}解锁；当前专精：{current_spec}，种植Lv{current_level}。'
+
+
 def _growth_reduction_rate(planting_level: int) -> float:
     return min(MAX_GROWTH_REDUCTION_RATE, max(0, int(planting_level or 0)) * PLANTING_GROWTH_REDUCTION_PER_LEVEL)
 
@@ -1601,6 +1630,9 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         crop_name = _seed_crop_name(crop_name)
     if crop_name not in CROP_BY_NAME:
         return '没有这种作物种子喵。可种：' + '、'.join(_seed_crop_name(name) for name, _ in seeds)
+    unlock_reason = _crop_unlock_block_reason(u, crop_name)
+    if unlock_reason:
+        return unlock_reason
     seed_name = _seed_name_for_crop(crop_name)
     seed_count = _warehouse_count(uid, seed_name)
     plant_count = int(requested_count or 1)
@@ -2738,12 +2770,16 @@ def _scarecrow_price(owned_count: int) -> int:
 FISHING_SHOP_ITEM_NAMES = set(FISHING_BAITS) | {str(item['name']) for item in FISHING_RODS}
 
 
-def _shop_item_line(name: str, item: dict[str, Any]) -> str:
+def _shop_item_line(name: str, item: dict[str, Any], u: dict[str, Any] | None = None) -> str:
     extra = ''
     price_text = f'{item["price"]} 农场币'
     if item.get('kind') == 'seed':
         crop_name = _seed_crop_name(str(item.get('seed') or name))
-        extra = f'｜成熟 {int(CROP_GROW_MINUTES.get(crop_name, 30))} 分钟'
+        unlock_text = _crop_unlock_text(crop_name)
+        lock_text = ''
+        if u is not None and _crop_unlock_block_reason(u, crop_name):
+            lock_text = '｜未解锁'
+        extra = f'｜成熟 {int(CROP_GROW_MINUTES.get(crop_name, 30))} 分钟｜解锁 {unlock_text}{lock_text}'
     elif item.get('kind') == 'defense':
         price_text = f'{item["price"]} 农场币起，每个 +{SCARECROW_PRICE_INCREMENT}'
         extra = f'｜上限 {SCARECROW_MAX_STACKS} 个'
@@ -2760,7 +2796,7 @@ def _shop(u: dict[str, Any]) -> str:
             continue
         if item.get('kind') in {'furniture', 'rod_upgrade'}:
             continue
-        lines.append(_shop_item_line(name, item))
+        lines.append(_shop_item_line(name, item, u))
     lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
     lines.append('渔业道具：发送“农场渔具”查看鱼饵/钓竿。家具：发送“农场家具”。')
     lines.append('购买：农场购买 道具名 [数量]｜使用：使用道具 道具名')
@@ -2831,6 +2867,11 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
     permanent = u.setdefault('permanent', {})
     if item['kind'] in {'permanent', 'rod_upgrade', 'furniture'} and count > 1:
         return f'{name} 属于单次购买/升级项目喵，一次只能买 1 个。'
+    if item['kind'] == 'seed':
+        crop_name = _seed_crop_name(str(item.get('seed') or name))
+        unlock_reason = _crop_unlock_block_reason(u, crop_name)
+        if unlock_reason:
+            return unlock_reason
     if item['kind'] == 'permanent' and permanent.get(name):
         return f'你已经拥有{name}了喵。'
     if item['kind'] == 'defense' and int(permanent.get(name, 0) or 0) >= SCARECROW_MAX_STACKS:

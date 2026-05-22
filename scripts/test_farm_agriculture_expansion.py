@@ -69,6 +69,27 @@ def test_care_speedup_is_five_percent_per_action() -> None:
     assert ironblood_farm.CARE_SPEEDUP_RATE == 0.05
 
 
+def test_high_value_crops_require_planting_specialization_levels() -> None:
+    novice = {'specialization': '', 'skills': {'planting': 999}, 'farm_coins': 999}
+    assert '需要种植户Lv5解锁' in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
+    assert '需要种植户Lv5解锁' in ironblood_farm._buy('u-test', novice, '农场购买 军需豆种子')
+    assert '未解锁' in ironblood_farm._shop_item_line('军需豆种子', ironblood_farm.SHOP['军需豆种子'], novice)
+
+    original_available_seeds = ironblood_farm._available_seeds
+    try:
+        ironblood_farm._available_seeds = lambda _uid: [('军需豆种子', 3)]
+        reply = ironblood_farm._farm('u-test', {'fields': [{'slot': 1}], 'specialization': '', 'skills': {'planting': 999}}, '种田 军需豆')
+    finally:
+        ironblood_farm._available_seeds = original_available_seeds
+    assert '需要种植户Lv5解锁' in reply
+
+    planter = {'specialization': '种植户', 'skills': {'planting': 150}, 'farm_coins': 999}
+    assert ironblood_farm._skill_level(planter, 'planting') == 5
+    assert ironblood_farm._crop_unlock_block_reason(planter, '军需豆') == ''
+    assert '未解锁' not in ironblood_farm._shop_item_line('军需豆种子', ironblood_farm.SHOP['军需豆种子'], planter)
+    assert '需要种植户Lv10解锁' in ironblood_farm._crop_unlock_block_reason(planter, '黄金麦穗')
+
+
 def test_continuous_crop_yield_penalty_is_deterministic() -> None:
     adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, 2, disease_chance=0.0, continuous_yield_penalty=1)
     assert applied_penalty == 1
@@ -141,6 +162,7 @@ if __name__ == '__main__':
     test_crop_base_growth_times_are_tripled_for_slow_economy()
     test_military_bean_return_is_not_top_crop_outlier()
     test_care_speedup_is_five_percent_per_action()
+    test_high_value_crops_require_planting_specialization_levels()
     test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()
