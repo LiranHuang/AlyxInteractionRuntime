@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
+from qq_agent_service.app.cat_feeding import normalize_item_changes
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
@@ -108,6 +109,10 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 affinity = _normalize_affinity_meta(current.get('affinity'))
                 if affinity:
                     found['affinity'] = affinity
+            if isinstance(current.get('item_changes'), list) and not isinstance(found.get('item_changes'), list):
+                item_changes = normalize_item_changes(current.get('item_changes'))
+                if item_changes:
+                    found['item_changes'] = item_changes
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -203,6 +208,14 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
             affinity = None
         if affinity:
             found['affinity'] = affinity
+    m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(\[.*?\])\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            item_changes = normalize_item_changes(json.loads(m.group(1)))
+        except Exception:
+            item_changes = []
+        if item_changes:
+            found['item_changes'] = item_changes
     return found
 
 

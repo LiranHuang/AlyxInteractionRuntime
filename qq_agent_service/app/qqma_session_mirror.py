@@ -6,6 +6,7 @@ import time
 import urllib.request
 from typing import Any
 
+from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
@@ -115,6 +116,12 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 group_id = str(route.get('group_id') or '').strip()
                 mention_ids = _mention_user_ids(output, route, metadata)
                 speaker_user_id = mention_ids[0] if mention_ids else ''
+                item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+                if item_change_ret.get('changes'):
+                    audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
+                    if not bool(item_change_ret.get('applied')):
+                        text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
+                        metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
                 affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
                 audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
                 audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='qqma_json_user_id')
@@ -129,6 +136,12 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 )
             else:
                 user_id = str(route.get('user_id') or '').strip()
+                item_change_ret = cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+                if item_change_ret.get('changes'):
+                    audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
+                    if not bool(item_change_ret.get('applied')):
+                        text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
+                        metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
                 affinity_ret = _apply_output_affinity(metadata, route, output, user_id)
                 audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
                 sent = send_private_reply(

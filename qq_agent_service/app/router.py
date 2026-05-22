@@ -1472,6 +1472,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
+        item_change_ret = cat_feeding.apply_item_changes_from_qqma(str(user_id or ''), metadata.get('item_changes'), source='qqma_direct_reply')
+        if item_change_ret.get('changes'):
+            audit_events.append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'applied': bool(item_change_ret.get('applied')), 'reason': str(item_change_ret.get('reason') or ''), 'changes': item_change_ret.get('changes')}})
+            if not bool(item_change_ret.get('applied')):
+                reply = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
+                metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
         affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
         if isinstance(affinity_meta, dict):
             audit_events.append({'event_type': 'affinity_delta_received', 'payload': {

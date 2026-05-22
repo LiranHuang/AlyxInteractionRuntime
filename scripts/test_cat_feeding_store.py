@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app import asset_service, cat_feeding
+from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.skills import merit_system
 
 
@@ -60,6 +61,20 @@ def main() -> None:
             assets = merit_system.try_handle('我的资产', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(assets, dict) and assets.get('handled')
             assert '【猫娘投喂】小鱼干×2' in str(assets.get('reply') or '')
+
+            normalized = normalize_model_reply_with_metadata('{"user_id":"12345","reply":"吃掉了喵","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[{"item_id":"cat_feed:dried_fish","name":"小鱼干","delta":-1,"reason":"feeding_accepted"}]}')
+            changes = normalized.get('metadata', {}).get('item_changes')
+            assert changes == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'delta': -1, 'reason': 'feeding_accepted'}]
+            applied = cat_feeding.apply_item_changes_from_qqma('u-cat', changes, source='unit_test')
+            assert applied.get('applied') is True
+            assert cat_feeding.injection_context('u-cat').get('total_count') == 1
+            blocked = cat_feeding.apply_item_changes_from_qqma('u-empty', changes, source='unit_test')
+            assert blocked.get('applied') is False
+            assert 'insufficient item' in str(blocked.get('reason') or '')
+            grant_ignored = cat_feeding.apply_item_changes_from_qqma('u-empty', [{'item_id': 'cat_feed:dried_fish', 'delta': 1}], source='unit_test')
+            assert grant_ignored.get('applied') is True
+            assert grant_ignored.get('reason') == 'no_consumable_item_changes'
+            assert cat_feeding.injection_context('u-empty').get('total_count') == 0
 
             missing = cat_feeding.injection_context('u-empty')
             assert missing.get('total_count') == 0

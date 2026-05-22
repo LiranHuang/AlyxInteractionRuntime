@@ -438,10 +438,10 @@ TECHNICAL_EXPLAIN_KEYWORDS = (
 QQMA_JSON_REPLY_SYSTEM_PROMPT = (
     'Output contract for QQMA: reply with exactly one valid JSON object parseable by JSON.parse; '
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
-    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}. '
-    'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
+    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}. '
+    'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
     'Required affinity fields: delta (integer -3..3), confidence (number 0..1), reason_tag (string), reason (string). '
-    'Use reply="" for intentional silence. If there is no affinity change, use delta=0, confidence=0.5, reason_tag="unclear", reason="".'
+    'Use reply="" for intentional silence. If there is no affinity change, use delta=0, confidence=0.5, reason_tag="unclear", reason="". If no inventory item changed, use item_changes=[].'
 )
 
 QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
@@ -528,7 +528,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         prompts.append('You will receive current_speaker affinity context. Use it only to adjust tone/closeness. Never reveal numeric affinity in normal replies. Keep the same fixed JSON schema and set affinity.delta/confidence/reason_tag/reason according to this turn; if uncertain use delta=0 confidence=0.5 reason_tag=unclear reason="".')
     cat_ctx = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
     if cat_ctx:
-        prompts.append('You will receive an authoritative 【猫娘投喂库存】 block. Only items listed there count as purchased feeding props. If inventory is empty or lacks the named prop, do not accept the user claim as an actual feeding event; direct them to 猫猫士多店 if appropriate. If inventory exists, you may accept feeding only when the current conversation context supports it. Feeding inventory does not automatically increase affinity; decide affinity.delta from context, attitude, boundaries, and relationship state. Do not claim QQA consumed an item unless the payload explicitly says it was consumed.')
+        prompts.append('You will receive an authoritative 【猫娘投喂库存】 block. Only items listed there count as purchased feeding props. If inventory is empty or lacks the named prop, do not accept the user claim as an actual feeding event; tell the user to go to 猫猫士多店 to buy feeding props. If inventory exists, you may accept feeding only when the current conversation context supports it. Feeding inventory does not automatically increase affinity; decide affinity.delta from context, attitude, boundaries, and relationship state. When you accept and use a listed feeding prop, return item_changes with a negative delta, e.g. {"item_id":"cat_feed:dried_fish","name":"小鱼干","delta":-1,"reason":"feeding_accepted"}. If you reject or do not use a prop, item_changes must be []. Never invent item ids or consume more than listed inventory.')
     return ' '.join(prompts).strip()
 
 

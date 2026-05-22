@@ -113,6 +113,69 @@ def injection_context(user_id: str) -> dict[str, Any]:
     }
 
 
+def _product_for_change(row: dict[str, Any]) -> dict[str, Any] | None:
+    item_key = str(row.get('item_id') or '').strip()
+    if item_key in CAT_FEEDING_ITEM_IDS:
+        slug = item_key.split(':', 1)[1]
+        return next((p for p in CAT_FEEDING_PRODUCTS if str(p.get('slug') or '') == slug), None)
+    return find_product(str(row.get('name') or row.get('item') or '').strip())
+
+
+def normalize_item_changes(value: Any) -> list[dict[str, Any]]:
+    rows = value if isinstance(value, list) else []
+    out: list[dict[str, Any]] = []
+    for raw in rows[:8]:
+        if not isinstance(raw, dict):
+            continue
+        product = _product_for_change(raw)
+        if not product:
+            continue
+        try:
+            delta = int(raw.get('delta', raw.get('count_delta', 0)) or 0)
+        except Exception:
+            delta = 0
+        if delta == 0:
+            continue
+        delta = max(-99, min(99, delta))
+        iid = item_id(str(product['slug']))
+        out.append({
+            'item_id': iid,
+            'name': str(product['name']),
+            'delta': delta,
+            'reason': str(raw.get('reason') or raw.get('reason_tag') or 'qqma_item_change')[:120],
+        })
+    return out
+
+
+def apply_item_changes_from_qqma(user_id: str, changes: Any, *, source: str = 'qqma_cat_feeding') -> dict[str, Any]:
+    uid = str(user_id or '').strip()
+    normalized = normalize_item_changes(changes)
+    removes: dict[str, int] = {}
+    for row in normalized:
+        iid = str(row.get('item_id') or '')
+        delta = int(row.get('delta') or 0)
+        if delta < 0:
+            removes[iid] = removes.get(iid, 0) + abs(delta)
+    if not uid:
+        return {'applied': False, 'reason': 'missing_user_id', 'changes': normalized}
+    if not removes:
+        return {'applied': True, 'reason': 'no_consumable_item_changes', 'changes': normalized}
+    try:
+        row = asset_service.apply_item_changes(
+            uid,
+            adds={},
+            removes=removes,
+            source=source,
+            reason='QQMA猫娘投喂道具变化',
+            meta={'source': source},
+            label_fn=cat_feed_item_label,
+            category_fn=cat_feed_item_category,
+        )
+    except asset_service.AssetError as exc:
+        return {'applied': False, 'reason': str(exc), 'changes': normalized, 'removes': removes}
+    return {'applied': True, 'reason': 'applied', 'changes': normalized, 'removes': removes, 'items': row.get('items') if isinstance(row, dict) else {}}
+
+
 def injection_lines(ctx: dict[str, Any]) -> list[str]:
     if not isinstance(ctx, dict) or not bool(ctx.get('enabled')):
         return []
