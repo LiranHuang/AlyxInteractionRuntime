@@ -63,6 +63,7 @@ FISH_CHUM_PREFIXES = ('打窝', '农场打窝')
 FISHING_SPOT_COMMANDS = {'钓点', '农场钓点', '钓鱼点', '渔场'}
 FISHING_CONTEST_COMMANDS = {'钓鱼大赛', '农场钓鱼大赛', '今日钓鱼大赛'}
 SHOP_COMMANDS = {'农场商店'}
+CROP_SHOP_COMMANDS = {'农场作物', '农场种子', '作物商店', '种子商店', '农场作物商店', '农场种子商店'}
 FISHING_SHOP_COMMANDS = {'农场渔具', '渔具商店', '农场渔具商店', '农场渔业商店', '渔业商店'}
 FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小屋家具'}
 BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
@@ -1292,7 +1293,7 @@ def _help() -> str:
         '4. 没种子或等成熟时，可以发送“钓鱼”赚农场币。\n\n'
         '常用指令\n'
         '• 我的农场 / 农场：查看状态、天气、行动力、农场币\n'
-        '• 农场商店：查看农业道具和种子；农场渔具：查看鱼饵/钓竿；农场家具：查看家具\n'
+        '• 农场商店：查看农业道具；农场作物：查看种子；农场渔具：查看鱼饵/钓竿；农场家具：查看家具\n'
         '• 农场购买 <道具/种子> [数量]：购买种子或道具，例如 农场购买 玉米 3\n'
         '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
@@ -2795,16 +2796,26 @@ def _shop_item_line(name: str, item: dict[str, Any], u: dict[str, Any] | None = 
 
 
 def _shop(u: dict[str, Any]) -> str:
-    lines = ['【农场商店｜农业/农场币】', '【农业道具/种子】']
+    lines = ['【农场商店｜农业/农场币】', '【农业道具】']
     for name, item in SHOP.items():
         if name in FISHING_SHOP_ITEM_NAMES:
             continue
-        if item.get('kind') in {'furniture', 'rod_upgrade'}:
+        if item.get('kind') in {'seed', 'furniture', 'rod_upgrade'}:
             continue
         lines.append(_shop_item_line(name, item, u))
     lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
-    lines.append('渔业道具：发送“农场渔具”查看鱼饵/钓竿。家具：发送“农场家具”。')
+    lines.append('作物种子：发送“农场作物”；渔业道具：发送“农场渔具”；家具：发送“农场家具”。')
     lines.append('购买：农场购买 道具名 [数量]｜使用：使用道具 道具名')
+    return '\n'.join(lines)[:1200]
+
+
+def _crop_shop(u: dict[str, Any]) -> str:
+    lines = ['【农场作物｜种子/农场币】', '【作物种子】']
+    for name, item in SHOP.items():
+        if item.get('kind') == 'seed':
+            lines.append(_shop_item_line(name, item, u))
+    lines.append('农业道具：发送“农场商店”；渔业道具：发送“农场渔具”；家具：发送“农场家具”。')
+    lines.append('购买：农场购买 作物名/种子名 [数量]，例如 农场购买 玉米 3。')
     return '\n'.join(lines)[:1200]
 
 
@@ -3669,7 +3680,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
         or text.startswith(FISH_CHUM_PREFIXES)
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
@@ -3725,6 +3736,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _fishing_contest(data)
             elif text in SHOP_COMMANDS:
                 reply = _shop(u)
+            elif text in CROP_SHOP_COMMANDS:
+                reply = _crop_shop(u)
             elif text in FISHING_SHOP_COMMANDS:
                 reply = _fishing_shop(u)
             elif text in FURNITURE_COMMANDS:
