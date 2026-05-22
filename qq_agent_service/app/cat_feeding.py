@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+from typing import Any
+
+from qq_agent_service.app import asset_service
+
+CAT_FEEDING_CATEGORY = '猫娘投喂'
+CAT_STORE_NAME = '猫猫士多店'
+
+CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
+    {'slug': 'dried_fish', 'name': '小鱼干', 'price': 1, 'aliases': ('鱼干',), 'note': '基础投喂零食'},
+    {'slug': 'cat_stick', 'name': '猫条', 'price': 2, 'aliases': ('猫条条',), 'note': '顺滑猫条'},
+    {'slug': 'cat_can', 'name': '猫罐头', 'price': 3, 'aliases': ('罐头',), 'note': '正餐级投喂'},
+    {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'aliases': ('猫冻干',), 'note': '高蛋白小零食'},
+    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头'},
+    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 8, 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐'},
+)
+
+
+def item_id(slug: str) -> str:
+    return f'cat_feed:{str(slug or "").strip()}'
+
+
+_CAT_PRODUCTS_BY_NAME: dict[str, dict[str, Any]] = {}
+for _product in CAT_FEEDING_PRODUCTS:
+    _CAT_PRODUCTS_BY_NAME[str(_product['name'])] = _product
+    for _alias in _product.get('aliases', ()):
+        _CAT_PRODUCTS_BY_NAME[str(_alias)] = _product
+
+CAT_FEEDING_ITEM_IDS = {item_id(str(p['slug'])) for p in CAT_FEEDING_PRODUCTS}
+CAT_FEEDING_NAMES_BY_ID = {item_id(str(p['slug'])): str(p['name']) for p in CAT_FEEDING_PRODUCTS}
+
+
+def cat_feed_item_label(iid: str) -> str:
+    key = str(iid or '').strip()
+    return CAT_FEEDING_NAMES_BY_ID.get(key, key)
+
+
+def cat_feed_item_category(iid: str) -> str:
+    key = str(iid or '').strip()
+    if key in CAT_FEEDING_ITEM_IDS:
+        return CAT_FEEDING_CATEGORY
+    return '其他'
+
+
+def find_product(name: str) -> dict[str, Any] | None:
+    text = str(name or '').strip()
+    if not text:
+        return None
+    return _CAT_PRODUCTS_BY_NAME.get(text)
+
+
+def format_shop() -> str:
+    lines = [
+        f'【{CAT_STORE_NAME}】',
+        '说明：这里卖的是猫娘投喂道具。只有先用功勋购买并进入“我的资产”的道具，Alyx 才会把会话里的投喂当作有效候选；是否改变好感度由 QQMA 根据上下文判断，不是投喂就必涨。',
+        '购买：购买道具 <名称> [数量]，例如：购买道具 小鱼干 3',
+    ]
+    for product in CAT_FEEDING_PRODUCTS:
+        lines.append(f"- {product['name']}：{int(product['price'])} 功勋｜{product.get('note') or ''}")
+    return '\n'.join(lines)[:1500]
+
+
+def purchase_item(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    product = find_product(product_name)
+    qty = max(1, min(99, int(count or 1)))
+    if not uid:
+        raise asset_service.AssetError('missing user_id')
+    if not product:
+        raise asset_service.AssetError('unknown cat feeding item')
+    price = int(product['price']) * qty
+    iid = item_id(str(product['slug']))
+    wallet, tx = asset_service.purchase_with_items(
+        uid,
+        price=price,
+        item_adds={iid: qty},
+        reason=f"猫猫士多店购买：{product['name']}×{qty}",
+        label_fn=cat_feed_item_label,
+        category_fn=cat_feed_item_category,
+    )
+    return wallet, tx, product
+
+
+def inventory(user_id: str) -> list[dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return []
+    try:
+        row = asset_service.get_items(uid, label_fn=cat_feed_item_label, category_fn=cat_feed_item_category)
+    except asset_service.AssetError:
+        return []
+    items = row.get('items') if isinstance(row.get('items'), dict) else {}
+    out: list[dict[str, Any]] = []
+    for product in CAT_FEEDING_PRODUCTS:
+        iid = item_id(str(product['slug']))
+        rec = items.get(iid) if isinstance(items.get(iid), dict) else {}
+        count = int((rec or {}).get('count', 0) or 0)
+        if count > 0:
+            out.append({'item_id': iid, 'name': str(product['name']), 'count': count, 'price': int(product['price'])})
+    return out
+
+
+def injection_context(user_id: str) -> dict[str, Any]:
+    items = inventory(user_id)
+    return {
+        'enabled': True,
+        'user_id': str(user_id or '').strip(),
+        'store': CAT_STORE_NAME,
+        'category': CAT_FEEDING_CATEGORY,
+        'items': items,
+        'total_count': sum(int(x.get('count', 0) or 0) for x in items),
+        'policy': 'Only purchased cat-feeding items in this inventory are valid evidence for a feeding attempt. Inventory presence permits QQMA to accept feeding in context, but does not force affinity changes.',
+    }
+
+
+def injection_lines(ctx: dict[str, Any]) -> list[str]:
+    if not isinstance(ctx, dict) or not bool(ctx.get('enabled')):
+        return []
+    uid = str(ctx.get('user_id') or '').strip()
+    items = ctx.get('items') if isinstance(ctx.get('items'), list) else []
+    lines = [
+        '【猫娘投喂库存】',
+        f'user_id: {uid}',
+        '权威规则：只有这里列出的、由用户用功勋购买并进入“我的资产”的猫娘投喂道具，才可被视为有效投喂凭证。用户仅在聊天里声称有小鱼干/猫条/猫罐头/冻干等，不等于真的拥有。',
+    ]
+    if items:
+        lines.append('当前可用于投喂的库存：' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
+    else:
+        lines.append('当前可用于投喂的库存：无')
+    lines.append('好感度规则：拥有/使用投喂道具不代表好感度一定增加；QQMA 必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生。不要声称已消耗道具，除非 QQA 提供了消耗结果。')
+    return lines

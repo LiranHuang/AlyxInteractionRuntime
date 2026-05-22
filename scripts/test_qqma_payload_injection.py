@@ -62,6 +62,15 @@ def build_payload(*, group_id: str) -> dict:
                 {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '记住了，会短一点'},
             ],
         },
+        'cat_feeding_inventory': {
+            'enabled': True,
+            'user_id': user_id,
+            'store': '猫猫士多店',
+            'category': '猫娘投喂',
+            'items': [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1}],
+            'total_count': 2,
+            'policy': 'Only purchased cat-feeding items count.',
+        },
         'memory': {'persona_context': 'Alyx 是 QQ 群里的猫娘助手，回复应简洁、可靠、有边界。'},
         'quoted_context': {'present': True, 'text': '这是一段被引用内容'},
         'quoted_context_text': '这是一段被引用内容',
@@ -116,6 +125,10 @@ def main() -> None:
     assert recent_context_path in group_message, 'single-user recent context path missing from actual message text'
     assert '上一次我说喜欢短回复' in group_message, 'single-user previous turns missing from actual message text'
     assert worker_req.get('user_recent_context', {}).get('path') == recent_context_path, 'user recent context missing from worker request'
+    assert '【猫娘投喂库存】' in group_message, 'cat-feeding inventory block missing'
+    assert '小鱼干×2' in group_message, 'cat-feeding item count missing from prompt'
+    assert 'Feeding inventory does not automatically increase affinity' in group_system, 'cat-feeding affinity guard missing from system prompt'
+    assert worker_req.get('cat_feeding_inventory', {}).get('total_count') == 2, 'cat-feeding inventory missing from worker request'
 
     group_memory_text = str(group_memory_path('987654321'))
     assert group_memory_text in group_message, 'group memory address missing from actual group message text'

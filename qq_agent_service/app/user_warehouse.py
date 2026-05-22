@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from qq_agent_service.app import asset_service
+from qq_agent_service.app.cat_feeding import CAT_FEEDING_CATEGORY, CAT_FEEDING_NAMES_BY_ID
 
 WAREHOUSE_PATH = asset_service.LEGACY_WAREHOUSE_PATH
 LOCK_PATH = asset_service.LOCK_PATH
@@ -21,6 +22,8 @@ ITEM_CATALOG: dict[str, dict[str, str]] = {
     'qqa:event_signup_ticket': {'name': '活动报名券', 'category': 'Alyx 道具'},
     'qqa:group_card_decoration_ticket': {'name': '群名片装饰券', 'category': 'Alyx 道具'},
 }
+for _item_id, _name in CAT_FEEDING_NAMES_BY_ID.items():
+    ITEM_CATALOG[_item_id] = {'name': _name, 'category': CAT_FEEDING_CATEGORY}
 
 for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁血辣椒', '银叶白菜', '黄金麦穗', '水稻', '胡萝卜', '甜菜', '军需豆'):
     ITEM_CATALOG[f'farm:seed:{_name}'] = {'name': f'{_name}种子', 'category': FARM_CATEGORY}
@@ -161,7 +164,7 @@ def summary(user_id: str, *, category: str | None = None) -> str:
         return '暂无道具'
     if category:
         return '、'.join(groups.get(str(category), [])) or '暂无道具'
-    order = ['牛牛决斗', FARM_CATEGORY, SPECIAL_CATEGORY, '铁血军火库', 'Alyx 道具', '其他']
+    order = ['牛牛决斗', FARM_CATEGORY, SPECIAL_CATEGORY, '铁血军火库', 'Alyx 道具', CAT_FEEDING_CATEGORY, '其他']
     lines = []
     for cat in order + sorted(x for x in groups if x not in order):
         if cat in groups:

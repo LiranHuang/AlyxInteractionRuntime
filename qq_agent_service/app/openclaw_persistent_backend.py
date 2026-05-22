@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.sticker_service import sticker_prompt_catalog
 from qq_agent_service.app.user_profile_service import summarize_user_profile
@@ -525,6 +526,9 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         aff = payload.get('user_profile_context', {}).get('affinity')
     if isinstance(aff, dict):
         prompts.append('You will receive current_speaker affinity context. Use it only to adjust tone/closeness. Never reveal numeric affinity in normal replies. Keep the same fixed JSON schema and set affinity.delta/confidence/reason_tag/reason according to this turn; if uncertain use delta=0 confidence=0.5 reason_tag=unclear reason="".')
+    cat_ctx = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
+    if cat_ctx:
+        prompts.append('You will receive an authoritative 【猫娘投喂库存】 block. Only items listed there count as purchased feeding props. If inventory is empty or lacks the named prop, do not accept the user claim as an actual feeding event; direct them to 猫猫士多店 if appropriate. If inventory exists, you may accept feeding only when the current conversation context supports it. Feeding inventory does not automatically increase affinity; decide affinity.delta from context, attitude, boundaries, and relationship state. Do not claim QQA consumed an item unless the payload explicitly says it was consumed.')
     return ' '.join(prompts).strip()
 
 
@@ -575,6 +579,7 @@ def _message_text_for_payload(payload: dict) -> str:
                 ])
         ctx_lines.extend(_group_memory_lines(payload))
         ctx_lines.extend(_user_recent_context_lines(payload))
+        ctx_lines.extend(cat_feeding.injection_lines(payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}))
         if persona_context:
             ctx_lines.extend([
                 '【Alyx人设】',
@@ -620,6 +625,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     req['user_recent_context'] = payload.get('user_recent_context') if isinstance(payload.get('user_recent_context'), dict) else {}
+    req['cat_feeding_inventory'] = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
     req['group_memory_context'] = payload.get('group_memory_context') if isinstance(payload.get('group_memory_context'), dict) else {}
     req['quoted_context'] = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {'present': bool(str(payload.get('quoted_context_text') or '').strip()), 'text': str(payload.get('quoted_context_text') or '')[:1200]}
     req['current_user_message'] = str(payload.get('current_user_message') or '')

@@ -14,6 +14,7 @@ import uuid
 import yaml
 
 from qq_agent_service.app.acl import acl_summary, extract_acl_code, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke, revoke_role, role_members, validate_command_permission_detail
+from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
@@ -222,6 +223,7 @@ def _build_qqma_prompt_payload(
     affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
     persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
     user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
+    cat_feeding_ctx = cat_feeding.injection_context(str(user_id or ''))
     group_memory_ctx = {
         'enabled': bool(str(group_id or '').strip()),
         'group_id': str(group_id or ''),
@@ -285,6 +287,7 @@ def _build_qqma_prompt_payload(
         'recent': compact_recent,
         'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
         'user_recent_context': user_recent_ctx,
+        'cat_feeding_inventory': cat_feeding_ctx,
         'group_memory_context': group_memory_ctx,
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),

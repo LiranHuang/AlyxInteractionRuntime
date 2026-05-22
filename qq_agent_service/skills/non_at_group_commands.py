@@ -42,6 +42,7 @@ def _safe_merit_try_handle(content: str, context: dict[str, Any] | None = None) 
     exact_commands = {
         '我的资产', '查看我的资产', '我的功勋', '查看我的功勋', '功勋账单', '我的功勋流水', '我的仓库',
         '铁血军火库', '军火库', '查看商品', '我的订单', '查看我的订单',
+        '猫猫士多店', '猫娘投喂商店', '投喂道具商店', '士多店',
         '我的资产明细', '资产明细', '我的收支明细', '收支明细', '个人资产收支', '资产收支明细', '资产流水', '我的资产流水',
         '查看军团基金流水', '军团基金流水', '查看军团基金每月流水', '军团基金每月流水', '军团基金收支', '查看军团基金收支',
         '军团基金支出', '查看军团基金支出', '基金支出', '查看基金支出', '军团基金收入', '查看军团基金收入', '基金收入', '查看基金收入',
@@ -49,7 +50,7 @@ def _safe_merit_try_handle(content: str, context: dict[str, Any] | None = None) 
         '查看功勋排行榜', '查看军火库订单', '发放本周干部工资',
     }
     leader_prefixes = ('扣除功勋', '完成订单', '退款订单', '取消订单')
-    if text.startswith('查看订单') or text.startswith(leader_prefixes) or text in exact_commands:
+    if text.startswith(('购买道具', '购买猫猫士多店', '购买投喂道具')) or text.startswith('查看订单') or text.startswith(leader_prefixes) or text in exact_commands:
         return merit_system.try_handle(text, context)
     return None
 
