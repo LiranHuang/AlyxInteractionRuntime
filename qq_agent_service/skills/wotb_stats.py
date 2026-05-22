@@ -969,7 +969,23 @@ def _detail_context_group_key(context: dict[str, Any]) -> str:
 
 
 
-def _store_detail_query_context(context: dict[str, Any], *, nickname: str, server: str, player_id: str, source: str) -> None:
+def _detail_query_bundle_snapshot(bundle: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(bundle, dict):
+        return {}
+    snapshot: dict[str, Any] = {}
+    for key in ('profile', 'recent_activity', 'clan_info', 'period_stats', 'top_tanks', '_profile_source', '_field_sources', '_realtime_fetched_at'):
+        value = bundle.get(key)
+        if value in (None, ''):
+            continue
+        try:
+            json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            continue
+        snapshot[key] = value
+    return snapshot
+
+
+def _store_detail_query_context(context: dict[str, Any], *, nickname: str, server: str, player_id: str, source: str, bundle: dict[str, Any] | None = None) -> None:
     group_id = _detail_context_group_key(context)
     user_id = str(context.get('user_id') or '').strip()
     player_name = str(nickname or '').strip()
@@ -989,6 +1005,9 @@ def _store_detail_query_context(context: dict[str, Any], *, nickname: str, serve
         'created_at': now.isoformat(),
         'expires_at': (now + timedelta(seconds=PENDING_TTL_SECONDS)).isoformat(),
     }
+    bundle_snapshot = _detail_query_bundle_snapshot(bundle)
+    if bundle_snapshot:
+        payload['bundle_snapshot'] = bundle_snapshot
     wotb_pending.store_detail_query(group_id, user_id, payload, load_json=_load_json, save_json=_save_json, pending_detail_query_path=PENDING_DETAIL_QUERY_PATH)
     _log('wotb_detail_query_context_stored', {'group_id': group_id, 'user_id': user_id, 'player_name': payload['player_name'], 'server': payload['server'], 'source': payload['source'], 'conversation_scope': payload['conversation_scope']})
 
@@ -1000,6 +1019,33 @@ def _load_detail_query_context(context: dict[str, Any]) -> tuple[dict[str, Any] 
         return None, False
     item, expired = wotb_pending.load_detail_query(group_id, user_id, load_json=_load_json, save_json=_save_json, parse_iso=_parse_iso, utc_now=_utc_now, pending_detail_query_path=PENDING_DETAIL_QUERY_PATH)
     return item, expired
+
+
+def _detail_query_snapshot_bundle(pending: dict[str, Any] | None, *, nickname: str, server: str, player_id: str) -> dict[str, Any] | None:
+    if not isinstance(pending, dict):
+        return None
+    snapshot = pending.get('bundle_snapshot')
+    if not isinstance(snapshot, dict):
+        return None
+    profile = snapshot.get('profile') if isinstance(snapshot.get('profile'), dict) else {}
+    if not profile:
+        return None
+    expected_id = str(player_id or pending.get('account_id') or '').strip()
+    snapshot_id = str(profile.get('_id') or profile.get('account_id') or '').strip()
+    if expected_id and snapshot_id and expected_id != snapshot_id:
+        return None
+    out = dict(snapshot)
+    profile = dict(profile)
+    profile.setdefault('nickname', nickname)
+    profile.setdefault('region', normalize_server(str(server or '')) or 'asia')
+    if expected_id and not profile.get('_id'):
+        profile['_id'] = expected_id
+    out['profile'] = profile
+    out.setdefault('period_stats', {})
+    out.setdefault('top_tanks', [])
+    out.setdefault('recent_activity', {})
+    out.setdefault('clan_info', {})
+    return out
 
 
 
@@ -2250,7 +2296,7 @@ def _query_profile_by_candidate(context: dict[str, Any], candidate: dict[str, An
             'period_stats': {'30d': None, '60d': None, '90d': None},
             'top_tanks': [],
         }
-        _store_detail_query_context(context, nickname=str(profile.get('nickname') or nickname), server=server, player_id=str(profile.get('_id') or ''), source=source)
+        _store_detail_query_context(context, nickname=str(profile.get('nickname') or nickname), server=server, player_id=str(profile.get('_id') or ''), source=source, bundle=bundle)
         return _format_profile_reply(bundle)
     try:
         _log('wotb_trace_realtime_request_sent', _trace_payload(context, query=nickname, account_id=str(account_id), server=server, force_refresh=bool(force_refresh), source='current_api'))
@@ -2273,7 +2319,7 @@ def _query_profile_by_candidate(context: dict[str, Any], candidate: dict[str, An
                 _save_bindings(bindings)
                 _log('wotb_binding_snapshot_refreshed_from_query', {'user_id': str(bound_uid), 'account_id': str(profile.get('_id') or account_id), 'nickname': str(profile.get('nickname') or nickname), 'clan_tag': str(((bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}).get('clan_tag') or ''), 'source': source})
     _log('wotb_trace_profile_normalized', _trace_payload(context, query=nickname, resolved_nickname=str(profile.get('nickname') or nickname), account_id=str(profile.get('_id') or account_id), server=str(profile.get('region') or server), last_battle=_fmt_date(profile.get('last_battle_time'))))
-    _store_detail_query_context(context, nickname=str(profile.get('nickname') or nickname), server=str(profile.get('region') or server), player_id=str(profile.get('_id') or account_id), source=source)
+    _store_detail_query_context(context, nickname=str(profile.get('nickname') or nickname), server=str(profile.get('region') or server), player_id=str(profile.get('_id') or account_id), source=source, bundle=bundle)
     reply = _format_profile_reply(bundle)
     _log('wotb_trace_reply_sent', _trace_payload(context, query=nickname, resolved_nickname=str(profile.get('nickname') or nickname), account_id=str(profile.get('_id') or account_id), server=str(profile.get('region') or server), reply_preview=str(reply)[:220]))
     return reply
@@ -2437,7 +2483,7 @@ def _query_bound_binding(context: dict[str, Any], binding: dict[str, Any], *, fo
     _save_bindings(bindings)
     with contextlib.suppress(Exception):
         note = _sync_permissions_from_wotb_profile(context, str(binding.get('user_id') or ''), profile, bundle, source='force_refresh' if force_refresh else 'query_bound_binding', emit_user_note=bool(str(binding.get('user_id') or '') == str(context.get('user_id') or '')))
-    _store_detail_query_context(context, nickname=str((bundle.get('profile') or {}).get('nickname') or nickname), server=str((bundle.get('profile') or {}).get('region') or server), player_id=str((bundle.get('profile') or {}).get('_id') or account_id), source='my_stats')
+    _store_detail_query_context(context, nickname=str((bundle.get('profile') or {}).get('nickname') or nickname), server=str((bundle.get('profile') or {}).get('region') or server), player_id=str((bundle.get('profile') or {}).get('_id') or account_id), source='my_stats', bundle=bundle)
     reply = _format_profile_reply(bundle, clan_change_text=clan_change_text)
     if note:
         reply = f"{reply}\n{note}"[:1400]
@@ -2468,6 +2514,7 @@ def _handle_detail_stats(context: dict[str, Any], text: str) -> str:
     target_nickname = ''
     target_server = None
     target_player_id = ''
+    pending_detail_context: dict[str, Any] | None = None
     mention_target = _detect_query_target(f'查战绩 {arg}'.strip(), context) if arg else None
     if mention_target and mention_target[0] == 'mention' and mention_target[1]:
         binding = _find_binding_for_user(context, mention_target[1]['user_id'])
@@ -2494,6 +2541,7 @@ def _handle_detail_stats(context: dict[str, Any], text: str) -> str:
     if not target_nickname:
         pending, expired = _load_detail_query_context(context)
         if pending:
+            pending_detail_context = pending
             _log('wotb_detail_query_context_loaded', {'group_id': str(context.get('group_id') or ''), 'user_id': str(context.get('user_id') or ''), 'player_name': str(pending.get('player_name') or pending.get('nickname_hint') or ''), 'server': str(pending.get('server') or ''), 'source': str(pending.get('source') or ''), 'conversation_scope': str(pending.get('conversation_scope') or '')})
             target_nickname = str(pending.get('player_name') or pending.get('nickname_hint') or '')
             target_server = str(pending.get('server') or '')
@@ -2518,21 +2566,44 @@ def _handle_detail_stats(context: dict[str, Any], text: str) -> str:
 
     server_norm = normalize_server(str(target_server or '')) or 'asia'
     _log('wotb_detail_trace_started', {'trace_id': _get_trace_id(context), 'account_id': str(target_player_id or ''), 'server': server_norm, 'nickname': target_nickname})
+    live_bundle: dict[str, Any] = {}
+
+    def _build_detail_bundle(s: str, pid: int | str) -> dict[str, Any]:
+        bundle = _build_profile_bundle(s, target_nickname, pid, force_refresh=False)
+        live_bundle.clear()
+        live_bundle.update(bundle if isinstance(bundle, dict) else {})
+        return bundle
+
     try:
-        bundle = _build_profile_bundle(server_norm, target_nickname, int(target_player_id) if str(target_player_id).isdigit() else target_nickname, force_refresh=False)
+        detail = wotb_resolver.fetch_player_detailed_stats(
+            target_nickname,
+            server_norm,
+            player_id=target_player_id,
+            force_refresh=False,
+            build_profile_fn=_build_detail_bundle,
+            normalize_server_fn=normalize_server,
+            safe_int=_safe_int,
+            safe_float=_safe_float,
+            log=_log,
+        )
+        bundle = live_bundle
     except Exception:
-        return '实时查询失败喵，暂时不能确认最新战绩，请稍后再试。'
-    detail = wotb_resolver.fetch_player_detailed_stats(
-        target_nickname,
-        server_norm,
-        player_id=target_player_id,
-        force_refresh=False,
-        build_profile_fn=lambda s, pid: _build_profile_bundle(s, target_nickname, pid, force_refresh=False),
-        normalize_server_fn=normalize_server,
-        safe_int=_safe_int,
-        safe_float=_safe_float,
-        log=_log,
-    )
+        snapshot_bundle = _detail_query_snapshot_bundle(pending_detail_context, nickname=target_nickname, server=server_norm, player_id=target_player_id)
+        if not snapshot_bundle:
+            return '实时查询失败喵，暂时不能确认最新战绩，请稍后再试。'
+        _log('wotb_detail_query_snapshot_used', {'trace_id': _get_trace_id(context), 'account_id': str(target_player_id or ''), 'server': server_norm, 'nickname': target_nickname})
+        bundle = snapshot_bundle
+        detail = wotb_resolver.fetch_player_detailed_stats(
+            target_nickname,
+            server_norm,
+            player_id=target_player_id,
+            force_refresh=False,
+            build_profile_fn=lambda _s, _pid: bundle,
+            normalize_server_fn=normalize_server,
+            safe_int=_safe_int,
+            safe_float=_safe_float,
+            log=_log,
+        )
     profile = bundle.get('profile') if isinstance(bundle.get('profile'), dict) else {'nickname': target_nickname, 'region': server_norm}
     _log('wotb_detail_formatter_input_provenance', {
         'trace_id': _get_trace_id(context),
