@@ -88,7 +88,7 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
     novice = {'specialization': '', 'skills': {'planting': 0}, 'farm_coins': 999}
     assert '需要种植Lv5解锁' in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
     assert '高收益作物' not in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
-    assert '需要种植Lv5解锁' in ironblood_farm._buy('u-test', novice, '农场购买 军需豆种子')
+    assert '需要种植Lv5解锁' in ironblood_farm._buy('u-test', novice, '购买 军需豆种子')
     assert '未解锁' in ironblood_farm._shop_item_line('军需豆种子', ironblood_farm.SHOP['军需豆种子'], novice)
 
     non_specialized = {'specialization': '渔夫', 'skills': {'planting': 150}, 'farm_coins': 999}
@@ -100,7 +100,7 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
     original_warehouse_apply_changes = ironblood_farm.warehouse_apply_changes
     try:
         ironblood_farm.warehouse_apply_changes = lambda _uid, adds=None, **_kw: captured_adds.update(adds or {})
-        reply = ironblood_farm._buy('u-test', non_specialized, '农场购买 军需豆种子')
+        reply = ironblood_farm._buy('u-test', non_specialized, '购买 军需豆种子')
     finally:
         ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
     assert '购买成功：军需豆种子' in reply

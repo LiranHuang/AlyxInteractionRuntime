@@ -13,13 +13,25 @@ def test_buy_seed_alias_with_quantity() -> None:
             return {}
         ironblood_farm.warehouse_apply_changes = fake_apply
         user = {'farm_coins': 100, 'permanent': {}, 'stats': {}, 'dex': {}}
-        reply = ironblood_farm._buy('u1', user, '农场购买 玉米 3')
+        reply = ironblood_farm._buy('u1', user, '购买 玉米 3')
     finally:
         ironblood_farm.warehouse_apply_changes = original_apply
     assert '购买成功：玉米种子×3' in reply
     assert '获得 玉米种子×9' in reply
     assert user['farm_coins'] == 40
     assert captured == {'farm:seed:玉米': 9}
+
+
+def test_farm_buy_trigger_is_unified_to_buy_command() -> None:
+    user = {'farm_coins': 100, 'permanent': {}, 'stats': {}, 'dex': {}}
+    assert ironblood_farm._looks_like_farm_shop_purchase('购买 玉米 3') is True
+    assert ironblood_farm._looks_like_farm_shop_purchase('农场购买 玉米 3') is False
+    assert '没找到这个农场道具' in ironblood_farm._buy('u1', user, '农场购买 玉米 3')
+
+
+def test_farm_sell_trigger_is_unified_to_sell_command() -> None:
+    assert ironblood_farm._sell_request('出售 小麦 1') == ('小麦', 1, '')
+    assert ironblood_farm._sell_request('农场出售 小麦 1') == ('农场出售 小麦', 1, '')
 
 
 def test_process_with_quantity_uses_total_materials_and_energy() -> None:
@@ -52,7 +64,7 @@ def test_process_with_quantity_uses_total_materials_and_energy() -> None:
 
 def test_scarecrow_uses_high_value_progressive_price() -> None:
     user = {'farm_coins': 1000, 'permanent': {}, 'stats': {}, 'dex': {}}
-    reply = ironblood_farm._buy('u1', user, '农场购买 稻草人 2')
+    reply = ironblood_farm._buy('u1', user, '购买 稻草人 2')
     assert '购买成功：稻草人×2' in reply
     assert '-220 农场币' in reply
     assert '下一个 140 农场币' in reply
@@ -88,6 +100,8 @@ def test_process_quantity_checks_total_materials_before_changing() -> None:
 
 if __name__ == '__main__':
     test_buy_seed_alias_with_quantity()
+    test_farm_buy_trigger_is_unified_to_buy_command()
+    test_farm_sell_trigger_is_unified_to_sell_command()
     test_process_with_quantity_uses_total_materials_and_energy()
     test_scarecrow_uses_high_value_progressive_price()
     test_process_quantity_checks_total_materials_before_changing()

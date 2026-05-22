@@ -205,7 +205,7 @@ def test_fishing_rod_upgrade_cap_extends_to_fish_king_rod() -> None:
     shop = ironblood_farm._fishing_shop(user)
     assert '金色鱼竿' in shop
     assert '钓竿Lv5/8' in shop
-    reply = ironblood_farm._buy('u1', user, '农场购买 金色鱼竿')
+    reply = ironblood_farm._buy('u1', user, '购买 金色鱼竿')
     assert '钓竿升级成功：金色鱼竿 Lv5/8' in reply
     assert user['permanent']['fishing_rod_level'] == 5
 
@@ -218,7 +218,8 @@ def test_shop_splits_agriculture_and_fishing_goods() -> None:
     user = {'permanent': {}, 'stats': {}, 'dex': {}}
     farm_shop = ironblood_farm._shop(user)
     fishing_shop = ironblood_farm._fishing_shop(user)
-    assert '小麦种子' in farm_shop
+    assert '小麦种子' not in farm_shop
+    assert '农场作物' in farm_shop
     assert '丰收肥料' in farm_shop
     assert '普通鱼饵' not in farm_shop
     assert '竹制鱼竿' not in farm_shop

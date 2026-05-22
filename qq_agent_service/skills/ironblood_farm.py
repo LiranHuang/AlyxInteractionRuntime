@@ -57,7 +57,7 @@ HARVEST_COMMANDS = {'收获', '农场收获', '收菜'}
 CARE_COMMANDS = {'施肥', '浇水', '农场施肥', '农场浇水'}
 CARE_BOTH_COMMANDS = {'施肥浇水', '浇水施肥', '农场施肥浇水', '农场浇水施肥'}
 STEAL_COMMANDS = {'偷菜', '农场偷菜'}
-BUY_FIELD_COMMANDS = {'购买农田', '农场购买农田', '扩建农田', '农场扩建'}
+BUY_FIELD_COMMANDS = {'购买农田', '扩建农田', '农场扩建'}
 FISH_COMMANDS = {'钓鱼', '农场钓鱼'}
 FISH_CHUM_PREFIXES = ('打窝', '农场打窝')
 FISHING_SPOT_COMMANDS = {'钓点', '农场钓点', '钓鱼点', '渔场'}
@@ -70,12 +70,12 @@ BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
 SPECIALIZATION_COMMANDS = {'农场专精', '铁血农场专精'}
 NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托'}
 PROCESS_COMMANDS = {'农场加工', '加工'}
-DISASTER_COMMANDS = {'农场灾害', '农场保险', '购买保险', '农场购买保险'}
+DISASTER_COMMANDS = {'农场灾害', '农场保险', '购买保险'}
 HOUSE_COMMANDS = {'农场小屋', '我的小屋', '小屋'}
-SELL_COMMANDS = {'出售收成', '出售农产', '农场出售', '出售作物', '出售渔获', '出售垃圾', '出售杂物'}
+SELL_COMMANDS = {'出售', '出售收成', '出售农产', '出售作物', '出售渔获', '出售垃圾', '出售杂物'}
 ORDER_COMMANDS = {'农场订单', '今日订单'}
 LOGISTICS_COMMANDS = {'军团后勤', '军团后勤订单', '后勤订单', '查看后勤订单'}
-SELL_PREFIXES = ('出售收成', '出售农产', '农场出售', '出售作物', '出售渔获', '出售垃圾', '出售杂物')
+SELL_PREFIXES = ('出售收成', '出售农产', '出售作物', '出售渔获', '出售垃圾', '出售杂物', '出售')
 BUILDING_UPGRADE_PREFIXES = ('升级建筑', '农场升级建筑', '农场升级', '升级')
 HOUSE_EXPAND_PREFIXES = ('扩建小屋', '农场扩建小屋')
 SPECIALIZATION_PREFIXES = ('选择专精', '农场选择专精', '切换专精', '农场切换专精')
@@ -1293,7 +1293,7 @@ def _help() -> str:
         '常用指令\n'
         '• 我的农场 / 农场：查看状态、天气、行动力、农场币\n'
         '• 农场商店：查看农业道具；农场作物：查看种子；农场渔具：查看鱼饵/钓竿；农场家具：查看家具\n'
-        '• 农场购买 <道具/种子> [数量]：购买种子或道具，例如 农场购买 玉米 3\n'
+        '• 购买 <道具/种子> [数量]：购买种子或道具，例如 购买 玉米 3\n'
         '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
         '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
         '• 收获：收取成熟作物\n'
@@ -1303,7 +1303,7 @@ def _help() -> str:
         '• 钓鱼大赛：查看今日最大鱼、总尺寸、鱼王榜\n'
         '• 出售收成：出售全部作物/鱼获/杂物\n'
         '• 出售作物 / 出售渔获 / 出售垃圾：按类别出售\n'
-        '• 农场出售 <物品名> [数量]：指定出售\n'
+        '• 出售 <物品名> [数量]：指定出售\n'
         '• 使用道具 <道具名>：使用农场资产道具\n'
         '• 购买农田：扩建农田\n'
         '• 农场订单 / 后勤提交 <物品名> <数量>\n'
@@ -1317,14 +1317,14 @@ def _help() -> str:
         '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n\n'
         '示例\n'
         '• 我的农场\n'
-        '• 农场购买 小麦种子 3\n'
+        '• 购买 小麦种子 3\n'
         '• 种植 小麦\n'
         '• 施肥浇水\n'
         '• 收获\n'
         '• 出售作物\n'
         '• 出售渔获\n'
         '• 出售垃圾\n'
-        '• 农场出售 小麦 1\n'
+        '• 出售 小麦 1\n'
         '• 升级建筑 加工坊\n'
         '• 加工 军需面包 5\n'
         '• 选择专精 种植户\n\n'
@@ -2254,7 +2254,7 @@ def _disaster_reply(uid: str, u: dict[str, Any], text: str) -> str:
     disaster = _daily_disaster(uid)
     insured = _has_insurance_today(u)
     cost = _insurance_cost(u)
-    buy_intent = str(text or '').strip() in {'购买保险', '农场购买保险'}
+    buy_intent = str(text or '').strip() == '购买保险'
     if buy_intent:
         if insured:
             return '今天已经购买过农场保险喵。'
@@ -2642,7 +2642,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
             try:
                 warehouse_apply_changes(uid, removes={_farm_item_id(requested_bait): 1}, reason='farm_fishing_bait_activate', source='farm_fishing')
             except WarehouseError:
-                return f'资产里没有 {requested_bait} 喵。可发送“农场购买 {requested_bait}”购买，或直接“钓鱼 {spot_name}”。'
+                return f'资产里没有 {requested_bait} 喵。可发送“购买 {requested_bait}”购买，或直接“钓鱼 {spot_name}”。'
             _activate_fishing_bait(u, requested_bait)
             active_bait, active_bait_uses = requested_bait, FISHING_BAIT_EFFECT_USES
         bait_name = active_bait
@@ -2804,7 +2804,7 @@ def _shop(u: dict[str, Any]) -> str:
         lines.append(_shop_item_line(name, item, u))
     lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
     lines.append('作物种子：发送“农场作物”；渔业道具：发送“农场渔具”；家具：发送“农场家具”。')
-    lines.append('购买：农场购买 道具名 [数量]｜使用：使用道具 道具名')
+    lines.append('指令：购买 道具名 [数量]｜使用：使用道具 道具名')
     return '\n'.join(lines)[:1200]
 
 
@@ -2814,7 +2814,7 @@ def _crop_shop(u: dict[str, Any]) -> str:
         if item.get('kind') == 'seed':
             lines.append(_shop_item_line(name, item, u))
     lines.append('农业道具：发送“农场商店”；渔业道具：发送“农场渔具”；家具：发送“农场家具”。')
-    lines.append('购买：农场购买 作物名/种子名 [数量]，例如 农场购买 玉米 3。')
+    lines.append('指令：购买 作物名/种子名 [数量]，例如 购买 玉米 3。')
     return '\n'.join(lines)[:1200]
 
 
@@ -2840,7 +2840,7 @@ def _fishing_shop(u: dict[str, Any]) -> str:
         rod_text = f'当前钓竿：已满级｜{FISHING_ROD_BY_LEVEL[MAX_FISHING_ROD_LEVEL]["name"]}'
     lines.append(rod_text)
     lines.append('钓点：发送“钓点”；钓竿按渔具商店逐级升级。')
-    lines.append('购买：农场购买 鱼饵名 [数量] / 农场购买 鱼竿')
+    lines.append('指令：购买 鱼饵名 [数量] / 购买 鱼竿')
     return '\n'.join(lines)[:1200]
 
 
@@ -2854,7 +2854,7 @@ def _furniture_shop() -> str:
         for name in sorted(names, key=lambda item_name: int(FURNITURE[item_name].get('tier') or 0)):
             spec = FURNITURE[name]
             lines.append(f'• {name}｜{int(spec["price"])} 农场币｜T{int(spec["tier"])}｜{spec["desc"]}')
-    lines.append('购买：农场购买 家具名｜同种类家具只保留最高级；购买更高级会替换旧家具，同级/低级会被拒绝。')
+    lines.append('指令：购买 家具名｜同种类家具只保留最高级；购买更高级会替换旧家具，同级/低级会被拒绝。')
     lines.append('查看已布置家具：农场小屋')
     return '\n'.join(lines)[:1200]
 
@@ -2863,8 +2863,6 @@ def _looks_like_farm_shop_purchase(text: str) -> bool:
     raw = str(text or '').strip()
     if not raw:
         return False
-    if raw.startswith(('农场购买', '农场买')):
-        return True
     for prefix in ('购买', '买'):
         if raw.startswith(prefix):
             name, _count = _split_trailing_count(raw[len(prefix):].strip())
@@ -2873,7 +2871,7 @@ def _looks_like_farm_shop_purchase(text: str) -> bool:
 
 
 def _buy(uid: str, u: dict[str, Any], text: str) -> str:
-    raw_arg = re.sub(r'^(农场购买|农场买|购买|买)\s*', '', text).strip()
+    raw_arg = re.sub(r'^(购买|买)\s*', '', text).strip()
     raw_name, count = _split_trailing_count(raw_arg, max_count=99)
     name = _normalize_shop_item_name(u, raw_name)
     if name not in SHOP:

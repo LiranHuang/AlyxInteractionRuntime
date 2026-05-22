@@ -107,7 +107,7 @@ def test_named_sell_can_remove_special_warehouse_farm_fish():
             return {}
         ironblood_farm.warehouse_apply_changes = fake_apply_changes
         user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
-        reply = ironblood_farm._sell('test-user', user, '农场出售 春潮鱼王 1')
+        reply = ironblood_farm._sell('test-user', user, '出售 春潮鱼王 1')
     finally:
         ironblood_farm.warehouse_get = original_get
         ironblood_farm.warehouse_apply_changes = original_apply_changes
@@ -133,7 +133,7 @@ def test_named_quality_sell_can_remove_special_warehouse_farm_fish():
             return {}
         ironblood_farm.warehouse_apply_changes = fake_apply_changes
         user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
-        reply = ironblood_farm._sell('test-user', user, '农场出售 优质装甲鲟鱼')
+        reply = ironblood_farm._sell('test-user', user, '出售 优质装甲鲟鱼')
     finally:
         ironblood_farm.warehouse_get = original_get
         ironblood_farm.warehouse_apply_changes = original_apply_changes
