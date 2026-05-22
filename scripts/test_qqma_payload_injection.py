@@ -99,6 +99,33 @@ def main() -> None:
     profile_path_text = str(user_profile_path('534612161'))
     assert profile_path_text not in group_message, 'internal user profile path leaked into actual message text'
     assert 'profile_summary:' in group_message, 'profile summary missing from actual message text'
+    long_payload = build_payload(group_id='987654321')
+    long_payload['current_user_message'] = '这条消息必须保留在尾部'
+    long_payload['memory']['persona_context'] = 'Alyx persona line ' * 500
+    long_payload['user_profile_context']['affinity'] = {
+        'level': 'neutral',
+        'summary': '关系摘要' * 80,
+        'status': {
+            'visible_status': '普通',
+            'mood': '平稳',
+            'route': '共通线',
+            'tags': ['需要修复信任', '投喂常客'],
+            'recent_change': '用户希望关闭自动回复，好感度轻微下降' * 20,
+        },
+    }
+    long_payload['user_profile_context']['profile_summary'] = '\n'.join([
+        'user_id: 534612161',
+        'display_name: Leon',
+        '偏好: 喜欢短回复；不要重复解释' * 20,
+        '关系标签: 需要修复信任、投喂常客、战友' * 20,
+        'facts: 经常讨论 WOTB、组队、军团相关话题；会提醒群昵称格式' * 30,
+    ])
+    long_message = _message_text_for_payload(long_payload)
+    assert len(long_message) < 6000, 'prompt builder should stay under worker blind-compaction threshold'
+    assert '【当前用户消息】\n这条消息必须保留在尾部' in long_message, 'current message must survive compact profile injection'
+    assert '关系评价: 阶段=普通；心情=平稳；路线=共通线；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
+    assert '关系最近变化:' in long_message and '…' in long_message, 'long relationship change should be clipped cleanly'
+    assert 'display_name:' not in long_message, 'duplicate profile display_name leaked into compact profile block'
     assert 'profile_user_id:' not in group_message, 'profile user_id duplicated current speaker user_id'
     assert 'display_name:' not in group_message, 'profile display_name duplicated current speaker nickname'
     assert 'groups_seen:' not in group_message, 'profile groups_seen should not bloat injection text'

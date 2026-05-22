@@ -69,8 +69,19 @@ def _group_memory_lines(payload: dict[str, Any]) -> list[str]:
     return []
 
 
-def _compact_profile_summary_for_injection(profile_summary: str) -> str:
-    """Keep user-memory facts while dropping fields already injected elsewhere."""
+def _clip_complete_text(text: str, limit: int) -> str:
+    value = re.sub(r'\s+', ' ', str(text or '').strip())
+    max_len = max(0, int(limit or 0))
+    if not value or not max_len:
+        return ''
+    if len(value) <= max_len:
+        return value
+    clipped = value[: max(0, max_len - 1)].rstrip(' ，,;；。')
+    return (clipped or value[: max_len - 1]) + '…'
+
+
+def _compact_profile_summary_for_injection(profile_summary: str, *, max_chars: int = 700) -> str:
+    """Keep high-value user-memory facts while dropping fields injected elsewhere."""
     duplicate_prefixes = (
         'user_id:',
         'display_name:',
@@ -79,15 +90,68 @@ def _compact_profile_summary_for_injection(profile_summary: str) -> str:
         'roles:',
         '关系状态:',
     )
-    kept: list[str] = []
+    priority_prefixes = ('偏好:', '关系标签:', '关系最近变化:', 'facts:', '重要事实:', '长期偏好:', '最近活跃:')
+    lines: list[str] = []
+    secondary_lines: list[str] = []
     for raw_line in str(profile_summary or '').splitlines():
         line = raw_line.strip()
-        if not line:
+        if not line or line.startswith(duplicate_prefixes):
             continue
-        if line.startswith(duplicate_prefixes):
+        if line.startswith(priority_prefixes):
+            lines.append(line)
+        else:
+            secondary_lines.append(line)
+    ordered = [*lines, *secondary_lines]
+    kept: list[str] = []
+    used = 0
+    for line in ordered:
+        clipped = _clip_complete_text(line, min(220, max_chars))
+        if not clipped:
             continue
-        kept.append(line)
+        projected = used + len(clipped) + (1 if kept else 0)
+        if projected > max_chars:
+            remaining = max_chars - used - (1 if kept else 0)
+            if remaining >= 40:
+                kept.append(_clip_complete_text(clipped, remaining))
+            break
+        kept.append(clipped)
+        used = projected
     return '\n'.join(kept).strip()
+
+
+def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
+    affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
+    lines = [
+        '【用户画像上下文】',
+        f"recent_memory_count: {int(profile_ctx.get('recent_user_memory_count', 0) or 0)}",
+        f"affinity_level: {str(affinity.get('level') or 'neutral')}",
+    ]
+    summary = _clip_complete_text(str(affinity.get('summary') or ''), 180)
+    if summary:
+        lines.append(f'affinity_summary: {summary}')
+    status = affinity.get('status') if isinstance(affinity.get('status'), dict) else {}
+    visible_status = str(status.get('visible_status') or '').strip()
+    mood = str(status.get('mood') or '').strip()
+    route = str(status.get('route') or '').strip()
+    tags = [str(x).strip() for x in (status.get('tags') if isinstance(status.get('tags'), list) else []) if str(x).strip()]
+    recent_change = str(status.get('recent_change') or '').strip()
+    if visible_status or mood or route or tags:
+        parts = []
+        if visible_status:
+            parts.append(f'阶段={visible_status}')
+        if mood:
+            parts.append(f'心情={mood}')
+        if route:
+            parts.append(f'路线={route}')
+        if tags:
+            parts.append('标签=' + '、'.join(tags[:5]))
+        lines.append('关系评价: ' + _clip_complete_text('；'.join(parts), 220))
+    if recent_change:
+        lines.append('关系最近变化: ' + _clip_complete_text(recent_change, 180))
+    profile_summary = _compact_profile_summary_for_injection(str(profile_ctx.get('profile_summary') or '').strip(), max_chars=620)
+    if profile_summary:
+        lines.extend(['profile_summary:', profile_summary])
+    return lines
 
 
 def _user_recent_context_lines(payload: dict[str, Any]) -> list[str]:
@@ -566,26 +630,14 @@ def _message_text_for_payload(payload: dict) -> str:
             f"角色: {role_text}",
         ]
         if isinstance(profile_ctx, dict):
-            affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
-            profile_summary = _compact_profile_summary_for_injection(str(profile_ctx.get('profile_summary') or '').strip())
-            ctx_lines.extend([
-                '【用户画像上下文】',
-                f"recent_memory_count: {int(profile_ctx.get('recent_user_memory_count', 0) or 0)}",
-                f"affinity_level: {str(affinity.get('level') or 'neutral')}",
-                f"affinity_summary: {str(affinity.get('summary') or '')[:120]}",
-            ])
-            if profile_summary:
-                ctx_lines.extend([
-                    'profile_summary:',
-                    profile_summary[:1200],
-                ])
+            ctx_lines.extend(_profile_context_lines(profile_ctx))
         ctx_lines.extend(_group_memory_lines(payload))
         ctx_lines.extend(_user_recent_context_lines(payload))
         ctx_lines.extend(cat_feeding.injection_lines(payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}))
         if persona_context:
             ctx_lines.extend([
                 '【Alyx人设】',
-                persona_context[:9999],
+                _clip_complete_text(persona_context, 1400),
             ])
         if quoted_present:
             ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])

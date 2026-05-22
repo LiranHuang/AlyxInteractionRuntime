@@ -706,8 +706,16 @@ export async function runFlow(caller, req) {
   }
   let finalMessage = String(req.message || 'ping');
   if (finalMessage.length > 6000) {
-    finalMessage = finalMessage.slice(0, 4500) + '\n\n[已自动压缩，仅保留当前问题核心内容]';
-    emitPhase('worker_final_prompt_compacted', { final_message_chars: finalMessage.length });
+    const marker = '【当前用户消息】';
+    const idx = finalMessage.indexOf(marker);
+    if (idx > 0) {
+      const head = finalMessage.slice(0, 3200).replace(/\s+$/u, '');
+      const tail = finalMessage.slice(idx).slice(0, 2400).replace(/^\s+/u, '');
+      finalMessage = `${head}\n\n[中间上下文已由 worker 压缩；保留画像开头和当前用户消息]\n${tail}`;
+    } else {
+      finalMessage = `${finalMessage.slice(0, 3200).replace(/\s+$/u, '')}\n\n[中间上下文已由 worker 压缩]\n${finalMessage.slice(-2200).replace(/^\s+/u, '')}`;
+    }
+    emitPhase('worker_final_prompt_compacted', { final_message_chars: finalMessage.length, preserve_current_user_message: idx > 0 });
   }
   const agentParams = { sessionKey, message: finalMessage, deliver: false, idempotencyKey: `qqagent-${Date.now()}` };
   try {
