@@ -12,7 +12,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import all_routes, turn_for_run, update_route_cursor
+from qq_agent_service.app.qqma_session_routes import all_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -74,9 +74,16 @@ def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: di
     return ''
 
 
-def _turn_context_for_output(output: dict[str, Any]) -> dict[str, Any]:
+def _turn_context_for_output(output: dict[str, Any], session_id: str = '') -> dict[str, Any]:
     run_id = str(output.get('run_id') or '').strip()
-    return turn_for_run(run_id) if run_id else {}
+    if run_id:
+        turn = turn_for_run(run_id)
+        if turn:
+            return turn
+    sid = str(session_id or '').strip()
+    if sid:
+        return latest_turn_for_session_before(sid, int(output.get('timestamp_ms') or 0))
+    return {}
 
 
 def _is_observed_non_at_output(output: dict[str, Any], turn: dict[str, Any] | None = None) -> bool:
@@ -149,7 +156,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 sent = {'success': True, 'dry_run': True}
             elif scene == 'group':
                 group_id = str(route.get('group_id') or '').strip()
-                turn_context = _turn_context_for_output(output)
+                turn_context = _turn_context_for_output(output, session_id)
                 speaker_user_id = _speaker_user_id(output, route, metadata)
                 mention_ids = _mention_user_ids(output, route, metadata, turn_context)
                 text = _strip_observed_leading_text_mention(text, output, turn_context)
