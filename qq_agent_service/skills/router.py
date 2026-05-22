@@ -1,4 +1,22 @@
-from skills import all_members_counter, deer_checkin, group_card_audit, group_level, image_source_test, join_request_admin, merit_system, pdf_reader, ping, summarize, tank_stats, team_match, weekly_legion_report, wotb_stats
+from skills import (
+    all_members_counter,
+    deer_checkin,
+    group_card_audit,
+    group_level,
+    image_source_test,
+    ironblood_farm,
+    join_request_admin,
+    merit_system,
+    niuniu_duel,
+    pdf_reader,
+    ping,
+    summarize,
+    tank_stats,
+    team_match,
+    weekly_legion_report,
+    wotb_stats,
+    zombie_base,
+)
 
 SKILLS = [
     image_source_test.try_handle,
@@ -10,6 +28,9 @@ SKILLS = [
     group_level.try_handle,
     deer_checkin.try_handle,
     merit_system.try_handle,
+    niuniu_duel.try_handle,
+    zombie_base.try_handle,
+    ironblood_farm.try_handle,
     wotb_stats.try_handle,
     weekly_legion_report.try_handle,
     pdf_reader.try_handle,

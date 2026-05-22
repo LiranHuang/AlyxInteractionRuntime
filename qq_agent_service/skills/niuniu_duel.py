@@ -1268,18 +1268,22 @@ def _bond_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, t
 
 def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     ctx = context or {}
-    if str(ctx.get('scene') or '') != 'group':
-        return None
     text = str(content or '').strip()
     parsed = _parse(text, ctx)
     if not parsed:
         return None
+    scene = str(ctx.get('scene') or '')
     group_id = str(ctx.get('group_id') or '').strip()
     user_id = str(ctx.get('user_id') or '').strip()
-    if not group_id or not is_feature_enabled(group_id, FEATURE_NAME):
+    if scene == 'group':
+        if not group_id or not is_feature_enabled(group_id, FEATURE_NAME):
+            return None
+    elif scene == 'private':
+        group_id = GLOBAL_GROUP_ID
+    else:
         return None
     if not user_id:
-        return {'handled': True, 'reply': '群或用户信息不完整，牛牛决斗不了喵。'}
+        return {'handled': True, 'reply': '用户信息不完整，牛牛决斗不了喵。'}
     actor_name = _display_name(ctx, user_id)
     mentions = parsed.get('mentions') or []
     kind = str(parsed.get('kind') or '')
