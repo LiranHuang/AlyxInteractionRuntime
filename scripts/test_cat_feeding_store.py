@@ -44,7 +44,7 @@ def main() -> None:
             assert isinstance(shop, dict) and shop.get('handled')
             shop_reply = str(shop.get('reply') or '')
             assert '小鱼干：1 功勋' in shop_reply
-            assert '紫色心情：100 功勋｜神秘的紫色麦克风' in shop_reply
+            assert '紫色心情：999 功勋｜神秘的紫色麦克风' in shop_reply
             assert '这里卖的是猫娘道具' not in shop_reply
             assert '投喂就必涨' not in shop_reply
 
