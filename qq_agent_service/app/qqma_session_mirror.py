@@ -11,7 +11,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import all_routes, update_route_cursor
+from qq_agent_service.app.qqma_session_routes import all_routes, turn_for_run, update_route_cursor
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -73,7 +73,19 @@ def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: di
     return ''
 
 
-def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None) -> list[str]:
+def _turn_context_for_output(output: dict[str, Any]) -> dict[str, Any]:
+    run_id = str(output.get('run_id') or '').strip()
+    return turn_for_run(run_id) if run_id else {}
+
+
+def _is_observed_non_at_output(output: dict[str, Any], turn: dict[str, Any] | None = None) -> bool:
+    data = turn if isinstance(turn, dict) else _turn_context_for_output(output)
+    return str((data or {}).get('task_type') or '').strip() == 'observed_group_chat'
+
+
+def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> list[str]:
+    if _is_observed_non_at_output(output, turn):
+        return []
     uid = _speaker_user_id(output, route, metadata)
     return [uid] if uid else []
 
@@ -114,8 +126,9 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 sent = {'success': True, 'dry_run': True}
             elif scene == 'group':
                 group_id = str(route.get('group_id') or '').strip()
-                mention_ids = _mention_user_ids(output, route, metadata)
-                speaker_user_id = mention_ids[0] if mention_ids else ''
+                turn_context = _turn_context_for_output(output)
+                speaker_user_id = _speaker_user_id(output, route, metadata)
+                mention_ids = _mention_user_ids(output, route, metadata, turn_context)
                 item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
                 if item_change_ret.get('changes'):
                     audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
@@ -124,7 +137,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                         metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
                 affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
                 audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
-                audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='qqma_json_user_id')
+                audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if _is_observed_non_at_output(output, turn_context) else 'qqma_json_user_id')
                 sent = send_group_reply(
                     group_id,
                     text,

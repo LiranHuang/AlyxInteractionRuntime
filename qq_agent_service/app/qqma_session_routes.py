@@ -136,7 +136,7 @@ def all_routes() -> list[dict[str, Any]]:
     return sorted(by_key.values(), key=lambda r: str(r.get('route_key') or ''))
 
 
-def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '') -> None:
+def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', task_type: str = '') -> None:
     rid = str(run_id or '').strip()
     if not rid:
         return
@@ -148,6 +148,7 @@ def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | Non
             'group_id': str(group_id or '').strip(),
             'speaker_user_id': str(user_id or '').strip(),
             'inbound_message_id': str(inbound_message_id or '').strip(),
+            'task_type': str(task_type or '').strip(),
             'submitted_at': now_iso(),
         }
         # Keep this bounded; exact old turn correlation is not needed forever.

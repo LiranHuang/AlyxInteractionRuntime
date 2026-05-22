@@ -896,6 +896,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             group_id=(payload.get('group') or {}).get('group_id'),
             user_id=(payload.get('user') or {}).get('user_id'),
             inbound_message_id=str(payload.get('message_id') or payload.get('inbound_message_id') or ''),
+            task_type=str(payload.get('task_type') or ''),
         )
     if bool(parsed.get('reply_suppressed', False)):
         profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
