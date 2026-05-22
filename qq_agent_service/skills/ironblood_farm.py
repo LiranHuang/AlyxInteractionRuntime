@@ -285,6 +285,26 @@ NPCS = [
     {'name': '鹿鹿巡田员', 'req': {'番茄': 2, '土豆': 1}, 'reward': 22, 'line': '鹿鹿说田边补给要颜色好看一点。'},
     {'name': '老渔夫', 'req': {'鲤鱼': 1, '螺丝': 1}, 'reward': 24, 'line': '老渔夫想修鱼竿，顺便加一道菜。'},
     {'name': '分团炊事班', 'req': {'战地炖菜': 1}, 'reward': 30, 'line': '炊事班今天缺一锅热乎的。'},
+    {'name': '仓库管理员', 'req': {'小麦': 2, '玉米': 1}, 'reward': 20, 'line': '仓库要补一批耐放粮，账本空了一格。'},
+    {'name': '前线炊事员', 'req': {'军需饭团': 1}, 'reward': 24, 'line': '前线夜训加餐，最好是拿了就能走的饭团。'},
+    {'name': '修械班长', 'req': {'螺丝': 2, '铁血豆罐头': 1}, 'reward': 34, 'line': '修械班说扳手能借，夜宵得自带。'},
+    {'name': '巡逻小队', 'req': {'胡萝卜浓汤': 1, '鲫鱼': 1}, 'reward': 32, 'line': '巡逻回来想喝点热的，顺便补一条鱼。'},
+    {'name': '港口搬运队', 'req': {'鲈鱼': 1, '土豆': 2}, 'reward': 28, 'line': '港口今天风大，搬运队点名要管饱。'},
+    {'name': '研究员猫猫', 'req': {'甜菜糖浆': 1, '番茄': 1}, 'reward': 33, 'line': '研究员说样本要甜一点，报告会写得快一点。'},
+    {'name': '军需电台', 'req': {'水稻': 2, '鳗鱼': 1}, 'reward': 36, 'line': '电台夜班申请加餐，理由是信号太苦。'},
+    {'name': '后勤医务室', 'req': {'胡萝卜': 2, '甜菜': 1}, 'reward': 26, 'line': '医务室要一批颜色健康的补给，越新鲜越好。'},
+]
+ORDER_EVENTS = [
+    {'title': '基础口粮补给', 'line': '后勤板上贴着一张规规矩矩的口粮单。'},
+    {'title': '夜训加餐', 'line': '夜训队伍提前敲碗，想要一点能马上入口的补给。'},
+    {'title': '码头临时采购', 'line': '码头风大，搬运队把采购单压在鱼篓下面。'},
+    {'title': '炊事班缺货', 'line': '炊事班锅已经热了，只差你这批材料。'},
+    {'title': '仓库盘点缺口', 'line': '仓库管理员拿着铅笔，把缺口圈了三遍。'},
+    {'title': '巡逻便当', 'line': '巡逻小队说今天路线长，想带点耐吃的。'},
+    {'title': '猫猫特别订单', 'line': '猫猫军需官在订单角落画了一个小鱼干印章。'},
+    {'title': '分团小灶', 'line': '分团今天想开小灶，要求不高：能吃、管饱、最好好吃。'},
+    {'title': '雨天储备', 'line': '天气潮湿，后勤处想提前补一批备用物资。'},
+    {'title': '训练场补给', 'line': '训练场打完一轮，大家一致认为补给比口号更重要。'},
 ]
 DISASTERS = [
     {'name': '平稳日', 'desc': '没有灾害，适合正常生产。', 'kind': 'none'},
@@ -3106,10 +3126,11 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
 
 def _order_for(uid: str, today: str) -> dict[str, Any]:
     rng = _rng_for('order', uid, today)
+    event = dict(rng.choice(ORDER_EVENTS))
     req = {}
-    for item in rng.sample(['小麦', '土豆', '番茄', '鲤鱼', '鲫鱼', '螺丝'], 2):
+    for item in rng.sample(['小麦', '土豆', '番茄', '玉米', '水稻', '胡萝卜', '甜菜', '鲤鱼', '鲫鱼', '鲈鱼', '螺丝'], 2):
         req[item] = rng.randint(1, 3)
-    return {'date': today, 'req': req, 'farm_coins': rng.randint(24, 36), 'done': False}
+    return {'date': today, 'event': event.get('title', '今日订单'), 'line': event.get('line', ''), 'req': req, 'farm_coins': rng.randint(24, 36), 'done': False}
 
 
 def _order(uid: str, u: dict[str, Any]) -> str:
@@ -3118,8 +3139,10 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     u['order'] = order
     req = order.get('req', {})
     req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
+    event_title = str(order.get('event') or '今日订单')
+    event_line = str(order.get('line') or '').strip()
     if order.get('done'):
-        return f'【今日订单】已完成。需求：{req_text}'
+        return f'【今日订单｜{event_title}】已完成。需求：{req_text}'
     missing = [f'{k}×{int(v)-_warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < int(v)]
     base_reward = int(order.get('farm_coins') or order.get('coins') or 30)
     warehouse_level = _building_level(u, '谷仓')
@@ -3129,7 +3152,8 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
     reward_note = _farm_coin_reward_note(base_reward, warehouse_level=warehouse_level, logistics_level=logistics_level, shipping_multiplier=multiplier)
     if missing:
-        return f'【今日订单】需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
+        line_text = f'\n{event_line}' if event_line else ''
+        return f'【今日订单｜{event_title}】{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
     try:
         _warehouse_remove_bases(uid, {str(k): int(v) for k, v in req.items()}, reason='farm_order')
     except WarehouseError:
@@ -3145,7 +3169,7 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     _stat(u, 'orders_done'); _gain_skill(u, 'logistics'); _title(u); u['updated_at'] = beijing_iso()
     streak_note = f'｜连续委托 {streak} 天'
     title_note = '，解锁称号：连续履约人' if streak == 3 else ('，解锁称号：委托连胜王' if streak == 7 else '')
-    return f'订单完成！交付 {req_text}，获得农场币 {reward}{reward_note}{streak_note}{title_note}。'
+    return f'订单完成！【{event_title}】交付 {req_text}，获得农场币 {reward}{reward_note}{streak_note}{title_note}。'
 
 
 def _logistics_scope(ctx: dict[str, Any]) -> str:

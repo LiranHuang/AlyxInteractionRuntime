@@ -214,6 +214,31 @@ def test_manual_watering_after_rain_auto_watering_is_not_needed() -> None:
     assert '可加速的作物都已经用过这次操作了' in reply
     assert user['fields'][0]['care_speedups'] == ['浇水']
 
+def test_today_order_and_commission_event_pools_are_expanded() -> None:
+    assert len(ironblood_farm.ORDER_EVENTS) >= 10
+    assert len(ironblood_farm.NPCS) >= 10
+    order = ironblood_farm._order_for('u-event', '2026-05-22')
+    assert order.get('event')
+    assert order.get('line')
+    assert len(order.get('req', {})) == 2
+    commission = ironblood_farm._daily_commission('u-event', '2026-05-22')
+    assert commission.get('npc')
+    assert commission.get('line')
+    assert commission.get('req')
+
+
+def test_today_order_event_text_is_displayed() -> None:
+    original_count = ironblood_farm._warehouse_count_base
+    try:
+        ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
+        user = {'order': {'date': ironblood_farm._today(), 'event': '测试订单事件', 'line': '这是一条测试订单剧情。', 'req': {'小麦': 1}, 'farm_coins': 30, 'done': False}, 'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        reply = ironblood_farm._order('u1', user)
+    finally:
+        ironblood_farm._warehouse_count_base = original_count
+    assert '【今日订单｜测试订单事件】' in reply
+    assert '这是一条测试订单剧情。' in reply
+
+
 def test_order_streak_unlocks_title() -> None:
     original_remove = ironblood_farm._warehouse_remove_bases
     original_count = ironblood_farm._warehouse_count_base
@@ -256,6 +281,8 @@ if __name__ == '__main__':
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_rain_weather_auto_waters_planted_fields_once()
     test_manual_watering_after_rain_auto_watering_is_not_needed()
+    test_today_order_and_commission_event_pools_are_expanded()
+    test_today_order_event_text_is_displayed()
     test_order_streak_unlocks_title()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')
