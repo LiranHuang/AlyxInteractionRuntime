@@ -6,6 +6,24 @@ ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/qqagent_plugin_
 CURRENT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/qqagent_current_commands.md')
 
 
+def test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs():
+    docs = {
+        'current': CURRENT.read_text(encoding='utf-8'),
+        'assets': (ROOT / 'assets_merit_arsenal.md').read_text(encoding='utf-8'),
+        'index': (ROOT / '00_all_features_index.md').read_text(encoding='utf-8'),
+        'readme': (ROOT / 'README.md').read_text(encoding='utf-8'),
+    }
+    assert '不同运行层/内部标签，不是不同角色、姐妹、另一个机器人或第三方' in docs['current']
+    assert '不要区分“QQA 能/QQMA 不能”' in docs['current']
+    assert '第 1、6、11… 次 Alyx 对话会各自动扣 1 功勋' in docs['current']
+    assert '不要说“QQMA 看不到消费记录”' in docs['current']
+    assert '功勋账单' in docs['current'] and '资产流水' in docs['current']
+    assert '对话扣费/流水回答硬规则' in docs['assets']
+    assert '不要说“QQMA 看不到消费记录”' in docs['assets']
+    assert '不要说“QQMA 看不到消费记录”' in docs['index']
+    assert '不是不同角色' in docs['readme'] and '不要说“去找 QQA”' in docs['readme']
+
+
 def test_weekly_merit_salary_priority_is_in_qqma_knowledge_docs():
     files = [
         ROOT / 'assets_merit_arsenal.md',
@@ -24,5 +42,6 @@ def test_weekly_merit_salary_priority_is_in_qqma_knowledge_docs():
 
 
 if __name__ == '__main__':
+    test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs()
     test_weekly_merit_salary_priority_is_in_qqma_knowledge_docs()
     print('OK: QQMA merit salary-priority knowledge docs verified')

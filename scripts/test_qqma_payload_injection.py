@@ -173,8 +173,11 @@ def main() -> None:
 
     assert 'MUST first inspect, search, or call the relevant Alyx helpers/scripts' in group_system, 'Alyx helper MUST-first instruction missing'
     assert 'QQA, QQMA, QQAgent helpers, and this chat persona are all Alyx in different runtime layers' in group_system, 'Alyx shared-identity invariant missing'
+    assert 'internal runtime labels, not user-facing separate roles or siblings' in group_system, 'QQA/QQMA sibling framing guard missing'
     assert 'not a separate bot, person, shopkeeper, or third-party service' in group_system, 'QQA third-party framing guard missing'
     assert 'Do not tell users to “ask QQA”, “go to QQA”, “QQA那边”' in group_system, 'QQA redirection guard missing'
+    assert 'Never say “QQMA cannot see consumption records”' in group_system, 'merit consumption record access guard missing'
+    assert '1st, 6th, 11th... Alyx conversation of the day at 1 功勋 each' in group_system, 'Alyx chat merit charge rule missing from system prompt'
     assert 'asking the owner to run scripts' in group_system, 'owner-run-script prohibition context missing'
     lowered = group_system.lower()
     assert 'read-only' not in lowered and 'readonly' not in lowered, 'read-only wording still present'
