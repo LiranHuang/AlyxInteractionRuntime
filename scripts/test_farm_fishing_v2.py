@@ -110,6 +110,7 @@ def test_fishing_events_are_spot_specific() -> None:
 
 def test_farm_tv_explains_rainstorm_deep_spot_energy_cost() -> None:
     reply = ironblood_farm._farm_tv(1)
+    assert '小雨/暴雨会自动为未成熟农田执行浇水' in reply
     assert '暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力' in reply
 
 

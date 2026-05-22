@@ -160,6 +160,60 @@ def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
     assert adds[ironblood_farm._farm_item_id('金芒小麦')] >= 1
 
 
+def test_rain_weather_auto_waters_planted_fields_once() -> None:
+    original_weather = ironblood_farm._weather
+    try:
+        ironblood_farm._weather = lambda _today: ('小雨', '作物产量略升。', 1, 0)
+        planted = ironblood_farm.beijing_now()
+        ready = planted + ironblood_farm.timedelta(minutes=100)
+        user = {
+            'fields': [{
+                'slot': 1,
+                'crop': '小麦',
+                'seed': '小麦种子',
+                'planted_at': planted.isoformat(timespec='seconds'),
+                'ready_at': ready.isoformat(timespec='seconds'),
+                'base_ready_at': ready.isoformat(timespec='seconds'),
+                'care_speedups': [],
+            }],
+            'stats': {},
+        }
+        changed = ironblood_farm._apply_weather_auto_watering(user, planted)
+        field = user['fields'][0]
+        watered_ready = ironblood_farm._parse_beijing_iso(field['ready_at'])
+        changed_again = ironblood_farm._apply_weather_auto_watering(user, planted)
+    finally:
+        ironblood_farm._weather = original_weather
+    assert changed == 1
+    assert changed_again == 0
+    assert field['care_speedups'] == ['浇水']
+    assert abs((watered_ready - (planted + ironblood_farm.timedelta(minutes=95))).total_seconds()) < 2
+
+
+def test_manual_watering_after_rain_auto_watering_is_not_needed() -> None:
+    original_weather = ironblood_farm._weather
+    try:
+        ironblood_farm._weather = lambda _today: ('暴雨', '鱼更活跃，田里有点泥。', 0, 1)
+        planted = ironblood_farm.beijing_now()
+        ready = planted + ironblood_farm.timedelta(minutes=100)
+        user = {
+            'fields': [{
+                'slot': 1,
+                'crop': '小麦',
+                'seed': '小麦种子',
+                'planted_at': planted.isoformat(timespec='seconds'),
+                'ready_at': ready.isoformat(timespec='seconds'),
+                'base_ready_at': ready.isoformat(timespec='seconds'),
+                'care_speedups': [],
+            }],
+            'stats': {},
+        }
+        reply = ironblood_farm._care_crop('u1', user, {'users': {'u1': user}}, {'user_id': 'u1', 'display_name': 'A'}, '浇水')
+    finally:
+        ironblood_farm._weather = original_weather
+    assert '可加速的作物都已经用过这次操作了' in reply
+    assert user['fields'][0]['care_speedups'] == ['浇水']
+
 def test_order_streak_unlocks_title() -> None:
     original_remove = ironblood_farm._warehouse_remove_bases
     original_count = ironblood_farm._warehouse_count_base
@@ -200,6 +254,8 @@ if __name__ == '__main__':
     test_level_unlocked_crops_do_not_require_planting_specialization()
     test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
+    test_rain_weather_auto_waters_planted_fields_once()
+    test_manual_watering_after_rain_auto_watering_is_not_needed()
     test_order_streak_unlocks_title()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')

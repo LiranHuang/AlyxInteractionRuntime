@@ -34,6 +34,7 @@ SCARECROW_MAX_STACKS = 4
 SCARECROW_STEAL_BLOCK_RATE = 0.20
 SCARECROW_PRICE_INCREMENT = 20
 CARE_SPEEDUP_RATE = 0.05
+RAIN_AUTO_WATER_WEATHERS = {'小雨', '暴雨'}
 CONTINUOUS_CROP_DISEASE_RATE = 0.15
 CONTINUOUS_CROP_DISEASE_MAX = 0.60
 CONTINUOUS_CROP_YIELD_PENALTY_MAX = 3
@@ -587,7 +588,7 @@ def _farm_tv(days: int = 7) -> str:
         lines.append(f'{day_label}｜{weather}｜{_bonus_text(crop_bonus, fish_bonus)}｜{festival}')
         if offset == 0:
             lines.append(f'  {desc}')
-    lines.append('提示：丰收日/丰收肥料都只基于原产量加成，不互相乘算；暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力。')
+    lines.append('提示：小雨/暴雨会自动为未成熟农田执行浇水；丰收日/丰收肥料只基于原产量加成，不互相乘算；暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力。')
     return '\n'.join(lines)[:1200]
 
 
@@ -1487,6 +1488,8 @@ def _other_status(data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
 
 def _status(user_id: str, u: dict[str, Any]) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
+    rain_watered = _apply_weather_auto_watering(u)
+    rain_text = f'雨天照料：已自动浇水 {rain_watered} 块农田。\n' if rain_watered else ('雨天照料：小雨/暴雨会自动为未成熟农田浇水。\n' if weather in RAIN_AUTO_WATER_WEATHERS else '')
     wh = _farm_warehouse_items(user_id)
     crops = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in CROP_BY_NAME)
     fish = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in {str(x['name']) for x in FISH})
@@ -1499,6 +1502,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     spec_text = _specialization(u) or '未选择'
     return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
             f'天气：{weather}｜{desc}\n节日：{_festival(today)}\n'
+            f'{rain_text}'
             f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}｜恢复间隔：{_energy_recover_seconds(u)//60}分钟\n'
             f'农场币：{_farm_coin_balance(u)}｜今日可提现：{_daily_withdraw_left(u)} 功勋\n'
             f'熟练度：{_skill_text(u)}｜专精：{spec_text}\n'
@@ -1700,6 +1704,8 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         if reward_text != '奖励：无' and len(reward_lines) < 3:
             reward_lines.append(f'{field["slot"]}号{reward_text}')
         _stat(u, 'farm_actions')
+    rain_watered = _apply_weather_auto_watering(u, now)
+    rain_note = f'\n雨天自动浇水：{rain_watered} 块农田已获得浇水加速。' if rain_watered else ''
     u['fields'] = fields
     u['updated_at'] = beijing_iso()
     speed_text = f'种植熟练度：Lv{last_level}({last_exp})｜{_growth_speed_text(base_minutes, _growth_minutes_for_user(crop_name, last_level, uid, u), last_level)}'
@@ -1709,12 +1715,12 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         wither_text = f'最晚收获：{_wither_window_text(single_ready_at)}，超时作物会枯萎。'
         event_text = event_lines[0].split('：', 1)[-1] if event_lines else ''
         reward_text = reward_lines[0].split('号', 1)[-1] if reward_lines else '奖励：无'
-        return f'【铁血农场｜播种】已在 {empty_fields[0]["slot"]} 号农田种下 {seed_name}。\n{ready_text}\n{wither_text}\n{speed_text}\n事件：{event_text}\n{reward_text}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+        return f'【铁血农场｜播种】已在 {empty_fields[0]["slot"]} 号农田种下 {seed_name}。\n{ready_text}\n{wither_text}\n{speed_text}\n事件：{event_text}\n{reward_text}{rain_note}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
     event_text = '\n'.join(event_lines) if event_lines else '无'
     reward_text = '；'.join(reward_lines) if reward_lines else '奖励：无'
     greenhouse_note = '；温室券已用于第1片。' if any((_parse_beijing_iso(str(field.get('ready_at') or '')) or now) <= now for field in ready_fields) else ''
     ready_text = '\n'.join(_field_line(field, now) for field in sorted(ready_fields, key=lambda row: _safe_positive_int(row.get('slot'), 0)))
-    return f'【铁血农场｜批量播种】已在 {"、".join(planted)} 农田种下 {seed_name}×{plant_count}。{greenhouse_note}\n成熟：\n{ready_text}\n{speed_text}\n事件：\n{event_text}\n{reward_text}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    return f'【铁血农场｜批量播种】已在 {"、".join(planted)} 农田种下 {seed_name}×{plant_count}。{greenhouse_note}\n成熟：\n{ready_text}\n{speed_text}\n事件：\n{event_text}\n{reward_text}{rain_note}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
 
 
 def _care_actions(text: str) -> list[str]:
@@ -1743,6 +1749,51 @@ def _care_target(data: dict[str, Any], ctx: dict[str, Any], actor_uid: str, acto
     return target_uid, _user(data, target_uid, target_name), target_name, target_uid != actor_uid
 
 
+def _apply_care_speedups_to_field(field: dict[str, Any], actions: list[str], now: datetime) -> dict[str, Any]:
+    crop_name = str(field.get('crop') or '')
+    if not crop_name:
+        return {'changed': False, 'reason': 'empty'}
+    planted_at = _parse_beijing_iso(str(field.get('planted_at') or ''))
+    ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
+    if not planted_at or not ready_at or ready_at <= now:
+        return {'changed': False, 'reason': 'ready'}
+    used = [str(v) for v in field.get('care_speedups', []) if str(v) in {'施肥', '浇水'}]
+    newly_used = [action for action in actions if action in {'施肥', '浇水'} and action not in used]
+    if not newly_used:
+        return {'changed': False, 'reason': 'used'}
+    base_ready_at = _parse_beijing_iso(str(field.get('base_ready_at') or '')) or ready_at
+    base_seconds = max(60, int((base_ready_at - planted_at).total_seconds()))
+    used.extend(newly_used)
+    used = [action for action in ('施肥', '浇水') if action in used]
+    speedup_rate = min(0.90, CARE_SPEEDUP_RATE * len(used))
+    new_ready_at = planted_at + timedelta(seconds=max(0, int(base_seconds * (1 - speedup_rate))))
+    if new_ready_at < now:
+        new_ready_at = now
+    field['base_ready_at'] = base_ready_at.isoformat(timespec='seconds')
+    field['ready_at'] = new_ready_at.isoformat(timespec='seconds')
+    field['care_speedups'] = used
+    return {'changed': True, 'crop': crop_name, 'newly_used': newly_used, 'ready_at': new_ready_at}
+
+
+def _is_rain_auto_water_day(date_key: str | None = None) -> bool:
+    weather_name = _weather(date_key or _today())[0]
+    return weather_name in RAIN_AUTO_WATER_WEATHERS
+
+
+def _apply_weather_auto_watering(u: dict[str, Any], now: datetime | None = None) -> int:
+    if not _is_rain_auto_water_day():
+        return 0
+    current = now or beijing_now()
+    changed = 0
+    for field in _normalize_fields(u):
+        ret = _apply_care_speedups_to_field(field, ['浇水'], current)
+        if bool(ret.get('changed')):
+            changed += 1
+    if changed:
+        u['updated_at'] = beijing_iso()
+    return changed
+
+
 def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
     actions = _care_actions(_strip_mentions(text, ctx)) or _care_actions(text)
     if not actions:
@@ -1755,35 +1806,24 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     target_uid, target_user, target_name, helping = target_info
     now = beijing_now()
     withered = _clear_withered_fields(target_user, now)
+    _apply_weather_auto_watering(target_user, now)
     changed: list[str] = []
     skipped_used = 0
     skipped_ready = 0
     for field in _normalize_fields(target_user):
-        crop_name = str(field.get('crop') or '')
-        if not crop_name:
+        ret = _apply_care_speedups_to_field(field, actions, now)
+        if ret.get('reason') == 'empty':
             continue
-        planted_at = _parse_beijing_iso(str(field.get('planted_at') or ''))
-        ready_at = _parse_beijing_iso(str(field.get('ready_at') or ''))
-        if not planted_at or not ready_at or ready_at <= now:
+        if ret.get('reason') == 'ready':
             skipped_ready += 1
             continue
-        used = [str(v) for v in field.get('care_speedups', []) if str(v) in {'施肥', '浇水'}]
-        newly_used = [action for action in actions if action not in used]
-        if not newly_used:
+        if ret.get('reason') == 'used':
             skipped_used += 1
             continue
-        base_ready_at = _parse_beijing_iso(str(field.get('base_ready_at') or '')) or ready_at
-        base_seconds = max(60, int((base_ready_at - planted_at).total_seconds()))
-        used.extend(newly_used)
-        used = [action for action in ('施肥', '浇水') if action in used]
-        speedup_rate = min(0.90, CARE_SPEEDUP_RATE * len(used))
-        new_ready_at = planted_at + timedelta(seconds=max(0, int(base_seconds * (1 - speedup_rate))))
-        if new_ready_at < now:
-            new_ready_at = now
-        field['base_ready_at'] = base_ready_at.isoformat(timespec='seconds')
-        field['ready_at'] = new_ready_at.isoformat(timespec='seconds')
-        field['care_speedups'] = used
-        changed.append(f'{field["slot"]}号：{crop_name}{"/".join(newly_used)} → {_format_beijing_time(new_ready_at)}')
+        if not bool(ret.get('changed')):
+            continue
+        newly_used = [str(v) for v in ret.get('newly_used', [])]
+        changed.append(f'{field["slot"]}号：{ret.get("crop")}{"/".join(newly_used)} → {_format_beijing_time(ret.get("ready_at"))}')
     target_user['updated_at'] = beijing_iso()
     if not changed:
         prefix = f'枯萎清理：{"、".join(withered)}。\n' if withered else ''
@@ -1836,6 +1876,7 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
     weather, _, crop_bonus, _ = _weather(_today())
     if _disaster_penalty_active(uid, u, 'harvest_loss'):
         crop_bonus = max(0, int(crop_bonus or 0) - 1)
+    _apply_weather_auto_watering(u, now)
     harvested: list[str] = []
     first_unlocks: list[str] = []
     harvested_fields: list[dict[str, Any]] = []
