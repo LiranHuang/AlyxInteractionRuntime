@@ -50,8 +50,7 @@ MAX_HELP_CHECKIN_PER_DAY = 5
 LEADERBOARD_LIMIT = 10
 MAX_CANCEL_PER_DAY = 1
 MERIT_BASE_REWARD = 1
-MERIT_STREAK_BONUS_5 = 5
-MERIT_STREAK_BONUS_10 = 10
+MERIT_STREAK_BONUS_7 = 5
 ALYX_SIGNED_TIPS = [
     '今天也有好好鹿呢，哼。',
     '明天也要加油鹿哦，臭杂鱼。',
@@ -302,11 +301,7 @@ def _current_streak_days(user: dict[str, Any], today_date) -> int:
 
 
 def _merit_reward_for_streak(streak: int) -> tuple[int, int]:
-    bonus = 0
-    if streak > 0 and streak % 10 == 0:
-        bonus = MERIT_STREAK_BONUS_10
-    elif streak > 0 and streak % 5 == 0:
-        bonus = MERIT_STREAK_BONUS_5
+    bonus = MERIT_STREAK_BONUS_7 if streak > 0 and streak % 7 == 0 else 0
     return MERIT_BASE_REWARD + bonus, bonus
 
 
