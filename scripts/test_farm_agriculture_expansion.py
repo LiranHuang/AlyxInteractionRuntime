@@ -65,6 +65,10 @@ def test_military_bean_return_is_not_top_crop_outlier() -> None:
     assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 42
 
 
+def test_care_speedup_is_five_percent_per_action() -> None:
+    assert ironblood_farm.CARE_SPEEDUP_RATE == 0.05
+
+
 def test_continuous_crop_yield_penalty_is_deterministic() -> None:
     adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, 2, disease_chance=0.0, continuous_yield_penalty=1)
     assert applied_penalty == 1
@@ -136,6 +140,7 @@ if __name__ == '__main__':
     test_crop_mutation_probability_is_rare()
     test_crop_base_growth_times_are_tripled_for_slow_economy()
     test_military_bean_return_is_not_top_crop_outlier()
+    test_care_speedup_is_five_percent_per_action()
     test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()
