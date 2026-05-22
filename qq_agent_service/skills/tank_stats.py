@@ -37,7 +37,7 @@ def is_tank_stats_command(text: str) -> bool:
         return True
     if '对比坦克' in s or '坦克对比' in s:
         return True
-    if ('和' in s or 'vs' in s.lower()) and ('参数对比' in s or '坦克' in s):
+    if ('和' in s or 'vs' in s.lower()) and '参数对比' in s:
         return True
     return False
 
