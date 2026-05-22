@@ -142,6 +142,7 @@ def main() -> None:
     observed_system = _extra_system_prompt_for_payload(observed_payload)
     assert '【Alyx人设】' in observed_message and '【当前用户消息】' in observed_message, 'observed non-at should use the same persona/current-message injection path'
     assert observed_message.index('【Alyx人设】') < observed_message.index('【当前用户消息】')
+    assert '该消息非用户主动找 Alyx 聊天的消息；除非满足下列例外，否则应视为旁听内容并保持沉默。' in observed_system, 'observed non-at should explicitly say this is not user-initiated chat with Alyx'
     assert 'observed non-@ group chat message' in observed_system, 'observed non-at passive prompt missing'
     assert 'Default to silence' in observed_system, 'observed non-at should default to silence'
     assert 'Reply when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in observed_system, 'observed non-at threshold should require Alyx mention or high-value message'
