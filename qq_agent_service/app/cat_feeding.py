@@ -14,6 +14,7 @@ CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
     {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'aliases': ('猫冻干',), 'note': '高蛋白小零食'},
     {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头'},
     {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 8, 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐'},
+    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 100, 'aliases': ('紫麦', '紫色麦克风'), 'note': '神秘的紫色麦克风'},
 )
 
 
