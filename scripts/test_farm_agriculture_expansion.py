@@ -69,6 +69,18 @@ def test_care_speedup_is_five_percent_per_action() -> None:
     assert ironblood_farm.CARE_SPEEDUP_RATE == 0.05
 
 
+def test_high_value_crop_seed_products_are_registered_and_visible() -> None:
+    user = {'specialization': '', 'skills': {'planting': 0}}
+    shop_text = ironblood_farm._shop(user)
+    for seed_name in ('南瓜种子', '草莓种子', '铁血辣椒种子', '银叶白菜种子', '黄金麦穗种子'):
+        assert seed_name in ironblood_farm.SHOP
+        assert seed_name in ironblood_farm.SEED_NAMES
+        assert seed_name in shop_text
+    assert ironblood_farm.SHOP_ALIASES['辣椒'] == '铁血辣椒种子'
+    assert ironblood_farm.SHOP_ALIASES['白菜'] == '银叶白菜种子'
+    assert ironblood_farm.SHOP_ALIASES['麦穗'] == '黄金麦穗种子'
+
+
 def test_high_value_crops_require_planting_specialization_levels() -> None:
     novice = {'specialization': '', 'skills': {'planting': 999}, 'farm_coins': 999}
     assert '需要种植户Lv5解锁' in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
@@ -162,6 +174,7 @@ if __name__ == '__main__':
     test_crop_base_growth_times_are_tripled_for_slow_economy()
     test_military_bean_return_is_not_top_crop_outlier()
     test_care_speedup_is_five_percent_per_action()
+    test_high_value_crop_seed_products_are_registered_and_visible()
     test_high_value_crops_require_planting_specialization_levels()
     test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
