@@ -341,7 +341,7 @@ persistent_backend:
 qqma_session_mirror:
   enabled: true
   worker_url: http://127.0.0.1:18916
-  interval_seconds: 0.5
+  interval_seconds: 0.1
   dry_run: false
 openclaw_fallback:
   enabled: true
