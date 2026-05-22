@@ -82,8 +82,10 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     assert 'group_memory_path' in prompt
     assert 'search or read the provided group_memory_path' in prompt
     assert 'Default to silence' in prompt
-    assert 'Reply only when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in prompt
-    assert 'Ordinary open questions, user-to-user chat, banter' in prompt
+    assert 'Reply when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in prompt
+    assert 'Social exception: when the group is already visibly lively' in prompt
+    assert 'clear in-group gossip, obvious meme/playful banter' in prompt
+    assert 'Ordinary open questions, routine user-to-user chat' in prompt
     assert 'When uncertain, be silent' in prompt
 
 
