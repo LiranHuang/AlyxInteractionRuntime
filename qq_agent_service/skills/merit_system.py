@@ -273,7 +273,7 @@ def _buy_cat_feeding_item(user_id: str, text: str) -> str:
         if 'insufficient available merit' in str(exc):
             return f'功勋不足喵。{product.get("name")}×{count} 需要 {int(product.get("price") or 0) * count} 功勋。'
         return f'购买失败：{exc}'
-    return f'购买成功：{product.get("name")}×{count} 已放入“我的资产”的【{cat_feeding.CAT_FEEDING_CATEGORY}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。Alyx 是否接受投喂、好感是否变化，会由 QQMA 根据上下文判断喵。'
+    return f'购买成功：{product.get("name")}×{count} 已放入“我的资产”的【{cat_feeding.CAT_FEEDING_CATEGORY}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。'
 
 
 def _fmt_products() -> str:
