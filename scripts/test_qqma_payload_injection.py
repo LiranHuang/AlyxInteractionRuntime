@@ -10,7 +10,7 @@ from qq_agent_service.app.openclaw_persistent_backend import (
     _extra_system_prompt_for_payload,
     _message_text_for_payload,
 )
-from qq_agent_service.app.user_profile_service import load_user_profile, summarize_user_profile, user_profile_path
+from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
 
 
 def build_payload(*, group_id: str) -> dict:
@@ -44,7 +44,7 @@ def build_payload(*, group_id: str) -> dict:
             'groups_seen': list((profile.get('groups_seen') or {}).keys())[:5] if isinstance(profile.get('groups_seen'), dict) else [],
             'wotb': profile.get('wotb', {}) if isinstance(profile.get('wotb'), dict) else {},
             'roles': profile.get('roles', {}) if isinstance(profile.get('roles'), dict) else {},
-            'affinity': profile.get('affinity', {}) if isinstance(profile.get('affinity'), dict) else {},
+            'affinity': get_affinity_context(profile if isinstance(profile, dict) else {'user_id': user_id}),
         },
         'group_memory_context': {
             'enabled': bool(group_id),
@@ -99,6 +99,11 @@ def main() -> None:
     profile_path_text = str(user_profile_path('534612161'))
     assert profile_path_text not in group_message, 'internal user profile path leaked into actual message text'
     assert 'profile_summary:' in group_message, 'profile summary missing from actual message text'
+    affinity_summary_lines = [line for line in group_message.splitlines() if line.startswith('affinity_summary:')]
+    assert affinity_summary_lines, 'affinity summary missing from actual message text'
+    assert all('当前galgame关系评价' not in line for line in affinity_summary_lines), 'galgame relationship details should use structured fields, not clipped affinity_summary'
+    assert all('好感分是隐' not in line and '好感分是隐藏内部值' not in line for line in affinity_summary_lines), 'hidden-score sentence should not be clipped inside affinity_summary'
+    assert '关系评价:' in group_message, 'structured relationship status missing from actual message text'
     long_payload = build_payload(group_id='987654321')
     long_payload['current_user_message'] = '这条消息必须保留在尾部'
     long_payload['memory']['persona_context'] = 'Alyx persona line ' * 500

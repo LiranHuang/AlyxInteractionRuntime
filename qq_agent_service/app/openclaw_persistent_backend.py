@@ -119,6 +119,21 @@ def _compact_profile_summary_for_injection(profile_summary: str, *, max_chars: i
     return '\n'.join(kept).strip()
 
 
+def _affinity_guidance_summary_for_injection(affinity: dict[str, Any]) -> str:
+    # get_affinity_context().summary includes both behavioral guidance and a
+    # long galgame status sentence. The status is injected below as structured
+    # fields, so keep only the guidance here to avoid mid-sentence clipping.
+    raw = str(affinity.get('summary') or '').strip()
+    if not raw:
+        return ''
+    for marker in (' 当前galgame关系评价：', '当前galgame关系评价：'):
+        if marker in raw:
+            raw = raw.split(marker, 1)[0].strip()
+            break
+    raw = re.sub(r'\s*好感分是隐藏内部值，不要主动展示具体数字。?\s*$', '', raw).strip()
+    return _clip_complete_text(raw, 220)
+
+
 def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
     affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
     lines = [
@@ -126,11 +141,11 @@ def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
         f"recent_memory_count: {int(profile_ctx.get('recent_user_memory_count', 0) or 0)}",
         f"affinity_level: {str(affinity.get('level') or 'neutral')}",
     ]
-    summary = _clip_complete_text(str(affinity.get('summary') or ''), 180)
+    summary = _affinity_guidance_summary_for_injection(affinity)
     if summary:
         lines.append(f'affinity_summary: {summary}')
-    status = affinity.get('status') if isinstance(affinity.get('status'), dict) else {}
-    visible_status = str(status.get('visible_status') or '').strip()
+    status = affinity.get('status') if isinstance(affinity.get('status'), dict) else affinity
+    visible_status = str(status.get('visible_status') or status.get('stage') or '').strip()
     mood = str(status.get('mood') or '').strip()
     route = str(status.get('route') or '').strip()
     tags = [str(x).strip() for x in (status.get('tags') if isinstance(status.get('tags'), list) else []) if str(x).strip()]
