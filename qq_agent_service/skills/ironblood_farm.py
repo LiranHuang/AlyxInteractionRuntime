@@ -2618,6 +2618,10 @@ def _chum_fishing(uid: str, u: dict[str, Any], text: str) -> str:
     return f'已打窝：消耗 {bait_name}×{FISH_CHUM_BAIT_COST}，接下来 {FISH_CHUM_USES} 次钓鱼生效：{desc}。可和钓鱼鱼饵叠加。'
 
 
+def _fishing_energy_cost(_weather_name: str, _spot_name: str) -> int:
+    return 1
+
+
 def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any] | None = None) -> str:
     fishing_level_before = _skill_level(u, 'fishing')
     spot_name, bait_name = _parse_fishing_request(text)
@@ -2625,7 +2629,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     if not ok:
         return f'【铁血农场｜钓鱼】{reason}\n发送“钓点”查看可用钓点。'
     weather, _, _, fish_bonus = _weather(_today())
-    energy_cost = 2 if weather == '暴雨' and spot_name in {'废弃码头', '深水区'} else 1
+    energy_cost = _fishing_energy_cost(weather, spot_name)
     if int(u.get('energy', 0) or 0) < energy_cost:
         return f'行动力不足，本次钓鱼需要 {energy_cost} 点，{_energy_next_recover_text(u)}。'
     spot = FISHING_SPOTS.get(spot_name, FISHING_SPOTS['池塘'])

@@ -108,6 +108,36 @@ def test_fishing_events_are_spot_specific() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
 
+def test_dock_and_deep_water_cost_one_energy_even_in_rainstorm() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_random = ironblood_farm.random.SystemRandom
+    original_weather = ironblood_farm._weather
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        ironblood_farm._weather = lambda _today: ('暴雨', '', '', 0)
+        for spot in ('废弃码头', '深水区'):
+            user = {
+                'energy': 1,
+                'energy_date': ironblood_farm._today(),
+                'energy_updated_at': ironblood_farm.beijing_iso(),
+                'buildings': {'鱼塘': 3},
+                'permanent': {'fishing_rod_level': 2},
+                'skills': {'fishing': 999},
+                'stats': {},
+                'dex': {},
+                'buffs': {},
+            }
+            reply = ironblood_farm._fish('u1', user, f'钓鱼 {spot}', {})
+            assert '行动力不足，本次钓鱼需要 2 点' not in reply
+            assert '消耗 1' in reply
+            assert user['energy'] == 0
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm.random.SystemRandom = original_random
+        ironblood_farm._weather = original_weather
+
+
 def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
     user = {'buildings': {}, 'skills': {'fishing': 0}, 'permanent': {}, 'stats': {}, 'dex': {}}
     reply = ironblood_farm._fish('u1', {**user, 'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buffs': {}}, '钓鱼 深水区')
@@ -351,6 +381,7 @@ def test_farm_rank_includes_fishing_boards() -> None:
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_events_are_spot_specific()
+    test_dock_and_deep_water_cost_one_energy_even_in_rainstorm()
     test_fishing_spot_unlock_and_rod_upgrade_only()
     test_fishing_reply_shows_other_unlocked_spots()
     test_fishing_bait_one_item_covers_ten_attempts()
