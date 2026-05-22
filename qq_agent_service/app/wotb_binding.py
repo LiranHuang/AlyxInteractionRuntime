@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 _ENV: dict[str, Any] = {}
@@ -8,6 +9,7 @@ _OWN_NAMES = {
     '_load_bindings', '_save_bindings', 'has_user_binding', '_bind_account',
     '_unbind_self', '_unbind_target', '_finalize_bind_candidate',
     '_clear_auto_pending_for_user',
+    '_maybe_fix_group_card_after_bind', '_desired_group_card_after_bind',
     '_parse_delegate_bind_command', '_handle_delegate_bind_command',
     '_admin_bind_other', '_admin_unbind_other', 'maybe_handle_unbind_command',
     'maybe_handle_auto_bind_confirmation', 'suggest_auto_bind_for_unbound',
@@ -427,9 +429,104 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
         bucket[user_id],
         bundle,
     )
+    card_note = _maybe_fix_group_card_after_bind(context, user_id, bucket[user_id], bundle)
     if auto_role_note:
-        reply = f"{reply}\n{auto_role_note}"[:500]
+        reply = f"{reply}\n{auto_role_note}"[:700]
+    if card_note:
+        reply = f"{reply}\n{card_note}"[:700]
     return reply
+
+
+def _current_group_card_for_user(context: dict[str, Any], user_id: str) -> tuple[str, str]:
+    _inject()
+    group_id = str((context or {}).get('group_id') or '').strip()
+    uid = str(user_id or '').strip()
+    if group_id and uid and group_id.isdigit() and uid.isdigit():
+        try:
+            client = get_napcat_client()
+            res = client.get_group_member_info(group_id, uid, no_cache=True)
+            data = ((res or {}).get('body') or {}).get('data') if isinstance(res, dict) else None
+            if isinstance(data, dict):
+                card = str(data.get('card') or '').strip()
+                nick = str(data.get('nickname') or '').strip()
+                return card, nick
+        except Exception as exc:
+            _log('wotb_bind_card_member_info_failed', {'group_id': group_id, 'user_id': uid, 'error': str(exc)[:160]})
+    if uid == str((context or {}).get('user_id') or '').strip():
+        return str((context or {}).get('sender_card') or '').strip(), str((context or {}).get('nickname') or (context or {}).get('display_name') or '').strip()
+    return '', ''
+
+
+def _division_from_clan_tag(clan_tag: str) -> str:
+    tag = str(clan_tag or '').strip().upper().replace(' ', '-')
+    if tag in {'HHC', 'HHC总部'.upper(), '总部'}:
+        return 'HHC总部'
+    matched = re.fullmatch(r'HHC-?([A-Z])', tag)
+    if matched:
+        return f'{matched.group(1)}团'
+    return ''
+
+
+def _desired_group_card_after_bind(current_display: str, binding: dict[str, Any], bundle: dict[str, Any]) -> tuple[str, str, bool]:
+    _inject()
+    nickname = str((binding or {}).get('nickname') or '').strip()
+    if not nickname:
+        return '', 'missing_nickname', False
+    try:
+        parsed = parse_group_card(str(current_display or ''), expected_game_id=nickname) if str(current_display or '').strip() else {}
+    except Exception as exc:
+        _log('wotb_bind_card_parse_failed', {'user_id': str((binding or {}).get('user_id') or ''), 'error': str(exc)[:160]})
+        parsed = {}
+    if bool((parsed or {}).get('valid')):
+        return '', 'already_valid', False
+    division = str((parsed or {}).get('division') or '').strip()
+    if division == 'unknown':
+        division = ''
+    if not division:
+        clan = (bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}
+        division = _division_from_clan_tag(str(clan.get('clan_tag') or clan.get('tag') or ''))
+    if not division:
+        return '', str((parsed or {}).get('reason') or 'missing_division'), True
+    parts = [
+        division,
+        str((parsed or {}).get('role_prefix') or '').strip(),
+        str((parsed or {}).get('modifier') or '').strip(),
+        nickname,
+    ]
+    desired = ' '.join(part for part in parts if part)
+    return desired[:60], str((parsed or {}).get('reason') or 'invalid_card'), True
+
+
+def _maybe_fix_group_card_after_bind(context: dict[str, Any], user_id: str, binding: dict[str, Any], bundle: dict[str, Any]) -> str:
+    _inject()
+    group_id = str((context or {}).get('group_id') or '').strip()
+    uid = str(user_id or '').strip()
+    if not group_id or not uid:
+        return ''
+    current_card, current_nick = _current_group_card_for_user(context, uid)
+    current_display = current_card or current_nick or str((binding or {}).get('qq_display_name') or '')
+    desired, reason, needs_fix = _desired_group_card_after_bind(current_display, binding, bundle)
+    if not needs_fix:
+        _log('wotb_bind_card_fix_skipped', {'group_id': group_id, 'user_id': uid, 'reason': reason})
+        return ''
+    if not desired:
+        nickname = str((binding or {}).get('nickname') or '').strip()
+        _log('wotb_bind_card_fix_no_target', {'group_id': group_id, 'user_id': uid, 'reason': reason, 'current_card': current_card[:80], 'current_nick': current_nick[:80]})
+        return f'检测到群名片暂不符合绑定账号，但缺少可确认的分团前缀；请手动改成：x团+【个性名】+{nickname}'[:180]
+    if desired == current_card:
+        return ''
+    try:
+        client = get_napcat_client()
+        res = client.set_group_card(group_id, uid, desired)
+        ok = bool((res or {}).get('ok')) if isinstance(res, dict) else False
+    except Exception as exc:
+        ok = False
+        res = {'error': str(exc)[:160]}
+    _log('wotb_bind_card_fix_attempted', {'group_id': group_id, 'user_id': uid, 'reason': reason, 'old_card': current_card[:80], 'old_nick': current_nick[:80], 'new_card': desired, 'ok': ok, 'error': str((res or {}).get('error') or '')[:120] if isinstance(res, dict) else ''})
+    if ok:
+        return f'检测到群名片不符合绑定账号，已自动修改为：{desired}'[:180]
+    return f'检测到群名片不符合绑定账号，但自动修改失败；请手动改成：{desired}'[:180]
+
 
 def _auto_grant_role_after_bind(context: dict[str, Any], user_id: str, profile: dict[str, Any], bundle: dict[str, Any]) -> str:
     return sync_permissions_from_wotb_profile(
