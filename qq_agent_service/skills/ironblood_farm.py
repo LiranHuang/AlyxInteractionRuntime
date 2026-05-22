@@ -95,7 +95,7 @@ CROPS = [
     {'name': '铁血辣椒', 'value': 24, 'weight': 3}, {'name': '银叶白菜', 'value': 32, 'weight': 2},
     {'name': '黄金麦穗', 'value': 60, 'weight': 1},
     {'name': '水稻', 'value': 7, 'weight': 14}, {'name': '胡萝卜', 'value': 9, 'weight': 12},
-    {'name': '甜菜', 'value': 11, 'weight': 9}, {'name': '军需豆', 'value': 14, 'weight': 7},
+    {'name': '甜菜', 'value': 11, 'weight': 9}, {'name': '军需豆', 'value': 12, 'weight': 7},
 ]
 CROP_GROW_MINUTES = {
     '小麦': 10, '土豆': 15, '番茄': 20, '玉米': 30, '南瓜': 45,
@@ -254,7 +254,7 @@ CROP_MUTATIONS = {
     '水稻': {'name': '月光稻', 'value': 30},
     '胡萝卜': {'name': '装甲胡萝卜', 'value': 34},
     '甜菜': {'name': '赤晶甜菜', 'value': 38},
-    '军需豆': {'name': '铁血军需豆', 'value': 52},
+    '军需豆': {'name': '铁血军需豆', 'value': 42},
 }
 MUTATION_VALUES = {str(v['name']): int(v['value']) for v in CROP_MUTATIONS.values()}
 CROP_ROTATION_FAMILIES = {

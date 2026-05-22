@@ -46,6 +46,17 @@ def test_crop_mutation_probability_is_rare() -> None:
     assert ironblood_farm._crop_mutation_chance(20, rotation_bonus=True) == 0.04
 
 
+def test_military_bean_return_is_not_top_crop_outlier() -> None:
+    def roi(crop: str) -> float:
+        seed = ironblood_farm.SHOP[f'{crop}种子']
+        seed_cost = int(seed['price']) / int(seed['count'])
+        return (int(ironblood_farm.CROP_BY_NAME[crop]['value']) - seed_cost) / seed_cost
+
+    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 12
+    assert roi('军需豆') < roi('甜菜')
+    assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 42
+
+
 def test_continuous_crop_yield_penalty_is_deterministic() -> None:
     adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, 2, disease_chance=0.0, continuous_yield_penalty=1)
     assert applied_penalty == 1
@@ -115,6 +126,8 @@ if __name__ == '__main__':
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()
     test_crop_mutation_probability_is_rare()
+    test_military_bean_return_is_not_top_crop_outlier()
+    test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
