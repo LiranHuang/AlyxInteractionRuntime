@@ -143,6 +143,9 @@ def main() -> None:
     assert '【Alyx人设】' in observed_message and '【当前用户消息】' in observed_message, 'observed non-at should use the same persona/current-message injection path'
     assert observed_message.index('【Alyx人设】') < observed_message.index('【当前用户消息】')
     assert 'observed non-@ group chat message' in observed_system, 'observed non-at passive prompt missing'
+    assert 'Default to silence' in observed_system, 'observed non-at should default to silence'
+    assert 'Reply only when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in observed_system, 'observed non-at threshold should require Alyx mention or high-value message'
+    assert 'Ordinary open questions, user-to-user chat, banter' in observed_system, 'ordinary group chat should be excluded from observed replies'
     persona_block = group_message.split('【Alyx人设】', 1)[1].split('【被引用内容】', 1)[0]
     assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
     assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'

@@ -81,7 +81,9 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
     assert 'group_memory_path' in prompt
     assert 'search or read the provided group_memory_path' in prompt
-    assert 'much higher reply threshold than @ messages' in prompt
+    assert 'Default to silence' in prompt
+    assert 'Reply only when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in prompt
+    assert 'Ordinary open questions, user-to-user chat, banter' in prompt
     assert 'When uncertain, be silent' in prompt
 
 
