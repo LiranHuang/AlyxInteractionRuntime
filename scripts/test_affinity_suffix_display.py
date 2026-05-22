@@ -39,7 +39,7 @@ def _with_fake(fn):
             outbound.get_napcat_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.load_user_profile = lambda uid: {'user_id': str(uid), 'affinity': {'score': 64 if str(uid) == '1040395659' else 50}}
-            outbound.get_affinity_context = lambda profile: {'score': int(((profile.get('affinity') or {}) if isinstance(profile, dict) else {}).get('score', 50) or 50), 'level': 'friendly'}
+            outbound.get_affinity_context = lambda profile: {'score': int(((profile.get('affinity') or {}) if isinstance(profile, dict) else {}).get('score', 50) or 50), 'level': 'friendly', 'stage': '熟悉'}
             fn(fake, Path(td))
         finally:
             outbound.get_napcat_client = old_client
@@ -56,7 +56,7 @@ def test_private_qqma_reply_gets_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_private_reply('1040395659', '收到喵', source='qqma_session_mirror', context={'qqma_reply': True})
         assert res['success'] is True
-        assert fake.private_msgs == [('1040395659', '收到喵\n(好感度:64)')]
+        assert fake.private_msgs == [('1040395659', '收到喵\n(好感度:64, 熟悉)')]
     _with_fake(run)
 
 
@@ -80,12 +80,12 @@ def test_group_qqma_reply_gets_one_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
-            '已经处理啦（好感度：12）',
+            '已经处理啦（好感度：12, 普通）',
             source='qqma_session_mirror',
             context={'sender_user_id': '1040395659', 'qqma_reply': True},
         )
         assert res['success'] is True
-        assert fake.group_msgs == [('1072756612', '已经处理啦\n(好感度:64)')]
+        assert fake.group_msgs == [('1072756612', '已经处理啦\n(好感度:64, 熟悉)')]
     _with_fake(run)
 
 
@@ -128,7 +128,7 @@ def test_qqma_media_reply_text_gets_affinity_before_image():
         assert res['success'] is True
         assert len(fake.group_segments) == 1
         text = _segment_text(fake.group_segments[0][1])
-        assert text == '图来了\n(好感度:64)'
+        assert text == '图来了\n(好感度:64, 熟悉)'
         assert any(seg.get('type') == 'image' for seg in fake.group_segments[0][1])
     _with_fake(run)
 
@@ -143,7 +143,7 @@ def test_router_qqma_direct_reply_gets_affinity_suffix():
             context={'sender_user_id': '1040395659', 'qqma_reply': True},
         )
         assert res['success'] is True
-        assert fake.group_msgs == [('1072756612', '直返回答\n(好感度:64)')]
+        assert fake.group_msgs == [('1072756612', '直返回答\n(好感度:64, 熟悉)')]
     _with_fake(run)
 
 

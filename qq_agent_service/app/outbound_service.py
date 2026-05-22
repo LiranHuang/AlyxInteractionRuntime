@@ -20,7 +20,7 @@ OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 DEFAULT_TTL_SECONDS = 3
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AFFINITY_DEFAULT_SCORE = 50
-AFFINITY_DISPLAY_RE = re.compile(r'\s*[（(]\s*好感度\s*[:：]\s*\d+\s*[）)]\s*$')
+AFFINITY_DISPLAY_RE = re.compile(r'\s*[（(]\s*好感度\s*[:：]\s*\d+\s*(?:[,，]\s*[^）)]{1,20})?\s*[）)]\s*$')
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -119,17 +119,19 @@ def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | Non
     return ''
 
 
-def _affinity_score_for_user(user_id: str) -> int:
+def _affinity_display_for_user(user_id: str) -> tuple[int, str]:
     uid = str(user_id or '').strip()
     if not uid:
-        return AFFINITY_DEFAULT_SCORE
+        return AFFINITY_DEFAULT_SCORE, '普通'
     try:
         profile = load_user_profile(uid)
         ctx = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
-        return max(0, min(100, int(ctx.get('score', AFFINITY_DEFAULT_SCORE) or AFFINITY_DEFAULT_SCORE)))
+        score = max(0, min(100, int(ctx.get('score', AFFINITY_DEFAULT_SCORE) or AFFINITY_DEFAULT_SCORE)))
+        stage = str(ctx.get('stage') or '').strip() or '普通'
+        return score, stage
     except Exception as exc:
-        audit('outbound_affinity_score_load_failed', user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
-        return AFFINITY_DEFAULT_SCORE
+        audit('outbound_affinity_display_load_failed', user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
+        return AFFINITY_DEFAULT_SCORE, '普通'
 
 
 def _should_append_affinity_display(source: str, context: dict[str, Any] | None) -> bool:
@@ -147,8 +149,8 @@ def _with_affinity_display(text: str, *, target_id: str, is_group: bool, context
         return body
     if is_system_master(uid):
         return body
-    score = _affinity_score_for_user(uid)
-    return f'{body}\n(好感度:{score})'
+    score, stage = _affinity_display_for_user(uid)
+    return f'{body}\n(好感度:{score}, {stage})'
 
 
 def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = None) -> tuple[str, bool]:
