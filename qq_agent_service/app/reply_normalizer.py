@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
-from qq_agent_service.app.cat_feeding import normalize_item_changes
+from qq_agent_service.app.cat_feeding import canonicalize_cat_store_terms, normalize_item_changes
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
@@ -281,7 +281,7 @@ def normalize_model_reply(value: Any) -> str:
         return 'NO_REPLY'
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return str(text).strip()
+    return canonicalize_cat_store_terms(str(text).strip())
 
 
 def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
@@ -295,7 +295,7 @@ def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
         return {'reply': 'NO_REPLY', 'metadata': metadata}
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return {'reply': str(text).strip(), 'metadata': metadata}
+    return {'reply': canonicalize_cat_store_terms(str(text).strip()), 'metadata': metadata}
 
 
 def final_outbound_text_guard(text: str) -> str:
@@ -305,8 +305,8 @@ def final_outbound_text_guard(text: str) -> str:
     if detect_json_shell(value):
         loose = _extract_loose_reply_text(value)
         audit('reply_json_shell_loose_unwrapped', preview=preview_text(value, 120), output_preview=preview_text(loose, 120))
-        return loose or value
-    return value
+        return canonicalize_cat_store_terms(loose or value)
+    return canonicalize_cat_store_terms(value)
 
 
 def normalize_outbound_reply(value: Any) -> dict[str, Any]:
@@ -319,7 +319,7 @@ def normalize_outbound_reply(value: Any) -> dict[str, Any]:
     text, detected, blocked, depth = extract_clean_reply(value)
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
-    reply = str(text or '').strip()
+    reply = canonicalize_cat_store_terms(str(text or '').strip())
     if blocked or not reply or reply in SILENCE_TOKENS:
         return {'reply': '', 'segments': [], 'no_reply': True, 'json_shell_detected': bool(detected)}
     if detected:

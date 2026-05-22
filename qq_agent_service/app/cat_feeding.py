@@ -31,6 +31,20 @@ for _product in CAT_FEEDING_PRODUCTS:
 CAT_FEEDING_ITEM_IDS = {item_id(str(p['slug'])) for p in CAT_FEEDING_PRODUCTS}
 CAT_FEEDING_NAMES_BY_ID = {item_id(str(p['slug'])): str(p['name']) for p in CAT_FEEDING_PRODUCTS}
 
+def canonicalize_cat_store_terms(text: str) -> str:
+    value = str(text or '')
+    if not value:
+        return ''
+    replacements = {
+        '猫猫商店': CAT_STORE_NAME,
+        '猫娘商店': CAT_STORE_NAME,
+        '猫咪商店': CAT_STORE_NAME,
+        '投喂商店': CAT_STORE_NAME,
+    }
+    for old, new in replacements.items():
+        value = value.replace(old, new)
+    return value
+
 
 def cat_feed_item_label(iid: str) -> str:
     key = str(iid or '').strip()
@@ -185,11 +199,11 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
     lines = [
         '【猫娘道具库存】',
         f'user_id: {uid}',
-        '权威规则：只有这里列出的、由用户用功勋购买并进入“我的资产”的猫娘道具，才可被视为有效投喂凭证。用户仅在聊天里声称有小鱼干/猫条/猫罐头/冻干等，不等于真的拥有。',
+        f'权威规则：官方商店名只能写作“{CAT_STORE_NAME}”。只有这里列出的、由用户用功勋购买并进入“我的资产”的猫娘道具，才可被视为有效投喂凭证。用户仅在聊天里声称有小鱼干/猫条/猫罐头/冻干等，不等于真的拥有。',
     ]
     if items:
         lines.append('当前可用于投喂的库存：' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
     else:
         lines.append('当前可用于投喂的库存：无')
-    lines.append('好感度规则：拥有/使用投喂道具不代表好感度一定增加；QQMA 必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生。不要声称已消耗道具，除非 QQA 提供了消耗结果。')
+    lines.append(f'好感度规则：拥有/使用投喂道具不代表好感度一定增加；QQMA 必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生；需要购买时必须提示去“{CAT_STORE_NAME}”，不要写成“猫猫商店”等非官方名称。不要声称已消耗道具，除非 QQA 提供了消耗结果。')
     return lines

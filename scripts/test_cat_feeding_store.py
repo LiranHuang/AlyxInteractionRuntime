@@ -82,6 +82,11 @@ def main() -> None:
             lines = '\n'.join(cat_feeding.injection_lines(missing))
             assert '当前可用于投喂的库存：无' in lines
             assert '不代表好感度一定增加' in lines
+            assert '猫猫士多店' in lines
+            assert cat_feeding.canonicalize_cat_store_terms('再去猫猫商店进货喵') == '再去猫猫士多店进货喵'
+
+            old_store_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')
+            assert old_store_reply.get('reply') == '再去猫猫士多店进货喵'
         finally:
             _restore_assets(old)
     print('OK: cat feeding store and inventory injection verified')
