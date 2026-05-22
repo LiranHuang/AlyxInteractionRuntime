@@ -89,6 +89,7 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     assert 'WOTB/UE5/game troubleshooting statements not addressed to Alyx' in prompt
     assert 'do not answer "UE5版本找不到这车" unless Alyx is called or a tool-intent exception is marked' in prompt
     assert 'When uncertain, be silent' in prompt
+    assert 'never start the reply with @user/card/nickname' in prompt
 
 
 def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():

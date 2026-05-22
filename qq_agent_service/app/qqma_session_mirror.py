@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import urllib.request
@@ -90,6 +91,28 @@ def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: d
     return [uid] if uid else []
 
 
+def _strip_observed_leading_text_mention(text: str, output: dict[str, Any], turn: dict[str, Any] | None = None) -> str:
+    body = str(text or '').strip()
+    if not body.startswith('@') or not _is_observed_non_at_output(output, turn):
+        return body
+    labels: list[str] = []
+    data = turn if isinstance(turn, dict) else {}
+    for key in ('speaker_display_name', 'speaker_card', 'speaker_nickname', 'speaker_user_id'):
+        value = str(data.get(key) or '').strip()
+        if value and value not in labels:
+            labels.append(value)
+    labels.sort(key=len, reverse=True)
+    for label in labels:
+        prefix = '@' + label
+        if body.startswith(prefix):
+            rest = body[len(prefix):].lstrip(' \t\u3000，,：:')
+            if rest:
+                return rest.strip()
+    # Last-resort guard for passive replies: strip one leading @... token line starter,
+    # but only when the text clearly continues into a normal sentence.
+    return re.sub(r'^@\S+[ \t\u3000]+(?=\S)', '', body, count=1).strip()
+
+
 def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
     delivered = 0
     for route in all_routes():
@@ -129,6 +152,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
                 turn_context = _turn_context_for_output(output)
                 speaker_user_id = _speaker_user_id(output, route, metadata)
                 mention_ids = _mention_user_ids(output, route, metadata, turn_context)
+                text = _strip_observed_leading_text_mention(text, output, turn_context)
                 item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
                 if item_change_ret.get('changes'):
                     audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))

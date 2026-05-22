@@ -53,7 +53,7 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
         'id': 'out-observed',
         'run_id': 'run-observed',
         'timestamp_ms': 101,
-        'text': '{"user_id":"10001","reply":"这梗有点会玩喵","safety":"ok","reason":"social","affinity":{"delta":1,"confidence":0.8,"reason_tag":"playful_banter","reason":"活跃玩梗互动"}}',
+        'text': '{"user_id":"10001","reply":"@R团 djxxoxncjc 这梗有点会玩喵","safety":"ok","reason":"social","affinity":{"delta":1,"confidence":0.8,"reason_tag":"playful_banter","reason":"活跃玩梗互动"}}',
     }
     old_all = mirror.all_routes
     old_post = mirror._post_json
@@ -64,7 +64,7 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
     try:
         mirror.all_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001'}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001', 'speaker_display_name': 'R团 djxxoxncjc', 'speaker_card': 'R团 djxxoxncjc'}
         mirror.apply_affinity_delta = lambda **kwargs: calls['apply'].append(kwargs) or {'updated': True, 'new_score': 53}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
