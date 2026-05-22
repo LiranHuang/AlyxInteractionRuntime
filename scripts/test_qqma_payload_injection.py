@@ -148,6 +148,8 @@ def main() -> None:
     assert 'Social exception: when the group is already visibly lively' in observed_system, 'observed non-at should allow lively gossip/meme participation'
     assert 'clear in-group gossip, obvious meme/playful banter' in observed_system, 'gossip/meme exception missing'
     assert 'Ordinary open questions, routine user-to-user chat' in observed_system, 'ordinary group chat should still be excluded from observed replies'
+    assert 'WOTB/UE5/game troubleshooting statements not addressed to Alyx' in observed_system, 'passive WOTB/UE5 troubleshooting should not trigger replies'
+    assert 'do not answer "UE5版本找不到这车" unless Alyx is called or a tool-intent exception is marked' in observed_system, 'UE5 passive regression example missing'
     persona_block = group_message.split('【Alyx人设】', 1)[1].split('【被引用内容】', 1)[0]
     assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
     assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'
