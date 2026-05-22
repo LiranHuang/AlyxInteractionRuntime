@@ -49,7 +49,14 @@ def main() -> None:
             shop = merit_system.try_handle('猫猫士多店', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(shop, dict) and shop.get('handled')
             shop_reply = str(shop.get('reply') or '')
-            assert '小鱼干：1 功勋' in shop_reply
+            assert '【猫猫投喂】' in shop_reply
+            assert '【猫猫玩具】' in shop_reply
+            assert shop_reply.index('【猫猫投喂】') < shop_reply.index('【猫猫玩具】')
+            assert '小鱼干：1 功勋｜基础投喂零食' in shop_reply
+            assert '猫薄荷饼干：6 功勋｜会让猫耳抖一下的薄荷点心' in shop_reply
+            assert '深海拼盘：12 功勋｜金枪鱼、虾仁和鱼籽拼盘' in shop_reply
+            assert '逗猫棒：2 功勋｜经典高互动玩具' in shop_reply
+            assert '纸箱城堡：10 功勋｜可以占领一整晚的纸箱据点' in shop_reply
             assert '紫色心情：999 功勋｜神秘的紫色麦克风' in shop_reply
             assert '购买 <名称> [数量]' in shop_reply
             assert '购买道具 <名称>' not in shop_reply
@@ -101,7 +108,9 @@ def main() -> None:
             assert '当前可用于投喂的库存：无' in lines
             assert '不代表好感度一定增加' in lines
             assert '小鱼干低概率 +1' in lines
-            assert '豪华猫饭高价值投喂可 +2、极少数特别场景可 +3' in lines
+            assert '猫薄荷饼干/奶油布丁看氛围可 +1 或 +2' in lines
+            assert '豪华猫饭/深海拼盘高价值投喂可 +2、极少数特别场景可 +3' in lines
+            assert '逗猫棒/毛线球/激光笔/铃铛小鼠/羽毛铃铛/纸箱城堡属于互动玩具' in lines
             assert '猫猫士多店' in lines
             assert cat_feeding.canonicalize_cat_store_terms('再去猫猫商店进货喵') == '再去猫猫士多店进货喵'
 

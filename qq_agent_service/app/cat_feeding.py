@@ -9,13 +9,23 @@ CAT_FEEDING_CATEGORY = '猫娘道具'
 CAT_STORE_NAME = '猫猫士多店'
 
 CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
-    {'slug': 'dried_fish', 'name': '小鱼干', 'price': 1, 'aliases': ('鱼干',), 'note': '基础投喂零食', 'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1'},
-    {'slug': 'cat_stick', 'name': '猫条', 'price': 2, 'aliases': ('猫条条',), 'note': '顺滑猫条', 'affinity_hint': '中概率小幅好感：通常 delta=0 或 +1'},
-    {'slug': 'cat_can', 'name': '猫罐头', 'price': 3, 'aliases': ('罐头',), 'note': '正餐级投喂', 'affinity_hint': '较高概率好感：接受且态度友好时可 +1'},
-    {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'aliases': ('猫冻干',), 'note': '高蛋白小零食', 'affinity_hint': '较高概率好感：接受且互动自然时可 +1'},
-    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头', 'affinity_hint': '高概率好感：接受且关系不紧张时可 +1，特别贴合时可 +2'},
-    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 8, 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐', 'affinity_hint': '高价值投喂：接受且上下文亲近时可 +2，极少数特别场景可 +3'},
-    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'aliases': ('紫麦', '紫色麦克风'), 'note': '神秘的紫色麦克风', 'affinity_hint': '超高价值特殊道具：若 Alyx 真正接受，通常 +2，可在强情绪/特殊纪念场景 +3；仍可因越界或语境不合拒绝'},
+    {'slug': 'dried_fish', 'name': '小鱼干', 'price': 1, 'section': '猫猫投喂', 'aliases': ('鱼干',), 'note': '基础投喂零食', 'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1'},
+    {'slug': 'cat_stick', 'name': '猫条', 'price': 2, 'section': '猫猫投喂', 'aliases': ('猫条条',), 'note': '顺滑猫条', 'affinity_hint': '中概率小幅好感：通常 delta=0 或 +1'},
+    {'slug': 'cat_can', 'name': '猫罐头', 'price': 3, 'section': '猫猫投喂', 'aliases': ('罐头',), 'note': '正餐级投喂', 'affinity_hint': '较高概率好感：接受且态度友好时可 +1'},
+    {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'section': '猫猫投喂', 'aliases': ('猫冻干',), 'note': '高蛋白小零食', 'affinity_hint': '较高概率好感：接受且互动自然时可 +1'},
+    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'section': '猫猫投喂', 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头', 'affinity_hint': '高概率好感：接受且关系不紧张时可 +1，特别贴合时可 +2'},
+    {'slug': 'salmon_cube', 'name': '三文鱼小方', 'price': 6, 'section': '猫猫投喂', 'aliases': ('三文鱼', '鲑鱼小方'), 'note': '鲜切三文鱼小点', 'affinity_hint': '高概率好感：接受且氛围轻松时可 +1，亲近互动可 +2'},
+    {'slug': 'catnip_cookie', 'name': '猫薄荷饼干', 'price': 6, 'section': '猫猫投喂', 'aliases': ('猫薄荷', '薄荷饼干'), 'note': '会让猫耳抖一下的薄荷点心', 'affinity_hint': '特殊投喂：玩笑/放松语境可 +1，过度逗弄或越界时 delta=0'},
+    {'slug': 'cream_pudding', 'name': '奶油布丁', 'price': 7, 'section': '猫猫投喂', 'aliases': ('布丁', '猫猫布丁'), 'note': '甜口安抚小甜品', 'affinity_hint': '安抚向投喂：温柔照顾语境可 +1 或 +2'},
+    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 8, 'section': '猫猫投喂', 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐', 'affinity_hint': '高价值投喂：接受且上下文亲近时可 +2，极少数特别场景可 +3'},
+    {'slug': 'seafood_platter', 'name': '深海拼盘', 'price': 12, 'section': '猫猫投喂', 'aliases': ('海鲜拼盘', '深海猫饭'), 'note': '金枪鱼、虾仁和鱼籽拼盘', 'affinity_hint': '高价值投喂：关系友好且认真投喂时可 +2，特别场景可 +3'},
+    {'slug': 'teaser_wand', 'name': '逗猫棒', 'price': 2, 'section': '猫猫玩具', 'aliases': ('羽毛逗猫棒',), 'note': '经典高互动玩具', 'affinity_hint': '互动玩具：轻松玩闹可 +1，命令式/烦人使用 delta=0'},
+    {'slug': 'yarn_ball', 'name': '毛线球', 'price': 3, 'section': '猫猫玩具', 'aliases': ('毛线团',), 'note': '滚来滚去的彩色毛线球', 'affinity_hint': '陪伴玩具：自然玩耍可 +1'},
+    {'slug': 'laser_pointer', 'name': '激光笔', 'price': 4, 'section': '猫猫玩具', 'aliases': ('小红点', '红点笔'), 'note': '追逐小红点专用', 'affinity_hint': '高互动玩具：活泼玩梗可 +1，过度戏弄 delta=0'},
+    {'slug': 'bell_mouse', 'name': '铃铛小鼠', 'price': 5, 'section': '猫猫玩具', 'aliases': ('小鼠玩具', '铃铛鼠'), 'note': '会叮铃响的仿真小鼠', 'affinity_hint': '互动玩具：投其所好时可 +1'},
+    {'slug': 'feather_bell', 'name': '羽毛铃铛', 'price': 6, 'section': '猫猫玩具', 'aliases': ('羽毛铃',), 'note': '羽毛和铃声双重诱惑', 'affinity_hint': '高互动玩具：气氛合适可 +1 或 +2'},
+    {'slug': 'cardboard_castle', 'name': '纸箱城堡', 'price': 10, 'section': '猫猫玩具', 'aliases': ('纸箱', '猫猫城堡'), 'note': '可以占领一整晚的纸箱据点', 'affinity_hint': '高价值陪伴玩具：温柔布置/专属感强时可 +2'},
+    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'section': '猫猫玩具', 'aliases': ('紫麦', '紫色麦克风'), 'note': '神秘的紫色麦克风', 'affinity_hint': '超高价值特殊道具：若 Alyx 真正接受，通常 +2，可在强情绪/特殊纪念场景 +3；仍可因越界或语境不合拒绝'},
 )
 
 
@@ -67,13 +77,19 @@ def find_product(name: str) -> dict[str, Any] | None:
 
 
 def format_shop() -> str:
-    lines = [
-        f'【{CAT_STORE_NAME}】',
-        '购买：购买 <名称> [数量]，例如：购买 小鱼干 3',
-    ]
+    lines = [f'【{CAT_STORE_NAME}】']
+    current_section = ''
     for product in CAT_FEEDING_PRODUCTS:
+        section = str(product.get('section') or '猫猫投喂')
+        if section != current_section:
+            if current_section:
+                lines.append('')
+            lines.append(f'【{section}】')
+            current_section = section
         lines.append(f"- {product['name']}：{int(product['price'])} 功勋｜{product.get('note') or ''}")
-    return '\n'.join(lines)[:1500]
+    lines.append('')
+    lines.append('购买：购买 <名称> [数量]，例如：购买 小鱼干 3')
+    return '\n'.join(lines)[:2200]
 
 
 def purchase_item(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -209,6 +225,6 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
         lines.append('当前可用于投喂的库存：' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
     else:
         lines.append('当前可用于投喂的库存：无')
-    lines.append('投喂好感参考：小鱼干低概率 +1；猫条中概率 +1；猫罐头/冻干较高概率 +1；金枪鱼罐头高概率 +1、特别贴合可 +2；豪华猫饭高价值投喂可 +2、极少数特别场景可 +3；紫色心情是超高价值特殊道具，接受时通常 +2、强情绪/纪念场景可 +3。以上都不是必涨，拒绝或语境普通时仍可 delta=0。')
+    lines.append('投喂/玩具好感参考：小鱼干低概率 +1；猫条中概率 +1；猫罐头/冻干较高概率 +1；金枪鱼罐头/三文鱼小方高概率 +1、特别贴合可 +2；猫薄荷饼干/奶油布丁看氛围可 +1 或 +2；豪华猫饭/深海拼盘高价值投喂可 +2、极少数特别场景可 +3；逗猫棒/毛线球/激光笔/铃铛小鼠/羽毛铃铛/纸箱城堡属于互动玩具，轻松自然玩闹时可小幅增加，命令式、烦人或越界使用仍 delta=0；紫色心情是超高价值特殊道具，接受时通常 +2、强情绪/纪念场景可 +3。以上都不是必涨，拒绝或语境普通时仍可 delta=0。')
     lines.append(f'好感度规则：拥有/使用投喂道具不代表好感度一定增加；必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生；需要购买时必须提示直接发送“{CAT_STORE_NAME}”或“购买 <名称> [数量]”，不要说去找 QQA/另一个机器人，也不要写成“猫猫商店”等非官方名称。不要声称已消耗道具，除非 Alyx 运行时提供了消耗结果。')
     return lines
