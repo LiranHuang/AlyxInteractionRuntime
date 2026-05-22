@@ -84,25 +84,44 @@ def test_high_value_crop_seed_products_are_registered_and_visible() -> None:
     assert ironblood_farm.SHOP_ALIASES['麦穗'] == '黄金麦穗种子'
 
 
-def test_high_value_crops_require_planting_specialization_levels() -> None:
-    novice = {'specialization': '', 'skills': {'planting': 999}, 'farm_coins': 999}
-    assert '需要种植户Lv5解锁' in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
-    assert '需要种植户Lv5解锁' in ironblood_farm._buy('u-test', novice, '农场购买 军需豆种子')
+def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
+    novice = {'specialization': '', 'skills': {'planting': 0}, 'farm_coins': 999}
+    assert '需要种植Lv5解锁' in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
+    assert '高收益作物' not in ironblood_farm._crop_unlock_block_reason(novice, '军需豆')
+    assert '需要种植Lv5解锁' in ironblood_farm._buy('u-test', novice, '农场购买 军需豆种子')
     assert '未解锁' in ironblood_farm._shop_item_line('军需豆种子', ironblood_farm.SHOP['军需豆种子'], novice)
 
+    non_specialized = {'specialization': '渔夫', 'skills': {'planting': 150}, 'farm_coins': 999}
+    assert ironblood_farm._skill_level(non_specialized, 'planting') == 5
+    assert ironblood_farm._crop_unlock_block_reason(non_specialized, '军需豆') == ''
+    assert '未解锁' not in ironblood_farm._shop_item_line('军需豆种子', ironblood_farm.SHOP['军需豆种子'], non_specialized)
+
+    captured_adds: dict[str, int] = {}
+    original_warehouse_apply_changes = ironblood_farm.warehouse_apply_changes
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda _uid, adds=None, **_kw: captured_adds.update(adds or {})
+        reply = ironblood_farm._buy('u-test', non_specialized, '农场购买 军需豆种子')
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
+    assert '购买成功：军需豆种子' in reply
+    assert '高收益作物' not in reply
+    assert captured_adds == {'farm:seed:军需豆': 3}
+
     original_available_seeds = ironblood_farm._available_seeds
+    original_warehouse_count = ironblood_farm._warehouse_count
+    original_warehouse_apply_changes = ironblood_farm.warehouse_apply_changes
     try:
         ironblood_farm._available_seeds = lambda _uid: [('军需豆种子', 3)]
-        reply = ironblood_farm._farm('u-test', {'fields': [{'slot': 1}], 'specialization': '', 'skills': {'planting': 999}}, '种田 军需豆')
+        ironblood_farm._warehouse_count = lambda _uid, name: 3 if name == '军需豆种子' else 0
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: None
+        reply = ironblood_farm._farm('u-test', {'fields': [{'slot': 1}], 'specialization': '渔夫', 'skills': {'planting': 150}, 'energy': 10}, '种田 军需豆')
     finally:
         ironblood_farm._available_seeds = original_available_seeds
-    assert '需要种植户Lv5解锁' in reply
+        ironblood_farm._warehouse_count = original_warehouse_count
+        ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
+    assert '已在 1 号农田种下 军需豆种子' in reply
 
-    planter = {'specialization': '种植户', 'skills': {'planting': 150}, 'farm_coins': 999}
-    assert ironblood_farm._skill_level(planter, 'planting') == 5
-    assert ironblood_farm._crop_unlock_block_reason(planter, '军需豆') == ''
-    assert '未解锁' not in ironblood_farm._shop_item_line('军需豆种子', ironblood_farm.SHOP['军需豆种子'], planter)
-    assert '需要种植户Lv10解锁' in ironblood_farm._crop_unlock_block_reason(planter, '黄金麦穗')
+    assert '需要种植Lv10解锁' in ironblood_farm._crop_unlock_block_reason(non_specialized, '黄金麦穗')
 
 
 def test_continuous_crop_yield_penalty_is_deterministic() -> None:
@@ -178,7 +197,7 @@ if __name__ == '__main__':
     test_military_bean_return_is_not_top_crop_outlier()
     test_care_speedup_is_five_percent_per_action()
     test_high_value_crop_seed_products_are_registered_and_visible()
-    test_high_value_crops_require_planting_specialization_levels()
+    test_level_unlocked_crops_do_not_require_planting_specialization()
     test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_order_streak_unlocks_title()

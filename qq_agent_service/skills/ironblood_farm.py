@@ -239,7 +239,7 @@ SPECIALIZATION_ALIASES = {'种植': '种植户', '农夫': '种植户', '钓鱼'
 SPECIALIZATION_SWITCH_COST = 80
 SPECIALIZATION_SKILL = {'种植户': 'planting', '渔夫': 'fishing', '后勤官': 'logistics', '工匠': 'crafting'}
 SKILL_LABELS = {'planting': '种植', 'fishing': '钓鱼', 'logistics': '后勤', 'crafting': '工匠'}
-PLANTING_SPECIALIZATION_CROP_UNLOCKS = {
+CROP_PLANTING_LEVEL_UNLOCKS = {
     '南瓜': 3,
     '甜菜': 3,
     '草莓': 5,
@@ -1068,23 +1068,22 @@ def _skill_text(u: dict[str, Any]) -> str:
 
 
 def _crop_unlock_level(crop_name: str) -> int:
-    return int(PLANTING_SPECIALIZATION_CROP_UNLOCKS.get(str(crop_name or ''), 0) or 0)
+    return int(CROP_PLANTING_LEVEL_UNLOCKS.get(str(crop_name or ''), 0) or 0)
 
 
 def _crop_unlock_text(crop_name: str) -> str:
     level = _crop_unlock_level(crop_name)
-    return f'种植户Lv{level}' if level > 0 else '无门槛'
+    return f'种植Lv{level}' if level > 0 else '无门槛'
 
 
 def _crop_unlock_block_reason(u: dict[str, Any], crop_name: str) -> str:
     level = _crop_unlock_level(crop_name)
     if level <= 0:
         return ''
-    current_spec = _specialization(u) or '未选择'
     current_level = _skill_level(u, 'planting')
-    if current_spec == '种植户' and current_level >= level:
+    if current_level >= level:
         return ''
-    return f'{crop_name} 属于高收益作物，需要种植户Lv{level}解锁；当前专精：{current_spec}，种植Lv{current_level}。'
+    return f'{crop_name} 需要种植Lv{level}解锁；当前种植Lv{current_level}。'
 
 
 def _growth_reduction_rate(planting_level: int) -> float:
