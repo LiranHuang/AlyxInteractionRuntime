@@ -53,7 +53,6 @@ def find_product(name: str) -> dict[str, Any] | None:
 def format_shop() -> str:
     lines = [
         f'【{CAT_STORE_NAME}】',
-        '说明：这里卖的是猫娘投喂道具。只有先用功勋购买并进入“我的资产”的道具，Alyx 才会把会话里的投喂当作有效候选；是否改变好感度由 QQMA 根据上下文判断，不是投喂就必涨。',
         '购买：购买道具 <名称> [数量]，例如：购买道具 小鱼干 3',
     ]
     for product in CAT_FEEDING_PRODUCTS:

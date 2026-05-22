@@ -41,8 +41,10 @@ def main() -> None:
             asset_service.change_merit('u-cat', available_delta=10, lifetime_earned_delta=10, reason='seed', tx_type='seed')
             shop = merit_system.try_handle('猫猫士多店', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(shop, dict) and shop.get('handled')
-            assert '小鱼干：1 功勋' in str(shop.get('reply') or '')
-            assert '投喂就必涨' in str(shop.get('reply') or '')
+            shop_reply = str(shop.get('reply') or '')
+            assert '小鱼干：1 功勋' in shop_reply
+            assert '这里卖的是猫娘投喂道具' not in shop_reply
+            assert '投喂就必涨' not in shop_reply
 
             bought = merit_system.try_handle('购买道具 小鱼干 2', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(bought, dict) and bought.get('handled')
