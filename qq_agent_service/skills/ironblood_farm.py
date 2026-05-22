@@ -587,7 +587,7 @@ def _farm_tv(days: int = 7) -> str:
         lines.append(f'{day_label}｜{weather}｜{_bonus_text(crop_bonus, fish_bonus)}｜{festival}')
         if offset == 0:
             lines.append(f'  {desc}')
-    lines.append('提示：丰收日/丰收肥料都只基于原产量加成，不互相乘算。')
+    lines.append('提示：丰收日/丰收肥料都只基于原产量加成，不互相乘算；暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力。')
     return '\n'.join(lines)[:1200]
 
 
@@ -2618,10 +2618,6 @@ def _chum_fishing(uid: str, u: dict[str, Any], text: str) -> str:
     return f'已打窝：消耗 {bait_name}×{FISH_CHUM_BAIT_COST}，接下来 {FISH_CHUM_USES} 次钓鱼生效：{desc}。可和钓鱼鱼饵叠加。'
 
 
-def _fishing_energy_cost(_weather_name: str, _spot_name: str) -> int:
-    return 1
-
-
 def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any] | None = None) -> str:
     fishing_level_before = _skill_level(u, 'fishing')
     spot_name, bait_name = _parse_fishing_request(text)
@@ -2629,7 +2625,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     if not ok:
         return f'【铁血农场｜钓鱼】{reason}\n发送“钓点”查看可用钓点。'
     weather, _, _, fish_bonus = _weather(_today())
-    energy_cost = _fishing_energy_cost(weather, spot_name)
+    energy_cost = 2 if weather == '暴雨' and spot_name in {'废弃码头', '深水区'} else 1
     if int(u.get('energy', 0) or 0) < energy_cost:
         return f'行动力不足，本次钓鱼需要 {energy_cost} 点，{_energy_next_recover_text(u)}。'
     spot = FISHING_SPOTS.get(spot_name, FISHING_SPOTS['池塘'])
