@@ -11,7 +11,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import all_routes, clear_route_pending, update_route_cursor
+from qq_agent_service.app.qqma_session_routes import all_routes, update_route_cursor
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -78,22 +78,9 @@ def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: d
     return [uid] if uid else []
 
 
-def pending_routes() -> list[dict[str, Any]]:
-    now_ms = int(time.time() * 1000)
-    routes: list[dict[str, Any]] = []
-    for route in all_routes():
-        try:
-            pending_until = int(route.get('pending_reply_until_ms') or 0)
-        except Exception:
-            pending_until = 0
-        if pending_until > now_ms:
-            routes.append(route)
-    return routes
-
-
 def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
     delivered = 0
-    for route in pending_routes():
+    for route in all_routes():
         route_key = str(route.get('route_key') or '').strip()
         session_id = str(route.get('session_id') or '').strip()
         if not route_key or not session_id:
@@ -120,7 +107,7 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
             text, metadata = _normalized_output(output)
             if not text:
                 update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
-                audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, pending_kept=True)
+                audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
                 continue
             scene = str(route.get('scene') or '').strip()
             if dry_run:
@@ -167,7 +154,6 @@ def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
             success = bool(sent.get('success', False))
             if success or bool(sent.get('skipped', False)):
                 update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
-                clear_route_pending(route_key)
                 delivered += 1
             audit(
                 'qqma_mirror_output_handled',
