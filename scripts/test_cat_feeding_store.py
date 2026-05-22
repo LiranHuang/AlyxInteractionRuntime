@@ -66,7 +66,7 @@ def main() -> None:
             assert wallet.get('available') == 6
             inv = cat_feeding.injection_context('u-cat')
             assert inv.get('total_count') == 2
-            assert inv.get('items') == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1}]
+            assert inv.get('items') == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1, 'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1'}]
 
             assets = merit_system.try_handle('我的资产', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(assets, dict) and assets.get('handled')
@@ -91,6 +91,8 @@ def main() -> None:
             lines = '\n'.join(cat_feeding.injection_lines(missing))
             assert '当前可用于投喂的库存：无' in lines
             assert '不代表好感度一定增加' in lines
+            assert '小鱼干低概率 +1' in lines
+            assert '豪华猫饭高价值投喂可 +2、极少数特别场景可 +3' in lines
             assert '猫猫士多店' in lines
             assert cat_feeding.canonicalize_cat_store_terms('再去猫猫商店进货喵') == '再去猫猫士多店进货喵'
 

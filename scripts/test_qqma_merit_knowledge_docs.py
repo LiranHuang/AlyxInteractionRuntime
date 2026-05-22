@@ -24,6 +24,18 @@ def test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs():
     assert '不是不同角色' in docs['readme'] and '不要说“去找 QQA”' in docs['readme']
 
 
+def test_cat_feeding_affinity_tier_rules_are_in_qqma_knowledge_docs():
+    current = CURRENT.read_text(encoding='utf-8')
+    assets = (ROOT / 'assets_merit_arsenal.md').read_text(encoding='utf-8')
+    for text in (current, assets):
+        assert '小鱼干低概率 +1' in text
+        assert '猫条中概率 +1' in text
+        assert '金枪鱼罐头高概率 +1、特别贴合可 +2' in text
+        assert '豪华猫饭可 +2、极少数特别场景可 +3' in text
+        assert '紫色心情' in text and '+3' in text
+        assert '不是必涨' in text
+
+
 def test_weekly_merit_salary_priority_is_in_qqma_knowledge_docs():
     files = [
         ROOT / 'assets_merit_arsenal.md',
@@ -43,5 +55,6 @@ def test_weekly_merit_salary_priority_is_in_qqma_knowledge_docs():
 
 if __name__ == '__main__':
     test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs()
+    test_cat_feeding_affinity_tier_rules_are_in_qqma_knowledge_docs()
     test_weekly_merit_salary_priority_is_in_qqma_knowledge_docs()
     print('OK: QQMA merit salary-priority knowledge docs verified')

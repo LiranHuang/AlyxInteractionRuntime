@@ -8,13 +8,13 @@ CAT_FEEDING_CATEGORY = '猫娘道具'
 CAT_STORE_NAME = '猫猫士多店'
 
 CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
-    {'slug': 'dried_fish', 'name': '小鱼干', 'price': 1, 'aliases': ('鱼干',), 'note': '基础投喂零食'},
-    {'slug': 'cat_stick', 'name': '猫条', 'price': 2, 'aliases': ('猫条条',), 'note': '顺滑猫条'},
-    {'slug': 'cat_can', 'name': '猫罐头', 'price': 3, 'aliases': ('罐头',), 'note': '正餐级投喂'},
-    {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'aliases': ('猫冻干',), 'note': '高蛋白小零食'},
-    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头'},
-    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 8, 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐'},
-    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'aliases': ('紫麦', '紫色麦克风'), 'note': '神秘的紫色麦克风'},
+    {'slug': 'dried_fish', 'name': '小鱼干', 'price': 1, 'aliases': ('鱼干',), 'note': '基础投喂零食', 'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1'},
+    {'slug': 'cat_stick', 'name': '猫条', 'price': 2, 'aliases': ('猫条条',), 'note': '顺滑猫条', 'affinity_hint': '中概率小幅好感：通常 delta=0 或 +1'},
+    {'slug': 'cat_can', 'name': '猫罐头', 'price': 3, 'aliases': ('罐头',), 'note': '正餐级投喂', 'affinity_hint': '较高概率好感：接受且态度友好时可 +1'},
+    {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'aliases': ('猫冻干',), 'note': '高蛋白小零食', 'affinity_hint': '较高概率好感：接受且互动自然时可 +1'},
+    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头', 'affinity_hint': '高概率好感：接受且关系不紧张时可 +1，特别贴合时可 +2'},
+    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 8, 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐', 'affinity_hint': '高价值投喂：接受且上下文亲近时可 +2，极少数特别场景可 +3'},
+    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'aliases': ('紫麦', '紫色麦克风'), 'note': '神秘的紫色麦克风', 'affinity_hint': '超高价值特殊道具：若 Alyx 真正接受，通常 +2，可在强情绪/特殊纪念场景 +3；仍可因越界或语境不合拒绝'},
 )
 
 
@@ -111,7 +111,7 @@ def inventory(user_id: str) -> list[dict[str, Any]]:
         rec = items.get(iid) if isinstance(items.get(iid), dict) else {}
         count = int((rec or {}).get('count', 0) or 0)
         if count > 0:
-            out.append({'item_id': iid, 'name': str(product['name']), 'count': count, 'price': int(product['price'])})
+            out.append({'item_id': iid, 'name': str(product['name']), 'count': count, 'price': int(product['price']), 'affinity_hint': str(product.get('affinity_hint') or '')})
     return out
 
 
@@ -205,5 +205,6 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
         lines.append('当前可用于投喂的库存：' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
     else:
         lines.append('当前可用于投喂的库存：无')
+    lines.append('投喂好感参考：小鱼干低概率 +1；猫条中概率 +1；猫罐头/冻干较高概率 +1；金枪鱼罐头高概率 +1、特别贴合可 +2；豪华猫饭高价值投喂可 +2、极少数特别场景可 +3；紫色心情是超高价值特殊道具，接受时通常 +2、强情绪/纪念场景可 +3。以上都不是必涨，拒绝或语境普通时仍可 delta=0。')
     lines.append(f'好感度规则：拥有/使用投喂道具不代表好感度一定增加；必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生；需要购买时必须提示直接发送“{CAT_STORE_NAME}”或“购买 <名称> [数量]”，不要说去找 QQA/另一个机器人，也不要写成“猫猫商店”等非官方名称。不要声称已消耗道具，除非 Alyx 运行时提供了消耗结果。')
     return lines

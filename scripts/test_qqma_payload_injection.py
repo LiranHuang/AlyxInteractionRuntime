@@ -162,7 +162,12 @@ def main() -> None:
     assert worker_req.get('user_recent_context', {}).get('path') == recent_context_path, 'user recent context missing from worker request'
     assert '【猫娘道具库存】' in group_message, 'cat-feeding inventory block missing'
     assert '小鱼干×2' in group_message, 'cat-feeding item count missing from prompt'
+    assert '投喂好感参考：小鱼干低概率 +1；猫条中概率 +1' in group_message, 'cat-feeding item-tier affinity guidance missing from message prompt'
+    assert '豪华猫饭高价值投喂可 +2、极少数特别场景可 +3' in group_message, 'expensive feeding affinity guidance missing from message prompt'
     assert 'Feeding inventory does not automatically increase affinity' in group_system, 'cat-feeding affinity guard missing from system prompt'
+    assert 'Different feeding items should have different affinity likelihood and magnitude' in group_system, 'cat-feeding tiered affinity system prompt missing'
+    assert '小鱼干 low chance +1, 猫条 medium chance +1' in group_system, 'cat-feeding low/mid tier guidance missing from system prompt'
+    assert '豪华猫饭 may +2 and rarely +3' in group_system, 'cat-feeding expensive tier guidance missing from system prompt'
     assert worker_req.get('cat_feeding_inventory', {}).get('total_count') == 2, 'cat-feeding inventory missing from worker request'
 
     group_memory_text = str(group_memory_path('987654321'))
