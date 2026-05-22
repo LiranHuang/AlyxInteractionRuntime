@@ -184,6 +184,9 @@ def main() -> None:
     assert 'Never say “QQMA cannot see consumption records”' in group_system, 'merit consumption record access guard missing'
     assert '1st, 6th, 11th... Alyx conversation of the day at 1 功勋 each' in group_system, 'Alyx chat merit charge rule missing from system prompt'
     assert 'asking the owner to run scripts' in group_system, 'owner-run-script prohibition context missing'
+    assert 'direct @ does not force a visible reply' in group_system, 'direct @ silence permission missing'
+    assert 'abusive, hostile, baiting, spammy, or emotionally negative with no actionable request' in group_system, 'negative direct-message NO_REPLY condition missing'
+    assert 'Do not stay silent for self-harm, urgent safety, moderation risk, concrete help requests, or factual/tool questions' in group_system, 'direct-message silence safety carve-out missing'
     lowered = group_system.lower()
     assert 'read-only' not in lowered and 'readonly' not in lowered, 'read-only wording still present'
     assert 'non-destructive scripts/helpers' not in group_system, 'old weak helper wording still present'
