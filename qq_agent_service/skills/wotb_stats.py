@@ -684,12 +684,12 @@ def chat_gate_wotb_identity_check(context: dict[str, Any], content: str) -> dict
     _log('group_card_game_id_candidates_extracted', {'group_id': group_id, 'user_id': user_id, 'candidate_count': len(candidates_text), 'prefix_valid': bool(prefix.get('prefix_valid'))})
     if not candidates_text:
         _log('chat_gate_card_game_id_not_found', {'group_id': group_id, 'user_id': user_id, 'decision': 'deny'})
-        return {'allowed': False, 'reply': '我没能从你的群名片里识别出游戏ID喵，请把群名片改成：分团/职务 + 游戏ID，例如：M团 动员兵 LeonYellow。', 'decision': 'deny'}
+        return {'allowed': False, 'reply': '我没能从你的群名片里识别出游戏ID喵，请把群名片改成：x团+【个性名】+游戏昵称。', 'decision': 'deny'}
 
     if not bool(prefix.get('prefix_valid')):
         _log('group_card_prefix_invalid', {'group_id': group_id, 'user_id': user_id, 'candidate_count': len(candidates_text)})
         _log('chat_gate_card_id_found_but_prefix_invalid', {'group_id': group_id, 'user_id': user_id, 'matched_game_id': candidates_text[0]})
-        return {'allowed': False, 'reply': f'我识别到了你的游戏ID：{candidates_text[0]}，但你的群名片开头没有合法分团/职务前缀喵，请改成例如：M团 动员兵 {candidates_text[0]}。', 'decision': 'deny'}
+        return {'allowed': False, 'reply': f'我识别到了你的游戏ID：{candidates_text[0]}，但你的群名片开头没有合法分团/职务前缀喵，请改成：x团+【个性名】+游戏昵称。', 'decision': 'deny'}
 
     bound = _find_binding_for_user({'group_id': group_id, 'user_id': user_id}, user_id) or {}
     bound_game_id = str(bound.get('nickname') or '')

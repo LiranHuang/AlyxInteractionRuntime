@@ -148,7 +148,7 @@ def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', r
     activate(gid, uid)
     content = (
         f'系统通知：新成员 @{uid} 刚加入群 {gid}。'
-        '请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“分团 + 游戏ID”，并邀请新人有问题直接说。'
+        '请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“x团+【个性名】+游戏昵称”，并邀请新人有问题直接说。'
     )
     if welcome_text:
         content += f'\nQQA已经发送的欢迎语：{welcome_text[:500]}'

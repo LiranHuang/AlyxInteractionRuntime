@@ -74,9 +74,9 @@ def _build_message(user_id: str, pending_item: dict[str, Any] | None, rename_res
         division = str(pending.get('division') or '').strip()
         game_id = str(pending.get('game_id') or '').strip()
         if bool(rename.get('card_update_success', False)):
-            return base + f"\n已根据你的申请信息设置群名片：\n{card}\n\n你也可以在分团后加入个性化前缀，例如：\n{division} 动员兵 {game_id}\n\n发送 help / 帮助 可以查看 Alyx 功能。"
-        return base + f"\n我识别到你的信息是：\n{card}\n\n但暂时没能自动修改群名片，请手动改成：\n{card}\n\n你也可以在分团后加入个性化前缀，例如：\n{division} 动员兵 {game_id}"
-    return base + "\n请将群名片改成：\n分团 + 游戏ID\n\n例如：\nM团 LeonYellow\nV团 动员兵 CN_BlackOrWhite\n\n发送 help / 帮助 可以查看 Alyx 功能。"
+            return base + f"\n已根据你的申请信息设置群名片：\n{card}\n\n推荐名片格式：\nx团+【个性名】+游戏昵称\n\n发送 help / 帮助 可以查看 Alyx 功能。"
+        return base + f"\n我识别到你的信息是：\n{card}\n\n但暂时没能自动修改群名片，请手动改成：\n{card}\n\n推荐名片格式：\nx团+【个性名】+游戏昵称"
+    return base + "\n请将群名片改成：\nx团+【个性名】+游戏昵称\n\n发送 help / 帮助 可以查看 Alyx 功能。"
 
 
 def _external_cfg(group_id: str) -> dict[str, Any]:
