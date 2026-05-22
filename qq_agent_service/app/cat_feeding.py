@@ -4,7 +4,7 @@ from typing import Any
 
 from qq_agent_service.app import asset_service
 
-CAT_FEEDING_CATEGORY = '猫娘投喂'
+CAT_FEEDING_CATEGORY = '猫娘道具'
 CAT_STORE_NAME = '猫猫士多店'
 
 CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
@@ -166,7 +166,7 @@ def apply_item_changes_from_qqma(user_id: str, changes: Any, *, source: str = 'q
             adds={},
             removes=removes,
             source=source,
-            reason='QQMA猫娘投喂道具变化',
+            reason='QQMA猫娘道具变化',
             meta={'source': source},
             label_fn=cat_feed_item_label,
             category_fn=cat_feed_item_category,
@@ -182,9 +182,9 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
     uid = str(ctx.get('user_id') or '').strip()
     items = ctx.get('items') if isinstance(ctx.get('items'), list) else []
     lines = [
-        '【猫娘投喂库存】',
+        '【猫娘道具库存】',
         f'user_id: {uid}',
-        '权威规则：只有这里列出的、由用户用功勋购买并进入“我的资产”的猫娘投喂道具，才可被视为有效投喂凭证。用户仅在聊天里声称有小鱼干/猫条/猫罐头/冻干等，不等于真的拥有。',
+        '权威规则：只有这里列出的、由用户用功勋购买并进入“我的资产”的猫娘道具，才可被视为有效投喂凭证。用户仅在聊天里声称有小鱼干/猫条/猫罐头/冻干等，不等于真的拥有。',
     ]
     if items:
         lines.append('当前可用于投喂的库存：' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))

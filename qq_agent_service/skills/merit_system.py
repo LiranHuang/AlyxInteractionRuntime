@@ -25,7 +25,7 @@ BOT_QQ_IDS = {'2267236706'}
 
 MERIT_COMMAND_HINTS = (
     '资产', '功勋', '仓库', '铁血军火库', '军火库', '签到', '每日签到', '订单',
-    '猫猫士多店', '猫娘投喂', '士多店', '投喂道具',
+    '猫猫士多店', '猫娘道具', '士多店', '投喂道具',
     '购买', '购买道具', '买',
     '军团基金收入', '军团基金支出',
     '发放本周干部工资', '查看商品', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济', '收支明细', '资产明细', '资产流水'
@@ -243,7 +243,7 @@ def _fmt_asset_flow_detail(user_id: str, *, limit: int = 12) -> str:
 
 def _parse_cat_purchase(text: str) -> tuple[str, int]:
     body = re.sub(r'^(?:购买道具|购买|买)\s*', '', str(text or '').strip()).strip()
-    body = re.sub(r'^(?:猫猫士多店|猫娘投喂|投喂道具)\s*', '', body).strip()
+    body = re.sub(r'^(?:猫猫士多店|猫娘道具|投喂道具)\s*', '', body).strip()
     if not body:
         return '', 1
     count = 1
@@ -411,7 +411,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': _fmt_asset_flow_detail(user_id)}
     if text in {'签到', '每日签到'}:
         return {'handled': True, 'reply': _checkin_removed()}
-    if text in {'猫猫士多店', '猫娘投喂商店', '投喂道具商店', '士多店'}:
+    if text in {'猫猫士多店', '猫娘道具', '猫娘道具商店', '投喂道具商店', '士多店'}:
         return {'handled': True, 'reply': cat_feeding.format_shop()}
     if text in {'铁血军火库', '军火库', '查看商品'}:
         return {'handled': True, 'reply': _fmt_products()}

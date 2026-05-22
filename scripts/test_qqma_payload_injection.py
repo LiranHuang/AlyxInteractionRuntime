@@ -66,7 +66,7 @@ def build_payload(*, group_id: str) -> dict:
             'enabled': True,
             'user_id': user_id,
             'store': '猫猫士多店',
-            'category': '猫娘投喂',
+            'category': '猫娘道具',
             'items': [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1}],
             'total_count': 2,
             'policy': 'Only purchased cat-feeding items count.',
@@ -125,7 +125,7 @@ def main() -> None:
     assert recent_context_path in group_message, 'single-user recent context path missing from actual message text'
     assert '上一次我说喜欢短回复' in group_message, 'single-user previous turns missing from actual message text'
     assert worker_req.get('user_recent_context', {}).get('path') == recent_context_path, 'user recent context missing from worker request'
-    assert '【猫娘投喂库存】' in group_message, 'cat-feeding inventory block missing'
+    assert '【猫娘道具库存】' in group_message, 'cat-feeding inventory block missing'
     assert '小鱼干×2' in group_message, 'cat-feeding item count missing from prompt'
     assert 'Feeding inventory does not automatically increase affinity' in group_system, 'cat-feeding affinity guard missing from system prompt'
     assert worker_req.get('cat_feeding_inventory', {}).get('total_count') == 2, 'cat-feeding inventory missing from worker request'

@@ -44,7 +44,7 @@ def main() -> None:
             assert isinstance(shop, dict) and shop.get('handled')
             shop_reply = str(shop.get('reply') or '')
             assert '小鱼干：1 功勋' in shop_reply
-            assert '这里卖的是猫娘投喂道具' not in shop_reply
+            assert '这里卖的是猫娘道具' not in shop_reply
             assert '投喂就必涨' not in shop_reply
 
             bought = merit_system.try_handle('购买道具 小鱼干 2', {'user_id': 'u-cat', 'group_id': 'g1'})
@@ -60,7 +60,7 @@ def main() -> None:
 
             assets = merit_system.try_handle('我的资产', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(assets, dict) and assets.get('handled')
-            assert '【猫娘投喂】小鱼干×2' in str(assets.get('reply') or '')
+            assert '【猫娘道具】小鱼干×2' in str(assets.get('reply') or '')
 
             normalized = normalize_model_reply_with_metadata('{"user_id":"12345","reply":"吃掉了喵","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[{"item_id":"cat_feed:dried_fish","name":"小鱼干","delta":-1,"reason":"feeding_accepted"}]}')
             changes = normalized.get('metadata', {}).get('item_changes')
