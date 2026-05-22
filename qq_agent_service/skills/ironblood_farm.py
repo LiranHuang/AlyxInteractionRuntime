@@ -35,6 +35,7 @@ SCARECROW_STEAL_BLOCK_RATE = 0.20
 SCARECROW_PRICE_INCREMENT = 20
 CARE_SPEEDUP_RATE = 0.05
 RAIN_AUTO_WATER_WEATHERS = {'小雨', '暴雨'}
+ORDER_REQUEST_COUNT_RANGE = (2, 5)
 CONTINUOUS_CROP_DISEASE_RATE = 0.15
 CONTINUOUS_CROP_DISEASE_MAX = 0.60
 CONTINUOUS_CROP_YIELD_PENALTY_MAX = 3
@@ -2294,11 +2295,15 @@ def _npc_commission(uid: str, u: dict[str, Any]) -> str:
     reward = _commission_reward(u, base_reward)
     reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
     reward_note = _farm_coin_reward_note(base_reward, logistics_level=logistics_level, shipping_multiplier=multiplier)
+    npc_name = str(commission.get('npc') or '今日委托')
+    header = _farm_task_header('今日委托', npc_name)
+    commission_line = str(commission.get('line') or '').strip()
     if commission.get('done'):
-        return f'【农场委托】{commission.get("npc")} 今日委托已完成。需求：{req_text}'
+        return f'{header}已完成。\n需求：{req_text}'
     missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
     if missing:
-        return f'【农场委托】{commission.get("npc")}：{commission.get("line")}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
+        line_text = f'\n{commission_line}' if commission_line else ''
+        return f'{header}{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
     try:
         _warehouse_remove_bases(uid, req, reason='farm_npc_commission')
     except WarehouseError:
@@ -2308,7 +2313,7 @@ def _npc_commission(uid: str, u: dict[str, Any]) -> str:
     _stat(u, 'npc_commissions_done')
     _gain_skill(u, 'logistics')
     _title(u); u['updated_at'] = beijing_iso()
-    return f'【农场委托】完成 {commission.get("npc")} 的委托：交付 {req_text}，获得农场币 {reward}{reward_note}。'
+    return f'{header}完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。'
 
 
 def _disaster_reply(uid: str, u: dict[str, Any], text: str) -> str:
@@ -3128,9 +3133,18 @@ def _order_for(uid: str, today: str) -> dict[str, Any]:
     rng = _rng_for('order', uid, today)
     event = dict(rng.choice(ORDER_EVENTS))
     req = {}
+    min_count, max_count = ORDER_REQUEST_COUNT_RANGE
     for item in rng.sample(['小麦', '土豆', '番茄', '玉米', '水稻', '胡萝卜', '甜菜', '鲤鱼', '鲫鱼', '鲈鱼', '螺丝'], 2):
-        req[item] = rng.randint(1, 3)
+        req[item] = rng.randint(min_count, max_count)
     return {'date': today, 'event': event.get('title', '今日订单'), 'line': event.get('line', ''), 'req': req, 'farm_coins': rng.randint(24, 36), 'done': False}
+
+
+def _farm_task_header(kind: str, title: str = '') -> str:
+    clean_kind = str(kind or '').strip()
+    clean_title = str(title or '').strip()
+    if not clean_title or clean_title == clean_kind:
+        return f'【{clean_kind}】'
+    return f'【{clean_kind}｜{clean_title}】'
 
 
 def _order(uid: str, u: dict[str, Any]) -> str:
@@ -3141,8 +3155,9 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
     event_title = str(order.get('event') or '今日订单')
     event_line = str(order.get('line') or '').strip()
+    header = _farm_task_header('今日订单', event_title)
     if order.get('done'):
-        return f'【今日订单｜{event_title}】已完成。需求：{req_text}'
+        return f'{header}已完成。\n需求：{req_text}'
     missing = [f'{k}×{int(v)-_warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < int(v)]
     base_reward = int(order.get('farm_coins') or order.get('coins') or 30)
     warehouse_level = _building_level(u, '谷仓')
@@ -3153,7 +3168,7 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     reward_note = _farm_coin_reward_note(base_reward, warehouse_level=warehouse_level, logistics_level=logistics_level, shipping_multiplier=multiplier)
     if missing:
         line_text = f'\n{event_line}' if event_line else ''
-        return f'【今日订单｜{event_title}】{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
+        return f'{header}{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
     try:
         _warehouse_remove_bases(uid, {str(k): int(v) for k, v in req.items()}, reason='farm_order')
     except WarehouseError:
@@ -3169,7 +3184,7 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     _stat(u, 'orders_done'); _gain_skill(u, 'logistics'); _title(u); u['updated_at'] = beijing_iso()
     streak_note = f'｜连续委托 {streak} 天'
     title_note = '，解锁称号：连续履约人' if streak == 3 else ('，解锁称号：委托连胜王' if streak == 7 else '')
-    return f'订单完成！【{event_title}】交付 {req_text}，获得农场币 {reward}{reward_note}{streak_note}{title_note}。'
+    return f'{header}完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}{streak_note}{title_note}。'
 
 
 def _logistics_scope(ctx: dict[str, Any]) -> str:

@@ -221,10 +221,17 @@ def test_today_order_and_commission_event_pools_are_expanded() -> None:
     assert order.get('event')
     assert order.get('line')
     assert len(order.get('req', {})) == 2
+    assert min(order.get('req', {}).values()) >= ironblood_farm.ORDER_REQUEST_COUNT_RANGE[0]
+    assert max(order.get('req', {}).values()) <= ironblood_farm.ORDER_REQUEST_COUNT_RANGE[1]
     commission = ironblood_farm._daily_commission('u-event', '2026-05-22')
     assert commission.get('npc')
     assert commission.get('line')
     assert commission.get('req')
+
+
+def test_farm_task_header_avoids_duplicate_default_title() -> None:
+    assert ironblood_farm._farm_task_header('今日订单', '今日订单') == '【今日订单】'
+    assert ironblood_farm._farm_task_header('今日订单', '夜训加餐') == '【今日订单｜夜训加餐】'
 
 
 def test_today_order_event_text_is_displayed() -> None:
@@ -237,6 +244,24 @@ def test_today_order_event_text_is_displayed() -> None:
         ironblood_farm._warehouse_count_base = original_count
     assert '【今日订单｜测试订单事件】' in reply
     assert '这是一条测试订单剧情。' in reply
+    assert '\n需求：小麦×1' in reply
+    assert '\n奖励：农场币 ' in reply
+    assert '\n还缺：小麦×1' in reply
+
+
+def test_today_commission_uses_unified_display_format() -> None:
+    original_count = ironblood_farm._warehouse_count_base
+    try:
+        ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
+        user = {'npc_commission': {'date': ironblood_farm._today(), 'npc': '测试委托人', 'line': '这是一条测试委托剧情。', 'req': {'土豆': 2}, 'farm_coins': 20, 'done': False}, 'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        reply = ironblood_farm._npc_commission('u1', user)
+    finally:
+        ironblood_farm._warehouse_count_base = original_count
+    assert '【今日委托｜测试委托人】' in reply
+    assert '这是一条测试委托剧情。' in reply
+    assert '\n需求：土豆×2' in reply
+    assert '\n奖励：农场币 ' in reply
+    assert '\n还缺：土豆×2' in reply
 
 
 def test_order_streak_unlocks_title() -> None:
@@ -282,7 +307,9 @@ if __name__ == '__main__':
     test_rain_weather_auto_waters_planted_fields_once()
     test_manual_watering_after_rain_auto_watering_is_not_needed()
     test_today_order_and_commission_event_pools_are_expanded()
+    test_farm_task_header_avoids_duplicate_default_title()
     test_today_order_event_text_is_displayed()
+    test_today_commission_uses_unified_display_format()
     test_order_streak_unlocks_title()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')
