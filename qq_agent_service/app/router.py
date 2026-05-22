@@ -350,6 +350,17 @@ def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, i
     return payload
 
 
+def _is_low_value_passive_game_troubleshooting(text: str) -> bool:
+    clean = re.sub(r'\s+', '', str(text or '')).strip().lower()
+    if not clean:
+        return False
+    if any(marker in clean for marker in ['alyx', '@alyx', '猫猫', '宝贝', '宝宝']):
+        return False
+    game_terms = ['ue5', '虚幻5', '虚幻五', '测试服', '车库', '银币线', '金币车', '这车', '那车']
+    trouble_terms = ['找不到', '搜不到', '没有', '没了', '删掉', '在哪', '哪里', '为啥', '为什么', '怎么', '打不开', '无限吗']
+    return any(term in clean for term in game_terms) and any(term in clean for term in trouble_terms)
+
+
 def _submit_observed_non_at_to_qqma(
     *,
     content: str,
@@ -370,6 +381,9 @@ def _submit_observed_non_at_to_qqma(
     events: list[dict] = []
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
+        return events
+    if not force_team_match_tool and _is_low_value_passive_game_troubleshooting(text):
+        events.append({'event_type': 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text)}})
         return events
     team_tool_context = {
         'enabled': True,

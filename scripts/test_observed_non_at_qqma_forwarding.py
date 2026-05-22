@@ -493,6 +493,22 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
     assert started == []
     assert any(name == 'non_at_group_observed_queue_blocked_memory_missing' for name, _ in events)
 
+def test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '1990236739', '111840729', 'UE5版本找不到这车',
+            message_id='observed-ue5-troubleshooting', display_name='总部 MEME___', raw_text='UE5版本找不到这车',
+        )
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
 def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
     calls: list[dict] = []
     patches = _base_patches(calls)
@@ -574,5 +590,6 @@ if __name__ == '__main__':
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
     test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()
+    test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma()
     test_napcat_team_match_keyword_short_text_queues_even_without_memory_record()
     print('OK: observed non-at QQMA forwarding verified')
