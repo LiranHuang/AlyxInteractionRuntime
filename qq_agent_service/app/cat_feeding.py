@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from qq_agent_service.app import asset_service
+from qq_agent_service.app.merit_economy import fund_receive_user
 
 CAT_FEEDING_CATEGORY = '猫娘道具'
 CAT_STORE_NAME = '猫猫士多店'
@@ -85,11 +86,14 @@ def purchase_item(user_id: str, product_name: str, *, count: int = 1) -> tuple[d
         raise asset_service.AssetError('unknown cat feeding item')
     price = int(product['price']) * qty
     iid = item_id(str(product['slug']))
-    wallet, tx = asset_service.purchase_with_items(
+    reason = f"商店购买：{CAT_STORE_NAME} {product['name']}×{qty}"
+    wallet, tx = fund_receive_user(uid, price, reason, operator_user_id='cat_feeding', tx_type='store_purchase')
+    asset_service.apply_item_changes(
         uid,
-        price=price,
-        item_adds={iid: qty},
-        reason=f"猫猫士多店购买：{product['name']}×{qty}",
+        adds={iid: qty},
+        source='store_purchase',
+        reason=reason,
+        meta={'fund_tx_id': tx.get('tx_id'), 'store': CAT_STORE_NAME, 'price_merit': price},
         label_fn=cat_feed_item_label,
         category_fn=cat_feed_item_category,
     )

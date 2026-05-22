@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from qq_agent_service.app import asset_service, cat_feeding
+from qq_agent_service.app.merit_economy import fund_receive_user
 from qq_agent_service.app.user_warehouse import item_category, item_label
 
 NIUNIU_ITEM_PRICES: dict[str, int] = {
@@ -106,11 +107,14 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
     if not product:
         raise asset_service.AssetError('unknown purchase item')
     price = int(product['price']) * qty
-    wallet, tx = asset_service.purchase_with_items(
+    reason = f"商店购买：{product['store']} {product['name']}×{qty}"
+    wallet, tx = fund_receive_user(user_id, price, reason, operator_user_id='asset_market', tx_type='store_purchase')
+    asset_service.apply_item_changes(
         user_id,
-        price=price,
-        item_adds={str(product['item_id']): qty},
-        reason=f"我的资产购买：{product['name']}×{qty}",
+        adds={str(product['item_id']): qty},
+        source='store_purchase',
+        reason=reason,
+        meta={'fund_tx_id': tx.get('tx_id'), 'store': product.get('store'), 'price_merit': price},
         label_fn=item_label,
         category_fn=item_category,
     )

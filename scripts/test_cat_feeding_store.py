@@ -4,40 +4,46 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import asset_service, cat_feeding
+from qq_agent_service.app import asset_service, cat_feeding, merit_economy
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.skills import merit_system
 
 
-def _patch_assets(root: Path):
+def _patch_state(root: Path):
     old = (
         asset_service.ASSETS_PATH,
         asset_service.LOCK_PATH,
         asset_service.LEGACY_WALLETS_PATH,
         asset_service.LEGACY_WAREHOUSE_PATH,
         asset_service.LEGACY_ORDERS_PATH,
+        merit_economy.ECONOMY_PATH,
+        merit_economy.LOCK_PATH,
     )
     asset_service.ASSETS_PATH = root / 'assets.json'
     asset_service.LOCK_PATH = root / 'assets.lock'
     asset_service.LEGACY_WALLETS_PATH = root / 'wallets.json'
     asset_service.LEGACY_WAREHOUSE_PATH = root / 'user_warehouse.json'
     asset_service.LEGACY_ORDERS_PATH = root / 'orders.json'
+    merit_economy.ECONOMY_PATH = root / 'economy_accounts.json'
+    merit_economy.LOCK_PATH = root / 'economy_accounts.lock'
     return old
 
 
-def _restore_assets(old) -> None:
+def _restore_state(old) -> None:
     (
         asset_service.ASSETS_PATH,
         asset_service.LOCK_PATH,
         asset_service.LEGACY_WALLETS_PATH,
         asset_service.LEGACY_WAREHOUSE_PATH,
         asset_service.LEGACY_ORDERS_PATH,
+        merit_economy.ECONOMY_PATH,
+        merit_economy.LOCK_PATH,
     ) = old
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as td:
-        old = _patch_assets(Path(td))
+        old = _patch_state(Path(td))
         try:
             asset_service.change_merit('u-cat', available_delta=10, lifetime_earned_delta=10, reason='seed', tx_type='seed')
             shop = merit_system.try_handle('猫猫士多店', {'user_id': 'u-cat', 'group_id': 'g1'})
@@ -64,6 +70,9 @@ def main() -> None:
 
             wallet = asset_service.get_wallet('u-cat')
             assert wallet.get('available') == 6
+            econ = merit_economy.load_economy_unlocked()
+            assert econ['fund']['balance'] == merit_economy.INITIAL_LEGION_FUND + 4, econ['fund']
+            assert [row.get('amount') for row in econ.get('transactions', []) if row.get('type') == 'store_purchase'] == [2, 2], econ.get('transactions')
             inv = cat_feeding.injection_context('u-cat')
             assert inv.get('total_count') == 2
             assert inv.get('items') == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1, 'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1'}]
@@ -99,7 +108,7 @@ def main() -> None:
             old_store_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')
             assert old_store_reply.get('reply') == '再去猫猫士多店进货喵'
         finally:
-            _restore_assets(old)
+            _restore_state(old)
     print('OK: cat feeding store and inventory injection verified')
 
 

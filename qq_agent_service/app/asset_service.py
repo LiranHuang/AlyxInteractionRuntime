@@ -328,16 +328,6 @@ def merit_item_transaction(user_id: str, *, merit_delta: int = 0, lifetime_earne
     return after, tx
 
 
-def purchase_with_items(user_id: str, *, price: int, item_adds: dict[str, int], reason: str, order_id: str | None = None, label_fn=None, category_fn=None) -> tuple[dict[str, Any], dict[str, Any]]:
-    uid = str(user_id or '').strip(); amt = int(price or 0)
-    if amt <= 0:
-        raise AssetError('amount must be positive')
-    try:
-        return merit_item_transaction(user_id, merit_delta=-amt, lifetime_spent_delta=amt, item_adds=item_adds, reason=reason, tx_type='purchase', order_id=order_id, label_fn=label_fn, category_fn=category_fn)
-    except AssetError:
-        raise
-
-
 def get_orders() -> dict[str, Any]:
     with AssetLock():
         data = load_unlocked(); save_unlocked(data)
