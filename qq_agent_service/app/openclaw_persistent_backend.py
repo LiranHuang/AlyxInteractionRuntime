@@ -15,7 +15,7 @@ from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.sticker_service import sticker_prompt_catalog
 from qq_agent_service.app.user_profile_service import summarize_user_profile
-from qq_agent_service.app.qqma_session_routes import record_turn, session_key_for_route, upsert_route
+from qq_agent_service.app.qqma_session_routes import mark_route_pending, record_turn, route_key_for, session_key_for_route, upsert_route
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -835,14 +835,20 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 _log('system_presence_retry_succeeded', {'conversation_id': conversation_id, 'session_key': session_key})
     run_id_for_turn = str(parsed.get('run_id') or '')
     if run_id_for_turn:
+        scene_for_turn = 'group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private'
+        group_id_for_turn = (payload.get('group') or {}).get('group_id')
+        user_id_for_turn = (payload.get('user') or {}).get('user_id')
         record_turn(
             run_id=run_id_for_turn,
             session_id=session_key,
-            scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
-            group_id=(payload.get('group') or {}).get('group_id'),
-            user_id=(payload.get('user') or {}).get('user_id'),
+            scene=scene_for_turn,
+            group_id=group_id_for_turn,
+            user_id=user_id_for_turn,
             inbound_message_id=str(payload.get('message_id') or payload.get('inbound_message_id') or ''),
         )
+        if bool(req.get('submit_only', False)):
+            pending_ttl_seconds = int(cfg.get('mirror_pending_ttl_seconds', 180) or 180)
+            mark_route_pending(route_key_for(scene_for_turn, group_id_for_turn, user_id_for_turn, lane), ttl_seconds=pending_ttl_seconds)
     if bool(parsed.get('reply_suppressed', False)):
         profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
         result = {

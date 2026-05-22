@@ -111,6 +111,41 @@ def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: in
         _write_json(ROUTES_PATH, data)
 
 
+def mark_route_pending(route_key: str, *, ttl_seconds: int = 180) -> None:
+    """Mark a route as actively waiting for an async QQMA session reply.
+
+    The session mirror should scan only these pending routes. Historical routes
+    remain as routing/cursor state, but must not create idle gateway traffic.
+    """
+    key = str(route_key or '').strip()
+    if not key:
+        return
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        route['pending_reply_until_ms'] = int(time.time() * 1000) + max(1, int(ttl_seconds or 180)) * 1000
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
+
+def clear_route_pending(route_key: str) -> None:
+    key = str(route_key or '').strip()
+    if not key:
+        return
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        route.pop('pending_reply_until_ms', None)
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
+
 def all_routes() -> list[dict[str, Any]]:
     with _LOCK:
         data = _read_json(ROUTES_PATH)
