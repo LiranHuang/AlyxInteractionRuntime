@@ -205,5 +205,5 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
         lines.append('当前可用于投喂的库存：' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
     else:
         lines.append('当前可用于投喂的库存：无')
-    lines.append(f'好感度规则：拥有/使用投喂道具不代表好感度一定增加；QQMA 必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生；需要购买时必须提示去“{CAT_STORE_NAME}”，不要写成“猫猫商店”等非官方名称。不要声称已消耗道具，除非 QQA 提供了消耗结果。')
+    lines.append(f'好感度规则：拥有/使用投喂道具不代表好感度一定增加；必须结合上下文、用户态度、关系边界和当前对话判断 affinity.delta。没有明确购买库存时，不要把投喂当成已发生；需要购买时必须提示直接发送“{CAT_STORE_NAME}”或“购买道具 <名称> [数量]”，不要说去找 QQA/另一个机器人，也不要写成“猫猫商店”等非官方名称。不要声称已消耗道具，除非 Alyx 运行时提供了消耗结果。')
     return lines

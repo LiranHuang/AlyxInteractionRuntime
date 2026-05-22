@@ -137,6 +137,9 @@ def main() -> None:
     assert 'group_memory_status: absent_for_private_turn' not in private_message, 'private-turn absent group memory status should be omitted'
 
     assert 'MUST first inspect, search, or call the relevant Alyx helpers/scripts' in group_system, 'Alyx helper MUST-first instruction missing'
+    assert 'QQA, QQMA, QQAgent helpers, and this chat persona are all Alyx in different runtime layers' in group_system, 'Alyx shared-identity invariant missing'
+    assert 'not a separate bot, person, shopkeeper, or third-party service' in group_system, 'QQA third-party framing guard missing'
+    assert 'Do not tell users to “ask QQA”, “go to QQA”, “QQA那边”' in group_system, 'QQA redirection guard missing'
     assert 'asking the owner to run scripts' in group_system, 'owner-run-script prohibition context missing'
     lowered = group_system.lower()
     assert 'read-only' not in lowered and 'readonly' not in lowered, 'read-only wording still present'

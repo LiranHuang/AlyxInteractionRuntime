@@ -505,7 +505,7 @@ def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
     assert payload['team_match_tool']['enabled'] is True
     assert payload['team_match_tool']['tool_script'].endswith('scripts/qqma_team_match_tool.py')
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
-    assert 'MUST call the QQA team-match helper script' in prompt
+    assert 'MUST call the Alyx team-match helper script' in prompt
     assert 'python3 scripts/qqma_team_match_tool.py' in prompt
     assert any(e.get('event_type') == 'team_match_keyword_forwarded_to_qqma' for e in events)
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
