@@ -46,6 +46,14 @@ def test_crop_mutation_probability_is_rare() -> None:
     assert ironblood_farm._crop_mutation_chance(20, rotation_bonus=True) == 0.04
 
 
+def test_crop_base_growth_times_are_tripled_for_slow_economy() -> None:
+    assert ironblood_farm.CROP_GROW_MINUTES == {
+        '小麦': 30, '土豆': 45, '番茄': 60, '玉米': 90, '南瓜': 135,
+        '草莓': 180, '铁血辣椒': 270, '银叶白菜': 360, '黄金麦穗': 540,
+        '水稻': 75, '胡萝卜': 105, '甜菜': 150, '军需豆': 225,
+    }
+
+
 def test_military_bean_return_is_not_top_crop_outlier() -> None:
     def roi(crop: str) -> float:
         seed = ironblood_farm.SHOP[f'{crop}种子']
@@ -126,6 +134,7 @@ if __name__ == '__main__':
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()
     test_crop_mutation_probability_is_rare()
+    test_crop_base_growth_times_are_tripled_for_slow_economy()
     test_military_bean_return_is_not_top_crop_outlier()
     test_continuous_crop_yield_penalty_is_deterministic()
     test_harvest_can_emit_mutation_and_disease_penalty()
