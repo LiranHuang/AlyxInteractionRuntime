@@ -14,7 +14,7 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.asset_service import AssetError, purchase_with_items as asset_purchase_with_items
+from qq_agent_service.app.asset_market import NIUNIU_ITEM_PRICES
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
@@ -75,13 +75,7 @@ ITEM_NAMES = {
     if item_id.startswith('niuniu:')
 }
 ITEM_POOL = tuple(ITEM_NAMES.keys())
-SHOP_ITEM_PRICES = {
-    'magnifier': 3,
-    'guard': 2,
-    'steal': 3,
-    'lock': 3,
-    'reflect': 4,
-}
+SHOP_ITEM_PRICES = dict(NIUNIU_ITEM_PRICES)
 BOUNTY_CREATE_MERIT_COST = 1
 SHOP_ITEM_ALIASES = {
     '放大镜': 'magnifier',
@@ -367,14 +361,6 @@ def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
             return {'kind': 'use_item', 'item_text': compact[len(normalized_prefix):], 'mentions': mentions}
     if compact in SHOP_COMMANDS:
         return {'kind': 'shop', 'mentions': mentions}
-    for prefix in ('牛牛购买', '牛子购买', '牛牛买', '牛子买', '购买牛牛道具', '买牛牛道具'):
-        normalized_prefix = prefix.lower().replace(' ', '')
-        if compact.startswith(normalized_prefix):
-            return {'kind': 'shop_buy', 'item_text': compact[len(normalized_prefix):], 'mentions': mentions}
-    if compact.startswith('买') and len(compact) > 1:
-        item_text = compact[1:]
-        if item_text in SHOP_ITEM_ALIASES:
-            return {'kind': 'shop_buy', 'item_text': item_text, 'mentions': mentions}
     if compact in TITLE_COMMANDS:
         return {'kind': 'title', 'mentions': mentions}
     if compact in RESET_COMMANDS:
@@ -720,7 +706,7 @@ def _help_text() -> str:
         '• 牛牛决斗 @用户：主动挑战\n'
         '• 牛牛道具：查看道具和已装备道具\n'
         '• 牛牛商店：查看可购买道具\n'
-        '• 牛牛购买 放大镜：购买道具到“我的资产”\n'
+        '• 购买 放大镜：购买道具到“我的资产”\n'
         '• 使用道具 护裆：装备到下一次决斗\n'
         '• 牛牛战绩 / 牛牛记录：查看最近战报\n'
         '• 牛牛榜 / 牛牛月榜 / 牛牛赛季：查看榜单\n'
@@ -730,7 +716,7 @@ def _help_text() -> str:
         '示例\n'
         '• 我的牛牛\n'
         '• 牛牛决斗 @张三\n'
-        '• 牛牛购买 护裆\n'
+        '• 购买 护裆\n'
         '• 使用道具 护裆\n\n'
         '提示：疲劳低时会影响状态；决斗内部概率不会在战报里展开。'
     )[:1200]
@@ -840,7 +826,7 @@ def _shop_lines() -> list[str]:
     }
     for item in order:
         rows.append(f'- {ITEM_NAMES[item]}：{SHOP_ITEM_PRICES[item]} 功勋（{effects[item]}）')
-    rows.append('购买：牛牛购买 放大镜 / 牛牛购买 护裆 / 牛牛购买 偷牛卡 / 牛牛购买 锁长卡 / 牛牛购买 反弹卡')
+    rows.append('购买：购买 放大镜 / 购买 护裆 / 购买 偷牛卡 / 购买 锁长卡 / 购买 反弹卡')
     return rows
 
 
@@ -880,29 +866,6 @@ def _use_item_reply(group_id: str, user_id: str, name: str, item_text: str) -> s
     audit('niuniu_item_armed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), item=item)
     return f'{_leading_sender_name(user_id, name)} 已使用 {item_name}，会在下一次牛牛决斗中触发。\n下一次决斗已装备：{pending_text}'
 
-
-def _buy_shop_item(group_id: str, user_id: str, name: str, item_text: str) -> str:
-    item = _shop_item_id(item_text)
-    if not item:
-        return _shop_reply(user_id, name)
-    price = int(SHOP_ITEM_PRICES[item])
-    item_name = ITEM_NAMES[item]
-    try:
-        wallet, _tx = asset_purchase_with_items(user_id, price=price, item_adds={_warehouse_item_id(item): 1}, reason=f'牛牛商店购买：{item_name}', label_fn=warehouse_item_label, category_fn=warehouse_item_category)
-    except AssetError:
-        try:
-            available = int(get_wallet(user_id).get('available', 0) or 0)
-        except MeritError:
-            available = 0
-        return f'{_leading_sender_name(user_id, name)} 功勋不够喵。{item_name} 需要 {price} 功勋，你当前可用 {available}。'
-    with _StateLock():
-        data = _load_unlocked()
-        group = _group(data, group_id)
-        _user(group, group_id, user_id, name)
-        _save_unlocked(data)
-    summary = _item_summary_for_user_id(user_id)
-    audit('niuniu_shop_purchase_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), item=item, price=price)
-    return f'{_leading_sender_name(user_id, name)} 已购买 {item_name}×1，花费 {price} 功勋，剩余 {int(wallet.get("available", 0) or 0)}。\n当前道具：{summary}'
 
 
 def _records_reply(group_id: str, user_id: str = '', name: str = '') -> str:
@@ -1312,8 +1275,6 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': _inventory_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
     if kind == 'shop':
         return {'handled': True, 'reply': _shop_reply(user_id, actor_name), 'mentions': [user_id]}
-    if kind == 'shop_buy':
-        return {'handled': True, 'reply': _buy_shop_item(group_id, user_id, actor_name, str(parsed.get('item_text') or '')), 'mentions': [user_id]}
     if kind == 'use_item':
         return {'handled': True, 'reply': _use_item_reply(group_id, user_id, actor_name, str(parsed.get('item_text') or '')), 'mentions': [user_id]}
     if kind == 'title':

@@ -45,16 +45,25 @@ def main() -> None:
             shop_reply = str(shop.get('reply') or '')
             assert '小鱼干：1 功勋' in shop_reply
             assert '紫色心情：999 功勋｜神秘的紫色麦克风' in shop_reply
+            assert '购买 <名称> [数量]' in shop_reply
+            assert '购买道具 <名称>' not in shop_reply
             assert '这里卖的是猫娘道具' not in shop_reply
             assert '投喂就必涨' not in shop_reply
 
-            bought = merit_system.try_handle('购买道具 小鱼干 2', {'user_id': 'u-cat', 'group_id': 'g1'})
+            bought = merit_system.try_handle('购买 小鱼干 2', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(bought, dict) and bought.get('handled')
             reply = str(bought.get('reply') or '')
             assert '购买成功' in reply and '小鱼干×2' in reply
 
+            niuniu_bought = merit_system.try_handle('购买 护裆', {'user_id': 'u-cat', 'group_id': 'g1'})
+            assert isinstance(niuniu_bought, dict) and niuniu_bought.get('handled')
+            assert '购买成功' in str(niuniu_bought.get('reply') or '') and '【牛牛决斗】' in str(niuniu_bought.get('reply') or '')
+            sold = merit_system.try_handle('出售 护裆', {'user_id': 'u-cat', 'group_id': 'g1'})
+            assert isinstance(sold, dict) and sold.get('handled')
+            assert '暂不支持出售' in str(sold.get('reply') or '')
+
             wallet = asset_service.get_wallet('u-cat')
-            assert wallet.get('available') == 8
+            assert wallet.get('available') == 6
             inv = cat_feeding.injection_context('u-cat')
             assert inv.get('total_count') == 2
             assert inv.get('items') == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1}]

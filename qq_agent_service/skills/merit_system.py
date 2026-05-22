@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import asset_service, cat_feeding
+from qq_agent_service.app import asset_market, asset_service, cat_feeding
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow
@@ -26,7 +26,7 @@ BOT_QQ_IDS = {'2267236706'}
 MERIT_COMMAND_HINTS = (
     '资产', '功勋', '仓库', '铁血军火库', '军火库', '签到', '每日签到', '订单',
     '猫猫士多店', '猫娘道具', '士多店', '投喂道具',
-    '购买', '购买道具', '买',
+    '购买', '购买道具', '买', '出售',
     '军团基金收入', '军团基金支出',
     '发放本周干部工资', '查看商品', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济', '收支明细', '资产明细', '资产流水'
 )
@@ -241,39 +241,30 @@ def _fmt_asset_flow_detail(user_id: str, *, limit: int = 12) -> str:
     return '\n'.join(lines)[:1800]
 
 
-def _parse_cat_purchase(text: str) -> tuple[str, int]:
-    body = re.sub(r'^(?:购买道具|购买|买)\s*', '', str(text or '').strip()).strip()
-    body = re.sub(r'^(?:猫猫士多店|猫娘道具|投喂道具)\s*', '', body).strip()
-    if not body:
-        return '', 1
-    count = 1
-    m = re.search(r'(?:\s+|[×xX*])([1-9]\d{0,1})\s*$', body)
-    if m:
-        count = int(m.group(1))
-        body = body[:m.start()].strip()
-    m = re.match(r'^([1-9]\d{0,1})\s*(.+)$', body)
-    if m:
-        count = int(m.group(1))
-        body = m.group(2).strip()
-    m = re.match(r'^(.+?)([1-9]\d{0,1})\s*(?:个|份|条|罐)?$', body)
-    if m and cat_feeding.find_product(m.group(1).strip()):
-        body = m.group(1).strip()
-        count = int(m.group(2))
-    return body, max(1, min(99, count))
+def _parse_asset_purchase(text: str) -> tuple[str, int]:
+    return asset_market.parse_trade_request(text, action_words=('购买道具', '购买', '买'))
 
 
-def _buy_cat_feeding_item(user_id: str, text: str) -> str:
-    product_name, count = _parse_cat_purchase(text)
-    product = cat_feeding.find_product(product_name)
+def _buy_asset_item(user_id: str, text: str) -> str | None:
+    product_name, count = _parse_asset_purchase(text)
+    product = asset_market.find_purchase_product(product_name)
     if not product:
-        return '没找到这个投喂道具喵。发送“猫猫士多店”查看可购买的小鱼干、猫条、猫罐头、冻干等道具。'
+        return None
     try:
-        wallet, _tx, product = cat_feeding.purchase_item(user_id, product_name, count=count)
+        wallet, _tx, product = asset_market.purchase(user_id, product_name, count=count)
     except asset_service.AssetError as exc:
         if 'insufficient available merit' in str(exc):
             return f'功勋不足喵。{product.get("name")}×{count} 需要 {int(product.get("price") or 0) * count} 功勋。'
         return f'购买失败：{exc}'
-    return f'购买成功：{product.get("name")}×{count} 已放入“我的资产”的【{cat_feeding.CAT_FEEDING_CATEGORY}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。'
+    return f'购买成功：{product.get("name")}×{count} 已放入“我的资产”的【{product.get("category")}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。'
+
+
+def _sell_asset_item(user_id: str, text: str) -> str | None:
+    product_name, count = asset_market.parse_trade_request(text, action_words=('出售', '卖'))
+    product = asset_market.find_tradeable_item(product_name)
+    if not product:
+        return None
+    return f'{product.get("name")} 暂不支持出售喵；当前非农场道具统一在“我的资产”里保管和使用。'
 
 
 def _fmt_products() -> str:
@@ -418,12 +409,17 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'我的订单', '查看我的订单'}:
         return {'handled': True, 'reply': _fmt_orders(list_orders(user_id=user_id, limit=8))}
     if text.startswith(('购买道具', '购买', '买')):
-        cat_name, _cat_count = _parse_cat_purchase(text)
-        if cat_feeding.find_product(cat_name):
-            return {'handled': True, 'reply': _buy_cat_feeding_item(user_id, text)}
-        product_name = re.sub(r'^(购买|买)\s*', '', text).strip()
+        asset_reply = _buy_asset_item(user_id, text)
+        if asset_reply:
+            return {'handled': True, 'reply': asset_reply}
+        product_name = re.sub(r'^(购买道具|购买|买)\s*', '', text).strip()
         if product_name and find_product(product_name):
             return {'handled': True, 'reply': '铁血军火库自助购买入口已关闭喵。当前仅保留商品展示、订单查询和管理员订单处理。'}
+        return None
+    if text.startswith(('出售', '卖')):
+        sell_reply = _sell_asset_item(user_id, text)
+        if sell_reply:
+            return {'handled': True, 'reply': sell_reply}
         return None
     if text.startswith('查看订单'):
         oid = text.replace('查看订单', '', 1).strip().split()[0] if text.replace('查看订单', '', 1).strip() else ''

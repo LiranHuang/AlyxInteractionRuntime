@@ -14,7 +14,7 @@ def test_basic_expanded_restores_plugin_introduce_commands():
     for token in [
         '有人组队嘛',
         '鹿锁',
-        '牛牛购买 <道具>',
+        '购买 <道具>',
         '农场建筑',
         '农场加工',
         '农场专精',
@@ -30,7 +30,7 @@ def test_topic_help_restores_plugin_introduce_commands():
     expectations = {
         'help WOTB账号': ['绑定闪击战账号', '查clan', '比较战绩'],
         'help 鹿管签到': ['看🦌', '锁鹿', '鹿管解锁'],
-        'help 牛牛决斗': ['牛牛购买 <道具>', '牛牛通缉 @用户', '牛牛菜单'],
+        'help 牛牛决斗': ['购买 <道具>', '牛牛通缉 @用户', '牛牛菜单'],
         'help 末日': ['基地仓库', '资源池', '取消结盟 @用户'],
         'help 群等级': ['每日对话次数规则'],
         'help 用户画像与好感度': ['清除我的画像'],

@@ -50,7 +50,7 @@ def _safe_merit_try_handle(content: str, context: dict[str, Any] | None = None) 
         '查看功勋排行榜', '查看军火库订单', '发放本周干部工资',
     }
     leader_prefixes = ('扣除功勋', '完成订单', '退款订单', '取消订单')
-    if text.startswith(('购买道具', '购买猫猫士多店', '购买投喂道具')) or text.startswith('查看订单') or text.startswith(leader_prefixes) or text in exact_commands:
+    if text.startswith(('购买', '买', '出售', '卖')) or text.startswith('查看订单') or text.startswith(leader_prefixes) or text in exact_commands:
         return merit_system.try_handle(text, context)
     return None
 
@@ -85,12 +85,6 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'mention_sender': True,
     },
     {
-        'name': 'niuniu_duel',
-        'handler': niuniu_duel.try_handle,
-        'source': 'niuniu_duel_non_at',
-        'reason': 'niuniu_duel',
-    },
-    {
         'name': 'group_level',
         'handler': group_level.try_handle,
         'source': 'group_level_non_at',
@@ -121,6 +115,12 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'source': 'merit_system_non_at',
         'reason': 'merit_system',
         'mention_sender': True,
+    },
+    {
+        'name': 'niuniu_duel',
+        'handler': niuniu_duel.try_handle,
+        'source': 'niuniu_duel_non_at',
+        'reason': 'niuniu_duel',
     },
     {
         'name': 'zombie_base',
