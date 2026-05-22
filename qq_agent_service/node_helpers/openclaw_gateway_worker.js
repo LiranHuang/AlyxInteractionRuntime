@@ -149,11 +149,33 @@ function mediaPathFromValue(value) {
   return '';
 }
 
+function mediaPathsFromToolText(value) {
+  if (typeof value !== 'string') return [];
+  const out = [];
+  for (const rawLine of value.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const mediaMatch = line.match(/^MEDIA\s*:\s*(.+?)\s*$/i);
+    if (mediaMatch) {
+      const p = mediaPathFromValue(String(mediaMatch[1] || '').replace(/^['"]|['"]$/g, ''));
+      if (p) out.push(p);
+      continue;
+    }
+    const savedMatch = line.match(/^(?:Saved|Output|File|Wrote|Written)\s*:\s*(.+?\.(?:png|jpe?g|gif|webp|bmp))(?:\s|$|\))/i);
+    if (savedMatch) {
+      const p = mediaPathFromValue(String(savedMatch[1] || '').replace(/^['"]|['"]$/g, ''));
+      if (p) out.push(p);
+    }
+  }
+  return out;
+}
+
 function collectMediaDirectivesFromValue(node, out = [], depth = 0) {
   if (depth > 6 || node == null) return out;
   if (typeof node === 'string') {
     const p = mediaPathFromValue(node);
     if (p) out.push(p);
+    out.push(...mediaPathsFromToolText(node));
     const parsed = parseEmbeddedJsonString(node);
     if (parsed) collectMediaDirectivesFromValue(parsed, out, depth + 1);
     return out;
@@ -167,7 +189,7 @@ function collectMediaDirectivesFromValue(node, out = [], depth = 0) {
     const p = mediaPathFromValue(node[key]);
     if (p) out.push(p);
   }
-  for (const key of ['images', 'files', 'attachments', 'media', 'result', 'results', 'payload', 'payloads', 'content', 'data']) {
+  for (const key of ['images', 'files', 'attachments', 'media', 'result', 'results', 'payload', 'payloads', 'content', 'data', 'text']) {
     if (key in node) collectMediaDirectivesFromValue(node[key], out, depth + 1);
   }
   return out;
@@ -291,11 +313,23 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
     if (!authorOk) continue;
     const rawText = extractAssistantRawText(msg).trim();
+    const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
+    if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;
+    if (messageHasToolCall(msg)) {
+      if (rawText) {
+        out.push({
+          id: stableOutputId(msg, rawText, timestampMs, i),
+          text: rawText,
+          timestamp_ms: timestampMs,
+          run_id: String(msg?.runId || msg?.run_id || ''),
+          role: String(msg?.role || msg?.author || msg?.sender || ''),
+        });
+      }
+      continue;
+    }
     const text = appendMediaDirectives(rawText, pendingToolMedia).trim();
     pendingToolMedia = [];
     if (!text) continue;
-    const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
-    if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;
     out.push({
       id: stableOutputId(msg, text, timestampMs, i),
       text,
