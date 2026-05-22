@@ -1048,28 +1048,6 @@ def _detail_query_snapshot_bundle(pending: dict[str, Any] | None, *, nickname: s
     return out
 
 
-def _load_bound_profile_snapshot(context: dict[str, Any], binding: dict[str, Any]) -> dict[str, Any] | None:
-    pending, expired = _load_detail_query_context(context)
-    if expired:
-        _log('wotb_bound_query_snapshot_unavailable', {'group_id': str(context.get('group_id') or ''), 'user_id': str(context.get('user_id') or ''), 'reason': 'expired'})
-        return None
-    if not isinstance(pending, dict):
-        _log('wotb_bound_query_snapshot_unavailable', {'group_id': str(context.get('group_id') or ''), 'user_id': str(context.get('user_id') or ''), 'reason': 'missing'})
-        return None
-    expected_id = str(binding.get('account_id') or binding.get('player_id') or '').strip()
-    snapshot = _detail_query_snapshot_bundle(
-        pending,
-        nickname=str(binding.get('nickname') or pending.get('player_name') or ''),
-        server=str(binding.get('region') or binding.get('server') or pending.get('server') or ''),
-        player_id=expected_id,
-    )
-    if not snapshot:
-        _log('wotb_bound_query_snapshot_unavailable', {'group_id': str(context.get('group_id') or ''), 'user_id': str(context.get('user_id') or ''), 'account_id': expected_id, 'reason': 'no_matching_snapshot'})
-        return None
-    _log('wotb_bound_query_snapshot_used', {'group_id': str(context.get('group_id') or ''), 'user_id': str(context.get('user_id') or ''), 'account_id': expected_id, 'source': str(pending.get('source') or '')})
-    return snapshot
-
-
 
 def _load_seen_bind_messages() -> dict[str, Any]:
     data = _load_json(SEEN_BIND_MESSAGES_PATH, {})
@@ -2496,11 +2474,6 @@ def _query_bound_binding(context: dict[str, Any], binding: dict[str, Any], *, fo
     try:
         bundle = _build_profile_bundle(server, nickname, account_id, force_refresh=force_refresh)
     except Exception:
-        if not force_refresh:
-            snapshot_bundle = _load_bound_profile_snapshot(context, binding)
-            if snapshot_bundle:
-                reply = _format_profile_reply(snapshot_bundle, clan_change_text='军团变动：使用最近一次成功查询快照，实时刷新暂时超时')
-                return f'{reply}\n\n实时刷新暂时超时，已使用最近一次成功查询快照。'
         return '实时查询失败喵，暂时不能确认最新战绩，请稍后再试。'
     profile = bundle.get('profile') or {}
     clan_change_text = _update_binding_snapshot(context, binding, profile, bundle)
