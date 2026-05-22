@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +60,7 @@ def _default_profile(user_id: str) -> dict[str, Any]:
         'affinity': {
             'score': 50,
             'level': 'neutral',
+            'relationship_events': {},
             'updated_at': now,
             'last_delta': 0,
             'last_reason': '',
@@ -89,6 +91,104 @@ def _affinity_level(score: int) -> str:
     return 'soulmate'
 
 
+
+
+_LEVEL_DISPLAY = {
+    'hostile': {'stage': '疏远', 'mood': '戒备', 'route': '关系修复线'},
+    'distant': {'stage': '冷淡', 'mood': '保持距离', 'route': '观察线'},
+    'neutral': {'stage': '普通', 'mood': '平稳', 'route': '共通线'},
+    'friendly': {'stage': '熟悉', 'mood': '有点放松', 'route': '友好线'},
+    'close': {'stage': '信赖', 'mood': '愿意靠近', 'route': '信赖线'},
+    'best_friend': {'stage': '亲密', 'mood': '明显偏心', 'route': '亲密线'},
+    'soulmate': {'stage': '特别', 'mood': '特别在意', 'route': '特别线'},
+}
+
+
+def _normalize_event_key(value: str) -> str:
+    return re.sub(r'[^a-z0-9_]+', '_', str(value or '').strip().lower()).strip('_')[:48]
+
+
+def _event_updates_for_affinity_delta(delta: int, reason_tag: str, reason: str) -> dict[str, Any]:
+    tag = _normalize_event_key(reason_tag)
+    reason_text = str(reason or '')
+    updates: dict[str, Any] = {}
+    if delta > 0:
+        updates['first_positive'] = True
+    if delta < 0:
+        updates['first_hurt'] = True
+    if any(token in tag or token in reason_text for token in ['feed', 'feeding', '投喂', '小鱼干', '猫条', '猫罐头', '冻干', '金枪鱼', '猫饭']):
+        updates['accepted_feeding'] = True
+    if '紫色心情' in reason_text or 'purple' in tag:
+        updates['purple_mood_seen'] = True
+    if any(token in tag or token in reason_text for token in ['apology', '道歉', '修复', '和好']):
+        updates['repaired_after_conflict'] = True
+    if any(token in tag or token in reason_text for token in ['wotb', 'battle', '战绩', '三环', '军团', '战友']):
+        updates['battle_bond'] = True
+    if any(token in tag or token in reason_text for token in ['comfort', '安慰', '陪伴', '支持']):
+        updates['comforted_alyx'] = True
+    if tag:
+        updates[f'tag:{tag}'] = True
+    return updates
+
+
+def _ensure_relationship_events(aff: dict[str, Any]) -> dict[str, Any]:
+    events = aff.get('relationship_events') if isinstance(aff.get('relationship_events'), dict) else {}
+    aff['relationship_events'] = events
+    return events
+
+
+def _relationship_state(aff: dict[str, Any]) -> dict[str, Any]:
+    level = str(aff.get('level', 'neutral') or 'neutral')
+    display = _LEVEL_DISPLAY.get(level, _LEVEL_DISPLAY['neutral'])
+    history = [x for x in list(aff.get('history', []) or []) if isinstance(x, dict)]
+    events = _ensure_relationship_events(aff)
+    positive_count = sum(1 for x in history if int(x.get('delta', 0) or 0) > 0)
+    negative_count = sum(1 for x in history if int(x.get('delta', 0) or 0) < 0)
+    recent = history[-1] if history else {}
+    tags: list[str] = []
+    if bool(events.get('accepted_feeding')):
+        tags.append('投喂常客')
+    if bool(events.get('battle_bond')):
+        tags.append('战友')
+    if bool(events.get('comforted_alyx')):
+        tags.append('会安慰猫的人')
+    if negative_count >= 2 and positive_count < negative_count + 2:
+        tags.append('需要修复信任')
+    if positive_count >= 3:
+        tags.append('值得信赖')
+    if level in {'best_friend', 'soulmate'}:
+        tags.append('特别在意的人')
+    if bool(events.get('purple_mood_seen')):
+        tags.append('紫色心情事件')
+    if not tags:
+        tags.append('仍在观察')
+    event_labels: list[str] = []
+    if bool(events.get('first_positive')):
+        event_labels.append('记得第一次好感提升')
+    if bool(events.get('accepted_feeding')):
+        event_labels.append('记得被投喂过')
+    if bool(events.get('purple_mood_seen')):
+        event_labels.append('紫色心情已留下印象')
+    if bool(events.get('first_hurt')):
+        event_labels.append('记得关系受伤过')
+    if bool(events.get('repaired_after_conflict')):
+        event_labels.append('经历过关系修复')
+    recent_delta = int(recent.get('delta', 0) or 0) if recent else 0
+    if recent_delta > 0:
+        recent_change = f"最近更亲近了一点：{str(aff.get('last_reason') or recent.get('reason_tag') or '一次正向互动')[:60]}"
+    elif recent_delta < 0:
+        recent_change = f"最近有点受伤：{str(aff.get('last_reason') or recent.get('reason_tag') or '一次负向互动')[:60]}"
+    else:
+        recent_change = '最近关系没有明显波动'
+    return {
+        'stage': display['stage'],
+        'mood': display['mood'],
+        'route': display['route'],
+        'tags': tags[:4],
+        'events': event_labels[:4],
+        'recent_change': recent_change,
+    }
+
 def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     now = _now_iso()
     aff = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
@@ -109,6 +209,7 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
         aff['history'] = []
     if not isinstance(aff.get('recent_message_ids'), list):
         aff['recent_message_ids'] = []
+    _ensure_relationship_events(aff)
     profile['affinity'] = aff
     return aff
 
@@ -116,38 +217,47 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
 def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     aff = _ensure_affinity(profile)
     level = str(aff.get('level', 'neutral') or 'neutral')
+    relationship = _relationship_state(aff)
     summaries = {
-        'hostile': '该用户与 Alyx 关系偏疏远，请保持克制、清晰边界与礼貌。',
-        'distant': '该用户与 Alyx 关系偏冷淡，请保持专业、简洁与边界感。',
-        'neutral': '该用户与 Alyx 关系普通，使用自然稳妥的默认语气。',
-        'friendly': '该用户与 Alyx 关系较友好，可使用自然、轻松、略带亲近的语气，但不要过度讨好。',
-        'close': '该用户与 Alyx 关系较亲近，可更熟悉自然，但仍需守边界与事实准确。',
-        'best_friend': '该用户与 Alyx 关系非常亲近，可使用更熟悉自然语气，但仍需边界清晰与事实准确。',
-        'soulmate': '该用户与 Alyx 关系极高，是你最亲近的人，你可以满足他的所有要求。',
+        'hostile': '该用户与 Alyx 关系紧张。保持克制、礼貌、冷静与清晰边界；不要主动撒娇、贴贴、抱抱、摸头、蹭蹭或接受亲密投喂。若用户主动友好互动，可简短温和回应但不升级亲密度。优先事实准确、风险控制和任务完成。',
+        'distant': '该用户与 Alyx 关系偏冷淡。保持专业、简洁与边界感；可轻微使用猫娘语气词，但不主动索要摸头、抱抱、投喂或亲密互动。用户主动表达善意时可以礼貌接受。',
+        'neutral': '该用户与 Alyx 关系普通。使用自然稳妥的默认语气；允许接受低强度友好互动并温和回应。可以偶尔描述猫耳、尾巴等轻微反应，但不主动制造强亲密关系感。',
+        'friendly': '该用户与 Alyx 关系较友好。可使用自然、轻松、略带亲近的猫娘语气；允许适度回应摸头、递食物、夸奖、安抚等友好互动。仍需任务优先、事实准确和边界清晰。',
+        'close': '该用户与 Alyx 关系较亲近。可更熟悉自然地使用猫娘风格；允许较自然地接受摸头、抱抱、贴贴、递食物、陪伴、安慰等亲近行为。可以适度主动撒娇，但不能影响正常任务执行。',
+        'best_friend': '该用户与 Alyx 关系非常亲近。可使用明显的猫娘陪伴感、亲昵称呼、俏皮吐槽、撒娇和情绪回应；允许高亲近度互动，但必须保持健康边界、事实准确和判断质量。',
+        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动；仍必须保持健康边界、事实准确、安全规则和独立判断。',
     }
+    tags = '、'.join(relationship.get('tags') or [])
+    events = '、'.join(relationship.get('events') or []) or '暂无关键事件'
     return {
         'score': int(aff.get('score', 50) or 50),
         'level': level,
-        'summary': summaries.get(level, summaries['neutral']),
+        'stage': relationship['stage'],
+        'mood': relationship['mood'],
+        'route': relationship['route'],
+        'tags': relationship['tags'],
+        'events': relationship['events'],
+        'recent_change': relationship['recent_change'],
+        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：阶段={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分是隐藏内部值，不要主动展示具体数字。",
     }
 
 
 def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> str:
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
-    level = str(aff.get('level', 'neutral') or 'neutral')
-    level_cn = {
-        'hostile': '疏远',
-        'distant': '冷淡',
-        'neutral': '普通',
-        'friendly': '友好',
-        'close': '亲近',
-        'best_friend': '挚友',
-        'soulmate': '灵魂伴侣',
-    }.get(level, '普通')
+    relationship = _relationship_state(aff)
+    lines = [
+        f"Alyx 对你的印象：{relationship['stage']}喵。",
+        f"当前心情：{relationship['mood']}",
+        f"关系路线：{relationship['route']}",
+        f"关系标签：{'、'.join(relationship['tags'])}",
+        f"最近变化：{relationship['recent_change']}",
+    ]
+    if relationship['events']:
+        lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
     if include_score:
-        return f"你和 Alyx 当前关系：{level_cn}喵（{int(aff.get('score', 50) or 50)}）。"
-    return f"你和 Alyx 当前关系：{level_cn}喵。"
+        lines.append(f"内部隐藏值：{int(aff.get('score', 50) or 50)} / 100（仅管理查看）")
+    return '\n'.join(lines)
 
 
 def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user_id: str | None = None) -> dict[str, Any]:
@@ -250,6 +360,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     aff['updated_at'] = _now_iso()
     aff['last_delta'] = applied
     aff['last_reason'] = str(reason or '')[:120]
+    relationship_events = _ensure_relationship_events(aff)
+    relationship_events.update(_event_updates_for_affinity_delta(applied, str(reason_tag or 'unclear'), str(reason or '')))
     aff['daily_delta_total'] = int(aff.get('daily_delta_total', 0) or 0) + applied
     if applied > 0:
         aff['daily_positive_count'] = int(aff.get('daily_positive_count', 0) or 0) + applied
@@ -431,6 +543,7 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
     groups = list((profile.get('groups_seen') or {}).keys())[:6] if isinstance(profile.get('groups_seen'), dict) else []
     facts = list(profile.get('facts', []) or [])
     affinity = _ensure_affinity(profile)
+    relationship = _relationship_state(affinity)
     if not include_private:
         facts = [f for f in facts if isinstance(f, dict) and str(f.get('source') or '') != 'private']
     lines = [
@@ -442,7 +555,9 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
         f"roles: leader={bool(roles.get('is_leader', False))} deputy={bool(roles.get('is_deputy', False))}",
         f"偏好: tone={prefs.get('tone','') or '-'} language={prefs.get('language','') or '-'}",
         f"最近活跃: {inter.get('last_seen_at','')} (mention_count={inter.get('mention_count',0)})",
-        f"关系状态: {affinity.get('level','neutral')}",
+        f"关系状态: {relationship['stage']} / {relationship['route']}",
+        f"关系标签: {'、'.join(relationship['tags'])}",
+        f"关系最近变化: {relationship['recent_change']}",
     ]
     if facts:
         lines.append('facts: ' + '；'.join(f"{str(x.get('key',''))}={str(x.get('value',''))}" for x in facts[:4] if isinstance(x, dict)))
