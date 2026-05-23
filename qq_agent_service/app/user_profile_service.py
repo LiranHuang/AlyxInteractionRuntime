@@ -86,7 +86,7 @@ def _affinity_level(score: int) -> str:
         return 'friendly'
     if v <= 89:
         return 'close'
-    if v <= 99:
+    if v <= 100:
         return 'best_friend'
     return 'soulmate'
 
@@ -193,7 +193,7 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     now = _now_iso()
     aff = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
     score = int(aff.get('score', 50) or 50)
-    score = max(0, min(100, score))
+    score = max(0, min(101, score))
     aff.setdefault('score', score)
     aff['level'] = _affinity_level(score)
     aff.setdefault('updated_at', now)
@@ -268,7 +268,7 @@ def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user
         value = int(score)
     except Exception:
         return {'updated': False, 'reason': 'invalid_score'}
-    value = max(0, min(100, value))
+    value = max(0, min(101, value))
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
     old = int(aff.get('score', 50) or 50)
