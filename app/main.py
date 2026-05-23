@@ -60,6 +60,87 @@ app = FastAPI(title='Alyx Unified Runtime')
 napcat_adapter = NapCatAdapter(NAPCAT_CFG)
 
 
+def _extract_forward_segment_ids(message_segments: list[dict[str, Any]] | None) -> list[str]:
+    ids: list[str] = []
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'forward':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        fid = str(data.get('id') or data.get('resid') or data.get('message_id') or '').strip()
+        if fid and fid not in ids:
+            ids.append(fid)
+    return ids
+
+
+def _forward_node_text(node: Any) -> str:
+    if not isinstance(node, dict):
+        return ''
+    content = node.get('message')
+    if content is None:
+        content = node.get('content')
+    if content is None:
+        content = node.get('raw_message')
+    text = napcat_message_to_text(content).strip()
+    if not text and isinstance(content, list):
+        text = ''.join(str(((x.get('data') or {}) if isinstance(x, dict) else {}).get('text') or '') for x in content).strip()
+    sender = node.get('sender') if isinstance(node.get('sender'), dict) else {}
+    name = str(node.get('name') or sender.get('card') or sender.get('nickname') or node.get('nickname') or node.get('user_id') or sender.get('user_id') or '').strip()
+    if name and text:
+        return f'{name}: {text}'
+    return text
+
+
+def _forward_nodes_from_napcat_body(body: dict[str, Any]) -> list[Any]:
+    data = body.get('data') if isinstance(body, dict) else None
+    candidates: list[Any] = []
+    if isinstance(data, dict):
+        for key in ('messages', 'message', 'nodes', 'list'):
+            value = data.get(key)
+            if isinstance(value, list):
+                candidates = value
+                break
+        if not candidates and isinstance(data.get('forward_msg'), dict):
+            nested = data.get('forward_msg') or {}
+            for key in ('messages', 'nodes', 'list'):
+                value = nested.get(key)
+                if isinstance(value, list):
+                    candidates = value
+                    break
+    elif isinstance(data, list):
+        candidates = data
+    return candidates
+
+
+def _fetch_forwarded_chat_text(message_segments: list[dict[str, Any]] | None, *, group_id: str, user_id: str, message_id: str, limit: int = 40) -> tuple[str, list[dict[str, Any]]]:
+    ids = _extract_forward_segment_ids(message_segments)
+    if not ids:
+        return '', []
+    blocks: list[str] = []
+    facts: list[dict[str, Any]] = []
+    client = get_napcat_client()
+    for fid in ids[:3]:
+        res = client.get_forward_msg(fid)
+        ok = bool(res.get('ok'))
+        body = res.get('body') if isinstance(res.get('body'), dict) else {}
+        nodes = _forward_nodes_from_napcat_body(body)
+        lines = [_forward_node_text(node) for node in nodes[:limit]]
+        lines = [line for line in lines if line]
+        facts.append({'forward_id': fid, 'ok': ok, 'node_count': len(nodes), 'line_count': len(lines)})
+        audit('napcat_forward_msg_fetched', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'forward_id': fid,
+            'ok': ok,
+            'node_count': len(nodes),
+            'line_count': len(lines),
+        })
+        if lines:
+            suffix = f'\n...（已截取前{limit}条）' if len(nodes) > limit else ''
+            blocks.append(f'【合并转发聊天记录 id={fid}】\n' + '\n'.join(lines) + suffix)
+    return '\n\n'.join(blocks).strip(), facts
+
+
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
     global WEEKLY_AUTO_THREAD
@@ -1282,6 +1363,32 @@ async def napcat_webhook(request: Request):
     nickname = str(metadata.get('sender_nickname', '') or metadata.get('nickname', '') or '').strip()
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
     sender_role = str(metadata.get('sender_role', '') or metadata.get('role', '') or '').strip()
+    forwarded_chat_text = ''
+    if scene == 'group' and not mentioned:
+        try:
+            forwarded_chat_text, forwarded_chat_facts = _fetch_forwarded_chat_text(
+                message_segments,
+                group_id=str(group_id or ''),
+                user_id=str(user_id or ''),
+                message_id=str(envelope.get('message_id', '') or ''),
+            )
+            if forwarded_chat_text:
+                clean_content = forwarded_chat_text
+                raw_text = (str(raw_text or '').strip() + '\n' + forwarded_chat_text).strip()
+                audit('napcat_forward_msg_promoted_to_observed_text', {
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                    'message_id': str(envelope.get('message_id', '') or ''),
+                    'chars': len(forwarded_chat_text),
+                    'facts': forwarded_chat_facts,
+                })
+        except Exception as exc:
+            audit('napcat_forward_msg_fetch_failed', {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(envelope.get('message_id', '') or ''),
+                'error': str(exc)[:300],
+            })
     group_memory_recorded = False
     if scene == 'group':
         try:
