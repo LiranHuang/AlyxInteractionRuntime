@@ -45,8 +45,12 @@ def test_cancel_then_resign_does_not_grant_merit_twice(tmp_path):
         deer_checkin.is_feature_enabled = original_feature
         deer_checkin._asset_has_deer_merit_grant = original_asset_check
     assert '功勋 +1' in first
+    assert '使用[看鹿]指令查看签到日历' in first
+    assert '使用[鹿榜]指令查看签到排行' in first
     assert '已戒掉' in cancel
     assert '今日鹿管功勋已发放过，本次不重复发放。' in second
+    assert '使用[看鹿]指令查看签到日历' in second
+    assert '使用[鹿榜]指令查看签到排行' in second
     assert len(calls) == 1
 
 

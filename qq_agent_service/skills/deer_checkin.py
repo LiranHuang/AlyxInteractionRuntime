@@ -857,10 +857,11 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
         except Exception as exc:
             audit('deer_niuniu_exercise_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
             niuniu_text = '【牛牛锻炼】暂时失败，已记录待查。'
+    tips = '使用[看鹿]指令查看签到日历\n使用[鹿榜]指令查看签到排行'
     if is_help:
-        base = f'{_mention(target_id, target_name)} 已帮你鹿了一下喵。连续鹿管签到 {streak} 天，{merit_text}'
+        base = f'{_mention(target_id, target_name)} 已帮你鹿了一下喵。连续鹿管签到 {streak} 天，{merit_text}\n{tips}'
         return f'{base}\n\n{niuniu_text}' if niuniu_text else base
-    base = f'{_mention(actor_id, actor_name)} 今日鹿管签到成功喵。连续 {streak} 天，{merit_text}'
+    base = f'{_mention(actor_id, actor_name)} 今日鹿管签到成功喵。连续 {streak} 天，{merit_text}\n{tips}'
     return f'{base}\n\n{niuniu_text}' if niuniu_text else base
 
 
