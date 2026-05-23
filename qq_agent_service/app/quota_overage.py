@@ -180,9 +180,9 @@ def qqma_access_reason_facts(access_context: dict[str, Any] | None) -> str:
     if isinstance(available, int) and available <= 0 and not has_checkin_today:
         parts: list[str] = []
         if last_checkin_date and day and last_checkin_date < day:
-            parts.append(f'今天还没有鹿管签到获得功勋；上次签到是 {last_checkin_date}。')
+            parts.append(f'今天还没有签到获得功勋；上次签到是 {last_checkin_date}。')
         else:
-            parts.append('今天还没有鹿管签到获得功勋。')
+            parts.append('今天还没有签到获得功勋。')
         if last_chat_charge_date and day and last_chat_charge_date < day:
             parts.append(f'最近一次 Alyx 对话扣费在 {last_chat_charge_date}，余额已用完。')
         return ' '.join(parts).strip()

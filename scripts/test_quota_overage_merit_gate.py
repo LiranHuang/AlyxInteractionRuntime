@@ -114,7 +114,7 @@ def test_access_context_explains_no_checkin_and_prior_spend():
     assert ctx['last_checkin_date'] == '2026-05-17'
     assert ctx['last_chat_charge_date'] == '2026-05-17'
     reason = quota_overage.qqma_access_reason_facts(ctx)
-    assert '今天还没有鹿管签到获得功勋' in reason
+    assert '今天还没有签到获得功勋' in reason
     assert '余额已用完' in reason
 
 
