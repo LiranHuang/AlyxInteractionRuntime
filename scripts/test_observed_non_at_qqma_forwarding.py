@@ -108,12 +108,13 @@ def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
 
 def test_group_message_at_other_user_stays_observed_not_acl():
     calls: list[dict] = []
+    memory_calls: list[str] = []
     patches = _base_patches(calls)
     segments = [
         {'type': 'at', 'data': {'qq': '123456789', 'name': 'SW-SNIPER'}},
         {'type': 'text', 'data': {'text': ' 这是一条@别人的普通群聊长消息'}},
     ]
-    with Patch(router, 'has_access', lambda user_id: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+    with Patch(router, 'append_group_memory', lambda group_id, user_id, text, **kwargs: memory_calls.append(text) or True), Patch(router, 'has_access', lambda user_id: False), patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
             'group', '2397221229', '766842021', '@123456789 这是一条@别人的普通群聊长消息',
             message_id='observed-msg-at-other', display_name='a7v', raw_text='[CQ:at,qq=123456789] 这是一条@别人的普通群聊长消息', message_segments=segments,
@@ -124,6 +125,7 @@ def test_group_message_at_other_user_stays_observed_not_acl():
     assert calls[0]['payload']['current_user_message'] == '@123456789 这是一条@别人的普通群聊长消息'
     assert calls[0]['payload']['raw_content'] == '@123456789 这是一条@别人的普通群聊长消息'
     assert calls[0]['payload']['content'] == '@123456789 这是一条@别人的普通群聊长消息'
+    assert memory_calls == ['[CQ:at,qq=123456789] 这是一条@别人的普通群聊长消息']
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 

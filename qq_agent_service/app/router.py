@@ -1021,11 +1021,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         }})
         cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        memory_text = str(raw_text or content or '')
         if len(cleaned) > 4:
             append_group_memory(
                 str(group_id or ''),
                 str(user_id or ''),
-                cleaned,
+                memory_text,
                 sender_card=str(sender_card or ''),
                 display_name=str(display_name or ''),
                 nickname=str(nickname or ''),
