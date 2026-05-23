@@ -372,7 +372,7 @@ def _decide_observed_non_at_route(
         return {'allowed': False, 'reason': 'non_group', 'reply': '__NO_REPLY__', 'team_match_keyword_hit': False}
     if not force_team_match_tool and _is_low_value_passive_game_troubleshooting(cleaned):
         return {'allowed': False, 'reason': 'low_value_game_troubleshooting', 'reply': '__NO_REPLY__', 'team_match_keyword_hit': False}
-    if not newcomer_active and len(str(cleaned or '').strip()) < 10 and not team_match_keyword_hit:
+    if not newcomer_active and len(str(cleaned or '').strip()) <= 5 and not team_match_keyword_hit:
         return {'allowed': False, 'reason': 'too_short', 'reply': '__NO_REPLY__', 'team_match_keyword_hit': False}
     return {
         'allowed': True,
@@ -1109,7 +1109,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not route_gate.get('allowed', False):
             reason = str(route_gate.get('reason') or '')
             if reason == 'too_short':
-                audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>='}})
+                audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 5, 'operator': '>'}})
             elif reason == 'low_value_game_troubleshooting':
                 audit_events.append({'event_type': 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
             return route_gate.get('reply') or '__NO_REPLY__', audit_events
