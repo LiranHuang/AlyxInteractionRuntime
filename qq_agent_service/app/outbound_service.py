@@ -124,16 +124,16 @@ def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | Non
 def _affinity_display_for_user(user_id: str) -> tuple[int, str]:
     uid = str(user_id or '').strip()
     if not uid:
-        return AFFINITY_DEFAULT_SCORE, '普通'
+        return AFFINITY_DEFAULT_SCORE, '关系普通'
     try:
         profile = load_user_profile(uid)
         ctx = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
         score = max(0, min(100, int(ctx.get('score', AFFINITY_DEFAULT_SCORE) or AFFINITY_DEFAULT_SCORE)))
-        stage = str(ctx.get('stage') or '').strip() or '普通'
+        stage = str(ctx.get('stage') or '').strip() or '关系普通'
         return score, stage
     except Exception as exc:
         audit('outbound_affinity_display_load_failed', user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
-        return AFFINITY_DEFAULT_SCORE, '普通'
+        return AFFINITY_DEFAULT_SCORE, '关系普通'
 
 
 def _should_append_affinity_display(source: str, context: dict[str, Any] | None) -> bool:

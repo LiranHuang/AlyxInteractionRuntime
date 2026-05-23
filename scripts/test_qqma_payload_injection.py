@@ -124,7 +124,7 @@ def main() -> None:
         'level': 'neutral',
         'summary': '关系摘要' * 80,
         'status': {
-            'visible_status': '普通',
+            'visible_status': '关系普通',
             'mood': '平稳',
             'route': '共通线',
             'tags': ['需要修复信任', '投喂常客'],
@@ -141,7 +141,7 @@ def main() -> None:
     long_message = _message_text_for_payload(long_payload)
     assert len(long_message) < 6000, 'prompt builder should stay under worker blind-compaction threshold'
     assert '【当前用户消息】\n这条消息必须保留在尾部' in long_message, 'current message must survive compact profile injection'
-    assert '关系评价: 阶段=普通；心情=平稳；路线=共通线；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
+    assert '关系评价: 阶段=关系普通；心情=平稳；路线=共通线；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
     assert '关系最近变化:' in long_message and '…' in long_message, 'long relationship change should be clipped cleanly'
     assert long_message.count('关系最近变化:') == 1, 'relationship recent-change should not be duplicated in profile_summary'
     assert 'display_name:' not in long_message, 'duplicate profile display_name leaked into compact profile block'

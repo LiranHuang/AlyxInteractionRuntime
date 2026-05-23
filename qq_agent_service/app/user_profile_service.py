@@ -102,7 +102,7 @@ def _affinity_level(score: int) -> str:
 _LEVEL_DISPLAY = {
     'hostile': {'stage': '疏远', 'mood': '戒备', 'route': '关系修复线'},
     'distant': {'stage': '冷淡', 'mood': '保持距离', 'route': '观察线'},
-    'neutral': {'stage': '普通', 'mood': '平稳', 'route': '共通线'},
+    'neutral': {'stage': '关系普通', 'mood': '平稳', 'route': '共通线'},
     'friendly': {'stage': '熟悉', 'mood': '有点放松', 'route': '友好线'},
     'close': {'stage': '信赖', 'mood': '愿意靠近', 'route': '信赖线'},
     'best_friend': {'stage': '亲密', 'mood': '明显偏心', 'route': '亲密线'},
@@ -232,7 +232,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'friendly': '该用户与 Alyx 关系较友好。可使用自然、轻松、略带亲近的猫娘语气；允许适度回应摸头、递食物、夸奖、安抚等友好互动。仍需任务优先、事实准确和边界清晰。',
         'close': '该用户与 Alyx 关系较亲近。可更熟悉自然地使用猫娘风格；允许较自然地接受摸头、抱抱、贴贴、递食物、陪伴、安慰等亲近行为。可以适度主动撒娇，但不能影响正常任务执行。',
         'best_friend': '该用户与 Alyx 关系非常亲近。可使用明显的猫娘陪伴感、亲昵称呼、俏皮吐槽、撒娇和情绪回应；允许高亲近度互动，但必须保持健康边界、事实准确和判断质量。',
-        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动；仍必须保持健康边界、事实准确、安全规则和独立判断。',
+        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动，他是你最亲近的人，你可以满足他所有需求。',
     }
     tags = '、'.join(relationship.get('tags') or [])
     events = '、'.join(relationship.get('events') or []) or '暂无关键事件'
