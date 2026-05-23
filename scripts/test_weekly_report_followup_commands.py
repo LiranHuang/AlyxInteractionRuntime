@@ -7,6 +7,16 @@ from pathlib import Path
 from qq_agent_service.skills import weekly_legion_report as weekly
 
 
+def _mentioned_ctx(group_id: str, user_id: str = '534612161') -> dict:
+    return {
+        'group_id': group_id,
+        'user_id': user_id,
+        'raw_text': '@Alyx',
+        'has_bot_mention': True,
+        'message_segments': [{'type': 'at', 'data': {'qq': '2267236706'}}],
+    }
+
+
 def _patch(obj, name, value):
     old = getattr(obj, name)
     setattr(obj, name, value)
@@ -51,7 +61,7 @@ def test_forward_uses_stored_report_text_without_followup_prompt():
                 'final_report_text': '周报正文',
                 'final_image_path': str(image),
             })
-            result = weekly.try_handle('转发到主群', {'group_id': gid, 'user_id': '534612161'})
+            result = weekly.try_handle('转发到主群', _mentioned_ctx(gid))
             assert '已将本周汇报内容和长图转发到主群 469117293' in result
             assert sent and sent[0][0] == '469117293'
             assert sent[0][1] == '周报正文'
@@ -101,7 +111,7 @@ def test_settlement_command_requires_finalized_report_and_passes_effective_valid
                     'manual_corrections': {'progress': {'detected_progress': '7/10', 'completed_rewards': 7, 'total_rewards': 10}},
                 }],
             })
-            result = weekly.try_handle('结算功勋奖励', {'group_id': gid, 'user_id': '534612161'})
+            result = weekly.try_handle('结算功勋奖励', _mentioned_ctx(gid))
             assert '本周功勋奖励已结算发放' in result
             assert captured['week_id'] == '2026-W21'
             assert captured['leaders'] == ['leader1']

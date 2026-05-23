@@ -443,7 +443,22 @@ def _has_weekly_mention(raw_text: str, segments: list[dict] | None) -> bool:
     text = str(raw_text or '')
     if '@Alyx' in text or '@alyx' in text or '@2267236706' in text or '@bot' in text or '@Bot' in text:
         return True
-    return any(isinstance(seg, dict) and seg.get('type') == 'at' for seg in (segments or []))
+    for seg in (segments or []):
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        target = str(data.get('qq') or data.get('user_id') or data.get('name') or '').strip()
+        if target in {'2267236706', 'Alyx', 'alyx', 'bot', 'Bot'}:
+            return True
+    return False
+
+
+def _has_explicit_weekly_mention(context: dict | None) -> bool:
+    ctx = context or {}
+    return bool(ctx.get('has_bot_mention')) or _has_weekly_mention(
+        str(ctx.get('raw_text', '') or ctx.get('content', '') or ''),
+        ctx.get('message_segments', []) or [],
+    )
 
 
 def _strip_weekly_mentions(text: str, segments: list[dict] | None = None) -> str:
@@ -603,7 +618,7 @@ def _detect_direct_subgroup_upload(context: dict | None) -> dict:
     segments = ctx.get('message_segments', []) or []
     images = _extract_images(ctx.get('media'), segments)
     direct_command_ok = is_direct_weekly_subgroup_upload_command(raw_text, content, segments)
-    mention_ok = bool(ctx.get('has_bot_mention')) or _has_weekly_mention(raw_text, segments) or direct_command_ok
+    mention_ok = _has_explicit_weekly_mention(ctx)
     command_text = _weekly_command_text(raw_text, content, segments)
     subgroup = normalize_weekly_subgroup(command_text or content)
     if subgroup == 'unknown':
@@ -1888,7 +1903,7 @@ def weekly_trigger_check(context: dict | None) -> dict:
     segments = ctx.get('message_segments', []) or []
     images = _extract_images(ctx.get('media'), segments)
     direct_command_ok = is_direct_weekly_subgroup_upload_command(raw_text, content, segments)
-    mention_ok = _has_weekly_mention(raw_text, segments) or direct_command_ok
+    mention_ok = _has_explicit_weekly_mention(ctx)
     group_ok = _is_report_group(group_id)
     keyword_ok = _has_weekly_keywords(raw_text, content, segments)
     image_ok = len(images) > 0
@@ -3108,6 +3123,8 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     text = str(content or '').strip()
     group_id = str(ctx.get('group_id', '') or '').strip()
     report_group = _is_report_group(group_id)
+    if not _has_explicit_weekly_mention(ctx):
+        return None
 
     if not report_group:
         if text in WEEKLY_CONTROL_KEYWORDS or weekly_trigger_check(ctx).get('keyword_ok'):
@@ -3210,7 +3227,7 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         return {'handled': True, 'reply': None}
 
     images = _extract_images(ctx.get('media'), ctx.get('message_segments'))
-    if report_group and images and not str(ctx.get('content', '') or '').strip():
+    if report_group and _has_explicit_weekly_mention(ctx) and images and not str(ctx.get('content', '') or '').strip():
         pending = _consume_pending_weekly_upload_intent(ctx)
         pending_subgroup = normalize_weekly_subgroup(str((pending or {}).get('subgroup') or ''))
         if pending and pending_subgroup != 'unknown':
