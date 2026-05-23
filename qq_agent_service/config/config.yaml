@@ -419,7 +419,7 @@ external_dependencies:
   qqmanageragent:
     project_root: /home/leon/OpenClawWorkspaces/QQManagerAgent
     memory_root: /home/leon/OpenClawWorkspaces/QQManagerAgent/memory
-    knowledge_root: /home/leon/OpenClawWorkspaces/QQManagerAgent/knowledge_base
+    knowledge_root: /home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base
     wotb_state_root: /home/leon/OpenClawWorkspaces/QQManagerAgent/memory/wotb
     memory_knowledge_root: /home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base
 startup_wake_notice:
