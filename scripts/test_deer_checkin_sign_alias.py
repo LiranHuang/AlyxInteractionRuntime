@@ -19,6 +19,12 @@ def test_help_text_lists_signin_alias():
     assert '签到 / 鹿 / 🦌 / 鹿管' in text
 
 
+def test_seven_day_streak_bonus_is_seven_merit():
+    amount, bonus = deer_checkin._merit_reward_for_streak(7)
+    assert bonus == 7
+    assert amount == 8
+
+
 def test_cancel_then_resign_does_not_grant_merit_twice(tmp_path):
     original_state_path = deer_checkin.STATE_PATH
     original_lock_path = deer_checkin.LOCK_PATH
@@ -58,6 +64,7 @@ if __name__ == '__main__':
     test_signin_alias_parses_as_self_sign()
     test_signin_alias_with_mention_parses_as_help_sign()
     test_help_text_lists_signin_alias()
+    test_seven_day_streak_bonus_is_seven_merit()
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory() as d:
