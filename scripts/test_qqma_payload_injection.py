@@ -104,6 +104,7 @@ def main() -> None:
     assert all('当前galgame关系评价' not in line for line in affinity_summary_lines), 'galgame relationship details should use structured fields, not clipped affinity_summary'
     assert all('好感分是隐' not in line and '好感分是隐藏内部值' not in line for line in affinity_summary_lines), 'hidden-score sentence should not be clipped inside affinity_summary'
     assert '关系评价:' in group_message, 'structured relationship status missing from actual message text'
+    assert group_message.count('关系最近变化:') <= 1, 'relationship recent-change duplicated in actual message text'
     long_payload = build_payload(group_id='987654321')
     long_payload['current_user_message'] = '这条消息必须保留在尾部'
     long_payload['memory']['persona_context'] = 'Alyx persona line ' * 500

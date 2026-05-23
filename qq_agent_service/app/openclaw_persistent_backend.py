@@ -89,6 +89,7 @@ def _compact_profile_summary_for_injection(profile_summary: str, *, max_chars: i
         'WOTB:',
         'roles:',
         '关系状态:',
+        '关系最近变化:',
     )
     priority_prefixes = ('偏好:', '关系标签:', 'facts:', '重要事实:', '长期偏好:', '最近活跃:')
     lines: list[str] = []
