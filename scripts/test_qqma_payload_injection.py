@@ -93,6 +93,9 @@ def main() -> None:
     group_payload = build_payload(group_id='987654321')
     private_payload = build_payload(group_id='')
 
+    knowledge_payload = build_payload(group_id='987654321')
+    knowledge_payload['task_type'] = 'knowledge_native'
+    knowledge_system = _extra_system_prompt_for_payload(knowledge_payload)
     group_system = _extra_system_prompt_for_payload(group_payload)
     group_message = _message_text_for_payload(group_payload)
     private_message = _message_text_for_payload(private_payload)
@@ -190,6 +193,7 @@ def main() -> None:
     assert 'Do not虚空投喂' in group_system, 'virtual feeding guard missing from system prompt'
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENT.md').read_text(encoding='utf-8')
     assert 'Cat-feeding props:' in agent_prompt, 'cat-feeding rules missing from QQMA persona/system layer'
+    assert 'This request is routed as knowledge_native.' in knowledge_system, 'knowledge-native retrieval contract missing from system prompt'
     assert 'Only props listed in the current 【猫娘道具库存】 block count as purchased/usable' in agent_prompt, 'cat-feeding inventory authority missing from persona/system layer'
     assert 'return an `item_changes` negative delta' in agent_prompt, 'cat-feeding item_changes contract missing from persona/system layer'
     assert worker_req.get('cat_feeding_inventory', {}).get('total_count') == 2, 'cat-feeding inventory missing from worker request'

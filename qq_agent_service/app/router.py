@@ -1026,7 +1026,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
         memory_text = str(raw_text or content or '')
-        if len(cleaned) > 4:
+        if memory_text.strip():
             append_group_memory(
                 str(group_id or ''),
                 str(user_id or ''),
@@ -1038,8 +1038,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 confidence=0.60,
                 message_id=str(message_id or ''),
             )
-        else:
-            audit_events.append({'event_type': 'group_memory_write_skipped_short', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': 'group_observed_chat', 'chars': len(cleaned)}})
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
         if not cleaned:
             audit_events.append({'event_type': 'non_at_qqma_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
