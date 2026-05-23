@@ -102,7 +102,7 @@ def _affinity_level(score: int) -> str:
 _LEVEL_DISPLAY = {
     'hostile': {'stage': '疏远', 'mood': '戒备', 'route': '关系修复线'},
     'distant': {'stage': '冷淡', 'mood': '保持距离', 'route': '观察线'},
-    'neutral': {'stage': '关系普通', 'mood': '平稳', 'route': '共通线'},
+    'neutral': {'stage': '普通', 'mood': '平稳', 'route': '共通线'},
     'friendly': {'stage': '熟悉', 'mood': '有点放松', 'route': '友好线'},
     'close': {'stage': '信赖', 'mood': '愿意靠近', 'route': '信赖线'},
     'best_friend': {'stage': '亲密', 'mood': '明显偏心', 'route': '亲密线'},
@@ -245,7 +245,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'tags': relationship['tags'],
         'events': relationship['events'],
         'recent_change': relationship['recent_change'],
-        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：阶段={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分是隐藏内部值，不要主动展示具体数字。",
+        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分是隐藏内部值，不要主动展示具体数字。",
     }
 
 

@@ -156,7 +156,7 @@ def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
     if visible_status or mood or route or tags:
         parts = []
         if visible_status:
-            parts.append(f'阶段={visible_status}')
+            parts.append(f'关系: {visible_status}')
         if mood:
             parts.append(f'心情={mood}')
         if route:
