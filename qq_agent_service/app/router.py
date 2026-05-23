@@ -398,11 +398,12 @@ def _submit_observed_non_at_to_qqma(
         'nickname': str(nickname or ''),
         'message_id': str(message_id or ''),
     } if force_team_match_tool else {}
+    forwarded_text = str(content or '').strip() or text
     base_payload = {
         'task_type': 'observed_group_chat',
-        'content': text,
-        'raw_content': text,
-        'current_user_message': text,
+        'content': forwarded_text,
+        'raw_content': forwarded_text,
+        'current_user_message': forwarded_text,
         'message_id': str(message_id or ''),
         'conversation_context': {'recent': recent[-3:] if isinstance(recent, list) else [], 'summary': ''},
         'recent': recent[-3:] if isinstance(recent, list) else [],
@@ -427,8 +428,8 @@ def _submit_observed_non_at_to_qqma(
     payload, _payload_context = _build_qqma_prompt_payload(
         base_payload=base_payload,
         task_type='observed_group_chat',
-        current_text=text,
-        raw_content=text,
+        current_text=forwarded_text,
+        raw_content=forwarded_text,
         user_id=user_id,
         group_id=group_id,
         display_name=display_name,

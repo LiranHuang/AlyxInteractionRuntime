@@ -121,6 +121,9 @@ def test_group_message_at_other_user_stays_observed_not_acl():
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
     assert calls[0]['payload']['task_type'] == 'observed_group_chat'
+    assert calls[0]['payload']['current_user_message'] == '@123456789 这是一条@别人的普通群聊长消息'
+    assert calls[0]['payload']['raw_content'] == '@123456789 这是一条@别人的普通群聊长消息'
+    assert calls[0]['payload']['content'] == '@123456789 这是一条@别人的普通群聊长消息'
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
