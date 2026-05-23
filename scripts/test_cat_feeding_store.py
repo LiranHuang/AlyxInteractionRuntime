@@ -105,13 +105,13 @@ def main() -> None:
             missing = cat_feeding.injection_context('u-empty')
             assert missing.get('total_count') == 0
             lines = '\n'.join(cat_feeding.injection_lines(missing))
-            assert '当前可用于投喂的库存：无' in lines
-            assert '不代表好感度一定增加' in lines
-            assert '小鱼干低概率 +1' in lines
-            assert '猫薄荷饼干/奶油布丁看氛围可 +1 或 +2' in lines
-            assert '豪华猫饭/深海拼盘高价值投喂可 +2、极少数特别场景可 +3' in lines
-            assert '逗猫棒/毛线球/激光笔/铃铛小鼠/羽毛铃铛/纸箱城堡属于互动玩具' in lines
-            assert '猫猫士多店' in lines
+            assert '当前库存: 无' in lines
+            assert '官方商店: 猫猫士多店' in lines
+            assert '不代表好感度一定增加' not in lines
+            assert '小鱼干低概率 +1' not in lines
+            assert '猫薄荷饼干/奶油布丁看氛围可 +1 或 +2' not in lines
+            assert '豪华猫饭/深海拼盘高价值投喂可 +2、极少数特别场景可 +3' not in lines
+            assert '逗猫棒/毛线球/激光笔/铃铛小鼠/羽毛铃铛/纸箱城堡属于互动玩具' not in lines
             assert cat_feeding.canonicalize_cat_store_terms('再去猫猫商店进货喵') == '再去猫猫士多店进货喵'
 
             old_store_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')

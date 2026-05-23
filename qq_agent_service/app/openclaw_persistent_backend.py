@@ -90,7 +90,7 @@ def _compact_profile_summary_for_injection(profile_summary: str, *, max_chars: i
         'roles:',
         '关系状态:',
     )
-    priority_prefixes = ('偏好:', '关系标签:', '关系最近变化:', 'facts:', '重要事实:', '长期偏好:', '最近活跃:')
+    priority_prefixes = ('偏好:', '关系标签:', 'facts:', '重要事实:', '长期偏好:', '最近活跃:')
     lines: list[str] = []
     secondary_lines: list[str] = []
     for raw_line in str(profile_summary or '').splitlines():
@@ -608,9 +608,6 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         aff = payload.get('user_profile_context', {}).get('affinity')
     if isinstance(aff, dict):
         prompts.append('You will receive current_speaker affinity context. Use it only to adjust tone/closeness. Never reveal numeric affinity in normal replies. Keep the same fixed JSON schema and set affinity.delta/confidence/reason_tag/reason according to this turn; if uncertain use delta=0 confidence=0.5 reason_tag=unclear reason="".')
-    cat_ctx = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
-    if cat_ctx:
-        prompts.append('You will receive an authoritative 【猫娘道具库存】 block. Only items listed there count as purchased 猫娘道具 props. If inventory is empty or lacks the named prop, do not accept the user claim as an actual item-use event; tell the user to open 猫猫士多店 or buy props with 购买 <名称> [数量]; 猫猫士多店 is the only official store name, never write 猫猫商店/猫娘商店/投喂商店. If inventory exists, you may accept feeding/toy interaction only when the current conversation context supports it. Inventory does not automatically increase affinity; decide affinity.delta from context, attitude, boundaries, relationship state, and the item-tier guidance in the inventory block. Different items should have different affinity likelihood and magnitude: 小鱼干 low chance +1, 猫条 medium chance +1, 猫罐头/冻干 higher chance +1, 金枪鱼罐头/三文鱼小方 high chance +1 and sometimes +2, 猫薄荷饼干/奶油布丁 may +1 or +2 in fitting contexts, 豪华猫饭/深海拼盘 may +2 and rarely +3, toy items such as 逗猫棒/毛线球/激光笔/铃铛小鼠/羽毛铃铛/纸箱城堡 may give small gains only when the interaction is playful and welcome, and 紫色心情 may +2 or +3 only when strongly accepted. Expensive items can justify larger deltas, but never force an increase; rejected, boundary-crossing, spammy, command-like, or emotionally flat use should use delta=0. When you accept and use a listed prop, return item_changes with a negative delta, e.g. {"item_id":"cat_feed:dried_fish","name":"小鱼干","delta":-1,"reason":"item_use_accepted"}. If you reject or do not use a prop, item_changes must be []. Never invent item ids or consume more than listed inventory.')
     return ' '.join(prompts).strip()
 
 
