@@ -3051,10 +3051,15 @@ def _sell_request(text: str) -> tuple[str, int | None, str]:
             break
     if not arg:
         return '', None, ''
+    if arg in QUALITY_PREFIXES:
+        return arg, None, 'quality'
     m = re.match(r'^(?P<name>.+?)(?:\s*[×xX*]\s*|\s+)(?P<count>\d+)$', arg)
     if not m:
         return arg, None, ''
-    return m.group('name').strip(), max(1, int(m.group('count'))), ''
+    name = m.group('name').strip()
+    if name in QUALITY_PREFIXES:
+        return name, max(1, int(m.group('count'))), 'quality'
+    return name, max(1, int(m.group('count'))), ''
 
 
 def _sellable_value(name: str) -> int:
@@ -3078,11 +3083,12 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
     requested_name, requested_count, requested_category = _sell_request(text)
     wh = _farm_warehouse_items(uid, include_special=bool(requested_name))
     total = 0; sold = []; removes: dict[str, int] = {}
-    requested_quality, requested_base = _split_quality_name(requested_name) if requested_name else ('', '')
-    requested_exact_quality = bool(requested_name and requested_quality != '普通')
+    requested_quality = requested_name if requested_category == 'quality' else ''
+    requested_base = _split_quality_name(requested_name)[1] if requested_name and requested_category != 'quality' else ''
+    requested_exact_quality = bool(requested_quality)
     remaining = requested_count
     for name, count in sorted(wh.items(), key=lambda kv: base_values.get(_split_quality_name(kv[0])[1], 0)):
-        base_name = _split_quality_name(name)[1]
+        quality, base_name = _split_quality_name(name)
         if base_name not in base_values:
             continue
         if requested_category == 'crop' and base_name not in CROP_BY_NAME:
@@ -3091,7 +3097,9 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
             continue
         if requested_category == 'junk' and base_name not in {str(x['name']) for x in JUNK}:
             continue
-        if requested_name:
+        if requested_category == 'quality' and quality != requested_quality:
+            continue
+        if requested_name and requested_category not in {'quality'}:
             if requested_exact_quality and name != requested_name:
                 continue
             if not requested_exact_quality and name != requested_name and base_name != requested_base:
@@ -3116,6 +3124,8 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
             return '没有可出售的渔获喵。'
         if requested_category == 'junk':
             return '没有可出售的垃圾喵。'
+        if requested_category == 'quality':
+            return f'没有可出售的 {requested_name} 喵。'
         if requested_name:
             return f'没有可出售的 {requested_name} 喵。可出售：作物、鱼获、杂物。'
         return '没有可出售的收成喵。'

@@ -32,6 +32,8 @@ def test_farm_buy_trigger_is_unified_to_buy_command() -> None:
 def test_farm_sell_trigger_is_unified_to_sell_command() -> None:
     assert ironblood_farm._sell_request('出售 小麦 1') == ('小麦', 1, '')
     assert ironblood_farm._sell_request('农场出售 小麦 1') == ('农场出售 小麦', 1, '')
+    assert ironblood_farm._sell_request('出售 精品') == ('精品', None, 'quality')
+    assert ironblood_farm._sell_request('出售收成 极品') == ('极品', None, 'quality')
 
 
 def test_process_with_quantity_uses_total_materials_and_energy() -> None:
@@ -96,6 +98,42 @@ def test_process_quantity_checks_total_materials_before_changing() -> None:
     assert '小麦×6' in reply
     assert not called
     assert user['energy'] == 10
+
+
+def test_quality_sell_can_remove_all_items_of_requested_quality() -> None:
+    original_get = ironblood_farm.warehouse_get
+    original_apply = ironblood_farm.warehouse_apply_changes
+    removed = {}
+    try:
+        ironblood_farm.warehouse_get = lambda _uid: {
+            'items': {
+                'farm:cropq:精品:小麦': {'name': '精品小麦', 'category': '农场仓库', 'count': 2},
+                'farm:fishq:精品:鲤鱼': {'name': '精品鲤鱼', 'category': '农场仓库', 'count': 1},
+                'farm:fishq:精品:装甲鲟鱼': {'name': '精品装甲鲟鱼', 'category': '特殊仓库', 'count': 1},
+                'farm:cropq:优质:玉米': {'name': '优质玉米', 'category': '农场仓库', 'count': 3},
+                'farm:crop:玉米': {'name': '玉米', 'category': '农场仓库', 'count': 5},
+            }
+        }
+        def fake_apply_changes(_uid, *, removes=None, **_kwargs):
+            removed.update(removes or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply_changes
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._sell('test-user', user, '出售 精品')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply
+    assert '出售成功' in reply
+    assert '精品小麦×2' in reply
+    assert '精品鲤鱼×1' in reply
+    assert '精品装甲鲟鱼×1' in reply
+    assert '优质玉米' not in reply
+    assert removed == {
+        'farm:cropq:精品:小麦': 2,
+        'farm:fishq:精品:鲤鱼': 1,
+        'farm:fishq:精品:装甲鲟鱼': 1,
+    }
+    assert user['farm_coins'] > 0
 
 
 if __name__ == '__main__':
