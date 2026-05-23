@@ -72,6 +72,8 @@ def main() -> None:
         {'sender': '甲', 'user_id': '', 'time': '', 'text': '第一条'},
         {'sender': '乙', 'user_id': '', 'time': '', 'text': '[图片]'},
     ]
+    assert result[0]['image_count'] == 1
+    assert fr.image_segments_from_forward_results(result, limit=3) == [{'type': 'image', 'data': {'url': 'x'}}]
     observed_text = fr.format_forward_records_for_observed(result)
     assert '【合并转发聊天记录内容】forward-abc' in observed_text
     assert '1. 甲: 第一条' in observed_text

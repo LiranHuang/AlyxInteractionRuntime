@@ -52,6 +52,19 @@ def _message_to_text(message: Any) -> str:
     return str(message).strip()
 
 
+def _image_segments_from_message(message: Any) -> list[dict[str, Any]]:
+    if not isinstance(message, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in message:
+        if not isinstance(item, dict) or str(item.get('type') or '') != 'image':
+            continue
+        data = item.get('data', {}) if isinstance(item.get('data'), dict) else {}
+        if data:
+            out.append({'type': 'image', 'data': dict(data)})
+    return out
+
+
 def _nodes_from_response_body(body: dict[str, Any]) -> list[Any]:
     data = body.get('data') if isinstance(body, dict) else None
     if isinstance(data, list):
@@ -103,11 +116,22 @@ def fetch_forward_record(forward_id: str | int, *, limit: int = 50) -> dict[str,
     res = get_napcat_client().get_forward_msg(fid)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     nodes = _nodes_from_response_body(body)
-    records = [normalize_forward_node(node) for node in nodes[: max(0, int(limit or 0))]]
+    selected_nodes = nodes[: max(0, int(limit or 0))]
+    records = [normalize_forward_node(node) for node in selected_nodes]
+    image_segments: list[dict[str, Any]] = []
+    for node in selected_nodes:
+        if not isinstance(node, dict):
+            continue
+        content = node.get('message')
+        if content is None:
+            content = node.get('content')
+        image_segments.extend(_image_segments_from_message(content))
     return {
         'ok': bool(res.get('ok')),
         'forward_id': fid,
         'records': records,
+        'image_segments': image_segments,
+        'image_count': len(image_segments),
         'node_count': len(nodes),
         'truncated': len(nodes) > len(records),
         'error': str(res.get('error') or ''),
@@ -168,4 +192,19 @@ def format_forward_records_for_observed(records: list[dict[str, Any]], *, max_ch
     limit = max(0, int(max_chars or 0))
     if limit and len(out) > limit:
         return out[:limit].rstrip() + '\n……（内容过长已截断）'
+    return out
+
+
+def image_segments_from_forward_results(records: list[dict[str, Any]], *, limit: int = 3) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    max_items = max(0, int(limit or 0))
+    for item in records or []:
+        if not isinstance(item, dict):
+            continue
+        for seg in item.get('image_segments') or []:
+            if not isinstance(seg, dict):
+                continue
+            out.append(seg)
+            if max_items and len(out) >= max_items:
+                return out
     return out

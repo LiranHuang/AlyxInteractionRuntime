@@ -322,8 +322,9 @@ def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, i
     source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
     source_facts.extend(image_tool_sources)
     payload['source_facts'] = source_facts
-    current_image_sources = [x for x in image_tool_sources if not bool(x.get('is_quoted_image', False))]
+    current_image_sources = [x for x in image_tool_sources if not bool(x.get('is_quoted_image', False)) and not bool(x.get('is_forward_record_image', False))]
     quoted_image_sources = [x for x in image_tool_sources if bool(x.get('is_quoted_image', False))]
+    forward_record_image_sources = [x for x in image_tool_sources if bool(x.get('is_forward_record_image', False))]
     image_lines: list[str] = []
     if current_image_sources:
         image_lines.append('本轮用户自己发送了图片。不要要求用户重发，也不要说你看不到图；请调用 image 工具读取这些本地图片路径，并结合当前文字作答：')
@@ -333,11 +334,16 @@ def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, i
         image_lines.append('本轮引用内容中包含图片；这些是被引用消息里的图片，不是当前用户自己新发送的图片。只有当当前文字要求查看/评价/分析引用内容时，才把它们作为引用图片读取：')
         for item in quoted_image_sources:
             image_lines.append(f"- quoted_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
+    if forward_record_image_sources:
+        image_lines.append('合并转发聊天记录中包含图片；这里只附前 3 张代表图片供视觉分析，其余图片只保留为 [图片] 占位：')
+        for item in forward_record_image_sources[:3]:
+            image_lines.append(f"- forward_record_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
     payload['current_user_message'] = f"{current_text}\n\n" + '\n'.join(image_lines)
     payload['content'] = str(payload.get('current_user_message') or current_text)
     payload['raw_content'] = str(payload.get('current_user_message') or current_text)
     payload['image_tool_required'] = bool(current_image_sources)
     payload['quoted_image_tool_available'] = bool(quoted_image_sources)
+    payload['forward_record_image_tool_available'] = bool(forward_record_image_sources)
     return payload
 
 
@@ -393,6 +399,7 @@ def _submit_observed_non_at_to_qqma(
     media: dict | None = None,
     message_segments: list[dict] | None = None,
     force_team_match_tool: bool = False,
+    forward_image_segments: list[dict] | None = None,
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
@@ -455,9 +462,10 @@ def _submit_observed_non_at_to_qqma(
         audit_events=events,
     )
     inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
-    if attachment_audit or quoted_attachment_audit:
-        events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(quoted_attachments), 'items': (attachment_audit + quoted_attachment_audit)[:4], 'route': 'observed_non_at'}})
-    image_tool_sources = (inbound_attachments + quoted_attachments)[:4]
+    forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments or [], f'{message_id}-forward', image_context='forward_record_image')
+    if attachment_audit or quoted_attachment_audit or forward_attachment_audit:
+        events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(quoted_attachments) + len(forward_attachments), 'items': (attachment_audit + quoted_attachment_audit + forward_attachment_audit)[:4], 'route': 'observed_non_at'}})
+    image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
     payload = _attach_image_tool_sources_to_payload(payload, current_text=text, image_tool_sources=image_tool_sources)
     try:
         result = generate_model_reply(payload, timeout_seconds=20)
@@ -736,14 +744,20 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     raw_message = data.get('message', [])
     quoted_segments = _normalize_napcat_message_segments(raw_message)
     quoted_media = _extract_media_from_segments(quoted_segments)
-    quoted_attachments, attachment_audit = _prepare_image_tool_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
     text = _segments_to_text(quoted_segments)
     forward_text = ''
+    forward_image_segments: list[dict] = []
     try:
         forward_results = napcat_forward_records.fetch_forward_records_from_message(quoted_segments, text=text, limit_per_forward=50)
         forward_text = napcat_forward_records.format_forward_records_for_observed(forward_results)
+        forward_image_segments = napcat_forward_records.image_segments_from_forward_results(forward_results, limit=3)
     except Exception:
         forward_text = ''
+        forward_image_segments = []
+    quoted_attachments, attachment_audit = _prepare_image_tool_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
+    forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments, f'{message_id}-quoted-forward', image_context='forward_record_image')
+    quoted_attachments.extend(forward_attachments)
+    attachment_audit.extend(forward_attachment_audit)
     if forward_text:
         text = f'{text}\n\n{forward_text}'.strip() if text else forward_text
     sender = data.get('sender', {}) if isinstance(data.get('sender'), dict) else {}
@@ -856,20 +870,21 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
                 'source': source,
                 'image_context': image_context,
                 'is_quoted_image': image_context == 'quoted_message',
+                'is_forward_record_image': image_context == 'forward_record_image',
             })
-            audit.append({'source': source, 'name': path_obj.name, 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'image_context': image_context, 'is_quoted_image': image_context == 'quoted_message'})
+            audit.append({'source': source, 'name': path_obj.name, 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'image_context': image_context, 'is_quoted_image': image_context == 'quoted_message', 'is_forward_record_image': image_context == 'forward_record_image'})
         else:
             audit.append({'source': source or 'unresolved', 'name': Path(raw_path or raw_url).name[:120], 'mime_type': '', 'file_id_present': bool(raw_file_id), 'note': note or ('file_id_only' if raw_file_id else 'no_usable_image_ref')})
     return image_sources[:4], audit
 
 
 
-def _append_forward_records_context(content: str, raw_text: str, message_segments: list[dict] | None, audit_events: list[dict], *, group_id: str | None, user_id: str | None, message_id: str) -> tuple[str, str, str]:
+def _append_forward_records_context(content: str, raw_text: str, message_segments: list[dict] | None, audit_events: list[dict], *, group_id: str | None, user_id: str | None, message_id: str) -> tuple[str, str, str, list[dict]]:
     source_text = str(raw_text or content or '')
     results = napcat_forward_records.fetch_forward_records_from_message(message_segments, text=source_text, limit_per_forward=50)
     forward_text = napcat_forward_records.format_forward_records_for_observed(results)
     if not forward_text:
-        return content, raw_text, ''
+        return content, raw_text, '', []
     audit_events.append({'event_type': 'napcat_forward_records_context_loaded', 'payload': {
         'group_id': str(group_id or ''),
         'user_id': str(user_id or ''),
@@ -879,7 +894,8 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     }})
     next_content = f'{str(content or "").strip()}\n\n{forward_text}'.strip()
     next_raw_text = f'{str(raw_text or "").strip()}\n\n{forward_text}'.strip()
-    return next_content, next_raw_text, forward_text
+    forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=3)
+    return next_content, next_raw_text, forward_text, forward_image_segments
 
 def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
@@ -974,6 +990,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             return acl_summary(target), audit_events
 
     cfg = load_config()
+    _forward_image_segments: list[dict] = []
     input_cfg = (cfg.get('input_policy', {}) or {}) if isinstance(cfg, dict) else {}
     inbound_text_max_chars = int(input_cfg.get('inbound_text_max_chars', 300) or 300)
     if inbound_text_max_chars > 0:
@@ -983,7 +1000,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'input_text_rejected_too_long', 'payload': {'original_content_len': len(original_content), 'original_raw_text_len': len(original_raw_text), 'max_chars': inbound_text_max_chars}})
             return '这么多看不完喵，想清楚再发哦。', audit_events
     try:
-        content, raw_text, _forward_records_text = _append_forward_records_context(content, raw_text, message_segments, audit_events, group_id=group_id, user_id=user_id, message_id=str(message_id or ''))
+        content, raw_text, _forward_records_text, _forward_image_segments = _append_forward_records_context(content, raw_text, message_segments, audit_events, group_id=group_id, user_id=user_id, message_id=str(message_id or ''))
     except Exception as exc:
         audit_events.append({'event_type': 'napcat_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
     chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
@@ -1128,6 +1145,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             media=media,
             message_segments=message_segments,
             force_team_match_tool=team_match_keyword_hit,
+            forward_image_segments=_forward_image_segments,
         ))
         return '__NO_REPLY__', audit_events
 
@@ -1503,8 +1521,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'image_count': quoted_message.get('image_count', 0),
             }
         inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
-        if attachment_audit:
-            audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments), 'items': attachment_audit[:4]}})
+        forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
+        if attachment_audit or forward_attachment_audit:
+            audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(forward_attachments), 'items': (attachment_audit + forward_attachment_audit)[:4]}})
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_resolved', 'payload': {
                 'quoted_message_id': quoted_message.get('quoted_message_id', ''),
@@ -1523,7 +1542,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'local_memory_no_direct_match', 'payload': {'current_text': current_text[:120]}})
                 audit_events.append({'event_type': 'answer_no_direct_record', 'payload': {'current_text': current_text[:120]}})
                 return '我目前没有找到“水母陆战队”来源的明确记录喵。你可以补充一条来源，我可以帮你记下来。', audit_events
-        image_tool_sources = (inbound_attachments + quoted_attachments)[:4]
+        image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
         payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
         audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'image_source_count': len(image_tool_sources), 'quoted_message_attached': bool(quoted_message)}})
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
