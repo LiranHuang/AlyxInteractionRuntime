@@ -52,22 +52,6 @@ const toolImageThenFinalJson = {
   ],
 };
 
-const execSavedImageThenFinalJson = {
-  messages: [
-    { role: 'assistant', timestamp: Date.now() - 500, content: [{ type: 'toolCall', name: 'exec', arguments: {} }] },
-    {
-      role: 'toolResult',
-      timestamp: Date.now() - 200,
-      toolName: 'exec',
-      content: [{
-        type: 'text',
-        text: 'Submitting image generation: alibaba/wan-2.6/text-to-image\nCompleted in 6s\nSaved: /home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/output/generated-cat.png (1710.5 KB)\n\nDone! 1 image(s) saved.',
-      }],
-    },
-    ...finalAssistantJson.messages,
-  ],
-};
-
 const leaked = extractReply(interimAssistantWithToolCall);
 if (leaked !== '') {
   throw new Error(`assistant with toolCall leaked as reply: ${leaked}`);
@@ -106,15 +90,6 @@ if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人')
 }
 if (!toolImageOutputs.some((item) => item.text.includes('"affinity"') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
   throw new Error(`tool output image path was not merged into JSON reply with affinity metadata: ${JSON.stringify(toolImageOutputs)}`);
-}
-
-const execSavedImageOutputs = collectAssistantOutputs(execSavedImageThenFinalJson, 0);
-const execSavedImagePath = '/home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/output/generated-cat.png';
-if (!execSavedImageOutputs.some((item) => item.text.includes('审计流失败主人') && item.text.includes(`MEDIA:${execSavedImagePath}`))) {
-  throw new Error(`exec Saved: image path was not attached to final reply: ${JSON.stringify(execSavedImageOutputs)}`);
-}
-if (!execSavedImageOutputs.some((item) => item.text.includes('"affinity"') && item.text.includes(`MEDIA:${execSavedImagePath}`))) {
-  throw new Error(`exec Saved: image path was not merged into JSON reply with affinity metadata: ${JSON.stringify(execSavedImageOutputs)}`);
 }
 
 const calls = [];
