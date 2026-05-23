@@ -47,7 +47,6 @@ from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
-from qq_agent_service.app import napcat_forward_records  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -1401,29 +1400,6 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     if scene != 'group':
         return False
     text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
-    forward_records_text = ''
-    try:
-        forward_results = napcat_forward_records.fetch_forward_records_from_segments(message_segments, limit_per_forward=50)
-        forward_records_text = napcat_forward_records.format_forward_records_for_observed(forward_results)
-        if forward_records_text:
-            audit('napcat_forward_records_observed_loaded', {
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
-                'message_id': str(envelope.get('message_id', '') or ''),
-                'forward_count': len(forward_results),
-                'chars': len(forward_records_text),
-            })
-            text = f'{text}\n\n{forward_records_text}'.strip() if text else forward_records_text
-            clean_content = text
-            raw_text = f'{str(raw_text or "").strip()}\n\n{forward_records_text}'.strip()
-    except Exception as exc:
-        audit('napcat_forward_records_observed_load_failed', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(envelope.get('message_id', '') or ''),
-            'error_type': exc.__class__.__name__,
-            'error': str(exc)[:300],
-        })
     if not text:
         audit('non_at_group_observed_queue_skipped_empty', {
             'group_id': str(group_id or ''),
@@ -1454,7 +1430,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'operator': '>=',
         })
         return False
-    if not group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not forward_records_text:
+    if not group_memory_recorded and not newcomer_active and not team_match_keyword_hit:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),

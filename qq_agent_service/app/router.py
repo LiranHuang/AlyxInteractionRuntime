@@ -16,6 +16,7 @@ import yaml
 
 from qq_agent_service.app.acl import acl_summary, extract_acl_code, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke, revoke_role, role_members, validate_command_permission_detail
 from qq_agent_service.app import cat_feeding
+from qq_agent_service.app import napcat_forward_records
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
@@ -853,6 +854,24 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
     return image_sources[:4], audit
 
 
+
+def _append_forward_records_context(content: str, raw_text: str, message_segments: list[dict] | None, audit_events: list[dict], *, group_id: str | None, user_id: str | None, message_id: str) -> tuple[str, str, str]:
+    source_text = str(raw_text or content or '')
+    results = napcat_forward_records.fetch_forward_records_from_message(message_segments, text=source_text, limit_per_forward=50)
+    forward_text = napcat_forward_records.format_forward_records_for_observed(results)
+    if not forward_text:
+        return content, raw_text, ''
+    audit_events.append({'event_type': 'napcat_forward_records_context_loaded', 'payload': {
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(message_id or ''),
+        'forward_count': len(results),
+        'chars': len(forward_text),
+    }})
+    next_content = f'{str(content or "").strip()}\n\n{forward_text}'.strip()
+    next_raw_text = f'{str(raw_text or "").strip()}\n\n{forward_text}'.strip()
+    return next_content, next_raw_text, forward_text
+
 def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     bot_self_id = _bot_self_id()
@@ -946,7 +965,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             return acl_summary(target), audit_events
 
     cfg = load_config()
-    chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
     input_cfg = (cfg.get('input_policy', {}) or {}) if isinstance(cfg, dict) else {}
     inbound_text_max_chars = int(input_cfg.get('inbound_text_max_chars', 300) or 300)
     if inbound_text_max_chars > 0:
@@ -955,6 +973,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if len(original_content) > inbound_text_max_chars or len(original_raw_text) > inbound_text_max_chars:
             audit_events.append({'event_type': 'input_text_rejected_too_long', 'payload': {'original_content_len': len(original_content), 'original_raw_text_len': len(original_raw_text), 'max_chars': inbound_text_max_chars}})
             return '这么多看不完喵，想清楚再发哦。', audit_events
+    try:
+        content, raw_text, _forward_records_text = _append_forward_records_context(content, raw_text, message_segments, audit_events, group_id=group_id, user_id=user_id, message_id=str(message_id or ''))
+    except Exception as exc:
+        audit_events.append({'event_type': 'napcat_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
+    chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
     bypass_hit = _is_chat_gate_bypass(content, message_segments)
     if chat_gate_enabled and observed_non_at and not bypass_hit:
         audit_events.append({'event_type': 'chat_gate_identity_skipped_for_observed_non_at', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})

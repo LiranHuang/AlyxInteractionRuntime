@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from typing import Any
+import re
 
 from qq_agent_service.app.audit_logger import preview_text
 from qq_agent_service.app.napcat_client import get_napcat_client
+
+
+FORWARD_CARD_ID_RE = re.compile(r'(?:\[合并转发聊天记录卡片:[^\]]*?(?:id=)?|\[CQ:forward,id=)([A-Za-z0-9_-]{6,})')
 
 
 def extract_forward_segment_ids(message_segments: list[dict[str, Any]] | None) -> list[str]:
@@ -111,8 +115,28 @@ def fetch_forward_record(forward_id: str | int, *, limit: int = 50) -> dict[str,
     }
 
 
+def extract_forward_ids_from_text(text: str | None) -> list[str]:
+    ids: list[str] = []
+    for match in FORWARD_CARD_ID_RE.finditer(str(text or '')):
+        fid = str(match.group(1) or '').strip()
+        if fid and fid not in ids:
+            ids.append(fid)
+    return ids
+
+
+def fetch_forward_records_from_message(message_segments: list[dict[str, Any]] | None, *, text: str | None = None, limit_per_forward: int = 50) -> list[dict[str, Any]]:
+    ids: list[str] = []
+    for fid in extract_forward_segment_ids(message_segments):
+        if fid not in ids:
+            ids.append(fid)
+    for fid in extract_forward_ids_from_text(text):
+        if fid not in ids:
+            ids.append(fid)
+    return [fetch_forward_record(fid, limit=limit_per_forward) for fid in ids]
+
+
 def fetch_forward_records_from_segments(message_segments: list[dict[str, Any]] | None, *, limit_per_forward: int = 50) -> list[dict[str, Any]]:
-    return [fetch_forward_record(fid, limit=limit_per_forward) for fid in extract_forward_segment_ids(message_segments)]
+    return fetch_forward_records_from_message(message_segments, limit_per_forward=limit_per_forward)
 
 
 def format_forward_records_for_observed(records: list[dict[str, Any]], *, max_chars: int = 6000) -> str:

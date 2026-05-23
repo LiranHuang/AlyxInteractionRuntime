@@ -94,10 +94,7 @@ class NapCatClientService:
 
     def get_forward_msg(self, forward_id: str | int) -> dict[str, Any]:
         fid = str(forward_id or '').strip()
-        payload: dict[str, Any] = {'message_id': fid}
-        if fid.isdigit():
-            payload['message_id'] = int(fid)
-        return self.call_api('get_forward_msg', payload)
+        return self.call_api('get_forward_msg', {'message_id': fid})
 
 
 _CLIENT: NapCatClientService | None = None

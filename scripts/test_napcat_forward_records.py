@@ -57,6 +57,8 @@ def main() -> None:
         {'type': 'text', 'data': {'text': '旁边文字'}},
     ])
     assert fr.extract_forward_segment_ids(segments) == ['forward-abc']
+    assert fr.extract_forward_ids_from_text('[合并转发聊天记录卡片:id=7643185700378512830]') == ['7643185700378512830']
+    assert fr.extract_forward_ids_from_text('[CQ:forward,id=7643185700378512830]') == ['7643185700378512830']
     assert '合并转发聊天记录卡片' in napcat_message_to_text([{'type': 'forward', 'data': {'id': 'forward-abc', 'title': '标题'}}])
 
     client = FakeClient()
@@ -80,7 +82,7 @@ def main() -> None:
     svc = object.__new__(NapCatClientService)
     svc.call_api = lambda action, payload: calls.append((action, payload)) or {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
     assert svc.get_forward_msg('12345')['ok'] is True
-    assert calls == [('get_forward_msg', {'message_id': 12345})]
+    assert calls == [('get_forward_msg', {'message_id': '12345'})]
     print('OK: NapCat forward record read capability verified')
 
 
