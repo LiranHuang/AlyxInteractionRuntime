@@ -15,6 +15,10 @@ LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
 
 
+def _is_pinned_soulmate_user(user_id: str) -> bool:
+    return str(user_id or '').strip() == SPECIAL_AFFINITY_101_USER_ID
+
+
 def _affinity_score_cap(user_id: str) -> int:
     uid = str(user_id or '').strip()
     return 101 if uid == SPECIAL_AFFINITY_101_USER_ID else 100
@@ -198,8 +202,11 @@ def _relationship_state(aff: dict[str, Any]) -> dict[str, Any]:
 def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     now = _now_iso()
     aff = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
-    cap = _affinity_score_cap(str(profile.get('user_id', '') or ''))
+    uid = str(profile.get('user_id', '') or '')
+    cap = _affinity_score_cap(uid)
     score = int(aff.get('score', 50) or 50)
+    if _is_pinned_soulmate_user(uid):
+        score = 101
     score = max(0, min(cap, score))
     aff['score'] = score
     aff['level'] = _affinity_level(score)
@@ -276,9 +283,19 @@ def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user
         value = int(score)
     except Exception:
         return {'updated': False, 'reason': 'invalid_score'}
+    if _is_pinned_soulmate_user(uid):
+        value = 101
     value = max(0, min(_affinity_score_cap(uid), value))
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
+    if _is_pinned_soulmate_user(uid):
+        if int(aff.get('score', 0) or 0) != 101 or str(aff.get('level') or '') != 'soulmate':
+            aff['score'] = 101
+            aff['level'] = 'soulmate'
+            aff['updated_at'] = _now_iso()
+            profile['affinity'] = aff
+            save_user_profile(profile)
+        return {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
     cap = _affinity_score_cap(uid)
     old = int(aff.get('score', 50) or 50)
     aff['score'] = value
@@ -333,6 +350,14 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         return {'updated': False, 'reason': 'low_confidence'}
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
+    if _is_pinned_soulmate_user(uid):
+        if int(aff.get('score', 0) or 0) != 101 or str(aff.get('level') or '') != 'soulmate':
+            aff['score'] = 101
+            aff['level'] = 'soulmate'
+            aff['updated_at'] = _now_iso()
+            profile['affinity'] = aff
+            save_user_profile(profile)
+        return {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
     cap = _affinity_score_cap(uid)
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
@@ -413,6 +438,7 @@ def load_user_profile(user_id: str) -> dict[str, Any]:
     path = _profile_path(uid)
     if not path.exists():
         profile = _default_profile(uid)
+        _ensure_affinity(profile)
         save_user_profile(profile)
         _log('user_profile_global_loaded', {'user_id': uid, 'operation': 'read', 'created_default': True})
         return profile
@@ -422,7 +448,14 @@ def load_user_profile(user_id: str) -> dict[str, Any]:
             raise ValueError('invalid_profile')
     except Exception:
         profile = _default_profile(uid)
+    before_affinity = dict(profile.get('affinity') or {}) if isinstance(profile.get('affinity'), dict) else {}
     _ensure_affinity(profile)
+    after_affinity = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
+    if _is_pinned_soulmate_user(uid) and (
+        before_affinity.get('score') != after_affinity.get('score')
+        or before_affinity.get('level') != after_affinity.get('level')
+    ):
+        save_user_profile(profile)
     _log('user_profile_global_loaded', {'user_id': uid, 'operation': 'read', 'created_default': False})
     return profile
 
