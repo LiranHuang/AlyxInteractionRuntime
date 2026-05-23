@@ -405,8 +405,7 @@ def _submit_observed_non_at_to_qqma(
         'team_match_tool': team_tool_context,
     }
     quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
-    quoted_context = _quoted_prompt_context(quoted_message)
-    quoted_context_obj = _build_quoted_context_payload(quoted_message)
+    quoted_context, quoted_context_obj = _build_quoted_context_views(quoted_message)
     if _extract_quoted_message_id(message_segments):
         events.append({'event_type': 'quoted_message_detected', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'route': 'observed_non_at'}})
     if quoted_message:
@@ -727,30 +726,22 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     return summary, quoted_attachments, attachment_audit
 
 
-def _quoted_prompt_context(quoted: dict[str, Any] | None) -> str:
+def _build_quoted_context_views(quoted: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
     if not isinstance(quoted, dict):
-        return ''
+        return '', {'present': False, 'author': '', 'text': '', 'image_count': 0}
     sender_user_id = str(quoted.get('user_id') or '').strip()
-    sender = str(quoted.get('sender_card') or quoted.get('nickname') or sender_user_id or '').strip()
+    author = str(quoted.get('sender_card') or quoted.get('nickname') or sender_user_id or '').strip()
     text = str(quoted.get('text') or '').strip()
     image_count = int(quoted.get('image_count', 0) or 0)
-    lines = ['[quoted_message]']
-    if sender:
-        lines.append(f'sender={sender}')
+    prompt_lines = ['[quoted_message]']
+    if author:
+        prompt_lines.append(f'sender={author}')
     if text:
-        lines.append(f'text={text[:500]}')
+        prompt_lines.append(f'text={text[:500]}')
     if image_count:
-        lines.append(f'images={image_count}')
-    return '\n'.join(lines)
-
-
-def _build_quoted_context_payload(quoted: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(quoted, dict):
-        return {'present': False, 'author': '', 'text': ''}
-    text = str(quoted.get('text') or '').strip()
-    author = str(quoted.get('sender_card') or quoted.get('nickname') or quoted.get('user_id') or '').strip()
-    image_count = int(quoted.get('image_count', 0) or 0)
-    return {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count}
+        prompt_lines.append(f'images={image_count}')
+    payload = {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count}
+    return '\n'.join(prompt_lines), payload
 
 
 def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:
@@ -1383,8 +1374,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
         if _extract_quoted_message_id(message_segments):
             audit_events.append({'event_type': 'quoted_message_detected', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
-        quoted_context = _quoted_prompt_context(quoted_message)
-        quoted_context_obj = _build_quoted_context_payload(quoted_message)
+        quoted_context, quoted_context_obj = _build_quoted_context_views(quoted_message)
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_fetched', 'payload': {'quote_message_id': str(quoted_message.get('quoted_message_id') or ''), 'quoted_text_chars': len(str(quoted_message.get('text') or '')), 'quoted_text_preview': str(quoted_message.get('text') or '')[:120]}})
             audit_events.append({'event_type': 'quoted_context_extracted', 'payload': {'quote_message_id': str(quoted_message.get('quoted_message_id') or ''), 'quoted_text_chars': len(str(quoted_message.get('text') or '')), 'quoted_text_preview': str(quoted_message.get('text') or '')[:120]}})
