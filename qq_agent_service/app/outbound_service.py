@@ -138,6 +138,10 @@ def _affinity_display_for_user(user_id: str) -> tuple[int, str]:
 
 def _should_append_affinity_display(source: str, context: dict[str, Any] | None) -> bool:
     ctx = context or {}
+    task_type = str(ctx.get('task_type') or '').strip().lower()
+    lane = str(ctx.get('lane') or '').strip().lower()
+    if task_type == 'observed_group_chat' or lane in {'observed', 'group_observed_chat'}:
+        return False
     return bool(ctx.get('qqma_reply') or ctx.get('allow_affinity_display') or str(source or '') == 'qqma_session_mirror')
 
 

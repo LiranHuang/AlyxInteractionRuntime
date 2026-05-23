@@ -160,6 +160,21 @@ def test_group_reply_without_speaker_id_does_not_guess_default_affinity():
     _with_fake(run)
 
 
+
+
+def test_observed_group_reply_does_not_get_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '旁听答复',
+            source='qqma_session_mirror',
+            context={'sender_user_id': '1040395659', 'qqma_reply': True, 'task_type': 'observed_group_chat', 'lane': 'observed'},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == [('1072756612', '旁听答复')]
+    _with_fake(run)
+
+
 def test_system_group_text_strips_leaked_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_group_text(
