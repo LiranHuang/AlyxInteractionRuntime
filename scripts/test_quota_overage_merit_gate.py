@@ -79,7 +79,7 @@ def test_paid_member_blocks_when_daily_access_charge_fails():
     access_context = {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}
     patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。今天还没有鹿管签到获得功勋；上次签到是 2026-05-17。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。 发送“签到/鹿/🦌”可获得今日功勋。'
+    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。发送“签到/鹿/🦌”可获得今日功勋。'
     assert calls == []
     assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
 

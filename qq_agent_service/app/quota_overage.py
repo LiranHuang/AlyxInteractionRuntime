@@ -245,9 +245,6 @@ def daily_access_charge_text(amount: int, wallet_available: int | None = None, a
 
 def daily_access_insufficient_text(access_context: dict[str, Any] | None = None) -> str:
     ctx = access_context if isinstance(access_context, dict) else {}
-    explanation = qqma_access_reason_facts(ctx)
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
-    if explanation:
-        return f'功勋余额不足喵，解锁今日对话需要1功勋。{balance_text}{explanation} 发送“签到/鹿/🦌”可获得今日功勋。'
-    return f'功勋余额不足喵，解锁今日对话需要1功勋。{balance_text}签到/活动/游戏可获得。'
+    return f'功勋余额不足喵，解锁今日对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。'
