@@ -113,3 +113,35 @@ def fetch_forward_record(forward_id: str | int, *, limit: int = 50) -> dict[str,
 
 def fetch_forward_records_from_segments(message_segments: list[dict[str, Any]] | None, *, limit_per_forward: int = 50) -> list[dict[str, Any]]:
     return [fetch_forward_record(fid, limit=limit_per_forward) for fid in extract_forward_segment_ids(message_segments)]
+
+
+def format_forward_records_for_observed(records: list[dict[str, Any]], *, max_chars: int = 6000) -> str:
+    blocks: list[str] = []
+    for item in records or []:
+        if not isinstance(item, dict):
+            continue
+        fid = str(item.get('forward_id') or '').strip()
+        recs = item.get('records') if isinstance(item.get('records'), list) else []
+        if not recs:
+            continue
+        header = f'【合并转发聊天记录内容】{fid}' if fid else '【合并转发聊天记录内容】'
+        lines = [header]
+        for idx, rec in enumerate(recs, start=1):
+            if not isinstance(rec, dict):
+                continue
+            sender = str(rec.get('sender') or rec.get('user_id') or '未知用户').strip() or '未知用户'
+            uid = str(rec.get('user_id') or '').strip()
+            text = str(rec.get('text') or '').strip()
+            if not text:
+                continue
+            who = f'{sender}({uid})' if uid and uid != sender else sender
+            lines.append(f'{idx}. {who}: {text}')
+        if bool(item.get('truncated')):
+            lines.append('……（后续记录已截断）')
+        if len(lines) > 1:
+            blocks.append('\n'.join(lines))
+    out = '\n\n'.join(blocks).strip()
+    limit = max(0, int(max_chars or 0))
+    if limit and len(out) > limit:
+        return out[:limit].rstrip() + '\n……（内容过长已截断）'
+    return out

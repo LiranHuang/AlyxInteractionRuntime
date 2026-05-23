@@ -449,6 +449,72 @@ def test_napcat_non_at_group_path_queues_ten_chars():
     assert len(started) == 1
 
 
+
+def test_napcat_forward_card_queues_fetched_records_even_without_card_text():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_forward_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    old_team = main.team_match.is_team_match_keyword_message
+    old_fetch = main.napcat_forward_records.fetch_forward_records_from_segments
+    old_format = main.napcat_forward_records.format_forward_records_for_observed
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda *a, **k: None
+        main.active_newcomer_followup = lambda *a, **k: None
+        main.team_match.is_team_match_keyword_message = lambda *a, **k: False
+        main.napcat_forward_records.fetch_forward_records_from_segments = lambda segments, limit_per_forward=50: [{
+            'ok': True,
+            'forward_id': 'forward-abc',
+            'records': [{'sender': '甲', 'user_id': '10001', 'time': '', 'text': '这是一条来自转发记录的聊天内容'}],
+            'truncated': False,
+        }]
+        main.napcat_forward_records.format_forward_records_for_observed = lambda records: '【合并转发聊天记录内容】forward-abc\n1. 甲(10001): 这是一条来自转发记录的聊天内容'
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'forward-card'},
+            {},
+            False,
+            '',
+            '',
+            [{'type': 'forward', 'data': {'id': 'forward-abc'}}],
+            'group',
+            'u',
+            '894271601',
+            'd',
+            '',
+            '',
+            '',
+            '',
+            0.0,
+            group_memory_recorded=False,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+        main.team_match.is_team_match_keyword_message = old_team
+        main.napcat_forward_records.fetch_forward_records_from_segments = old_fetch
+        main.napcat_forward_records.format_forward_records_for_observed = old_format
+    assert queued is True
+    assert len(started) == 1
+    args = started[0]['args']
+    assert '【合并转发聊天记录内容】forward-abc' in args[4]
+    assert '这是一条来自转发记录的聊天内容' in args[4]
+    assert args[-1] is True
+
 def test_napcat_newcomer_non_at_group_path_queues_short_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_newcomer_short_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
@@ -607,6 +673,7 @@ if __name__ == '__main__':
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_skips_short_text()
     test_napcat_non_at_group_path_queues_ten_chars()
+    test_napcat_forward_card_queues_fetched_records_even_without_card_text()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
     test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()

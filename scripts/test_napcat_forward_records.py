@@ -70,6 +70,11 @@ def main() -> None:
         {'sender': '甲', 'user_id': '', 'time': '', 'text': '第一条'},
         {'sender': '乙', 'user_id': '', 'time': '', 'text': '[图片]'},
     ]
+    observed_text = fr.format_forward_records_for_observed(result)
+    assert '【合并转发聊天记录内容】forward-abc' in observed_text
+    assert '1. 甲: 第一条' in observed_text
+    assert '2. 乙: [图片]' in observed_text
+    assert '后续记录已截断' in observed_text
 
     calls: list[tuple[str, dict]] = []
     svc = object.__new__(NapCatClientService)
