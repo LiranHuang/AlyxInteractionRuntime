@@ -73,13 +73,16 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
     )
 
 
-def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None) -> str:
-    # Main path: QQMA must echo the current_speaker user_id in its JSON output.
-    # This prevents group-session timing/order heuristics from @-ing the wrong user.
+def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> str:
+    # Main path: prefer QQMA JSON user_id; fallback to recorded turn speaker for
+    # non-observed turns so direct-path @ and affinity display stay stable.
     uid = str((metadata or {}).get('user_id') or '').strip()
     if uid:
         return uid
-    return ''
+    ctx = turn if isinstance(turn, dict) else _turn_context_for_output(output)
+    if str((ctx or {}).get('task_type') or '').strip() == 'observed_group_chat':
+        return ''
+    return str((ctx or {}).get('speaker_user_id') or '').strip()
 
 
 def _turn_context_for_output(output: dict[str, Any], session_id: str = '') -> dict[str, Any]:
@@ -150,7 +153,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             group_id = str(route.get('group_id') or '').strip()
             turn_context = _turn_context_for_output(output, session_id)
             text = _append_billing_note(text, turn_context)
-            speaker_user_id = _speaker_user_id(output, route, metadata)
+            speaker_user_id = _speaker_user_id(output, route, metadata, turn_context)
             mention_ids = _mention_user_ids(output, route, metadata, turn_context)
             item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
             if item_change_ret.get('changes'):
