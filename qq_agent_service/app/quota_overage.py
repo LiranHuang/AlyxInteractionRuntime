@@ -147,14 +147,6 @@ def get_daily_qqma_access_context(user_id: str, group_id: str | None = None, *, 
                             last_chat_charge_balance_after = None
     except Exception as exc:
         append_audit('qqma_daily_access_context_failed', {'user_id': uid, 'group_id': gid, 'date': day, 'error_type': exc.__class__.__name__})
-    reason = ''
-    if wallet_available == 0 and not has_checkin_today:
-        if last_checkin_date and last_checkin_date < day:
-            reason = f'今天还没有鹿管签到获得功勋；上次签到是 {last_checkin_date}。'
-        else:
-            reason = '今天还没有鹿管签到获得功勋。'
-        if last_chat_charge_date and last_chat_charge_date < day:
-            reason += f' 最近一次 Alyx 对话扣费在 {last_chat_charge_date}，余额已用完。'
     return {
         'type': 'qqma_daily_access_context',
         'user_id': uid,
@@ -169,9 +161,36 @@ def get_daily_qqma_access_context(user_id: str, group_id: str | None = None, *, 
         'last_checkin_balance_after': last_checkin_balance_after,
         'last_chat_charge_date': last_chat_charge_date,
         'last_chat_charge_balance_after': last_chat_charge_balance_after,
-        'explanation': reason,
-        'rule': '普通成员当天第 1、6、11… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。',
     }
+
+
+def qqma_access_reason_facts(access_context: dict[str, Any] | None) -> str:
+    """Return a short fact-only reason string derived from access_context fields.
+
+    Keep this derivation in the billing/quota layer so router + QQMA prompt do not
+    re-derive (and potentially diverge).
+    """
+    ctx = access_context if isinstance(access_context, dict) else {}
+    day = str(ctx.get('date') or '').strip()
+    available = ctx.get('wallet_available')
+    has_checkin_today = bool(ctx.get('has_checkin_today'))
+    last_checkin_date = str(ctx.get('last_checkin_date') or '').strip()
+    last_chat_charge_date = str(ctx.get('last_chat_charge_date') or '').strip()
+
+    if isinstance(available, int) and available <= 0 and not has_checkin_today:
+        parts: list[str] = []
+        if last_checkin_date and day and last_checkin_date < day:
+            parts.append(f'今天还没有鹿管签到获得功勋；上次签到是 {last_checkin_date}。')
+        else:
+            parts.append('今天还没有鹿管签到获得功勋。')
+        if last_chat_charge_date and day and last_chat_charge_date < day:
+            parts.append(f'最近一次 Alyx 对话扣费在 {last_chat_charge_date}，余额已用完。')
+        return ' '.join(parts).strip()
+    return ''
+
+
+def qqma_access_rule_facts() -> str:
+    return '普通成员当天第 1、6、11… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
 
 
 def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -226,7 +245,7 @@ def daily_access_charge_text(amount: int, wallet_available: int | None = None, a
 
 def daily_access_insufficient_text(access_context: dict[str, Any] | None = None) -> str:
     ctx = access_context if isinstance(access_context, dict) else {}
-    explanation = str(ctx.get('explanation') or '').strip()
+    explanation = qqma_access_reason_facts(ctx)
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
     if explanation:

@@ -37,7 +37,7 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         Patch(router, 'check_group_level_quota', lambda *a, **k: {'allowed': used < quota if quota >= 0 else True, 'enabled': True, 'group_id': 'g1', 'user_id': 'u1', 'quota': quota, 'used': used, 'remaining': max(0, quota - used), 'date': '2026-05-18'}),
         Patch(router, 'increment_group_level_usage', lambda *a, **k: {'ok': True}),
         Patch(router, 'charge_daily_qqma_access', lambda *a, **k: charge_result),
-        Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 0, 'has_checkin_today': False, 'explanation': '今天还没有鹿管签到获得功勋。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。'}),
+        Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', lambda *a, **k: {'allowed': True}),
         Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
@@ -53,7 +53,7 @@ def _run_with(patches, fn):
 
 def test_paid_member_first_daily_chat_auto_charges_then_appends_notice():
     calls: list[dict] = []
-    access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'explanation': '', 'charged_amount': 1}
+    access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'charged_amount': 1}
     patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-paid', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
     assert reply == 'QQMA回答\n（今日第 1 次 Alyx 对话，已自动扣除 1 功勋。当前可用功勋 9。）'
@@ -76,10 +76,10 @@ def test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge():
 
 def test_paid_member_blocks_when_daily_access_charge_fails():
     calls: list[dict] = []
-    access_context = {'wallet_available': 0, 'has_checkin_today': False, 'explanation': '今天还没有鹿管签到获得功勋。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。'}
+    access_context = {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}
     patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。今天还没有鹿管签到获得功勋。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。 发送“签到/鹿/🦌”可获得今日功勋。'
+    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。今天还没有鹿管签到获得功勋；上次签到是 2026-05-17。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。 发送“签到/鹿/🦌”可获得今日功勋。'
     assert calls == []
     assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
 
@@ -113,8 +113,9 @@ def test_access_context_explains_no_checkin_and_prior_spend():
     assert ctx['has_checkin_today'] is False
     assert ctx['last_checkin_date'] == '2026-05-17'
     assert ctx['last_chat_charge_date'] == '2026-05-17'
-    assert '今天还没有鹿管签到获得功勋' in ctx['explanation']
-    assert '余额已用完' in ctx['explanation']
+    reason = quota_overage.qqma_access_reason_facts(ctx)
+    assert '今天还没有鹿管签到获得功勋' in reason
+    assert '余额已用完' in reason
 
 
 def test_charge_daily_qqma_access_charges_first_then_every_five_conversations():

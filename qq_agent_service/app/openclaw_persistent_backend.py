@@ -12,6 +12,8 @@ from typing import Any
 
 import yaml
 from qq_agent_service.app import cat_feeding
+from qq_agent_service.app.quota_overage import qqma_access_reason_facts, qqma_access_rule_facts
+
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.sticker_service import sticker_prompt_catalog
 from qq_agent_service.app.user_profile_service import summarize_user_profile
@@ -636,10 +638,10 @@ def _qqma_access_context_lines(payload: dict) -> list[str]:
         lines.append(f'上次鹿管签到日期: {str(ctx.get("last_checkin_date") or "")}')
     if str(ctx.get('last_chat_charge_date') or '').strip():
         lines.append(f'最近一次 Alyx 对话扣费日期: {str(ctx.get("last_chat_charge_date") or "")}')
-    explanation = str(ctx.get('explanation') or '').strip()
+    explanation = qqma_access_reason_facts(ctx)
     if explanation:
         lines.append(f'原因解释事实: {explanation}')
-    rule = str(ctx.get('rule') or '').strip()
+    rule = qqma_access_rule_facts()
     if rule:
         lines.append(f'规则: {rule}')
     lines.append('若用户问“为什么不能对话/是不是坏了”，按以上事实解释；不要猜成未 @ 或系统故障。')

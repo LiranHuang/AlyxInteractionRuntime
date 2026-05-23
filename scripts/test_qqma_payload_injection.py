@@ -70,8 +70,6 @@ def build_payload(*, group_id: str) -> dict:
             'has_checkin_today': False,
             'last_checkin_date': '2026-05-17',
             'last_chat_charge_date': '2026-05-17',
-            'explanation': '今天还没有鹿管签到获得功勋；上次签到是 2026-05-17。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。',
-            'rule': '普通成员当天第 1、6、11… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。',
         },
         'cat_feeding_inventory': {
             'enabled': True,
