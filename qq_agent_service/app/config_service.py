@@ -119,6 +119,28 @@ def get_qqmanager_group_memory_root() -> Path:
     return get_external_dependency_roots()['group_memory_root']
 
 
+def get_bot_identity() -> dict[str, str]:
+    """Return the QQ bot identity used for first-party outbound records."""
+    for path in (PROJECT_ROOT / 'config' / 'bridge.yaml', PROJECT_ROOT / 'config' / 'adapters' / 'napcat.yaml'):
+        try:
+            data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+            if not isinstance(data, dict):
+                continue
+            candidates = [data]
+            accounts = ((data.get('napcat') or {}).get('accounts') if isinstance(data.get('napcat'), dict) else None) or (data.get('accounts') if isinstance(data.get('accounts'), dict) else None)
+            if isinstance(accounts, dict) and isinstance(accounts.get('default'), dict):
+                candidates.append(accounts['default'])
+            for item in candidates:
+                if not isinstance(item, dict):
+                    continue
+                self_id = str(item.get('self_id') or '').strip()
+                if self_id:
+                    return {'self_id': self_id, 'name': str(item.get('name') or 'Alyx').strip() or 'Alyx'}
+        except Exception:
+            continue
+    return {'self_id': '2267236706', 'name': 'Alyx'}
+
+
 def get_wotb_bindings_path() -> Path:
     cfg = load_runtime_config()
     wotb_cfg = cfg.get('wotb', {}) if isinstance(cfg, dict) else {}

@@ -8,8 +8,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from qq_agent_service.app import group_memory_service
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.acl import is_system_master
+from qq_agent_service.app.config_service import get_bot_identity
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
@@ -200,6 +202,57 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'message_preview': preview_text(message, 120),
         'message_chars': len(str(message or '')),
     }
+
+
+def _outbound_message_id(body: dict[str, Any]) -> str:
+    if not isinstance(body, dict):
+        return ''
+    data = body.get('data') if isinstance(body.get('data'), dict) else {}
+    for value in (data.get('message_id'), data.get('message_seq'), body.get('message_id')):
+        msg_id = str(value or '').strip()
+        if msg_id:
+            return msg_id
+    return ''
+
+
+def _segments_text(segments: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for seg in list(segments or []):
+        if not isinstance(seg, dict) or str(seg.get('type') or '').strip().lower() != 'text':
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        value = str(data.get('text') or '').strip()
+        if value:
+            parts.append(value)
+    return ' '.join(' '.join(parts).split()).strip()
+
+
+def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
+    gid = str(group_id or '').strip()
+    clean = ' '.join(str(text or '').split()).strip()
+    if not gid or not clean:
+        return
+    ctx = context or {}
+    identity = get_bot_identity()
+    bot_user_id = str(ctx.get('bot_self_id') or ctx.get('self_id') or identity.get('self_id') or '').strip()
+    bot_name = str(ctx.get('bot_name') or identity.get('name') or 'Alyx').strip() or 'Alyx'
+    if not bot_user_id:
+        audit('group_memory_outbound_write_skipped_no_bot_id', source=str(source or ''), group_id=safe_group_id(gid), message_preview=preview_text(clean, 120))
+        return
+    try:
+        group_memory_service.append_group_memory(
+            gid,
+            bot_user_id,
+            clean,
+            sender_card=bot_name,
+            display_name=bot_name,
+            nickname=bot_name,
+            source='group_bot_reply',
+            confidence=1.0,
+            message_id=_outbound_message_id(body),
+        )
+    except Exception as exc:
+        audit('group_memory_outbound_write_failed', source=str(source or ''), group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
 
 
 def build_image_segment(image_url_or_path: str, *, source: str = '', log_event: str = 'outbound_image_segment_normalized') -> tuple[dict[str, Any], dict[str, Any]]:
@@ -437,6 +490,8 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     status_code = int(res.get('status_code') or 0)
     payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared)
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
+    if ok:
+        _write_group_outbound_memory(group_id, prepared, body=body, source=source, context=context)
     return payload
 
 
@@ -490,6 +545,8 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]')
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
+    if ok:
+        _write_group_outbound_memory(group_id, _segments_text(segments), body=body, source=source, context=context)
     return payload
 
 
