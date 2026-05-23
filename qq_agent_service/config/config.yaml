@@ -246,7 +246,7 @@ model_backend:
   gateway_url: ws://127.0.0.1:18789
   cli_path: /home/leon/.npm-global/bin/openclaw
   agent_id: qqmanageragent
-  session_key: agent:qqmanageragent:gpt55-main
+  session_key: agent:qqmanageragent:main
   timeout_seconds: 75
   fallback_to_cli: false
   gateway_debug: false
@@ -258,8 +258,8 @@ persistent_backend:
   worker_mode: server
   worker_url: http://127.0.0.1:18916
   fallback_to_subprocess_worker: false
-  session_key: agent:qqmanageragent:gpt55-main
-  default_session_key: agent:qqmanageragent:gpt55-main
+  session_key: agent:qqmanageragent:main
+  default_session_key: agent:qqmanageragent:main
   per_conversation_session: true
   fallback_to_default_session: false
   gateway_url: ws://127.0.0.1:18789
