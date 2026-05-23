@@ -848,7 +848,7 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
     return image_sources[:4], audit
 
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', observed_non_at: bool = False) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
@@ -986,6 +986,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'sender_card': sender_card,
         'nickname': nickname,
         'sender_title': sender_title,
+        'sender_role': sender_role,
         'raw_text': raw_text,
         'media': media or {},
         'message_segments': message_segments or [],
@@ -1134,7 +1135,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if handled_reset:
         return reset_reply, audit_events
 
-    pdf_context = extract_pdf_context(content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content})
+    pdf_context = extract_pdf_context(content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content})
     if isinstance(pdf_context, dict) and pdf_context.get('prompt'):
         content = str(pdf_context.get('prompt') or content)
         audit_events.append({'event_type': 'pdf_context_injected', 'payload': {'source_name': pdf_context.get('source_name', ''), 'mode': pdf_context.get('mode', '')}})
@@ -1318,7 +1319,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'help_path_reply', 'payload': {'kind': help_kind, 'reply': help_reply[:200]}})
             _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
             return help_reply, audit_events
-    skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
+    skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
         if reply_text:

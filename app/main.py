@@ -883,7 +883,7 @@ def _tail_runtime_from_log() -> dict[str, Any]:
     return runtime
 
 
-def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float, observed_non_at: bool = False) -> None:
+def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
     audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
@@ -901,6 +901,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         sender_card=sender_card,
         nickname=nickname,
         sender_title=sender_title,
+        sender_role=sender_role,
         media=envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
         message_segments=message_segments,
         timestamp=str(envelope.get('timestamp', '') or ''),
@@ -1310,6 +1311,7 @@ async def napcat_webhook(request: Request):
     sender_card = str(metadata.get('sender_card', '') or '').strip()
     nickname = str(metadata.get('sender_nickname', '') or metadata.get('nickname', '') or '').strip()
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
+    sender_role = str(metadata.get('sender_role', '') or metadata.get('role', '') or '').strip()
     group_memory_recorded = False
     if scene == 'group':
         try:
@@ -1336,6 +1338,7 @@ async def napcat_webhook(request: Request):
             'sender_card': str(sender_card or ''),
             'nickname': str(nickname or ''),
             'sender_title': str(sender_title or ''),
+            'sender_role': str(sender_role or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
             'message_segments': message_segments,
             'media': envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
@@ -1386,7 +1389,7 @@ async def napcat_webhook(request: Request):
             except Exception as exc:
                 audit('team_match_keyword_detection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
         if scene == 'group' and str(user_id or '') != str(self_id or ''):
-            queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at, group_memory_recorded=group_memory_recorded)
+            queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, group_memory_recorded=group_memory_recorded)
             if queued:
                 return JSONResponse({'accepted': True, 'queued': True, 'reason': 'observed_non_at_qqma'})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'not_mentioned'})
@@ -1399,11 +1402,11 @@ async def napcat_webhook(request: Request):
     allow_debug_skip_rate_limit = staging_outbound_dry_run() and (source_value == 'test' or local_request) and (body_debug_skip_rate_limit or header_skip_rl or header_debug)
     if body_debug_skip_rate_limit or header_skip_rl or header_debug:
         audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
-    threading.Thread(target=_process_napcat_message_async, args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at), daemon=True).start()
+    threading.Thread(target=_process_napcat_message_async, args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at), daemon=True).start()
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
 
 
-def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
+def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
     if scene != 'group':
         return False
     text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
@@ -1448,7 +1451,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         return False
     threading.Thread(
         target=_process_napcat_message_async,
-        args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), ingress_started_at, True),
+        args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, True),
         daemon=True,
     ).start()
     audit('non_at_group_observed_queued', {

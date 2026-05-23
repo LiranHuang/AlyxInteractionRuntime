@@ -46,6 +46,8 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
     sender = event.get('sender', {}) if isinstance(event.get('sender'), dict) else {}
     sender_nickname = str(sender.get('nickname') or '')
     sender_card = str(sender.get('card') or '')
+    sender_role = str(sender.get('role') or '')
+    sender_title = str(sender.get('title') or '')
     display_name = event.get('nickname') or sender_nickname or user_id
     raw_message = event.get('message', '')
     message_segments = parse_napcat_segments(raw_message)
@@ -104,6 +106,8 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
             'nickname': str(event.get('nickname') or sender_nickname or ''),
             'sender_nickname': sender_nickname,
             'sender_card': sender_card,
+            'sender_role': sender_role,
+            'sender_title': sender_title,
             'raw_message': raw_message,
         },
     }

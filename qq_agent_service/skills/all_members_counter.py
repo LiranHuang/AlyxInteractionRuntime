@@ -97,6 +97,7 @@ def _is_reset_command(content: str, segments: list[dict[str, Any]] | None) -> bo
 
 
 def _contains_all_members_mention(content: str, raw_text: str, segments: list[dict[str, Any]] | None) -> bool:
+    del content, raw_text
     for seg in segments or []:
         if not isinstance(seg, dict) or seg.get('type') != 'at':
             continue
@@ -104,8 +105,12 @@ def _contains_all_members_mention(content: str, raw_text: str, segments: list[di
         qq = str(data.get('qq') or '').strip().lower()
         if qq == 'all':
             return True
-    text = f"{content or ''} {raw_text or ''}".lower()
-    return ('@全体成员' in text) or ('@全体' in text) or ('@all' in text)
+    return False
+
+
+def _is_group_admin_sender(ctx: dict[str, Any]) -> bool:
+    role = str(ctx.get('sender_role') or ctx.get('group_role') or '').strip().lower()
+    return role in {'owner', 'admin', 'administrator', 'manager', '群主', '管理员', '管理'}
 
 
 def _seen_key(group_id: str, message_id: str) -> str:
@@ -250,6 +255,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': '已重置本群本周 @全体 统计并完成归档喵。'}
 
     if not _contains_all_members_mention(text, raw_text, segs):
+        return None
+
+    sender_role = str(ctx.get('sender_role') or ctx.get('group_role') or '').strip()
+    if not _is_group_admin_sender(ctx):
+        _log('all_members_non_admin_skipped', {'group_id': group_id, 'user_id': user_id, 'week_id': _week_id(), 'message_id': str(ctx.get('message_id') or '').strip(), 'sender_role': sender_role})
         return None
 
     message_id = str(ctx.get('message_id') or '').strip()
