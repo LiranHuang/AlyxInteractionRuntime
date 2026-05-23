@@ -738,10 +738,19 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     quoted_media = _extract_media_from_segments(quoted_segments)
     quoted_attachments, attachment_audit = _prepare_image_tool_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
     text = _segments_to_text(quoted_segments)
+    forward_text = ''
+    try:
+        forward_results = napcat_forward_records.fetch_forward_records_from_message(quoted_segments, text=text, limit_per_forward=50)
+        forward_text = napcat_forward_records.format_forward_records_for_observed(forward_results)
+    except Exception:
+        forward_text = ''
+    if forward_text:
+        text = f'{text}\n\n{forward_text}'.strip() if text else forward_text
     sender = data.get('sender', {}) if isinstance(data.get('sender'), dict) else {}
     summary = {
         'quoted_message_id': quoted_message_id,
         'text': text,
+        'forward_record_expanded': bool(forward_text),
         'user_id': str(data.get('user_id', '') or ''),
         'nickname': str(sender.get('nickname') or ''),
         'sender_card': str(sender.get('card') or ''),

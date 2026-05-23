@@ -280,6 +280,43 @@ def test_observed_non_at_quoted_image_uses_reference_image_injection():
     assert any(e.get('event_type') == 'quoted_message_resolved' for e in events)
 
 
+
+def test_observed_non_at_quoted_forward_records_expand_into_qqma_payload():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    forward_result = [{
+        'ok': True,
+        'forward_id': '7643185700378512830',
+        'records': [{'sender': '甲', 'user_id': '10001', 'time': '', 'text': '引用转发里的真实聊天内容'}],
+        'truncated': False,
+    }]
+    def fake_call(path, payload):
+        assert path == '/get_msg'
+        return {
+            'data': {
+                'message': [{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
+                'user_id': '998877',
+                'sender': {'nickname': '被引用的人', 'card': '被引用名片'},
+            }
+        }
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
+        Patch(router, '_call_napcat', fake_call), \
+        Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result), \
+        Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 引用转发里的真实聊天内容'):
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '现在看不得得了',
+            message_id='observed-quoted-forward', display_name='Leon', raw_text='[CQ:reply,id=9988]现在看不得得了',
+            media={'images': [], 'audio': [], 'files': []},
+            message_segments=[{'type': 'reply', 'data': {'id': '9988'}}, {'type': 'text', 'data': {'text': '现在看不得得了'}}],
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['quoted_context']['present'] is True
+    assert '【合并转发聊天记录内容】7643185700378512830' in payload['quoted_context_text']
+    assert '引用转发里的真实聊天内容' in payload['quoted_context_text']
+    assert any(e.get('event_type') == 'quoted_message_resolved' for e in events)
+
 def test_group_non_at_ten_chars_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
@@ -627,6 +664,7 @@ if __name__ == '__main__':
     test_group_non_at_nine_chars_is_not_submitted_to_qqma()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()
+    test_observed_non_at_quoted_forward_records_expand_into_qqma_payload()
     test_group_non_at_ten_chars_is_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
