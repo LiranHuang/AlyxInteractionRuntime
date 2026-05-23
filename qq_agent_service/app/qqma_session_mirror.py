@@ -160,12 +160,20 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
             affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
             audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
-            audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if _is_observed_non_at_output(output, turn_context) else 'qqma_json_user_id')
+            observed_non_at = _is_observed_non_at_output(output, turn_context)
+            audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if observed_non_at else 'qqma_json_user_id')
             sent = send_group_reply(
                 group_id,
                 text,
                 source='qqma_session_mirror',
-                context={'session_id': session_id, 'output_id': output_id, 'speaker_user_id': speaker_user_id, 'qqma_reply': True},
+                context={
+                    'session_id': session_id,
+                    'output_id': output_id,
+                    'speaker_user_id': speaker_user_id,
+                    'qqma_reply': True,
+                    'task_type': 'observed_group_chat' if observed_non_at else str((turn_context or {}).get('task_type') or ''),
+                    'lane': 'observed' if observed_non_at else str((turn_context or {}).get('lane') or ''),
+                },
                 dedupe_ttl_seconds=3600,
                 mention_user_ids=mention_ids,
                 mention_sender=bool(mention_ids),

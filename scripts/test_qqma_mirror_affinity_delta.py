@@ -114,6 +114,10 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
     assert calls['apply'][0]['user_id'] == '10001'
     assert calls['send'][0][1] == '这梗有点会玩喵'
     assert calls['send'][0][2]['context']['speaker_user_id'] == '10001'
+    assert calls['send'][0][2]['context']['task_type'] == 'observed_group_chat'
+    assert calls['send'][0][2]['context']['lane'] == 'observed'
+    assert calls['send'][0][2]['context']['task_type'] == 'observed_group_chat'
+    assert calls['send'][0][2]['context']['lane'] == 'observed'
     assert calls['send'][0][2]['mention_user_ids'] == []
     assert calls['send'][0][2]['mention_sender'] is False
     assert calls['cursor'] == [('group:123', 'out-observed', 101)]
