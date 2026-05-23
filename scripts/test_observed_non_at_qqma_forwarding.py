@@ -83,8 +83,9 @@ def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
     assert 'search or read the provided group_memory_path' in prompt
     assert 'Default to silence' in prompt
     assert 'Reply when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in prompt
-    assert 'Social exception: when the group is already visibly lively' in prompt
-    assert 'clear in-group gossip, obvious meme/playful banter' in prompt
+    assert 'Narrow social exception' in prompt
+    assert 'do not reply to ordinary gossip, memes, banter, jokes, reactions, or lively chat just to be social' in prompt
+    assert 'Only use the social exception when Alyx is explicitly named/referenced' in prompt
     assert 'Ordinary open questions, routine user-to-user chat' in prompt
     assert 'WOTB/UE5/game troubleshooting statements not addressed to Alyx' in prompt
     assert 'do not answer "UE5版本找不到这车" unless Alyx is called or a tool-intent exception is marked' in prompt
