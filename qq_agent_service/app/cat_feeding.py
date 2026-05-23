@@ -144,7 +144,7 @@ def injection_context(user_id: str) -> dict[str, Any]:
         'category': CAT_FEEDING_CATEGORY,
         'items': items,
         'total_count': sum(int(x.get('count', 0) or 0) for x in items),
-        'policy': 'Only purchased cat-feeding items in this inventory are valid evidence for a feeding attempt. Inventory presence permits QQMA to accept feeding in context, but does not force affinity changes.',
+        'policy': 'Only purchased cat-feeding items in this inventory are valid evidence for a feeding attempt. Inventory presence permits QQMA to accept feeding in context, but does not force affinity changes. Do not虚空投喂: if the current 【猫娘道具库存】 has no matching item, treat the feeding as not actually happened and do not invent item usage or affinity gain.',
     }
 
 
@@ -225,4 +225,9 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
         lines.append('当前库存: ' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
     else:
         lines.append('当前库存: 无')
+    lines.extend([
+        '使用说明: 只能使用当前【猫娘道具库存】里已购买且确实存在的道具进行投喂或玩耍。',
+        '使用说明: 没有对应库存就不要虚空投喂、不要虚构已消耗道具、不要默认产生好感变化。',
+        '使用说明: 若上下文里只有“喂你/投喂你”但库存为空或不匹配，应视为未实际投喂，提示先购买对应道具。',
+    ])
     return lines
