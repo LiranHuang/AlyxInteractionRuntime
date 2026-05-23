@@ -659,6 +659,7 @@ def _message_text_for_payload(payload: dict) -> str:
     persona_context = _safe_persona_context(payload)
     quoted = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {}
     quoted_text = str(quoted.get('text') or payload.get('quoted_context_text') or '').strip()
+    quoted_author = str(quoted.get('author') or quoted.get('sender') or quoted.get('nickname') or quoted.get('user_id') or '').strip()
     quoted_present = bool(quoted.get('present')) or bool(quoted_text)
 
     if isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
@@ -689,7 +690,15 @@ def _message_text_for_payload(payload: dict) -> str:
                 _clip_complete_text(persona_context, 1400),
             ])
         if quoted_present:
-            ctx_lines.extend(['【被引用内容】', quoted_text[:1200]])
+            ctx_lines.extend(['【被引用内容】'])
+            if quoted_author:
+                ctx_lines.append(f'发送人: {quoted_author}')
+            else:
+                ctx_lines.append('发送人: 未知')
+            if quoted.get('image_count'):
+                ctx_lines.append(f'图片数: {int(quoted.get("image_count") or 0)}')
+            if quoted_text:
+                ctx_lines.append(f'内容: {quoted_text[:1200]}')
         ctx_lines.extend([
             '【当前用户消息】',
             base,

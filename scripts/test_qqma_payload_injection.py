@@ -83,7 +83,7 @@ def build_payload(*, group_id: str) -> dict:
             'policy': 'Only purchased cat-feeding items count.',
         },
         'memory': {'persona_context': 'Alyx 是 QQ 群里的猫娘助手，回复应简洁、可靠、有边界。'},
-        'quoted_context': {'present': True, 'text': '这是一段被引用内容'},
+        'quoted_context': {'present': True, 'text': '这是一段被引用内容', 'author': '引用者A', 'user_id': '111222333'},
         'quoted_context_text': '这是一段被引用内容',
         'knowledge_context': [],
         'source_facts': [],
@@ -151,6 +151,7 @@ def main() -> None:
     assert 'roles:' not in group_message, 'profile roles duplicated current speaker roles'
     assert '关系状态:' not in group_message, 'profile relationship level duplicated affinity_level'
     assert '【被引用内容】' in group_message, 'quoted context block missing'
+    assert '发送人: 引用者A' in group_message, 'quoted context must name the sender'
     assert group_message.index('【Alyx人设】') < group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'persona block should precede quoted context, both before current message'
     observed_payload = build_payload(group_id='987654321')
     observed_payload['task_type'] = 'observed_group_chat'
