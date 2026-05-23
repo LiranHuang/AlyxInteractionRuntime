@@ -25,7 +25,7 @@ def outbound_image_url(path: str) -> str:
     rel = candidate.relative_to(ALLOWED_OUTBOUND_IMAGE_ROOT).as_posix()
     return f'{OUTBOUND_IMAGE_BASE_URL}/{rel}'
 
-SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply'}
+SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward'}
 
 
 def parse_napcat_segments(message: Any) -> list[dict[str, Any]]:
@@ -66,6 +66,11 @@ def napcat_message_to_text(message: Any) -> str:
                 qq = data.get('qq')
                 name = data.get('name') or data.get('display') or qq
                 parts.append(f"@{name}")
+            elif item.get('type') == 'forward':
+                title = data.get('title') or data.get('summary') or data.get('desc') or data.get('text') or ''
+                fid = data.get('id') or data.get('resid') or data.get('message_id') or ''
+                label = str(title or '').strip() or (f'id={fid}' if fid else '合并转发')
+                parts.append(f"[合并转发聊天记录卡片:{label}]")
             else:
                 parts.append(str(data.get('text', '')))
         text = ''.join(parts)

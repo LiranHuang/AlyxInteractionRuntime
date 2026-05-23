@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from typing import Any
+
+from qq_agent_service.app.audit_logger import preview_text
+from qq_agent_service.app.napcat_client import get_napcat_client
+
+
+def extract_forward_segment_ids(message_segments: list[dict[str, Any]] | None) -> list[str]:
+    ids: list[str] = []
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'forward':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        fid = str(data.get('id') or data.get('resid') or data.get('message_id') or '').strip()
+        if fid and fid not in ids:
+            ids.append(fid)
+    return ids
+
+
+def _message_to_text(message: Any) -> str:
+    if isinstance(message, str):
+        return message.strip()
+    if isinstance(message, list):
+        parts: list[str] = []
+        for item in message:
+            if not isinstance(item, dict):
+                continue
+            data = item.get('data', {}) if isinstance(item.get('data'), dict) else {}
+            typ = str(item.get('type') or '')
+            if typ == 'text':
+                parts.append(str(data.get('text') or ''))
+            elif typ == 'at':
+                name = str(data.get('name') or data.get('display') or data.get('qq') or '').strip()
+                if name:
+                    parts.append(f'@{name}')
+            elif typ == 'image':
+                parts.append('[图片]')
+            elif typ == 'record':
+                parts.append('[语音]')
+            elif typ == 'file':
+                parts.append('[文件]')
+            elif data.get('text'):
+                parts.append(str(data.get('text') or ''))
+        return ''.join(parts).strip()
+    if message is None:
+        return ''
+    return str(message).strip()
+
+
+def _nodes_from_response_body(body: dict[str, Any]) -> list[Any]:
+    data = body.get('data') if isinstance(body, dict) else None
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ('messages', 'message', 'nodes', 'list'):
+            value = data.get(key)
+            if isinstance(value, list):
+                return value
+        nested = data.get('forward_msg')
+        if isinstance(nested, dict):
+            for key in ('messages', 'message', 'nodes', 'list'):
+                value = nested.get(key)
+                if isinstance(value, list):
+                    return value
+    return []
+
+
+def normalize_forward_node(node: Any) -> dict[str, str]:
+    if not isinstance(node, dict):
+        return {'sender': '', 'user_id': '', 'time': '', 'text': ''}
+    sender = node.get('sender') if isinstance(node.get('sender'), dict) else {}
+    user_id = str(node.get('user_id') or sender.get('user_id') or sender.get('uin') or '').strip()
+    sender_name = str(
+        node.get('name')
+        or node.get('nickname')
+        or sender.get('card')
+        or sender.get('nickname')
+        or user_id
+        or ''
+    ).strip()
+    content = node.get('message')
+    if content is None:
+        content = node.get('content')
+    if content is None:
+        content = node.get('raw_message')
+    return {
+        'sender': sender_name,
+        'user_id': user_id,
+        'time': str(node.get('time') or node.get('timestamp') or '').strip(),
+        'text': preview_text(_message_to_text(content), 1000),
+    }
+
+
+def fetch_forward_record(forward_id: str | int, *, limit: int = 50) -> dict[str, Any]:
+    fid = str(forward_id or '').strip()
+    if not fid:
+        return {'ok': False, 'forward_id': '', 'records': [], 'error': 'missing_forward_id'}
+    res = get_napcat_client().get_forward_msg(fid)
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    nodes = _nodes_from_response_body(body)
+    records = [normalize_forward_node(node) for node in nodes[: max(0, int(limit or 0))]]
+    return {
+        'ok': bool(res.get('ok')),
+        'forward_id': fid,
+        'records': records,
+        'node_count': len(nodes),
+        'truncated': len(nodes) > len(records),
+        'error': str(res.get('error') or ''),
+        'status_code': int(res.get('status_code') or 0),
+    }
+
+
+def fetch_forward_records_from_segments(message_segments: list[dict[str, Any]] | None, *, limit_per_forward: int = 50) -> list[dict[str, Any]]:
+    return [fetch_forward_record(fid, limit=limit_per_forward) for fid in extract_forward_segment_ids(message_segments)]
