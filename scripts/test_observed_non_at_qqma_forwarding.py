@@ -206,6 +206,19 @@ def test_group_non_at_nine_chars_is_not_submitted_to_qqma():
     assert skip['payload']['operator'] == '>='
 
 
+def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', 'UE5版本找不到这车',
+            message_id='observed-msg-low-value', display_name='Leon', raw_text='UE5版本找不到这车',
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 0
+    assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
+
+
 def test_observed_non_at_current_image_uses_image_tool_injection():
     image = Path('/tmp/qqagent-observed-current-image.jpg')
     image.write_bytes(b'fake image bytes')
