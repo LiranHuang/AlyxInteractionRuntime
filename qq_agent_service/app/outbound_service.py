@@ -109,6 +109,7 @@ def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | Non
         return str(target_id or '').strip()
     current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
     for value in (
+        ctx.get('qqma_reply_user_id'),
         current_speaker.get('user_id'),
         ctx.get('sender_user_id'),
         ctx.get('speaker_user_id'),

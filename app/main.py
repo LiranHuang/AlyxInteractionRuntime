@@ -827,8 +827,21 @@ def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) ->
     return runtime
 
 
+def _qqma_direct_reply_payload(audit_events: list[dict]) -> dict[str, Any]:
+    for event in audit_events or []:
+        if isinstance(event, dict) and event.get('event_type') == 'qqma_direct_reply_ready':
+            payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+            return payload
+    return {}
+
+
 def _events_mark_qqma_direct_reply(audit_events: list[dict]) -> bool:
-    return any(isinstance(event, dict) and event.get('event_type') == 'qqma_direct_reply_ready' for event in audit_events or [])
+    return bool(_qqma_direct_reply_payload(audit_events))
+
+
+def _qqma_direct_reply_user_id(audit_events: list[dict]) -> str:
+    payload = _qqma_direct_reply_payload(audit_events)
+    return str(payload.get('reply_user_id') or '').strip()
 
 
 def _tail_runtime_from_log() -> dict[str, Any]:
@@ -896,6 +909,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
     qqma_direct_reply = _events_mark_qqma_direct_reply(audit_events)
+    qqma_direct_reply_user_id = _qqma_direct_reply_user_id(audit_events)
     segments_to_send = [final_reply]
     sent = []
     for idx, segment in enumerate(segments_to_send):
@@ -931,10 +945,16 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
             reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}
+            mention_user_ids = None
+            mention_sender = True
             if qqma_direct_reply:
                 reply_context['qqma_reply'] = True
+                if qqma_direct_reply_user_id:
+                    reply_context['qqma_reply_user_id'] = qqma_direct_reply_user_id
+                    mention_user_ids = [qqma_direct_reply_user_id]
+                    mention_sender = False
             if scene == 'group':
-                result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context, mention_sender=True)
+                result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
             else:
                 result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context)
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})

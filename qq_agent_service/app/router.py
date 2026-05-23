@@ -1392,6 +1392,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return _append_billing_note(str(async_cfg.get('immediate_reply', '我想一下喵。')), qqma_quota_info), audit_events
 
     acquired_sync_lock = False
+    qqma_reply_user_id = ''
+    qqma_target_user_id = str(user_id or '')
     audit_events.append({'event_type': 'before_any_chat_route', 'payload': {'content': str(content or '')[:160], 'reason': 'pre_persistent_dispatch', 'about_to_route_chat': True, 'task_type': task_type}})
     if not try_acquire(conversation_id):
         audit_events.append({'event_type': 'sync_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
@@ -1512,7 +1514,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
-        item_change_ret = cat_feeding.apply_item_changes_from_qqma(str(user_id or ''), metadata.get('item_changes'), source='qqma_direct_reply')
+        qqma_reply_user_id = str(metadata.get('user_id') or '').strip()
+        qqma_target_user_id = qqma_reply_user_id or str(user_id or '')
+        item_change_ret = cat_feeding.apply_item_changes_from_qqma(qqma_target_user_id, metadata.get('item_changes'), source='qqma_direct_reply')
         if item_change_ret.get('changes'):
             audit_events.append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'applied': bool(item_change_ret.get('applied')), 'reason': str(item_change_ret.get('reason') or ''), 'changes': item_change_ret.get('changes')}})
             if not bool(item_change_ret.get('applied')):
@@ -1530,7 +1534,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             }})
             try:
                 apply_ret = apply_affinity_delta(
-                    user_id=str(user_id or ''),
+                    user_id=qqma_target_user_id,
                     delta=affinity_meta.get('delta', 0),
                     confidence=affinity_meta.get('confidence', 0.5),
                     reason_tag=str(affinity_meta.get('reason_tag', 'unclear') or 'unclear'),
@@ -1556,6 +1560,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     reply = _append_billing_note(final_outbound_text_guard(reply), qqma_quota_info)
     if qqma_direct_reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
-        audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
+        audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'reply_user_id': qqma_reply_user_id, 'message_id': str(message_id or '')}})
     _append_conversation_turn(user_id, group_id, 'assistant', reply)
     return reply, audit_events
