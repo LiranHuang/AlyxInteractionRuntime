@@ -355,6 +355,7 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
             '',
             '',
             '',
+            '',
             0.0,
             group_memory_recorded=True,
         )
@@ -389,7 +390,7 @@ def test_napcat_non_at_group_path_skips_short_text():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九', '一二三四五六七八九', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九', '一二三四五六七八九', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -420,7 +421,7 @@ def test_napcat_non_at_group_path_queues_ten_chars():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'ten'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=True)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'ten'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -449,7 +450,7 @@ def test_napcat_newcomer_non_at_group_path_queues_short_text():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: {'active': True}
-        queued = main._queue_observed_non_at_group_message({'message_id': 'newcomer-short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', 0.0, group_memory_recorded=False)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'newcomer-short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=False)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -482,7 +483,7 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'memory-missing'}, {}, False,
             '这是一条超过十五个字但未入群记忆的消息', '这是一条超过十五个字但未入群记忆的消息', [],
-            'group', 'u', '894271601', 'd', '', '', '', 0.0,
+            'group', 'u', '894271601', 'd', '', '', '', '', 0.0,
             group_memory_recorded=False,
         )
     finally:
@@ -558,7 +559,7 @@ def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record(
         main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'team-keyword-short'}, {}, False,
-            '组队', '组队', [], 'group', '534612161', '1072756612', 'Leon', '', '', '', 0.0,
+            '组队', '组队', [], 'group', '534612161', '1072756612', 'Leon', '', '', '', '', 0.0,
             group_memory_recorded=False,
         )
     finally:

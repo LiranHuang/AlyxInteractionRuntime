@@ -532,7 +532,7 @@ QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
     'You may use local Alyx code and helpers under /home/leon/OpenClawWorkspaces/QQAgent, including read/query helpers and owner-authorized safe operational scripts when needed to complete the request. '
     'For QQ group member cards/lists/state, first use Alyx helper paths such as qq_agent_service.skills.group_card_audit._list_group_members(group_id, refresh=True), NapCat get_group_member_list, router/service helpers, or other matching local helpers. '
     'Do not refuse merely because something is an Alyx script. Avoid only destructive, privacy-sensitive, external, or restart/mutation actions unless the user explicitly authorizes them. '
-    'Never output fake fallback lines like asking the owner to manually query when a relevant local Alyx helper/script exists; inspect or call the helper first, then answer from the result.'
+    'For group team matching, if you decide the current user explicitly wants Alyx to start matching but the message did not go through a trigger keyword path, call scripts/qqma_team_match_tool.py with JSON including action="start_matching", group_id, user_id, content, message_id, display_name, sender_card, and nickname. This direct entry starts matching through QQA state; do not tell the user to resend a trigger phrase. Never output fake fallback lines like asking the owner to manually query when a relevant local Alyx helper/script exists; inspect or call the helper first, then answer from the result.'
 )
 
 

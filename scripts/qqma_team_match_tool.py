@@ -37,9 +37,14 @@ def main() -> int:
             'message_id': str(payload.get('message_id') or '').strip(),
             'content': content,
             'raw_text': str(payload.get('raw_text') or content),
+            'dry_run': bool(payload.get('dry_run', False)),
             'source': 'qqma_team_match_tool',
         }
-        result = team_match.try_handle(content, context)
+        action = str(payload.get('action') or '').strip().lower()
+        if action in {'start_matching', 'direct_start', 'start_team_match'}:
+            result = team_match.start_matching_direct(content, context)
+        else:
+            result = team_match.try_handle(content, context)
         if isinstance(result, dict):
             out = {
                 'ok': True,

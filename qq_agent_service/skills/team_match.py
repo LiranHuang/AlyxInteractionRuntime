@@ -711,6 +711,24 @@ def _initial_confirm_invite_text(item: dict[str, Any], user_id: str) -> str:
     return '\n'.join(lines)
 
 
+def _make_active_request(group_id: str, user_id: str, mode: str, tier: str, legion: str, *, now_iso: str | None = None) -> dict[str, Any]:
+    stamp = now_iso or _iso()
+    return {
+        'group_id': group_id,
+        'user_id': user_id,
+        'created_at': stamp,
+        'last_invite_at': stamp,
+        'invite_count': 1,
+        'expires_at': _iso(_now() + timedelta(minutes=_minutes('request_ttl_minutes', 30))),
+        'preferred_mode': mode,
+        'preferred_tier': tier,
+        'mode': mode,
+        'tier': tier,
+        'division': legion,
+        'legion_code': legion,
+    }
+
+
 def _join_success_text(request: dict[str, Any], request_user_id: str, join_user_id: str) -> str:
     lines = [f'@{request_user_id} @{join_user_id} 匹配成功喵，可以互相拉一下。']
     mode = str(request.get('preferred_mode') or request.get('mode') or '').strip()
@@ -1136,20 +1154,7 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
                 legion = _legion_code_from_context(ctx)
                 _log('team_match_parse_mode_tier', {'group_id': group_id, 'user_id': user_id, 'mode': mode, 'tier': tier, 'division': legion, 'raw_content': text[:200]})
                 now_iso = _iso()
-                active[key] = {
-                    'group_id': group_id,
-                    'user_id': user_id,
-                    'created_at': now_iso,
-                    'last_invite_at': now_iso,
-                    'invite_count': 1,
-                    'expires_at': _iso(_now() + timedelta(minutes=_minutes('request_ttl_minutes', 30))),
-                    'preferred_mode': mode,
-                    'preferred_tier': tier,
-                    'mode': mode,
-                    'tier': tier,
-                    'division': legion,
-                    'legion_code': legion,
-                }
+                active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso)
                 passive.pop(key, None)
                 _save_active(active)
                 _save_passive(passive)
@@ -1249,6 +1254,72 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
         _log('team_match_passive_candidate_added', {'group_id': group_id, 'user_id': user_id})
         maybe_process_team_match_due_tasks(ctx)
         return {'handled': True, 'action': 'pending_created'}
+    finally:
+        _release_team_lock(lock_fd)
+
+
+def start_matching_direct(content: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Direct QQMA-owned entrypoint for starting team matching without keyword heuristics."""
+    ctx = context or {}
+    group_id = str(ctx.get('group_id') or '').strip()
+    user_id = str(ctx.get('user_id') or '').strip()
+    if str(ctx.get('scene') or '') != 'group' or not _enabled_for_group(group_id) or not user_id:
+        return {'handled': False, 'action': 'not_available', 'reply': ''}
+    if _is_self_message(user_id, ctx):
+        _log('team_match_self_message_ignored', {'group_id': group_id, 'user_id': user_id, 'message_id': str(ctx.get('message_id') or ''), 'source': 'qqma_direct'})
+        return {'handled': False, 'action': 'self_message', 'reply': ''}
+
+    dry_run = bool(ctx.get('dry_run', False))
+    message_id = str(ctx.get('message_id') or '').strip()
+    raw_text = str(content or ctx.get('content') or '').strip()
+    text = _clean_user_text_for_team_match(raw_text, ctx)
+    mode, tier = _extract_mode_tier(text)
+    legion = _legion_code_from_context(ctx)
+    _cleanup_expired()
+
+    locked, lock_fd = _acquire_team_lock()
+    if not locked:
+        _log('team_match_lock_skip', {'group_id': group_id, 'user_id': user_id, 'message_id': message_id, 'source': 'qqma_direct'})
+        return {'handled': True, 'action': 'lock_skip', 'reply': ''}
+
+    try:
+        key = _key(group_id, user_id)
+        pending = _load_pending()
+        active = _load_active()
+        passive = _load_passive()
+
+        if key in active:
+            _log('team_match_direct_start_existing_active', {'group_id': group_id, 'user_id': user_id, 'message_id': message_id})
+            return {'handled': True, 'action': 'already_active', 'reply': '你已经在匹配中喵，发“取消匹配/取消组队”可结束当前匹配。'}
+
+        other = _find_other_passive(group_id, user_id)
+        if other:
+            other_user_id = str(other.get('user_id') or '')
+            if other_user_id and other_user_id != user_id:
+                ok = _notify_pair(group_id, other_user_id, user_id, dry_run=dry_run, reason='passive_pair')
+                if ok:
+                    if message_id:
+                        _mark_seen_message(group_id, message_id, user_id)
+                    _log('team_match_direct_start_matched_passive', {'group_id': group_id, 'user_id': user_id, 'matched_user_id': other_user_id, 'message_id': message_id})
+                    return {'handled': True, 'action': 'passive_pair', 'reply': ''}
+
+        pending.pop(key, None)
+        passive.pop(key, None)
+        now_iso = _iso()
+        active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso)
+        _save_pending(pending)
+        _save_active(active)
+        _save_passive(passive)
+        if message_id:
+            _mark_seen_message(group_id, message_id, user_id)
+        _append_history({'event': 'trigger', 'created_at': _iso(), 'group_id': group_id, 'user_id': user_id, 'reason': 'qqma_direct_start'})
+        _log('team_match_direct_start_created', {'group_id': group_id, 'user_id': user_id, 'mode': mode, 'tier': tier, 'division': legion, 'raw_content': text[:200], 'invite_count': 1, 'last_invite_at': now_iso, 'message_id': message_id})
+        if not _group_message_cooldown_hit(group_id):
+            ok = _send_group_text(group_id, _initial_confirm_invite_text(active[key], user_id), [user_id], dry_run=dry_run, send_source='qqma_direct_start', user_id=user_id, state_key=key, message_id=message_id)
+            if ok:
+                _append_history({'event': 'outbound', 'created_at': _iso(), 'group_id': group_id, 'user_id': user_id, 'reason': 'active_invite', 'invite_count': 1})
+                _log('team_match_direct_start_invite_sent', {'group_id': group_id, 'user_id': user_id, 'invite_count': 1, 'dry_run': dry_run})
+        return {'handled': True, 'action': 'direct_started', 'reply': ''}
     finally:
         _release_team_lock(lock_fd)
 
