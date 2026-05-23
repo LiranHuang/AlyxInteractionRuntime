@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import html
+import importlib.util
 import mimetypes
 import os
 import time
@@ -35,6 +36,13 @@ from qq_agent_service.skills import all_members_counter, tank_stats, team_match,
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
+_MENTION_PARSE_PATH = QQAGENT_ROOT / 'app' / 'mention_parse.py'
+_MENTION_PARSE_SPEC = importlib.util.spec_from_file_location('qqagent_shared_mention_parse', _MENTION_PARSE_PATH)
+if _MENTION_PARSE_SPEC is None or _MENTION_PARSE_SPEC.loader is None:
+    raise RuntimeError(f'Cannot load mention parser from {_MENTION_PARSE_PATH}')
+_MENTION_PARSE_MODULE = importlib.util.module_from_spec(_MENTION_PARSE_SPEC)
+_MENTION_PARSE_SPEC.loader.exec_module(_MENTION_PARSE_MODULE)
+_shared_extract_textual_bot_mention = _MENTION_PARSE_MODULE.extract_textual_bot_mention
 NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
 OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
@@ -69,27 +77,7 @@ def is_textual_bot_mention(content: str) -> bool:
 
 
 def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
-    raw = str(content or '').strip()
-    if not raw:
-        return False, 'none', '', ''
-    # @Alyx / ＠Alyx 前缀
-    m_at = re.match(r'^[\s\u3000]*[@＠]\s*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
-    if m_at:
-        prefix = raw[:m_at.end()].strip()
-        clean = re.sub(r'^[\s\u3000]*[@＠]\s*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
-        return True, 'textual_at', prefix, clean
-    # Alyx 开头
-    m_name = re.match(r'^[\s\u3000]*(alyx)(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
-    if m_name:
-        prefix = raw[:m_name.end()].strip()
-        clean = re.sub(r'^[\s\u3000]*alyx[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
-        return True, 'textual_name', prefix, clean
-    # 尾部 @Alyx
-    m_tail = re.search(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', raw, flags=re.I)
-    if m_tail:
-        clean = re.sub(r'([\s\u3000]*[@＠]\s*alyx[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，:：')
-        return True, 'textual_at_tail', m_tail.group(0).strip(), clean
-    return False, 'none', '', raw
+    return _shared_extract_textual_bot_mention(content)
 
 
 def _parse_affinity_command(text: str, message_segments: list[dict] | None) -> dict:
