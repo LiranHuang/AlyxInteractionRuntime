@@ -74,6 +74,45 @@ def test_mirror_polls_multiple_active_routes_with_worker_limit():
     assert sorted(calls) == ['sess-1', 'sess-2']
 
 
+
+def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp():
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    cursor_calls = []
+    extend_calls = []
+    send_calls = []
+    try:
+        mirror.active_routes = lambda: [{
+            'route_key': 'private:1',
+            'session_id': 'sess-1',
+            'scene': 'private',
+            'user_id': '1',
+            'last_seen_timestamp_ms': 100,
+            'last_seen_output_ids': [],
+        }]
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'tool-1',
+            'timestamp_ms': 200,
+            'text': 'NO_REPLY',
+            'output_type': 'tool_activity',
+        }]}
+        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))
+        assert mirror.scan_once(worker_url='http://worker') == 0
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert not send_calls
+    assert cursor_calls == [(('private:1',), {'output_id': 'tool-1', 'timestamp_ms': 0})]
+    assert extend_calls == [(('private:1',), {})]
+
 def test_mirror_does_not_poll_when_no_active_routes():
     old_active = mirror.active_routes
     old_post = mirror._post_json
@@ -89,5 +128,6 @@ def test_mirror_does_not_poll_when_no_active_routes():
 if __name__ == '__main__':
     test_route_activation_observe_and_expiry()
     test_mirror_polls_multiple_active_routes_with_worker_limit()
+    test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
     test_mirror_does_not_poll_when_no_active_routes()
     print('OK: QQMA active polling windows verified')

@@ -123,6 +123,12 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         ts = int(output.get('timestamp_ms') or 0)
         if output_id and output_id in seen_ids:
             continue
+        output_type = str(output.get('output_type') or '').strip()
+        if output_type == 'tool_activity':
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=0)
+            extend_route_observe_window(route_key)
+            audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
+            continue
         text, metadata = _normalized_output(output)
         if not text:
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)

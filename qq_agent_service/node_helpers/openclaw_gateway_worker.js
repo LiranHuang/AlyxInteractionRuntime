@@ -284,8 +284,19 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
   let pendingToolMedia = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
+    const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
     if (messageLooksToolResult(msg)) {
       pendingToolMedia.push(...collectMediaDirectivesFromValue(msg, []));
+      if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
+        out.push({
+          id: stableOutputId(msg, '__tool_activity__', timestampMs, i),
+          text: 'NO_REPLY',
+          timestamp_ms: timestampMs,
+          run_id: String(msg?.runId || msg?.run_id || ''),
+          role: String(msg?.role || msg?.author || msg?.sender || ''),
+          output_type: 'tool_activity',
+        });
+      }
       continue;
     }
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
@@ -294,7 +305,6 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
     const text = appendMediaDirectives(rawText, pendingToolMedia).trim();
     pendingToolMedia = [];
     if (!text) continue;
-    const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
     if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;
     out.push({
       id: stableOutputId(msg, text, timestampMs, i),

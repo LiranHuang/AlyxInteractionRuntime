@@ -39,7 +39,7 @@ const finalAssistantWithGeneratedImage = {
 const mixedTranscript = {
   messages: [
     ...interimAssistantWithToolCall.messages,
-    { role: 'toolResult', content: [{ type: 'text', text: 'tool output' }] },
+    { role: 'toolResult', timestamp: Date.now() - 500, content: [{ type: 'text', text: 'tool output' }] },
     ...finalAssistantJson.messages,
   ],
 };
@@ -66,13 +66,16 @@ if (!extractReply(mixedTranscript).includes('审计流失败主人')) {
 }
 
 const outputs = collectAssistantOutputs(mixedTranscript, 0);
-if (outputs.length !== 2 || !outputs[0].text.includes('好的主人，猫猫开始动工！') || !outputs[1].text.includes('审计流失败主人')) {
+if (outputs.length !== 3 || !outputs[0].text.includes('好的主人，猫猫开始动工！') || outputs[1].output_type !== 'tool_activity' || !outputs[2].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
 }
 if (outputs[0].text.includes('toolCall') || outputs[0].text.includes('arguments')) {
   throw new Error(`mirror progress output leaked tool call internals: ${JSON.stringify(outputs)}`);
 }
-if (!outputs[1].text.includes('"affinity"')) {
+if (outputs[1].text !== 'NO_REPLY') {
+  throw new Error(`tool activity marker should be silent: ${JSON.stringify(outputs)}`);
+}
+if (!outputs[2].text.includes('"affinity"')) {
   throw new Error(`mirror output lost QQMA affinity metadata: ${JSON.stringify(outputs)}`);
 }
 
