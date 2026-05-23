@@ -187,7 +187,15 @@ def wait_briefly_or_defer(scene: str, user_id: str, group_id: str, content: str,
         return False, None
 
 
-def send_deferred_result(scene: str, user_id: str, group_id: str, message_id: str, conversation_id: str, task_type: str) -> None:
+def _append_billing_note(reply: str, billing_note: str = '') -> str:
+    clean = str(reply or '').strip()
+    note = str(billing_note or '').strip()
+    if not clean or not note or clean in {'NO_REPLY', '__NO_REPLY__'} or note in clean:
+        return clean
+    return f'{clean}\n（{note}）'
+
+
+def send_deferred_result(scene: str, user_id: str, group_id: str, message_id: str, conversation_id: str, task_type: str, billing_note: str = '') -> None:
     with _LOCK:
         future = _FUTURES.get(conversation_id)
     if not future:
@@ -195,7 +203,7 @@ def send_deferred_result(scene: str, user_id: str, group_id: str, message_id: st
     def _sender() -> None:
         try:
             result = future.result()
-            reply = str(result.get('reply', '') or '')
+            reply = _append_billing_note(str(result.get('reply', '') or ''), billing_note)
             append_turn(user_id, group_id, 'assistant', reply)
             _send_outbound(scene, user_id, group_id, message_id, reply, task_type)
             _log('async_reply_completed', {'message_id': message_id, 'conversation_id': conversation_id, 'elapsed_ms': result.get('elapsed_ms'), 'backend_used': result.get('backend_used'), 'cache_hit': None, 'cache': 'disabled', 'fallback_used': result.get('fallback_used'), 'return_mode': 'deferred'})

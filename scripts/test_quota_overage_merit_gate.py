@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from qq_agent_service.app import quota_overage, router
+from qq_agent_service.app import asset_service, quota_overage, router
 
 
 class Patch:
@@ -37,6 +37,7 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         Patch(router, 'check_group_level_quota', lambda *a, **k: {'allowed': used < quota if quota >= 0 else True, 'enabled': True, 'group_id': 'g1', 'user_id': 'u1', 'quota': quota, 'used': used, 'remaining': max(0, quota - used), 'date': '2026-05-18'}),
         Patch(router, 'increment_group_level_usage', lambda *a, **k: {'ok': True}),
         Patch(router, 'charge_daily_qqma_access', lambda *a, **k: charge_result),
+        Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 0, 'has_checkin_today': False, 'explanation': '今天还没有鹿管签到获得功勋。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。'}),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', lambda *a, **k: {'allowed': True}),
         Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
@@ -52,10 +53,13 @@ def _run_with(patches, fn):
 
 def test_paid_member_first_daily_chat_auto_charges_then_appends_notice():
     calls: list[dict] = []
-    patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1}, quota=0, used=0)
+    access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'explanation': '', 'charged_amount': 1}
+    patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-paid', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
     assert reply == 'QQMA回答\n（今日第 1 次 Alyx 对话，已自动扣除 1 功勋。当前可用功勋 9。）'
     assert len(calls) == 1
+    assert calls[0]['payload']['qqma_access_context']['wallet_available_after'] == 9
+    assert calls[0]['payload']['billing_note'] == '今日第 1 次 Alyx 对话，已自动扣除 1 功勋。当前可用功勋 9。'
     assert any(e.get('event_type') == 'qqma_daily_access_charged' for e in events)
     assert not any(e.get('event_type') == 'quota_overage_confirmation_requested' for e in events)
 
@@ -72,9 +76,10 @@ def test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge():
 
 def test_paid_member_blocks_when_daily_access_charge_fails():
     calls: list[dict] = []
-    patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1}, quota=0, used=0)
+    access_context = {'wallet_available': 0, 'has_checkin_today': False, 'explanation': '今天还没有鹿管签到获得功勋。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。'}
+    patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。签到/活动/游戏可获得。'
+    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。今天还没有鹿管签到获得功勋。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。 发送“签到/鹿/🦌”可获得今日功勋。'
     assert calls == []
     assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
 
@@ -88,6 +93,30 @@ def test_leader_or_deputy_free_quota_does_not_charge():
     assert not any(e.get('event_type') == 'qqma_daily_access_charged' for e in events)
 
 
+def test_access_context_explains_no_checkin_and_prior_spend():
+    with TemporaryDirectory() as tmp:
+        assets_path = Path(tmp) / 'assets.json'
+        lock_path = Path(tmp) / 'assets.lock'
+        assets_path.write_text('''{
+  "version": 1,
+  "users": {"u1": {"wallet": {"user_id": "u1", "available": 0, "lifetime_spent": 1}, "items": {}}},
+  "orders": {},
+  "migrations": {},
+  "transactions": [
+    {"tx_id": "c1", "user_id": "u1", "type": "checkin", "reason": "鹿管每日签到", "amount": 1, "balance_after": 1, "created_at": "2026-05-17T08:00:00+08:00"},
+    {"tx_id": "q1", "user_id": "u1", "type": "qqma_daily_access", "reason": "2026-05-17 Alyx 当日第 1 次对话准入", "amount": -1, "balance_after": 0, "created_at": "2026-05-17T09:00:00+08:00"}
+  ]
+}''', encoding='utf-8')
+        with Patch(asset_service, 'ASSETS_PATH', assets_path), Patch(asset_service, 'LOCK_PATH', lock_path), Patch(quota_overage, 'append_audit', lambda *a, **k: None):
+            ctx = quota_overage.get_daily_qqma_access_context('u1', 'g1', quota_info={'date': '2026-05-18'})
+    assert ctx['wallet_available'] == 0
+    assert ctx['has_checkin_today'] is False
+    assert ctx['last_checkin_date'] == '2026-05-17'
+    assert ctx['last_chat_charge_date'] == '2026-05-17'
+    assert '今天还没有鹿管签到获得功勋' in ctx['explanation']
+    assert '余额已用完' in ctx['explanation']
+
+
 def test_charge_daily_qqma_access_charges_first_then_every_five_conversations():
     deductions: list[dict] = []
 
@@ -98,7 +127,7 @@ def test_charge_daily_qqma_access_charges_first_then_every_five_conversations():
     with TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'qqma_daily_access.json'
         lock_path = Path(tmp) / 'qqma_daily_access.lock'
-        with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), Patch(quota_overage, 'append_audit', lambda *a, **k: None):
+        with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), Patch(quota_overage, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 42, 'has_checkin_today': True}), Patch(quota_overage, 'append_audit', lambda *a, **k: None):
             results = [quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-18', 'quota': 0, 'used': 0}) for _ in range(6)]
             next_day = quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-19', 'quota': 0, 'used': 0})
             state = quota_overage._load_json(state_path, {})
@@ -123,5 +152,6 @@ if __name__ == '__main__':
     test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge()
     test_paid_member_blocks_when_daily_access_charge_fails()
     test_leader_or_deputy_free_quota_does_not_charge()
+    test_access_context_explains_no_checkin_and_prior_spend()
     test_charge_daily_qqma_access_charges_first_then_every_five_conversations()
     print('OK: QQMA daily access merit gate verified')

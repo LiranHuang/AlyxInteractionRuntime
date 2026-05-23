@@ -39,6 +39,14 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> 
     return data if isinstance(data, dict) else {}
 
 
+def _append_billing_note(text: str, turn_context: dict[str, Any] | None) -> str:
+    note = str((turn_context or {}).get('billing_note') or '').strip() if isinstance(turn_context, dict) else ''
+    clean = str(text or '').strip()
+    if not note or not clean or clean in SILENCE_TOKENS or note in clean:
+        return clean
+    return f'{clean}\n（{note}）'
+
+
 def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     raw = output.get('text') or output.get('reply') or ''
     normalized = normalize_model_reply_with_metadata(raw)
@@ -141,6 +149,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
             turn_context = _turn_context_for_output(output, session_id)
+            text = _append_billing_note(text, turn_context)
             speaker_user_id = _speaker_user_id(output, route, metadata)
             mention_ids = _mention_user_ids(output, route, metadata, turn_context)
             item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
@@ -163,6 +172,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             )
         else:
             user_id = str(route.get('user_id') or '').strip()
+            turn_context = _turn_context_for_output(output, session_id)
+            text = _append_billing_note(text, turn_context)
             item_change_ret = cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
             if item_change_ret.get('changes'):
                 audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))

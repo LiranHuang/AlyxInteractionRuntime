@@ -46,6 +46,40 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
     assert calls['cursor'] == [('group:123', 'out1', 100)]
 
 
+def test_mirror_appends_billing_note_from_turn_context_before_delivery():
+    calls = {'send': []}
+    route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
+    output = {
+        'id': 'out-billed',
+        'run_id': 'run-billed',
+        'timestamp_ms': 100,
+        'text': '{"user_id":"10001","reply":"可以下载 Epic 启动器喵","safety":"ok","reason":"help"}',
+    }
+    old_all = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_apply = mirror.apply_affinity_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': [output]}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '今日第 1 次 Alyx 对话，已自动扣除 1 功勋。当前可用功勋 9。'}
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: None
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_all
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.apply_affinity_delta = old_apply
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert delivered == 1
+    assert calls['send'][0][1] == '可以下载 Epic 启动器喵\n（今日第 1 次 Alyx 对话，已自动扣除 1 功勋。当前可用功勋 9。）'
+
+
 def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
     calls = {'apply': [], 'send': [], 'cursor': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
@@ -221,6 +255,7 @@ def test_mirror_does_not_guess_mention_when_json_user_id_missing():
 
 if __name__ == '__main__':
     test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery()
+    test_mirror_appends_billing_note_from_turn_context_before_delivery()
     test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker()
     test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fallback()
     test_mirror_sends_clean_reply_when_media_precedes_json_shell()

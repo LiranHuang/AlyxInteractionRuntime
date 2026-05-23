@@ -62,6 +62,17 @@ def build_payload(*, group_id: str) -> dict:
                 {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'text': '记住了，会短一点'},
             ],
         },
+        'qqma_access_context': {
+            'type': 'qqma_daily_access_context',
+            'date': '2026-05-18',
+            'required_merit': 1,
+            'wallet_available': 0,
+            'has_checkin_today': False,
+            'last_checkin_date': '2026-05-17',
+            'last_chat_charge_date': '2026-05-17',
+            'explanation': '今天还没有鹿管签到获得功勋；上次签到是 2026-05-17。 最近一次 Alyx 对话扣费在 2026-05-17，余额已用完。',
+            'rule': '普通成员当天第 1、6、11… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。',
+        },
         'cat_feeding_inventory': {
             'enabled': True,
             'user_id': user_id,
@@ -179,6 +190,13 @@ def main() -> None:
     assert 'Only props listed in the current 【猫娘道具库存】 block count as purchased/usable' in agent_prompt, 'cat-feeding inventory authority missing from persona/system layer'
     assert 'return an `item_changes` negative delta' in agent_prompt, 'cat-feeding item_changes contract missing from persona/system layer'
     assert worker_req.get('cat_feeding_inventory', {}).get('total_count') == 2, 'cat-feeding inventory missing from worker request'
+    assert '【Alyx对话功勋准入】' in group_message, 'QQMA access/merit context block missing'
+    assert '当前可用功勋: 0' in group_message, 'QQMA access context missing current merit balance'
+    assert '今日是否已鹿管签到: 否' in group_message, 'QQMA access context missing check-in status'
+    assert '最近一次 Alyx 对话扣费日期: 2026-05-17' in group_message, 'QQMA access context missing prior charge date'
+    assert '余额已用完' in group_message, 'QQMA access context missing reason facts'
+    assert '不要猜成未 @ 或系统故障' in group_message, 'QQMA access context missing screenshot regression guard'
+    assert worker_req.get('qqma_access_context', {}).get('wallet_available') == 0, 'QQMA access context missing from worker request'
 
     group_memory_text = str(group_memory_path('987654321'))
     assert group_memory_text in group_message, 'group memory address missing from actual group message text'

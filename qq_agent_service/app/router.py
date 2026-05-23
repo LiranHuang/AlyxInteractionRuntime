@@ -23,7 +23,7 @@ from qq_agent_service.app.manager_core import build_memory_context, classify_tas
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
-from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text
+from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
@@ -289,6 +289,8 @@ def _build_qqma_prompt_payload(
         'user_recent_context': user_recent_ctx,
         'cat_feeding_inventory': cat_feeding_ctx,
         'group_memory_context': group_memory_ctx,
+        'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
+        'billing_note': str(payload.get('billing_note') or ''),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),
         'knowledge_memory_miss': bool(payload.get('knowledge_memory_miss', False)),
@@ -498,7 +500,8 @@ def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
 
 
 def _quota_exceeded_reply(info: dict[str, Any]) -> str:
-    return daily_access_insufficient_text()
+    ctx = info.get('access_context') if isinstance(info, dict) and isinstance(info.get('access_context'), dict) else None
+    return daily_access_insufficient_text(ctx)
 
 
 def _append_billing_note(reply: str, quota_info: dict[str, Any] | None) -> str:
@@ -516,15 +519,16 @@ def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, cont
         increment_group_level_usage(group_id, user_id)
         return True, None, quota_info
     charge = charge_daily_qqma_access(str(user_id or ''), str(group_id or ''), 1, quota_info=quota_info)
+    quota_info = dict(quota_info or {})
+    quota_info['access_context'] = charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(str(user_id or ''), str(group_id or ''), quota_info=quota_info)
     if charge.get('ok'):
         event_type = 'qqma_daily_access_reused' if charge.get('already_unlocked') else 'qqma_daily_access_charged'
-        audit_events.append({'event_type': event_type, 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id')}})
+        audit_events.append({'event_type': event_type, 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'access_context': quota_info.get('access_context')}})
         if int(charge.get('amount') or 0) > 0:
-            quota_info = dict(quota_info or {})
             quota_info['billing_note'] = daily_access_charge_text(int(charge.get('amount') or 0), charge.get('wallet_available'), charge.get('access_index'))
         return True, None, quota_info
-    audit_events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160]}})
-    return False, daily_access_insufficient_text(), quota_info
+    audit_events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context')}})
+    return False, daily_access_insufficient_text(quota_info.get('access_context')), quota_info
 
 def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
     result = str(text or '')
@@ -1353,6 +1357,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
             qqma_quota_info = _quota_info
+            payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
+            payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
             if not quota_allowed:
                 release(conversation_id)
                 return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
@@ -1362,7 +1368,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if completed_in_time and isinstance(result, dict):
             audit_events.append({'event_type': 'defer_return_direct_final', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_task_type': task_type}})
             return _append_billing_note(str(result.get('reply', '这个我现在不太确定喵。')), qqma_quota_info), audit_events
-        send_deferred_result(scene, str(user_id or ''), str(group_id or ''), str(message_id or ''), conversation_id, task_type)
+        send_deferred_result(scene, str(user_id or ''), str(group_id or ''), str(message_id or ''), conversation_id, task_type, str((qqma_quota_info or {}).get('billing_note') or '') if isinstance(qqma_quota_info, dict) else '')
         audit_events.append({'event_type': 'defer_return_placeholder', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_task_type': task_type}})
         return _append_billing_note(str(async_cfg.get('immediate_reply', '我想一下喵。')), qqma_quota_info), audit_events
 
@@ -1377,6 +1383,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
             qqma_quota_info = _quota_info
+            payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
+            payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
             if not quota_allowed:
                 return str(quota_reply or _quota_exceeded_reply(_quota_info or {})), audit_events
             quota_checked = True
