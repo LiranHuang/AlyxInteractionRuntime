@@ -1357,6 +1357,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    if str(user_id or '').strip() == SPECIAL_DEEPSEEK_USER_ID:
+        payload_preview['persistent_session_key'] = SPECIAL_DEEPSEEK_SESSION_KEY
     if str(payload_preview.get('task_type', '') or '') == 'knowledge_native':
         audit_events.append({'event_type': 'knowledge_native_task_routed', 'payload': {'task_type': 'knowledge_native', 'knowledge_context_attached': False, 'source_facts_attached': False}})
     if persona_intent:
