@@ -12,6 +12,9 @@ ROUTES_PATH = SERVICE_ROOT / 'state' / 'qqma_session_routes.json'
 TURNS_PATH = SERVICE_ROOT / 'state' / 'qqma_turn_correlation.json'
 _LOCK = threading.RLock()
 
+DEFAULT_PENDING_TIMEOUT_MS = 300_000
+DEFAULT_OBSERVE_WINDOW_MS = 30_000
+
 
 def now_iso() -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
@@ -109,6 +112,87 @@ def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: in
         route['updated_at'] = now_iso()
         data[route_key] = route
         _write_json(ROUTES_PATH, data)
+
+
+def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS) -> dict[str, Any]:
+    route = upsert_route(scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
+    route_key = str(route.get('route_key') or route_key_for(scene, group_id, user_id, lane)).strip()
+    now_ms = int(time.time() * 1000)
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        current = data.get(route_key) if isinstance(data.get(route_key), dict) else dict(route)
+        run_ids = current.get('active_run_ids') if isinstance(current.get('active_run_ids'), list) else []
+        run_ids = [str(x) for x in run_ids if str(x).strip()]
+        rid = str(run_id or '').strip()
+        if rid and rid not in run_ids:
+            run_ids.append(rid)
+        current.update({
+            'qqma_poll_active': True,
+            'qqma_poll_state': 'pending',
+            'qqma_poll_until_ms': now_ms + max(1_000, int(timeout_ms or DEFAULT_PENDING_TIMEOUT_MS)),
+            'qqma_observe_until_ms': max(int(current.get('qqma_observe_until_ms') or 0), 0),
+            'qqma_last_submit_ms': now_ms,
+            'active_run_ids': run_ids[-20:],
+            'updated_at': now_iso(),
+        })
+        data[route_key] = current
+        _write_json(ROUTES_PATH, data)
+        return dict(current)
+
+
+def extend_route_observe_window(route_key: str, *, observe_ms: int = DEFAULT_OBSERVE_WINDOW_MS) -> None:
+    key = str(route_key or '').strip()
+    if not key:
+        return
+    now_ms = int(time.time() * 1000)
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        route.update({
+            'qqma_poll_active': True,
+            'qqma_poll_state': 'observing',
+            'qqma_last_output_ms': now_ms,
+            'qqma_observe_until_ms': now_ms + max(1_000, int(observe_ms or DEFAULT_OBSERVE_WINDOW_MS)),
+            'updated_at': now_iso(),
+        })
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
+
+def active_routes() -> list[dict[str, Any]]:
+    now_ms = int(time.time() * 1000)
+    changed = False
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        out: list[dict[str, Any]] = []
+        for raw_key, raw in data.items():
+            if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
+                continue
+            route = dict(raw)
+            route_key = str(route.get('route_key') or raw_key or '').strip()
+            state = str(route.get('qqma_poll_state') or '').strip()
+            active = bool(route.get('qqma_poll_active', False))
+            poll_until = int(route.get('qqma_poll_until_ms') or 0)
+            observe_until = int(route.get('qqma_observe_until_ms') or 0)
+            keep = active and ((state == 'pending' and poll_until > now_ms) or (state == 'observing' and observe_until > now_ms))
+            if keep:
+                route['route_key'] = route_key
+                out.append(route)
+                continue
+            if active or state or poll_until or observe_until:
+                raw['qqma_poll_active'] = False
+                raw['qqma_poll_state'] = 'idle'
+                raw['qqma_poll_until_ms'] = 0
+                raw['qqma_observe_until_ms'] = 0
+                raw['active_run_ids'] = []
+                raw['updated_at'] = now_iso()
+                data[raw_key] = raw
+                changed = True
+        if changed:
+            _write_json(ROUTES_PATH, data)
+    return sorted(out, key=lambda r: (0 if str(r.get('qqma_poll_state') or '') == 'pending' else 1, str(r.get('route_key') or '')))
 
 
 def all_routes() -> list[dict[str, Any]]:

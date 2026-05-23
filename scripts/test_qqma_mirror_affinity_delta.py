@@ -10,13 +10,13 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
         'timestamp_ms': 100,
         'text': '{"user_id":"10001","reply":"收到啦","safety":"ok","reason":"","affinity":{"delta":2,"confidence":0.95,"reason_tag":"friendly","reason":"礼貌互动"}}',
     }
-    old_all = mirror.all_routes
+    old_all = mirror.active_routes
     old_post = mirror._post_json
     old_apply = mirror.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
-        mirror.all_routes = lambda: [route]
+        mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         def fake_apply(**kwargs):
             calls['apply'].append(kwargs)
@@ -29,7 +29,7 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.all_routes = old_all
+        mirror.active_routes = old_all
         mirror._post_json = old_post
         mirror.apply_affinity_delta = old_apply
         mirror.send_group_reply = old_send
@@ -55,14 +55,14 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
         'timestamp_ms': 101,
         'text': '{"user_id":"10001","reply":"这梗有点会玩喵","safety":"ok","reason":"social","affinity":{"delta":1,"confidence":0.8,"reason_tag":"playful_banter","reason":"活跃玩梗互动"}}',
     }
-    old_all = mirror.all_routes
+    old_all = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
     old_apply = mirror.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
-        mirror.all_routes = lambda: [route]
+        mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001'}
         mirror.apply_affinity_delta = lambda **kwargs: calls['apply'].append(kwargs) or {'updated': True, 'new_score': 53}
@@ -70,7 +70,7 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.all_routes = old_all
+        mirror.active_routes = old_all
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
         mirror.apply_affinity_delta = old_apply
@@ -93,7 +93,7 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
         'timestamp_ms': 200,
         'text': '{"user_id":"10001","reply":"对的喵～ 打满 30 场就行。","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}',
     }
-    old_all = mirror.all_routes
+    old_all = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
     old_latest = mirror.latest_turn_for_session_before
@@ -101,7 +101,7 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
-        mirror.all_routes = lambda: [route]
+        mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {}
         mirror.latest_turn_for_session_before = lambda session_id, timestamp_ms: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001'}
@@ -110,7 +110,7 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.all_routes = old_all
+        mirror.active_routes = old_all
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
         mirror.latest_turn_for_session_before = old_latest
@@ -131,13 +131,13 @@ def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
         'timestamp_ms': 102,
         'text': 'MEDIA:/tmp/cat.png\n\n{"user_id":"534612161","reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.95,"reason_tag":"image_reply","reason":"带图回复"}}',
     }
-    old_all = mirror.all_routes
+    old_all = mirror.active_routes
     old_post = mirror._post_json
     old_apply = mirror.apply_affinity_delta
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     try:
-        mirror.all_routes = lambda: [route]
+        mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         def fake_apply(**kwargs):
             calls['apply'].append(kwargs)
@@ -147,7 +147,7 @@ def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.all_routes = old_all
+        mirror.active_routes = old_all
         mirror._post_json = old_post
         mirror.apply_affinity_delta = old_apply
         mirror.send_private_reply = old_send
@@ -166,20 +166,20 @@ def test_mirror_suppresses_internal_delivery_status_after_tool_reply():
         {'id': 'tool-visible', 'timestamp_ms': 100, 'text': '军团信息查到了喵，主人请看～'},
         {'id': 'internal-status', 'timestamp_ms': 101, 'text': 'No further action needed — already delivered the clan info in the group chat.'},
     ]
-    old_all = mirror.all_routes
+    old_all = mirror.active_routes
     old_post = mirror._post_json
     old_apply = mirror.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
-        mirror.all_routes = lambda: [route]
+        mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': outputs}
         mirror.apply_affinity_delta = lambda **kwargs: {'updated': False, 'reason': 'missing_affinity_or_user'}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.all_routes = old_all
+        mirror.active_routes = old_all
         mirror._post_json = old_post
         mirror.apply_affinity_delta = old_apply
         mirror.send_group_reply = old_send
@@ -193,20 +193,20 @@ def test_mirror_does_not_guess_mention_when_json_user_id_missing():
     calls = {'apply': [], 'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
     output = {'id': 'out2', 'timestamp_ms': 101, 'text': '{"reply":"补充一句","safety":"ok","reason":""}'}
-    old_all = mirror.all_routes
+    old_all = mirror.active_routes
     old_post = mirror._post_json
     old_apply = mirror.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
-        mirror.all_routes = lambda: [route]
+        mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.apply_affinity_delta = lambda **kwargs: calls['apply'].append(kwargs) or {'updated': False, 'reason': 'missing_affinity_or_user'}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.all_routes = old_all
+        mirror.active_routes = old_all
         mirror._post_json = old_post
         mirror.apply_affinity_delta = old_apply
         mirror.send_group_reply = old_send

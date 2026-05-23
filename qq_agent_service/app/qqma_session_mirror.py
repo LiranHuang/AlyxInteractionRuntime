@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import threading
 import time
@@ -11,7 +12,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import all_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor
+from qq_agent_service.app.qqma_session_routes import active_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -97,99 +98,118 @@ def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: d
     return [uid] if uid else []
 
 
-def scan_once(*, worker_url: str, dry_run: bool = False) -> int:
+def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False) -> int:
     delivered = 0
-    for route in all_routes():
-        route_key = str(route.get('route_key') or '').strip()
-        session_id = str(route.get('session_id') or '').strip()
-        if not route_key or not session_id:
+    route_key = str(route.get('route_key') or '').strip()
+    session_id = str(route.get('session_id') or '').strip()
+    if not route_key or not session_id:
+        return 0
+    after_ts = int(route.get('last_seen_timestamp_ms') or 0)
+    seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
+    try:
+        payload = _post_json(
+            f"{worker_url.rstrip('/')}/session-outputs",
+            {'session_key': session_id, 'after_timestamp_ms': after_ts, 'limit': 20},
+            timeout_seconds=20,
+        )
+        outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
+    except Exception as exc:
+        audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return 0
+    for output in outputs:
+        if not isinstance(output, dict):
             continue
-        after_ts = int(route.get('last_seen_timestamp_ms') or 0)
-        seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
-        try:
-            payload = _post_json(
-                f"{worker_url.rstrip('/')}/session-outputs",
-                {'session_key': session_id, 'after_timestamp_ms': after_ts, 'limit': 20},
-                timeout_seconds=20,
-            )
-            outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
-        except Exception as exc:
-            audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        output_id = str(output.get('id') or '').strip()
+        ts = int(output.get('timestamp_ms') or 0)
+        if output_id and output_id in seen_ids:
             continue
-        for output in outputs:
-            if not isinstance(output, dict):
-                continue
-            output_id = str(output.get('id') or '').strip()
-            ts = int(output.get('timestamp_ms') or 0)
-            if output_id and output_id in seen_ids:
-                continue
-            text, metadata = _normalized_output(output)
-            if not text:
-                update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
-                audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
-                continue
-            scene = str(route.get('scene') or '').strip()
-            if dry_run:
-                sent = {'success': True, 'dry_run': True}
-            elif scene == 'group':
-                group_id = str(route.get('group_id') or '').strip()
-                turn_context = _turn_context_for_output(output, session_id)
-                speaker_user_id = _speaker_user_id(output, route, metadata)
-                mention_ids = _mention_user_ids(output, route, metadata, turn_context)
-                item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
-                if item_change_ret.get('changes'):
-                    audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
-                    if not bool(item_change_ret.get('applied')):
-                        text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                        metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
-                affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
-                audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
-                audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if _is_observed_non_at_output(output, turn_context) else 'qqma_json_user_id')
-                sent = send_group_reply(
-                    group_id,
-                    text,
-                    source='qqma_session_mirror',
-                    context={'session_id': session_id, 'output_id': output_id, 'speaker_user_id': speaker_user_id, 'qqma_reply': True},
-                    dedupe_ttl_seconds=3600,
-                    mention_user_ids=mention_ids,
-                    mention_sender=bool(mention_ids),
-                )
-            else:
-                user_id = str(route.get('user_id') or '').strip()
-                item_change_ret = cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
-                if item_change_ret.get('changes'):
-                    audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
-                    if not bool(item_change_ret.get('applied')):
-                        text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                        metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
-                affinity_ret = _apply_output_affinity(metadata, route, output, user_id)
-                audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
-                sent = send_private_reply(
-                    user_id,
-                    text,
-                    source='qqma_session_mirror',
-                    context={'session_id': session_id, 'output_id': output_id, 'qqma_reply': True},
-                    dedupe_ttl_seconds=3600,
-                )
-            success = bool(sent.get('success', False))
-            if success or bool(sent.get('skipped', False)):
-                update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
-                delivered += 1
-            audit(
-                'qqma_mirror_output_handled',
-                route_key=route_key,
-                scene=scene,
-                group_id=safe_group_id(route.get('group_id', '')),
-                user_id=safe_user_id(route.get('user_id', '')),
-                session_id=session_id,
-                output_id=output_id,
-                timestamp_ms=ts,
-                reply_preview=preview_text(text, 160),
-                send_success=success,
-                dry_run=bool(dry_run),
+        text, metadata = _normalized_output(output)
+        if not text:
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            extend_route_observe_window(route_key)
+            audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
+            continue
+        scene = str(route.get('scene') or '').strip()
+        if dry_run:
+            sent = {'success': True, 'dry_run': True}
+        elif scene == 'group':
+            group_id = str(route.get('group_id') or '').strip()
+            turn_context = _turn_context_for_output(output, session_id)
+            speaker_user_id = _speaker_user_id(output, route, metadata)
+            mention_ids = _mention_user_ids(output, route, metadata, turn_context)
+            item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+            if item_change_ret.get('changes'):
+                audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
+                if not bool(item_change_ret.get('applied')):
+                    text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
+                    metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
+            affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
+            audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
+            audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if _is_observed_non_at_output(output, turn_context) else 'qqma_json_user_id')
+            sent = send_group_reply(
+                group_id,
+                text,
+                source='qqma_session_mirror',
+                context={'session_id': session_id, 'output_id': output_id, 'speaker_user_id': speaker_user_id, 'qqma_reply': True},
+                dedupe_ttl_seconds=3600,
+                mention_user_ids=mention_ids,
+                mention_sender=bool(mention_ids),
             )
+        else:
+            user_id = str(route.get('user_id') or '').strip()
+            item_change_ret = cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+            if item_change_ret.get('changes'):
+                audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
+                if not bool(item_change_ret.get('applied')):
+                    text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
+                    metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
+            affinity_ret = _apply_output_affinity(metadata, route, output, user_id)
+            audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
+            sent = send_private_reply(
+                user_id,
+                text,
+                source='qqma_session_mirror',
+                context={'session_id': session_id, 'output_id': output_id, 'qqma_reply': True},
+                dedupe_ttl_seconds=3600,
+            )
+        success = bool(sent.get('success', False))
+        if success or bool(sent.get('skipped', False)):
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            extend_route_observe_window(route_key)
+            delivered += 1
+        audit(
+            'qqma_mirror_output_handled',
+            route_key=route_key,
+            scene=scene,
+            group_id=safe_group_id(route.get('group_id', '')),
+            user_id=safe_user_id(route.get('user_id', '')),
+            session_id=session_id,
+            output_id=output_id,
+            timestamp_ms=ts,
+            reply_preview=preview_text(text, 160),
+            send_success=success,
+            dry_run=bool(dry_run),
+        )
     return delivered
 
+
+def scan_once(*, worker_url: str, dry_run: bool = False, max_workers: int = 3) -> int:
+    routes = active_routes()
+    if not routes:
+        audit('qqma_mirror_no_active_routes', worker_url=str(worker_url or ''))
+        return 0
+    worker_count = max(1, min(int(max_workers or 1), len(routes)))
+    if worker_count == 1:
+        return sum(_scan_route(route, worker_url=worker_url, dry_run=dry_run) for route in routes)
+    delivered = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix='qqma-mirror-poll') as pool:
+        futures = [pool.submit(_scan_route, route, worker_url=worker_url, dry_run=dry_run) for route in routes]
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                delivered += int(future.result() or 0)
+            except Exception as exc:
+                audit('qqma_mirror_route_worker_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+    return delivered
 
 def _loop(worker_url: str, interval_seconds: float, dry_run: bool) -> None:
     audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=interval_seconds, dry_run=bool(dry_run))
@@ -198,7 +218,7 @@ def _loop(worker_url: str, interval_seconds: float, dry_run: bool) -> None:
             scan_once(worker_url=worker_url, dry_run=dry_run)
         except Exception as exc:
             audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        STOP.wait(max(0.5, float(interval_seconds)))
+        STOP.wait(max(0.1, float(interval_seconds)))
     audit('qqma_mirror_listener_stopped')
 
 

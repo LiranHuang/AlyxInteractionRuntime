@@ -15,7 +15,7 @@ from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.sticker_service import sticker_prompt_catalog
 from qq_agent_service.app.user_profile_service import summarize_user_profile
-from qq_agent_service.app.qqma_session_routes import record_turn, session_key_for_route, upsert_route
+from qq_agent_service.app.qqma_session_routes import activate_route_polling, record_turn, session_key_for_route, upsert_route
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -915,6 +915,13 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             task_type=str(payload.get('task_type') or ''),
         )
     if bool(parsed.get('reply_suppressed', False)):
+        activate_route_polling(
+            scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
+            group_id=(payload.get('group') or {}).get('group_id'),
+            user_id=(payload.get('user') or {}).get('user_id'),
+            session_id=session_key,
+            run_id=run_id_for_turn,
+        )
         profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
         result = {
             'reply': '',
