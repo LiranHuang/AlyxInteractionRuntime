@@ -12,6 +12,12 @@ MEMORY_ROOT = BASE / 'QQManagerAgent/memory'
 PROFILE_ROOT = MEMORY_ROOT / 'user_profiles'
 ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profiles'
 LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
+SPECIAL_AFFINITY_101_USER_ID = '534612161'
+
+
+def _affinity_score_cap(user_id: str) -> int:
+    uid = str(user_id or '').strip()
+    return 101 if uid == SPECIAL_AFFINITY_101_USER_ID else 100
 
 
 def _now_iso() -> str:
@@ -192,9 +198,10 @@ def _relationship_state(aff: dict[str, Any]) -> dict[str, Any]:
 def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     now = _now_iso()
     aff = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
+    cap = _affinity_score_cap(str(profile.get('user_id', '') or ''))
     score = int(aff.get('score', 50) or 50)
-    score = max(0, min(101, score))
-    aff.setdefault('score', score)
+    score = max(0, min(cap, score))
+    aff['score'] = score
     aff['level'] = _affinity_level(score)
     aff.setdefault('updated_at', now)
     aff.setdefault('last_delta', 0)
@@ -246,6 +253,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
     relationship = _relationship_state(aff)
+    cap = _affinity_score_cap(str(profile.get('user_id', '') or user_id or ''))
     lines = [
         f"Alyx 对你的印象：{relationship['stage']}喵。",
         f"当前心情：{relationship['mood']}",
@@ -256,7 +264,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     if relationship['events']:
         lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
     if include_score:
-        lines.append(f"内部隐藏值：{int(aff.get('score', 50) or 50)} / 100（仅管理查看）")
+        lines.append(f"内部隐藏值：{int(aff.get('score', 50) or 50)} / {cap}（仅管理查看）")
     return '\n'.join(lines)
 
 
@@ -268,9 +276,10 @@ def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user
         value = int(score)
     except Exception:
         return {'updated': False, 'reason': 'invalid_score'}
-    value = max(0, min(101, value))
+    value = max(0, min(_affinity_score_cap(uid), value))
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
+    cap = _affinity_score_cap(uid)
     old = int(aff.get('score', 50) or 50)
     aff['score'] = value
     aff['level'] = _affinity_level(value)
@@ -324,6 +333,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         return {'updated': False, 'reason': 'low_confidence'}
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
+    cap = _affinity_score_cap(uid)
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
         if str(message_id) in recent:
@@ -354,7 +364,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
             _log('affinity_delta_clamped', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'requested_delta': d, 'applied_delta': applied})
     if applied == 0:
         return {'updated': False, 'reason': 'zero_delta'}
-    new_score = max(0, min(100, old_score + applied))
+    new_score = max(0, min(cap, old_score + applied))
     aff['score'] = new_score
     aff['level'] = _affinity_level(new_score)
     aff['updated_at'] = _now_iso()
