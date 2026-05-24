@@ -522,7 +522,7 @@ QQMA_JSON_REPLY_SYSTEM_PROMPT = (
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
     'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}. '
     'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
-    'Required affinity fields: delta (integer -3..3), confidence (number 0..1), reason_tag (string), reason (string). '
+    'Required affinity fields: delta (integer -3..3), confidence (number 0..1), reason_tag (string), reason (string). Positive affinity is intentionally hard to earn: use delta>0 only for clearly meaningful warmth, trust, help, gifts, sustained care, or relationship-building with confidence>=0.75. Casual gestures/banter/flattery such as 摸摸头, 普通夸夸, emoji, quick greetings, jokes, or one-off playful teasing should normally be delta=0 confidence=0.5 unless there is strong context showing real care or trust. '
     'Use reply="" for intentional silence. If there is no affinity change, use delta=0, confidence=0.5, reason_tag="unclear", reason="". If no inventory item changed, use item_changes=[].'
 )
 

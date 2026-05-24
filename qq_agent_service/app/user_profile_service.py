@@ -13,6 +13,8 @@ PROFILE_ROOT = MEMORY_ROOT / 'user_profiles'
 ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profiles'
 LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
+AFFINITY_POSITIVE_MIN_CONFIDENCE = 0.75
+AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
 
 
 def _is_pinned_soulmate_user(user_id: str) -> bool:
@@ -345,7 +347,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     except Exception:
         conf = 0.5
     conf = max(0.0, min(1.0, conf))
-    if conf < 0.6:
+    min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
+    if conf < min_confidence:
         _log('affinity_delta_ignored_low_confidence', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
         return {'updated': False, 'reason': 'low_confidence'}
     profile = load_user_profile(uid)

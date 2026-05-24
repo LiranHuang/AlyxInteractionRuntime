@@ -39,6 +39,51 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
         tmp.cleanup()
 
 
+def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        low_positive = ups.apply_affinity_delta(
+            user_id='10002',
+            delta=1,
+            confidence=0.6,
+            reason_tag='friendly_gesture',
+            reason='只是普通摸摸头',
+            group_id='g1',
+            message_id='m-low-positive',
+        )
+        assert low_positive == {'updated': False, 'reason': 'low_confidence'}
+        profile = ups.load_user_profile('10002')
+        assert profile['affinity']['score'] == 50
+
+        strong_positive = ups.apply_affinity_delta(
+            user_id='10002',
+            delta=1,
+            confidence=0.75,
+            reason_tag='meaningful_trust',
+            reason='持续可靠地帮助 Alyx 和群友',
+            group_id='g1',
+            message_id='m-strong-positive',
+        )
+        assert strong_positive['updated'] is True
+        assert strong_positive['new_score'] == 51
+
+        negative = ups.apply_affinity_delta(
+            user_id='10002',
+            delta=-1,
+            confidence=0.6,
+            reason_tag='boundary_discomfort',
+            reason='明确越界',
+            group_id='g1',
+            message_id='m-negative',
+        )
+        assert negative['updated'] is True
+        assert negative['new_score'] == 50
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 def test_affinity_context_injects_route_tags_events_and_boundaries():
     profile = ups._default_profile('20002')
     aff = ups._ensure_affinity(profile)
@@ -59,5 +104,6 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
 
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
+    test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     print('OK: affinity galgame relationship status verified')
