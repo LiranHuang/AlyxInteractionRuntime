@@ -17,6 +17,7 @@ from qq_agent_service.app.qqma_session_routes import active_routes, latest_turn_
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
+_PROGRESS_STATUS_TS: dict[str, tuple[str, float]] = {}
 
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 INTERNAL_DELIVERY_STATUS_PREFIXES = (
@@ -56,6 +57,34 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
     except Exception as exc:
         audit('private_typing_status_failed', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), error_type=exc.__class__.__name__, error_message=str(exc)[:160])
         return False
+
+
+def _maybe_send_private_progress_note(user_id: str | None, *, route_key: str, session_id: str, stage: str, dry_run: bool = False) -> bool:
+    uid = str(user_id or '').strip()
+    if not uid or not uid.isdigit():
+        return False
+    now = time.time()
+    last_stage, last_ts = _PROGRESS_STATUS_TS.get(route_key, ('', 0.0))
+    min_interval = 3.0 if stage == 'tool_activity' else 8.0
+    if last_stage == stage and now - float(last_ts or 0.0) < min_interval:
+        return False
+    note = '（正在调用工具处理中，请稍等…）' if stage == 'tool_activity' else '（正在整理回复中，请稍等…）'
+    if dry_run:
+        audit('private_progress_note_dry_run', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), stage=stage)
+        _PROGRESS_STATUS_TS[route_key] = (stage, now)
+        return True
+    sent = send_private_reply(
+        uid,
+        note,
+        source='qqma_session_mirror_status',
+        context={'session_id': session_id, 'output_id': f'status:{stage}', 'qqma_reply': False},
+        dedupe_ttl_seconds=2,
+    )
+    ok = bool(sent.get('success'))
+    if ok:
+        _PROGRESS_STATUS_TS[route_key] = (stage, now)
+    audit('private_progress_note_sent', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), stage=stage, success=ok)
+    return ok
 
 
 def _append_billing_note(text: str, turn_context: dict[str, Any] | None) -> str:
@@ -189,6 +218,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             # Sliding window: every tool activity refreshes observe TTL to keep
             # waiting for delayed final assistant outputs in the same session.
             extend_route_observe_window(route_key, observe_ms=300_000)
+            if scene == 'private':
+                _maybe_send_private_progress_note(route.get('user_id'), route_key=route_key, session_id=session_id, stage='tool_activity', dry_run=dry_run)
             audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, observe_extend_ms=300000)
             continue
         text, metadata = _normalized_output(output)
@@ -307,6 +338,9 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     typing_allowed = state == 'pending' or typing_until_ms > int(time.time() * 1000)
     if scene == 'private' and remaining_typing_run_ids and typing_allowed:
         _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
+        _maybe_send_private_progress_note(route.get('user_id'), route_key=route_key, session_id=session_id, stage='typing', dry_run=dry_run)
+    if not remaining_typing_run_ids:
+        _PROGRESS_STATUS_TS.pop(route_key, None)
     return delivered
 
 

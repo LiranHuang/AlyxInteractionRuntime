@@ -320,6 +320,29 @@ def test_mirror_logs_delivery_mismatch_when_send_result_context_missing():
     assert any(e == 'mirror_delivery_mismatch' and p.get('reason') == 'send_result_context_missing' for e, p in calls['audit'])
 
 
+def test_mirror_private_tool_activity_emits_progress_note():
+    calls = {'note': 0}
+    route = {'route_key': 'private:12345', 'session_id': 'sess-private', 'scene': 'private', 'user_id': '12345', 'active_run_ids': ['run-x'], 'qqma_poll_state': 'pending', 'qqma_typing_until_ms': 9999999999999}
+    outputs = [{'id': 'tool-1', 'output_type': 'tool_activity', 'run_id': 'run-x', 'timestamp_ms': 100, 'text': 'NO_REPLY'}]
+    old_all = mirror.active_routes
+    old_post = mirror._post_json
+    old_send_private = mirror.send_private_reply
+    old_typing = mirror._send_private_typing_status
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.send_private_reply = lambda user_id, text, **kwargs: calls.__setitem__('note', calls['note'] + 1) or {'success': True, 'session_id': kwargs.get('context', {}).get('session_id', ''), 'output_id': kwargs.get('context', {}).get('output_id', '')}
+        mirror._send_private_typing_status = lambda *a, **k: True
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_all
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send_private
+        mirror._send_private_typing_status = old_typing
+    assert delivered == 0
+    assert calls['note'] >= 1
+
+
 def test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missing():
     calls = {'apply': [], 'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
@@ -362,5 +385,6 @@ if __name__ == '__main__':
     test_mirror_does_not_guess_mention_when_json_user_id_missing()
     test_mirror_skips_stale_previous_run_output_when_new_run_is_active()
     test_mirror_logs_delivery_mismatch_when_send_result_context_missing()
+    test_mirror_private_tool_activity_emits_progress_note()
     test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missing()
     print('OK: QQMA mirror affinity/user_id routing verified')
