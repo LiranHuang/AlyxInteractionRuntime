@@ -24,6 +24,7 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -33,7 +34,7 @@ from qq_agent_service.app.user_recent_context_service import get_user_recent_con
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
-from qq_agent_service.skills import all_members_counter, tank_stats, wotb_stats
+from qq_agent_service.skills import all_members_counter, tank_stats, team_match, wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -372,12 +373,24 @@ def _submit_observed_non_at_to_qqma(
     recent: list[dict],
     media: dict | None = None,
     message_segments: list[dict] | None = None,
-    forward_image_segments: list[dict] | None = None
+    force_team_match_tool: bool = False,
+    forward_image_segments: list[dict] | None = None,
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
         return events
+    team_tool_context = {
+        'enabled': True,
+        'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_team_match_tool.py'),
+        'content': text,
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
+        'message_id': str(message_id or ''),
+    } if force_team_match_tool else {}
     forwarded_text = str(content or '').strip() or text
     base_payload = {
         'task_type': 'observed_group_chat',
@@ -392,7 +405,9 @@ def _submit_observed_non_at_to_qqma(
         'observed_group_chat': {
             'decision_mode': 'autonomous_reply_or_silent',
             'source': 'qqa_observed_non_at_text',
+            'team_match_keyword_hit': bool(force_team_match_tool),
         },
+        'team_match_tool': team_tool_context,
     }
     quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
     quoted_context, quoted_context_obj = _build_quoted_context_views(quoted_message)
@@ -418,9 +433,8 @@ def _submit_observed_non_at_to_qqma(
         quoted_context=quoted_context,
         audit_events=events,
     )
-    inbound_attachments, attachment_audit = [], []
-    forward_attachments, forward_attachment_audit = [], []
-    events.append({'event_type': 'image_tool_source_skipped_observed_sampling_mode', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'observed_non_at'}})
+    inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
+    forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments or [], f'{message_id}-forward', image_context='forward_record_image')
     if attachment_audit or quoted_attachment_audit or forward_attachment_audit:
         events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(quoted_attachments) + len(forward_attachments), 'items': (attachment_audit + quoted_attachment_audit + forward_attachment_audit)[:4], 'route': 'observed_non_at'}})
     image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
@@ -1100,16 +1114,44 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 confidence=0.60,
                 message_id=str(message_id or ''),
             )
+        has_group_image = _has_qq_image(media, message_segments)
+        if not cleaned and has_group_image:
+            cleaned = '【群内图片消息】'
+            content = cleaned
         if not cleaned:
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})
             return '__NO_REPLY__', audit_events
-        if len(cleaned) <= 10:
+        team_match_keyword_hit = team_match.is_team_match_keyword_message(cleaned, {
+            'scene': scene,
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+        })
+        newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active:
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>'}})
             return '__NO_REPLY__', audit_events
-        if not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
+        if newcomer_active:
+            try:
+                result = submit_newcomer_non_at_message(
+                    group_id=str(group_id or ''),
+                    user_id=str(user_id or ''),
+                    text=cleaned,
+                    message_id=str(message_id or ''),
+                    recent=recent,
+                    current_speaker=current_speaker,
+                )
+                audit_events.append({'event_type': 'newcomer_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'submitted': bool(result.get('submitted')), 'session_key': str(result.get('session_key') or ''), 'reason': str(result.get('reason') or '')}})
+            except Exception as exc:
+                audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
+            return '__NO_REPLY__', audit_events
+        if not team_match_keyword_hit and not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_probability', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
             return '__NO_REPLY__', audit_events
-        audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
+        if team_match_keyword_hit:
+            audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
+        else:
+            audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
         audit_events.extend(_submit_observed_non_at_to_qqma(
             content=cleaned,
             cleaned=cleaned,
@@ -1124,7 +1166,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             recent=recent,
             media=media,
             message_segments=message_segments,
-            forward_image_segments=[],
+            force_team_match_tool=team_match_keyword_hit,
+            forward_image_segments=_forward_image_segments,
         ))
         return '__NO_REPLY__', audit_events
 
