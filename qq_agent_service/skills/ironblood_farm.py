@@ -1994,6 +1994,7 @@ def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict
     if not isinstance(target, dict):
         return '对方还没有农场喵。'
     now = beijing_now()
+    target_name = target.get('name') or target_uid
     withered = _clear_withered_fields(target, now)
     _, _, crop_bonus, _ = _weather(_today())
     candidates: list[dict[str, Any]] = []
@@ -2008,16 +2009,14 @@ def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict
     if not candidates:
         prefix = f'顺手清理了对方枯萎作物：{"、".join(withered)}。\n' if withered else ''
         return f'{prefix}对方没有成熟超过 10 分钟且未枯萎的作物可偷喵。'
-    last_steal_at = _parse_beijing_iso(str(thief.get('last_steal_at') or ''))
-    if last_steal_at:
-        wait = STEAL_COOLDOWN_SECONDS - int((now - last_steal_at).total_seconds())
+    target_protected_at = _parse_beijing_iso(str(target.get('last_stolen_at') or ''))
+    if target_protected_at:
+        wait = STEAL_COOLDOWN_SECONDS - int((now - target_protected_at).total_seconds())
         if wait > 0:
-            return f'偷菜冷却中喵，每 10 分钟只能偷别人一次。还需约 {max(1, (wait + 59) // 60)} 分钟。'
+            return f'{target_name} 正在偷菜保护中喵（10分钟）。还需约 {max(1, (wait + 59) // 60)} 分钟。'
     if int(thief.get('energy', 0) or 0) < 1:
         return f'行动力用完了，{_energy_next_recover_text(thief)}。'
     _consume_energy(thief)
-    thief['last_steal_at'] = beijing_iso()
-    target_name = target.get('name') or target_uid
     scarecrow_count = min(SCARECROW_MAX_STACKS, max(0, int(target.setdefault('permanent', {}).get('稻草人', 0) or 0)))
     block_rate = scarecrow_count * SCARECROW_STEAL_BLOCK_RATE
     if scarecrow_count > 0 and random.SystemRandom().random() < block_rate:
@@ -2041,6 +2040,7 @@ def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict
     _clear_field(field)
     _stat(thief, 'steal_actions')
     _stat(target, 'crops_stolen', 1)
+    target['last_stolen_at'] = beijing_iso()
     thief['updated_at'] = beijing_iso(); target['updated_at'] = beijing_iso()
     extra = f'\n首次解锁图鉴：{"、".join(first_unlocks)}。' if first_unlocks else ''
     withered_text = f'\n顺手清理枯萎：{"、".join(withered)}。' if withered else ''
