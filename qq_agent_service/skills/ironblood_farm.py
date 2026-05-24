@@ -1133,17 +1133,17 @@ def _growth_speed_text(base_minutes: int, minutes: int, planting_level: int) -> 
 
 
 def _choose_quality(skill_level: int, bonus: int = 0) -> str:
-    # 直觉优先：普通应是主流，品质提升主要来自高等级与高阶饵/打窝，且加成递减。
+    # 回调：提升高等级/鱼饵/打窝/鱼竿对高品质的影响，但避免旧版失控飙升。
     level = max(0, int(skill_level or 0))
     extra = max(0, int(bonus or 0))
-    level_tier = min(6, level // 2)
-    extra_tier = min(6, extra // 2)
-    normal_drop = level_tier * 2 + extra_tier * 3
+    level_tier = min(8, level // 2)
+    extra_tier = min(10, extra // 2)
+    normal_drop = level_tier * 3 + extra_tier * 5
     weights = {
-        '普通': max(50, 92 - normal_drop),
-        '优质': 6 + level_tier + extra_tier * 2,
-        '精品': 1 + level_tier // 2 + max(0, extra_tier - 2),
-        '极品': max(1, (level_tier + extra_tier) // 6),
+        '普通': max(26, 90 - normal_drop),
+        '优质': 8 + level_tier * 2 + extra_tier * 4,
+        '精品': 1 + level_tier + max(0, extra_tier - 1) * 2,
+        '极品': max(1, (level_tier + extra_tier) // 4),
     }
     return random.SystemRandom().choices(list(weights), weights=list(weights.values()), k=1)[0]
 
@@ -2791,7 +2791,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
                 bonus=bonus + fishing_level // 5 + int(bait_spec.get('rare_bonus') or 0) + int(chum_spec.get('rare_bonus') or 0),
                 preferred=tide_target,
             )
-            quality_roll_bonus = max(0, bonus // 8) + int(bait_spec.get('quality_bonus') or 0) + int(chum_spec.get('quality_bonus') or 0)
+            rod_quality_bonus = int((rod or {}).get('bonus') or 0) // 2
+            quality_roll_bonus = max(0, bonus // 4) + rod_quality_bonus + int(bait_spec.get('quality_bonus') or 0) + int(chum_spec.get('quality_bonus') or 0)
             quality = _choose_quality(
                 fishing_level,
                 bonus=quality_roll_bonus,
