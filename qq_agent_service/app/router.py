@@ -9,7 +9,6 @@ import time
 import json
 import re
 import shutil
-import threading
 import urllib.request
 import urllib.error
 import uuid
@@ -25,7 +24,6 @@ from qq_agent_service.app.manager_client import build_manager_payload, call_mana
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
-from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -51,57 +49,6 @@ OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Pa
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
-
-
-def _send_private_typing_status(user_id: str | None, audit_events: list[dict], *, dry_run: bool = False) -> bool:
-    uid = str(user_id or '').strip()
-    if not uid or not uid.isdigit():
-        audit_events.append({'event_type': 'private_typing_status_skipped', 'payload': {'reason': 'invalid_user_id', 'user_id': uid[:20]}})
-        return False
-    if dry_run:
-        audit_events.append({'event_type': 'private_typing_status_dry_run', 'payload': {'user_id': uid}})
-        return True
-    try:
-        result = get_napcat_client().set_input_status(uid, event_type=1)
-        success = bool(result.get('ok'))
-        audit_events.append({'event_type': 'private_typing_status_sent', 'payload': {'user_id': uid, 'success': success, 'status_code': int(result.get('status_code') or 0), 'error': str(result.get('error') or '')[:80]}})
-        return success
-    except Exception as exc:
-        audit_events.append({'event_type': 'private_typing_status_failed', 'payload': {'user_id': uid, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:160]}})
-        return False
-
-
-class _PrivateTypingStatusKeepalive:
-    def __init__(self, user_id: str | None, audit_events: list[dict], *, dry_run: bool = False, interval_seconds: float = 4.0) -> None:
-        self.user_id = str(user_id or '').strip()
-        self.audit_events = audit_events
-        self.dry_run = bool(dry_run)
-        self.interval_seconds = max(1.0, float(interval_seconds or 4.0))
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-
-    def start(self) -> None:
-        if not self.user_id or not self.user_id.isdigit():
-            _send_private_typing_status(self.user_id, self.audit_events, dry_run=self.dry_run)
-            return
-        _send_private_typing_status(self.user_id, self.audit_events, dry_run=self.dry_run)
-        if self.dry_run:
-            return
-        self._thread = threading.Thread(target=self._run, name=f'qqma-typing-{self.user_id[-6:]}', daemon=True)
-        self._thread.start()
-        self.audit_events.append({'event_type': 'private_typing_status_keepalive_started', 'payload': {'user_id': self.user_id, 'interval_seconds': self.interval_seconds}})
-
-    def _run(self) -> None:
-        while not self._stop.wait(self.interval_seconds):
-            _send_private_typing_status(self.user_id, self.audit_events, dry_run=False)
-
-    def stop(self) -> None:
-        thread = self._thread
-        if thread is None:
-            return
-        self._stop.set()
-        thread.join(timeout=1.0)
-        self.audit_events.append({'event_type': 'private_typing_status_keepalive_stopped', 'payload': {'user_id': self.user_id, 'alive': bool(thread.is_alive())}})
 
 
 def _bot_self_id() -> str:
@@ -1601,14 +1548,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
-        typing_keepalive = _PrivateTypingStatusKeepalive(user_id, audit_events, dry_run=dry_run) if scene == 'private' else None
-        if typing_keepalive:
-            typing_keepalive.start()
-        try:
-            result = generate_model_reply(payload, int(cfg.get('manager', {}).get('timeout_seconds', 45) or 45))
-        finally:
-            if typing_keepalive:
-                typing_keepalive.stop()
+        result = generate_model_reply(payload, int(cfg.get('manager', {}).get('timeout_seconds', 45) or 45))
         if bool(result.get('reply_suppressed', False)):
             reply = '__NO_REPLY__'
             audit_events.append({'event_type': 'qqma_submit_suppressed_for_mirror_delivery', 'payload': {'message_id': str(message_id or ''), 'session_key': str(result.get('session_key') or ''), 'run_id': str(result.get('run_id') or ''), 'reason': str(result.get('reason', '') or '')}})

@@ -57,6 +57,7 @@ def test_mirror_polls_multiple_active_routes_with_worker_limit():
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
+    old_typing = mirror._send_private_typing_status
     calls = []
     routes_in = [
         {'route_key': 'private:1', 'session_id': 'sess-1', 'scene': 'private', 'user_id': '1'},
@@ -71,6 +72,7 @@ def test_mirror_polls_multiple_active_routes_with_worker_limit():
         mirror.send_private_reply = lambda *a, **k: {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         mirror.extend_route_observe_window = lambda *a, **k: None
+        mirror._send_private_typing_status = lambda *a, **k: True
         assert mirror.scan_once(worker_url='http://worker', max_workers=2) == 2
     finally:
         mirror.active_routes = old_active
@@ -78,6 +80,7 @@ def test_mirror_polls_multiple_active_routes_with_worker_limit():
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend
+        mirror._send_private_typing_status = old_typing
     assert sorted(calls) == ['sess-1', 'sess-2']
 
 
@@ -88,6 +91,7 @@ def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
+    old_typing = mirror._send_private_typing_status
     cursor_calls = []
     extend_calls = []
     send_calls = []
@@ -114,6 +118,7 @@ def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
         mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
         mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))
+        mirror._send_private_typing_status = lambda *a, **k: True
         assert mirror.scan_once(worker_url='http://worker') == 0
     finally:
         mirror.active_routes = old_active
@@ -121,6 +126,7 @@ def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend
+        mirror._send_private_typing_status = old_typing
     assert not send_calls
     assert cursor_calls == [(('private:1',), {'output_id': 'tool-1', 'timestamp_ms': 0})]
     assert extend_calls == [(('private:1',), {})]

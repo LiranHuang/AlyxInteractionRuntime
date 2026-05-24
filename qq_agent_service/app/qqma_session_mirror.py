@@ -9,6 +9,7 @@ from typing import Any
 
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
@@ -37,6 +38,24 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> 
     with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
         data = json.loads(resp.read().decode('utf-8', errors='replace'))
     return data if isinstance(data, dict) else {}
+
+
+def _send_private_typing_status(user_id: str | None, *, route_key: str = '', session_id: str = '', dry_run: bool = False) -> bool:
+    uid = str(user_id or '').strip()
+    if not uid or not uid.isdigit():
+        audit('private_typing_status_skipped', route_key=route_key, session_id=session_id, reason='invalid_user_id', user_id=safe_user_id(uid))
+        return False
+    if dry_run:
+        audit('private_typing_status_dry_run', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid))
+        return True
+    try:
+        result = get_napcat_client().set_input_status(uid, event_type=1)
+        success = bool(result.get('ok'))
+        audit('private_typing_status_sent', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), success=success, status_code=int(result.get('status_code') or 0), error=str(result.get('error') or '')[:80])
+        return success
+    except Exception as exc:
+        audit('private_typing_status_failed', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), error_type=exc.__class__.__name__, error_message=str(exc)[:160])
+        return False
 
 
 def _append_billing_note(text: str, turn_context: dict[str, Any] | None) -> str:
@@ -115,6 +134,9 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     session_id = str(route.get('session_id') or '').strip()
     if not route_key or not session_id:
         return 0
+    scene = str(route.get('scene') or '').strip()
+    if scene == 'private':
+        _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
     after_ts = int(route.get('last_seen_timestamp_ms') or 0)
     seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
     try:
@@ -151,7 +173,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             extend_route_observe_window(route_key)
             audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
             continue
-        scene = str(route.get('scene') or '').strip()
         if dry_run:
             sent = {'success': True, 'dry_run': True}
         elif scene == 'group':
