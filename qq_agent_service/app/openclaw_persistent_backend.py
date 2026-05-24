@@ -547,6 +547,7 @@ QQMA_STICKER_REPLY_SYSTEM_PROMPT = (
 
 QQMA_MEDIA_REPLY_SYSTEM_PROMPT = (
     'Image/file reply contract for QQMA: when a tool generates or returns an image that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
+    'Image generation gate: before calling image_generate or any tool whose purpose is to create a new image for the user, read the current_speaker affinity_level from 【用户画像上下文】. Only users with affinity_level best_friend or soulmate may receive newly generated images. If affinity_level is missing, neutral, familiar, friend, or any lower level, do not call image generation tools and answer with text only. This gate applies to generating new images, not to analyzing user-provided images or choosing one fixed local sticker token. '
     'Example: {\"user_id\":\"<current_speaker user_id>\",\"reply\":\"图来了喵\\nMEDIA:/absolute/or/allowed/path/image.png\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
     'Do not use Markdown image syntax, do not create image/media fields, and do not leave generated images only as tool output; Alyx runtime reads standalone MEDIA lines from reply and sends them as QQ image segments.'
 )

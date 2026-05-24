@@ -236,6 +236,9 @@ def main() -> None:
     assert 'Ordinary supportive feedback, routine comfort, game-performance evaluation' in group_system, 'ordinary support zero-delta guidance missing'
     assert 'casual gestures/banter/flattery such as 摸摸头' in group_system, 'casual gesture zero-delta guidance missing'
     assert 'current_speaker user_id' in group_system, 'QQMA user_id source instruction missing'
+    assert 'before calling image_generate' in group_system, 'image generation affinity gate missing from system prompt'
+    assert 'affinity_level best_friend or soulmate' in group_system, 'image generation best_friend gate missing from system prompt'
+    assert 'do not call image generation tools and answer with text only' in group_system, 'lower-affinity image generation denial missing from system prompt'
     assert worker_req.get('group_memory_context', {}).get('path') == group_memory_text, 'group memory context missing from worker request'
 
     print('OK: QQMA payload injection verified')
