@@ -186,8 +186,10 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         if output_type == 'tool_activity':
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=0)
             mark_route_typing_activity(route_key)
-            extend_route_observe_window(route_key)
-            audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
+            # Sliding window: every tool activity refreshes observe TTL to keep
+            # waiting for delayed final assistant outputs in the same session.
+            extend_route_observe_window(route_key, observe_ms=300_000)
+            audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, observe_extend_ms=300000)
             continue
         text, metadata = _normalized_output(output)
         if not text:
