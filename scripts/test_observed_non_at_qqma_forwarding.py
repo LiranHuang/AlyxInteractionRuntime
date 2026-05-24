@@ -192,18 +192,18 @@ def test_non_at_wotb_command_still_keeps_identity_gate():
     assert result == {'handled': True, 'reply': '身份校验未通过喵。'}
     assert gate_calls == [{'group_id': '1072756612', 'user_id': '534612161', 'text': '我的战绩', 'explicit_query': False}]
 
-def test_group_non_at_five_chars_is_not_submitted_to_qqma():
+def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '一二三四五',
-            message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五',
+            'group', '534612161', '1072756612', '一二三四五六七八九十',
+            message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五六七八九十',
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 0
     skip = next(e for e in events if e.get('event_type') == 'non_at_qqma_skipped_short')
-    assert skip['payload']['threshold'] == 5
+    assert skip['payload']['threshold'] == 10
     assert skip['payload']['operator'] == '>'
 
 
@@ -396,13 +396,13 @@ def test_observed_non_at_quoted_forward_records_expand_into_qqma_payload():
     assert '合并转发聊天记录中包含图片；这里只附前 3 张代表图片' in payload['current_user_message']
     assert any(e.get('event_type') == 'quoted_message_resolved' for e in events)
 
-def test_group_non_at_six_chars_is_submitted_to_qqma():
+def test_group_non_at_eleven_chars_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
         reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '一二三四五六',
-            message_id='observed-msg-2b', display_name='Leon', raw_text='一二三四五六',
+            'group', '534612161', '1072756612', '一二三四五六七八九十一',
+            message_id='observed-msg-2b', display_name='Leon', raw_text='一二三四五六七八九十一',
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
@@ -548,7 +548,7 @@ def test_napcat_non_at_group_path_queues_pure_image_without_memory_record():
     assert queued_event['has_image'] is True
 
 
-def test_napcat_non_at_group_path_skips_short_text():
+def test_napcat_non_at_group_path_skips_ten_chars_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -568,7 +568,7 @@ def test_napcat_non_at_group_path_skips_short_text():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五', '一二三四五', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -577,7 +577,7 @@ def test_napcat_non_at_group_path_skips_short_text():
     assert len(started) == 0
 
 
-def test_napcat_non_at_group_path_queues_six_chars():
+def test_napcat_non_at_group_path_queues_eleven_chars():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_ten', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -599,7 +599,7 @@ def test_napcat_non_at_group_path_queues_six_chars():
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
         main.active_newcomer_followup = lambda *a, **k: None
-        queued = main._queue_observed_non_at_group_message({'message_id': 'six'}, {}, False, '一二三四五六', '一二三四五六', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
+        queued = main._queue_observed_non_at_group_message({'message_id': 'six'}, {}, False, '一二三四五六七八九十一', '一二三四五六七八九十一', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -783,18 +783,18 @@ if __name__ == '__main__':
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
-    test_group_non_at_five_chars_is_not_submitted_to_qqma()
+    test_group_non_at_ten_chars_is_not_submitted_to_qqma()
     test_group_non_at_pure_image_is_submitted_to_qqma()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()
     test_observed_non_at_quoted_forward_records_expand_into_qqma_payload()
-    test_group_non_at_six_chars_is_submitted_to_qqma()
+    test_group_non_at_eleven_chars_is_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_queues_pure_image_without_memory_record()
-    test_napcat_non_at_group_path_skips_short_text()
-    test_napcat_non_at_group_path_queues_six_chars()
+    test_napcat_non_at_group_path_skips_ten_chars_text()
+    test_napcat_non_at_group_path_queues_eleven_chars()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()

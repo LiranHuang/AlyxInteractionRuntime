@@ -99,10 +99,7 @@ def classify_task_type(content: str) -> str:
         return 'technical'
     if any(term in text for term in ['解释', '啥意思', '是什么', '什么意思', '介绍一下', '介绍', '区别', '为什么']):
         return 'explain'
-    cfg = load_config().get('reply_policy', {}) or {}
-    long_trigger = int(cfg.get('long_answer_trigger_chars', 12))
-    if len(text) > long_trigger:
-        return 'chat_long'
+    # Length-based long-answer trigger removed; observed routing is controlled by short-text gates.
     return 'chat'
 
 
