@@ -1140,10 +1140,10 @@ def _choose_quality(skill_level: int, bonus: int = 0) -> str:
     extra_tier = min(10, extra // 2)
     normal_drop = level_tier * 3 + extra_tier * 5
     weights = {
-        '普通': max(26, 90 - normal_drop),
+        '普通': max(24, 90 - normal_drop),
         '优质': 8 + level_tier * 2 + extra_tier * 4,
         '精品': 1 + level_tier + max(0, extra_tier - 1) * 2,
-        '极品': max(1, (level_tier + extra_tier) // 4),
+        '极品': max(1, 1 + (level_tier // 3) + (extra_tier // 2)),
     }
     return random.SystemRandom().choices(list(weights), weights=list(weights.values()), k=1)[0]
 
