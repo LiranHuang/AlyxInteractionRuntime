@@ -70,15 +70,18 @@ def _normalize_reply_user_id(value: Any) -> str:
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
-    raw_delta = value.get('delta', 0)
+    raw_delta_aff = value.get('delta_affinity', value.get('delta', 0))
+    raw_delta_trust = value.get('delta_trust', 0)
     try:
-        delta = int(raw_delta)
+        delta_affinity = int(raw_delta_aff)
     except Exception:
-        delta = 0
-    if delta > 3:
-        delta = 3
-    if delta < -3:
-        delta = -3
+        delta_affinity = 0
+    try:
+        delta_trust = int(raw_delta_trust)
+    except Exception:
+        delta_trust = 0
+    delta_affinity = max(-3, min(3, delta_affinity))
+    delta_trust = max(-3, min(3, delta_trust))
     raw_conf = value.get('confidence', 0.5)
     try:
         confidence = float(raw_conf)
@@ -87,8 +90,24 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     confidence = max(0.0, min(1.0, confidence))
     reason_tag = str(value.get('reason_tag', 'unclear') or 'unclear')[:40]
     reason = str(value.get('reason', '') or '')[:120]
+    event_type = str(value.get('event_type', 'casual') or 'casual')[:40]
+    scene_id = str(value.get('scene_id', '') or '')[:64]
+    branch_flag = str(value.get('branch_flag', '') or '')[:64]
+    cp_raw = value.get('chapter_progress', None)
+    chapter_progress = None
+    if cp_raw is not None:
+        try:
+            chapter_progress = max(0, min(100, int(cp_raw)))
+        except Exception:
+            chapter_progress = None
     return {
-        'delta': delta,
+        'delta': delta_affinity,
+        'delta_affinity': delta_affinity,
+        'delta_trust': delta_trust,
+        'event_type': event_type,
+        'scene_id': scene_id,
+        'branch_flag': branch_flag,
+        'chapter_progress': chapter_progress,
         'confidence': confidence,
         'reason_tag': reason_tag,
         'reason': reason,

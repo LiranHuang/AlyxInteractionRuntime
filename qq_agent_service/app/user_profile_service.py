@@ -25,6 +25,25 @@ AFFINITY_POSITIVE_BLOCKED_REASON_TAGS = {
     'image_reply',
 }
 
+# Galgame affinity feedback protocol:
+# only declared relationship-event tags can change score.
+AFFINITY_POSITIVE_EVENT_TAGS = {
+    'trust_build',
+    'care_support',
+    'helpful_action',
+    'gift_feed',
+    'promise_kept',
+    'quality_companionship',
+}
+AFFINITY_NEGATIVE_EVENT_TAGS = {
+    'hurtful_words',
+    'broken_promise',
+    'boundary_violation',
+    'dishonesty',
+    'hostile_action',
+    'neglect',
+}
+
 
 def _is_pinned_soulmate_user(user_id: str) -> bool:
     return str(user_id or '').strip() == SPECIAL_AFFINITY_101_USER_ID
@@ -80,14 +99,29 @@ def _default_profile(user_id: str) -> dict[str, Any]:
         'consolidation': {'last_consolidated_at': '', 'last_run_status': ''},
         'affinity': {
             'score': 50,
+            'affinity_score': 50,
+            'trust_score': 50,
             'level': 'neutral',
+            'stage': 'neutral',
+            'story_points': 0,
+            'chapter': 1,
+            'chapter_progress': 0,
+            'route_flags': [],
+            'memory_album': [],
+            'daily_quests': [],
+            'weekly_quests': [],
+            'branch_history': [],
+            'last_event_type': 'casual',
             'relationship_events': {},
             'updated_at': now,
             'last_delta': 0,
+            'last_trust_delta': 0,
             'last_reason': '',
             'daily_delta_total': 0,
             'daily_positive_count': 0,
             'daily_negative_count': 0,
+            'daily_trust_positive_count': 0,
+            'daily_trust_negative_count': 0,
             'daily_date': now[:10],
             'recent_message_ids': [],
             'history': [],
@@ -110,6 +144,20 @@ def _affinity_level(score: int) -> str:
     if v <= 100:
         return 'best_friend'
     return 'soulmate'
+
+
+def _story_stage_from_scores(affinity_score: int, trust_score: int, *, soulmate: bool = False) -> str:
+    if soulmate:
+        return 'soulmate'
+    a = int(affinity_score)
+    t = int(trust_score)
+    if a >= 88 and t >= 82:
+        return 'best_friend'
+    if a >= 75 and t >= 70:
+        return 'close'
+    if a >= 60 and t >= 55:
+        return 'friendly'
+    return 'neutral'
 
 
 
@@ -215,18 +263,35 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
     aff = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
     uid = str(profile.get('user_id', '') or '')
     cap = _affinity_score_cap(uid)
-    score = int(aff.get('score', 50) or 50)
+    score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    trust_score = int(aff.get('trust_score', 50) or 50)
     if _is_pinned_soulmate_user(uid):
         score = 101
     score = max(0, min(cap, score))
+    trust_score = max(0, min(100, trust_score))
     aff['score'] = score
+    aff['affinity_score'] = score
+    aff['trust_score'] = trust_score
     aff['level'] = _affinity_level(score)
+    aff['stage'] = _story_stage_from_scores(score, trust_score, soulmate=_is_pinned_soulmate_user(uid))
+    aff.setdefault('story_points', 0)
+    aff.setdefault('chapter', 1)
+    aff.setdefault('chapter_progress', 0)
+    aff.setdefault('route_flags', [])
+    aff.setdefault('memory_album', [])
+    aff.setdefault('daily_quests', [])
+    aff.setdefault('weekly_quests', [])
+    aff.setdefault('branch_history', [])
+    aff.setdefault('last_event_type', 'casual')
     aff.setdefault('updated_at', now)
     aff.setdefault('last_delta', 0)
+    aff.setdefault('last_trust_delta', 0)
     aff.setdefault('last_reason', '')
     aff.setdefault('daily_delta_total', 0)
     aff.setdefault('daily_positive_count', 0)
     aff.setdefault('daily_negative_count', 0)
+    aff.setdefault('daily_trust_positive_count', 0)
+    aff.setdefault('daily_trust_negative_count', 0)
     aff.setdefault('daily_date', now[:10])
     aff.setdefault('recent_message_ids', [])
     aff.setdefault('history', [])
@@ -234,6 +299,9 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
         aff['history'] = []
     if not isinstance(aff.get('recent_message_ids'), list):
         aff['recent_message_ids'] = []
+    for key in ('route_flags', 'memory_album', 'daily_quests', 'weekly_quests', 'branch_history'):
+        if not isinstance(aff.get(key), list):
+            aff[key] = []
     _ensure_relationship_events(aff)
     profile['affinity'] = aff
     return aff
@@ -342,75 +410,140 @@ def reset_affinity(user_id: str, reason: str = '', operator_user_id: str | None 
     return set_affinity_score(user_id=user_id, score=50, reason=(reason or 'manual_reset'), operator_user_id=operator_user_id)
 
 
-def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None) -> dict[str, Any]:
+def _sanitize_affinity_feedback(delta: int, reason_tag: str) -> tuple[int, str, str]:
+    tag = _normalize_event_key(reason_tag)
+    if delta > 0 and tag in AFFINITY_POSITIVE_EVENT_TAGS:
+        return delta, tag, 'allowed_positive_event'
+    if delta < 0 and tag in AFFINITY_NEGATIVE_EVENT_TAGS:
+        return delta, tag, 'allowed_negative_event'
+    if delta == 0:
+        return 0, tag or 'unclear', 'zero_delta'
+    # Unknown/non-galgame/system tags are neutralized by protocol.
+    return 0, tag or 'unclear', 'non_galgame_event'
+
+
+def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress: Any = None) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     if not uid:
         return {'updated': False, 'reason': 'missing_user_id'}
+
+    base_affinity_delta = delta if delta_affinity is None else delta_affinity
     try:
-        d = int(delta)
+        d = int(base_affinity_delta)
     except Exception:
         d = 0
     d = max(-3, min(3, d))
+    try:
+        td = int(delta_trust)
+    except Exception:
+        td = 0
+    td = max(-3, min(3, td))
+
     try:
         conf = float(confidence)
     except Exception:
         conf = 0.5
     conf = max(0.0, min(1.0, conf))
+
     tag = _normalize_event_key(reason_tag)
+    evt = _normalize_event_key(event_type) or 'casual'
     if d > 0 and tag in AFFINITY_POSITIVE_BLOCKED_REASON_TAGS:
         _log('affinity_delta_ignored_ordinary_positive_tag', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
         return {'updated': False, 'reason': 'ordinary_positive_tag'}
+    d, tag, sanitize_reason = _sanitize_affinity_feedback(d, tag)
+    if sanitize_reason == 'non_galgame_event':
+        _log('affinity_delta_neutralized_non_galgame_event', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': int(base_affinity_delta) if str(base_affinity_delta).lstrip('-').isdigit() else 0, 'sanitized_delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
+
+    if evt in {'system', 'casual'}:
+        d = 0
+        td = 0
+    if evt.startswith('relationship_'):
+        td = 0
+    if evt.startswith('reliability_'):
+        d = 0
+
     min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
-    if conf < min_confidence:
+    if conf < min_confidence and d != 0:
         _log('affinity_delta_ignored_low_confidence', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
-        return {'updated': False, 'reason': 'low_confidence'}
+        d = 0
+    if conf < 0.6 and td != 0:
+        td = 0
+
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
     if _is_pinned_soulmate_user(uid):
         if int(aff.get('score', 0) or 0) != 101 or str(aff.get('level') or '') != 'soulmate':
             aff['score'] = 101
+            aff['affinity_score'] = 101
             aff['level'] = 'soulmate'
+            aff['stage'] = 'soulmate'
             aff['updated_at'] = _now_iso()
             profile['affinity'] = aff
             save_user_profile(profile)
         return {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
-    cap = _affinity_score_cap(uid)
+
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
         if str(message_id) in recent:
             return {'updated': False, 'reason': 'duplicate_message_id'}
-    old_score = int(aff.get('score', 50) or 50)
+
+    old_score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    old_trust = int(aff.get('trust_score', 50) or 50)
     today = _now_iso()[:10]
     if str(aff.get('daily_date', '')) != today:
         aff['daily_date'] = today
         aff['daily_delta_total'] = 0
         aff['daily_positive_count'] = 0
         aff['daily_negative_count'] = 0
+        aff['daily_trust_positive_count'] = 0
+        aff['daily_trust_negative_count'] = 0
+
     applied = d
     if d > 0:
         left = 5 - int(aff.get('daily_positive_count', 0) or 0)
         if left <= 0:
-            _log('affinity_daily_cap_reached', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'cap': 'positive', 'requested_delta': d})
-            return {'updated': False, 'reason': 'daily_positive_cap'}
-        if d > left:
+            applied = 0
+        elif d > left:
             applied = left
-            _log('affinity_delta_clamped', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'requested_delta': d, 'applied_delta': applied})
     elif d < 0:
         left = 8 - int(aff.get('daily_negative_count', 0) or 0)
         if left <= 0:
-            _log('affinity_daily_cap_reached', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'cap': 'negative', 'requested_delta': d})
-            return {'updated': False, 'reason': 'daily_negative_cap'}
-        if abs(d) > left:
+            applied = 0
+        elif abs(d) > left:
             applied = -left
-            _log('affinity_delta_clamped', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'requested_delta': d, 'applied_delta': applied})
-    if applied == 0:
+
+    trust_applied = td
+    if td > 0:
+        left_t = 4 - int(aff.get('daily_trust_positive_count', 0) or 0)
+        if left_t <= 0:
+            trust_applied = 0
+        elif td > left_t:
+            trust_applied = left_t
+    elif td < 0:
+        left_t = 4 - int(aff.get('daily_trust_negative_count', 0) or 0)
+        if left_t <= 0:
+            trust_applied = 0
+        elif abs(td) > left_t:
+            trust_applied = -left_t
+
+    if applied == 0 and trust_applied == 0:
         return {'updated': False, 'reason': 'zero_delta'}
+
+    cap = _affinity_score_cap(uid)
     new_score = max(0, min(cap, old_score + applied))
+    new_trust = max(0, min(100, old_trust + trust_applied))
+
     aff['score'] = new_score
+    aff['affinity_score'] = new_score
+    aff['trust_score'] = new_trust
     aff['level'] = _affinity_level(new_score)
+    aff['stage'] = _story_stage_from_scores(new_score, new_trust)
     aff['updated_at'] = _now_iso()
     aff['last_delta'] = applied
+    aff['last_trust_delta'] = trust_applied
+    aff['last_event_type'] = evt
     aff['last_reason'] = str(reason or '')[:120]
+
     relationship_events = _ensure_relationship_events(aff)
     relationship_events.update(_event_updates_for_affinity_delta(applied, str(reason_tag or 'unclear'), str(reason or '')))
     aff['daily_delta_total'] = int(aff.get('daily_delta_total', 0) or 0) + applied
@@ -418,21 +551,50 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         aff['daily_positive_count'] = int(aff.get('daily_positive_count', 0) or 0) + applied
     if applied < 0:
         aff['daily_negative_count'] = int(aff.get('daily_negative_count', 0) or 0) + abs(applied)
+    if trust_applied > 0:
+        aff['daily_trust_positive_count'] = int(aff.get('daily_trust_positive_count', 0) or 0) + trust_applied
+    if trust_applied < 0:
+        aff['daily_trust_negative_count'] = int(aff.get('daily_trust_negative_count', 0) or 0) + abs(trust_applied)
+
+    cp = aff.get('chapter_progress', 0)
+    if chapter_progress is not None:
+        try:
+            cp = int(chapter_progress)
+        except Exception:
+            cp = int(aff.get('chapter_progress', 0) or 0)
+    cp = max(0, min(100, int(cp)))
+    aff['chapter_progress'] = cp
+    chapter = 1 if cp < 20 else 2 if cp < 40 else 3 if cp < 60 else 4 if cp < 80 else 5
+    aff['chapter'] = max(int(aff.get('chapter', 1) or 1), chapter)
+    if scene_id or branch_flag:
+        bh = list(aff.get('branch_history', []) or [])
+        bh.append({'ts': _now_iso(), 'scene_id': str(scene_id or '')[:64], 'branch_flag': str(branch_flag or '')[:64], 'event_type': evt})
+        aff['branch_history'] = bh[-200:]
+
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
         recent.append(str(message_id))
         aff['recent_message_ids'] = recent[-200:]
+
     history = list(aff.get('history', []) or [])
     history.append({
         'timestamp': _now_iso(),
         'group_id': str(group_id or ''),
         'message_id': str(message_id or ''),
+        'event_type': evt,
+        'scene_id': str(scene_id or '')[:64],
+        'branch_flag': str(branch_flag or '')[:64],
         'delta': applied,
+        'trust_delta': trust_applied,
         'score_after': new_score,
+        'trust_after': new_trust,
+        'chapter_progress': cp,
+        'chapter': aff['chapter'],
         'reason_tag': str(reason_tag or 'unclear')[:40],
         'confidence': conf,
     })
-    aff['history'] = history[-50:]
+    aff['history'] = history[-80:]
+
     profile['affinity'] = aff
     save_user_profile(profile)
     _log('affinity_delta_applied', {
@@ -440,13 +602,34 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'group_id': str(group_id or ''),
         'message_id': str(message_id or ''),
         'old_score': old_score,
-        'delta': applied,
         'new_score': new_score,
+        'old_trust': old_trust,
+        'new_trust': new_trust,
+        'delta': applied,
+        'trust_delta': trust_applied,
         'level': aff['level'],
+        'stage': aff['stage'],
+        'event_type': evt,
+        'scene_id': str(scene_id or '')[:64],
+        'branch_flag': str(branch_flag or '')[:64],
+        'chapter_progress': cp,
+        'chapter': aff['chapter'],
         'confidence': conf,
         'reason_tag': str(reason_tag or 'unclear')[:40],
     })
-    return {'updated': True, 'old_score': old_score, 'new_score': new_score, 'delta': applied, 'level': aff['level']}
+    return {
+        'updated': True,
+        'old_score': old_score,
+        'new_score': new_score,
+        'delta': applied,
+        'old_trust': old_trust,
+        'new_trust': new_trust,
+        'trust_delta': trust_applied,
+        'level': aff['level'],
+        'stage': aff['stage'],
+        'chapter': aff['chapter'],
+        'chapter_progress': cp,
+    }
 
 
 def load_user_profile(user_id: str) -> dict[str, Any]:

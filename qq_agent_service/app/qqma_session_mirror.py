@@ -83,7 +83,13 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
         return {'updated': False, 'reason': 'missing_affinity_or_user'}
     return apply_affinity_delta(
         user_id=uid,
-        delta=affinity.get('delta', 0),
+        delta=affinity.get('delta', affinity.get('delta_affinity', 0)),
+        delta_affinity=affinity.get('delta_affinity', affinity.get('delta', 0)),
+        delta_trust=affinity.get('delta_trust', 0),
+        event_type=str(affinity.get('event_type', 'casual') or 'casual'),
+        scene_id=str(affinity.get('scene_id', '') or ''),
+        branch_flag=str(affinity.get('branch_flag', '') or ''),
+        chapter_progress=affinity.get('chapter_progress', None),
         confidence=affinity.get('confidence', 0.5),
         reason_tag=str(affinity.get('reason_tag', 'unclear') or 'unclear'),
         reason=str(affinity.get('reason', '') or ''),
