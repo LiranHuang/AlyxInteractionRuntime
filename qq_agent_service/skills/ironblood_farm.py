@@ -1134,9 +1134,11 @@ def _growth_speed_text(base_minutes: int, minutes: int, planting_level: int) -> 
 
 def _choose_quality(skill_level: int, bonus: int = 0) -> str:
     # 直觉优先：普通应是主流，品质提升主要来自高等级与高阶饵/打窝，且加成递减。
+    # 产品约束：Lv9 及以上按 Lv5 档处理，避免高等级品质抬升过快。
     level = max(0, int(skill_level or 0))
+    effective_level = min(level, 5)
     extra = max(0, int(bonus or 0))
-    level_tier = min(6, level // 2)
+    level_tier = min(6, effective_level // 2)
     extra_tier = min(6, extra // 2)
     normal_drop = level_tier * 2 + extra_tier * 3
     weights = {
