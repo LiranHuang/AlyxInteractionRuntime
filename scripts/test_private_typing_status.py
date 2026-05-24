@@ -1,3 +1,5 @@
+import time
+
 from qq_agent_service.app import router
 
 
@@ -42,3 +44,23 @@ def test_private_typing_status_dry_run_does_not_call_napcat():
         router.get_napcat_client = old
     assert fake.calls == []
     assert events[-1]['event_type'] == 'private_typing_status_dry_run'
+
+
+def test_private_typing_keepalive_refreshes_until_stopped():
+    fake = FakeNapCat()
+    old = router.get_napcat_client
+    try:
+        router.get_napcat_client = lambda: fake
+        events = []
+        keepalive = router._PrivateTypingStatusKeepalive('534612161', events, interval_seconds=1.0)
+        keepalive.start()
+        deadline = time.time() + 2.5
+        while len(fake.calls) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        keepalive.stop()
+    finally:
+        router.get_napcat_client = old
+    assert len(fake.calls) >= 2
+    assert all(call == ('534612161', 1) for call in fake.calls)
+    assert any(event['event_type'] == 'private_typing_status_keepalive_started' for event in events)
+    assert events[-1]['event_type'] == 'private_typing_status_keepalive_stopped'
