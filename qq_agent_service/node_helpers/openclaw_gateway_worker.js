@@ -752,7 +752,7 @@ export async function runFlow(caller, req) {
         chars: agentParams.extraSystemPrompt.length,
         has_sticker_contract: agentParams.extraSystemPrompt.includes('Sticker contract for QQMA'),
         has_sticker_catalog: agentParams.extraSystemPrompt.includes('Available stickers and meanings'),
-        has_json_reply_example: agentParams.extraSystemPrompt.includes('[[sticker:'),
+        has_json_reply_example: agentParams.extraSystemPrompt.includes('[sticker:'),
       } })}\n`);
     } catch {}
   }

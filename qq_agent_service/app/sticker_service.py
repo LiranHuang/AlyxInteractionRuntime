@@ -353,7 +353,7 @@ def sticker_prompt_catalog(max_items: int = 20, *, affinity_level: str | None = 
         candidate_count = int(item.get('candidate_count') or 0)
         if candidate_count > 1:
             hint = f'{hint}；随机候选：{candidate_count}张'
-        lines.append(f'- [[sticker:{sid}]]：{hint}')
+        lines.append(f'- [sticker:{sid}]：{hint}')
     return '\n'.join(lines)
 
 
