@@ -18,6 +18,9 @@ from qq_agent_service.skills import team_match
 import scripts.qqma_team_match_tool as tool
 
 
+ORIGINAL_SEND_GROUP_TEXT = team_match._send_group_text
+
+
 def _reset_state(tmp: Path, sent: list[dict]) -> None:
     team_match.STATE_DIR = tmp
     team_match.PENDING_CONFIRM_PATH = tmp / 'pending_confirm.json'
@@ -57,8 +60,44 @@ def test_direct_start_bypasses_trigger_keyword_requirement() -> None:
         assert row['preferred_mode'] == '排位模式'
         assert row['preferred_tier'] == '10级'
         assert row['legion_code'] == 'A团'
+        assert row['sender_card'] == 'A团 Leon'
         assert sent and sent[0]['send_source'] == 'qqma_direct_start'
-        assert '已开始帮你匹配队友喵' in sent[0]['text']
+        assert sent[0]['mention_user_ids'] == []
+        assert sent[0]['text'].startswith('A团 Leon 已开始帮你匹配队友喵')
+        assert '@u1' not in sent[0]['text']
+
+
+def test_invite_pages_use_sender_card_without_at_segments() -> None:
+    sent: list[dict] = []
+    with tempfile.TemporaryDirectory() as d:
+        _reset_state(Path(d), sent)
+        request = team_match._make_active_request('g1', 'u1', '排位模式', '10级', 'A团', now_iso='2026-05-24T00:00:00+00:00', sender_card='A团 Leon')
+        text = team_match._active_invite_text(request)
+        assert text.startswith('A团 Leon 正在找队友喵')
+        assert '@u1' not in text
+        assert team_match._send_group_text('g1', text, [], send_source='active_tick_invite', user_id='u1', state_key='g1:u1') is True
+        assert sent[0]['mention_user_ids'] == []
+
+
+def test_match_success_uses_at_segments_not_literal_at_text() -> None:
+    captured: list[dict] = []
+    old_send_group_segments = team_match.send_group_segments
+    old_send_group_text = team_match._send_group_text
+    try:
+        team_match._send_group_text = ORIGINAL_SEND_GROUP_TEXT  # type: ignore[method-assign]
+        team_match.send_group_segments = lambda group_id, segments, source='': captured.append({'group_id': group_id, 'segments': segments, 'source': source}) or {'success': True}  # type: ignore[method-assign]
+        text = team_match._join_success_text({'preferred_mode': '排位模式', 'preferred_tier': '10级'}, 'u1', 'u2')
+        assert '@u1' not in text and '@u2' not in text
+        assert team_match._send_group_text('g1', text, ['u1', 'u2'], send_source='active_join') is True
+    finally:
+        team_match.send_group_segments = old_send_group_segments  # type: ignore[method-assign]
+        team_match._send_group_text = old_send_group_text  # type: ignore[method-assign]
+    assert [seg['type'] for seg in captured[0]['segments'][:3]] == ['at', 'text', 'at']
+    assert captured[0]['segments'][0]['data']['qq'] == 'u1'
+    assert captured[0]['segments'][2]['data']['qq'] == 'u2'
+    text_segments = [seg['data']['text'] for seg in captured[0]['segments'] if seg['type'] == 'text']
+    assert any('匹配成功喵' in text for text in text_segments)
+    assert all('@u1' not in text and '@u2' not in text for text in text_segments)
 
 
 def test_helper_script_action_start_matching_uses_direct_entrypoint() -> None:
@@ -89,6 +128,8 @@ def test_qqma_prompt_advertises_direct_start_interface() -> None:
 
 if __name__ == '__main__':
     test_direct_start_bypasses_trigger_keyword_requirement()
+    test_invite_pages_use_sender_card_without_at_segments()
+    test_match_success_uses_at_segments_not_literal_at_text()
     test_helper_script_action_start_matching_uses_direct_entrypoint()
     test_qqma_prompt_advertises_direct_start_interface()
     print('OK')

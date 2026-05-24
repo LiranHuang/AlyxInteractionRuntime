@@ -640,6 +640,23 @@ def _has_team_cancel_intent(content: str) -> bool:
     return bool(re.search(r'(取消|停止).{0,8}(组队|匹配|找队友)', text))
 
 
+def _sender_card_from_context(ctx: dict[str, Any] | None) -> str:
+    c = ctx or {}
+    for key in ('sender_card', 'display_name', 'nickname'):
+        value = str(c.get(key) or '').strip()
+        if value:
+            return value
+    return ''
+
+
+def _requester_display_name(item: dict[str, Any], user_id: str = '') -> str:
+    for key in ('sender_card', 'display_name', 'nickname'):
+        value = str((item or {}).get(key) or '').strip()
+        if value:
+            return value
+    return str(user_id or (item or {}).get('user_id') or '').strip()
+
+
 def _extract_mode_tier(content: str) -> tuple[str, str]:
     raw = str(content or '').strip()
     text = raw.lower()
@@ -679,7 +696,9 @@ def _active_invite_text(item: dict[str, Any]) -> str:
     count = int(item.get('invite_count', 0) or 0)
     max_invites = int(_cfg().get('max_invites_per_request', 5) or 5)
     nth = f'（第 {count + 1}/{max_invites} 次）' if count > 0 else ''
-    lines = [f'正在找队友喵{nth}']
+    display_name = _requester_display_name(item)
+    prefix = f'{display_name} ' if display_name else ''
+    lines = [f'{prefix}正在找队友喵{nth}']
     mode = str(item.get('preferred_mode') or item.get('mode') or '').strip()
     tier = str(item.get('preferred_tier') or item.get('tier') or '').strip()
     legion = str(item.get('legion_code') or item.get('division') or '').strip()
@@ -696,7 +715,9 @@ def _active_invite_text(item: dict[str, Any]) -> str:
 def _initial_confirm_invite_text(item: dict[str, Any], user_id: str) -> str:
     max_invites = int(_cfg().get('max_invites_per_request', 5) or 5)
     interval = int(_cfg().get('invite_interval_minutes', 3) or 3)
-    lines = [f'@{user_id} 已开始帮你匹配队友喵']
+    display_name = _requester_display_name(item, user_id)
+    prefix = f'{display_name} ' if display_name else ''
+    lines = [f'{prefix}已开始帮你匹配队友喵']
     mode = str(item.get('preferred_mode') or item.get('mode') or '').strip()
     tier = str(item.get('preferred_tier') or item.get('tier') or '').strip()
     legion = str(item.get('legion_code') or item.get('division') or '').strip()
@@ -711,7 +732,7 @@ def _initial_confirm_invite_text(item: dict[str, Any], user_id: str) -> str:
     return '\n'.join(lines)
 
 
-def _make_active_request(group_id: str, user_id: str, mode: str, tier: str, legion: str, *, now_iso: str | None = None) -> dict[str, Any]:
+def _make_active_request(group_id: str, user_id: str, mode: str, tier: str, legion: str, *, now_iso: str | None = None, sender_card: str = '') -> dict[str, Any]:
     stamp = now_iso or _iso()
     return {
         'group_id': group_id,
@@ -720,6 +741,8 @@ def _make_active_request(group_id: str, user_id: str, mode: str, tier: str, legi
         'last_invite_at': stamp,
         'invite_count': 1,
         'expires_at': _iso(_now() + timedelta(minutes=_minutes('request_ttl_minutes', 30))),
+        'sender_card': str(sender_card or '').strip(),
+        'display_name': str(sender_card or '').strip(),
         'preferred_mode': mode,
         'preferred_tier': tier,
         'mode': mode,
@@ -730,7 +753,7 @@ def _make_active_request(group_id: str, user_id: str, mode: str, tier: str, legi
 
 
 def _join_success_text(request: dict[str, Any], request_user_id: str, join_user_id: str) -> str:
-    lines = [f'@{request_user_id} @{join_user_id} 匹配成功喵，可以互相拉一下。']
+    lines = ['匹配成功喵，可以互相拉一下。']
     mode = str(request.get('preferred_mode') or request.get('mode') or '').strip()
     tier = str(request.get('preferred_tier') or request.get('tier') or '').strip()
     legion = str(request.get('legion_code') or request.get('division') or '').strip()
@@ -951,7 +974,7 @@ def team_match_tick(*, dry_run: bool = False) -> dict[str, Any]:
             continue
         due_invites += 1
         _log('team_match_tick_due_invite_found', {'group_id': group_id, 'user_id': user_id, 'invite_count': invite_count, 'max_invites': max_invites, 'last_invite_at': str(item.get('last_invite_at') or ''), 'next_due_invite_at': _iso(next_due), 'now': _iso(now), 'due': True, 'reason': 'due', 'dry_run': dry_run})
-        ok = _send_group_text(group_id, _active_invite_text(item), [user_id], dry_run=dry_run, send_source='active_tick_invite', user_id=user_id, state_key=key)
+        ok = _send_group_text(group_id, _active_invite_text(item), [], dry_run=dry_run, send_source='active_tick_invite', user_id=user_id, state_key=key)
         if ok:
             item['last_invite_at'] = _iso()
             item['invite_count'] = invite_count + 1
@@ -1154,7 +1177,7 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
                 legion = _legion_code_from_context(ctx)
                 _log('team_match_parse_mode_tier', {'group_id': group_id, 'user_id': user_id, 'mode': mode, 'tier': tier, 'division': legion, 'raw_content': text[:200]})
                 now_iso = _iso()
-                active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso)
+                active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso, sender_card=_sender_card_from_context(ctx))
                 passive.pop(key, None)
                 _save_active(active)
                 _save_passive(passive)
@@ -1164,7 +1187,7 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
                 _log('team_match_confirm_accepted', {'group_id': group_id, 'user_id': user_id, 'content': text[:80], 'has_pending_confirm': True, 'is_reply_to_confirm_prompt': _is_reply_to_confirm_prompt(ctx), 'decision': 'accepted', 'accept_reason': accept_reason})
                 if not _group_message_cooldown_hit(group_id):
                     merged_text = _initial_confirm_invite_text(active[key], user_id)
-                    _send_group_text(group_id, merged_text, [user_id], dry_run=dry_run, send_source='status', user_id=user_id, state_key=key, message_id=message_id)
+                    _send_group_text(group_id, merged_text, [], dry_run=dry_run, send_source='status', user_id=user_id, state_key=key, message_id=message_id)
                     _append_history({'event': 'outbound', 'created_at': _iso(), 'group_id': group_id, 'user_id': user_id, 'reason': 'active_invite', 'invite_count': 1})
                     _log('team_match_initial_invite_sent', {'group_id': group_id, 'user_id': user_id, 'invite_count': 1, 'dry_run': dry_run})
                 return {'handled': True, 'action': 'confirmed'}
@@ -1306,7 +1329,7 @@ def start_matching_direct(content: str, context: dict[str, Any] | None = None) -
         pending.pop(key, None)
         passive.pop(key, None)
         now_iso = _iso()
-        active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso)
+        active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso, sender_card=_sender_card_from_context(ctx))
         _save_pending(pending)
         _save_active(active)
         _save_passive(passive)
@@ -1315,7 +1338,7 @@ def start_matching_direct(content: str, context: dict[str, Any] | None = None) -
         _append_history({'event': 'trigger', 'created_at': _iso(), 'group_id': group_id, 'user_id': user_id, 'reason': 'qqma_direct_start'})
         _log('team_match_direct_start_created', {'group_id': group_id, 'user_id': user_id, 'mode': mode, 'tier': tier, 'division': legion, 'raw_content': text[:200], 'invite_count': 1, 'last_invite_at': now_iso, 'message_id': message_id})
         if not _group_message_cooldown_hit(group_id):
-            ok = _send_group_text(group_id, _initial_confirm_invite_text(active[key], user_id), [user_id], dry_run=dry_run, send_source='qqma_direct_start', user_id=user_id, state_key=key, message_id=message_id)
+            ok = _send_group_text(group_id, _initial_confirm_invite_text(active[key], user_id), [], dry_run=dry_run, send_source='qqma_direct_start', user_id=user_id, state_key=key, message_id=message_id)
             if ok:
                 _append_history({'event': 'outbound', 'created_at': _iso(), 'group_id': group_id, 'user_id': user_id, 'reason': 'active_invite', 'invite_count': 1})
                 _log('team_match_direct_start_invite_sent', {'group_id': group_id, 'user_id': user_id, 'invite_count': 1, 'dry_run': dry_run})
