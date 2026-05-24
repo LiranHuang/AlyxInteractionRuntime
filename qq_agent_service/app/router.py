@@ -29,7 +29,7 @@ from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_
 from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
+from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
@@ -88,6 +88,10 @@ def _parse_affinity_command(text: str, message_segments: list[dict] | None) -> d
     compact = re.sub(r'\s+', ' ', raw).strip()
     if compact in {'查看我的好感度', '我的好感度'}:
         return {'handled': True, 'action': 'self_view'}
+    if compact in {'回忆', '查看回忆', '/回忆'}:
+        return {'handled': True, 'action': 'self_memory_album'}
+    if compact in {'本周结算', '章节结算', '周结算'}:
+        return {'handled': True, 'action': 'self_weekly_settlement'}
     target = extract_acl_target_from_segments(message_segments or [])
     if target and re.search(r'查看.*好感度', compact):
         return {'handled': True, 'action': 'view_user', 'target_user_id': str(target)}
@@ -1188,6 +1192,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             reply_text = get_affinity_status_text(str(user_id or ''), include_score=False)
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
             return reply_text, audit_events
+        if action == 'self_memory_album':
+            reply_text = get_memory_album_text(str(user_id or ''))
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+            return reply_text, audit_events
+        if action == 'self_weekly_settlement':
+            reply_text = get_weekly_settlement_text(str(user_id or ''))
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+            return reply_text, audit_events
         if action in {'view_user', 'adjust_user', 'reset_user'}:
             if not is_system_master(user_id):
                 return '该命令仅 system master 可用喵。', audit_events
@@ -1615,7 +1627,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             try:
                 apply_ret = apply_affinity_delta(
                     user_id=qqma_target_user_id,
-                    delta=affinity_meta.get('delta', 0),
+                    delta=affinity_meta.get('delta', affinity_meta.get('delta_affinity', 0)),
+                    delta_affinity=affinity_meta.get('delta_affinity', affinity_meta.get('delta', 0)),
+                    delta_trust=affinity_meta.get('delta_trust', 0),
+                    event_type=str(affinity_meta.get('event_type', 'casual') or 'casual'),
+                    scene_id=str(affinity_meta.get('scene_id', '') or ''),
+                    branch_flag=str(affinity_meta.get('branch_flag', '') or ''),
+                    chapter_progress=affinity_meta.get('chapter_progress', None),
                     confidence=affinity_meta.get('confidence', 0.5),
                     reason_tag=str(affinity_meta.get('reason_tag', 'unclear') or 'unclear'),
                     reason=str(affinity_meta.get('reason', '') or ''),

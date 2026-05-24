@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -346,11 +346,63 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
         f"关系路线：{relationship['route']}",
         f"关系标签：{'、'.join(relationship['tags'])}",
         f"最近变化：{relationship['recent_change']}",
+        f"剧情进度：Chapter {int(aff.get('chapter', 1) or 1)} · {int(aff.get('chapter_progress', 0) or 0)}%",
     ]
     if relationship['events']:
         lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
     if include_score:
-        lines.append(f"内部隐藏值：{int(aff.get('score', 50) or 50)} / {cap}（仅管理查看）")
+        lines.append(f"内部隐藏值：Affinity={int(aff.get('affinity_score', aff.get('score', 50)) or 50)} / {cap}，Trust={int(aff.get('trust_score', 50) or 50)}（仅管理查看）")
+    return '\n'.join(lines)
+
+
+def get_memory_album_text(user_id: str) -> str:
+    profile = load_user_profile(str(user_id or ''))
+    aff = _ensure_affinity(profile)
+    album = list(aff.get('memory_album', []) or [])
+    if not album:
+        return '回忆册还是空的喵。先一起推进几个关键剧情节点吧～'
+    lines = ['【回忆册】']
+    for item in album[-8:]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get('title') or item.get('scene_id') or '未命名回忆')[:24]
+        chapter = int(item.get('chapter', aff.get('chapter', 1)) or 1)
+        rarity = str(item.get('rarity') or 'common')
+        lines.append(f"- C{chapter} · {title} ({rarity})")
+    return '\n'.join(lines)
+
+
+def get_weekly_settlement_text(user_id: str) -> str:
+    profile = load_user_profile(str(user_id or ''))
+    aff = _ensure_affinity(profile)
+    history = [x for x in list(aff.get('history', []) or []) if isinstance(x, dict)]
+    now = datetime.now().astimezone()
+    week_key = now.strftime('%Y-W%W')
+    start = now - timedelta(days=7)
+    week_rows = []
+    for row in history:
+        try:
+            ts = datetime.fromisoformat(str(row.get('timestamp') or '').replace('Z', '+00:00'))
+        except Exception:
+            continue
+        if ts >= start:
+            week_rows.append(row)
+    d_aff = sum(int(x.get('delta', 0) or 0) for x in week_rows)
+    d_trust = sum(int(x.get('trust_delta', 0) or 0) for x in week_rows)
+    scenes = [str(x.get('scene_id') or '').strip() for x in week_rows if str(x.get('scene_id') or '').strip()]
+    scenes = list(dict.fromkeys(scenes))[-4:]
+    unlocked = [x for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict) and str(x.get('week_key') or '') == week_key]
+    target = '完成 1 次共创任务（co_execute）'
+    if int(aff.get('trust_score', 50) or 50) < 70:
+        target = '完成 1 次修复对话（conflict_repair）'
+    lines = [
+        '【本周章节结算】',
+        f"- 关系变化：Affinity {d_aff:+d} / Trust {d_trust:+d}",
+        f"- 已解锁：{len(unlocked)} 条新回忆",
+        f"- 关键节点：{'、'.join(scenes) if scenes else '暂无'}",
+        f"- 当前进度：Chapter {int(aff.get('chapter', 1) or 1)} · {int(aff.get('chapter_progress', 0) or 0)}%",
+        f"- 下周目标：{target}",
+    ]
     return '\n'.join(lines)
 
 
@@ -570,6 +622,22 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         bh = list(aff.get('branch_history', []) or [])
         bh.append({'ts': _now_iso(), 'scene_id': str(scene_id or '')[:64], 'branch_flag': str(branch_flag or '')[:64], 'event_type': evt})
         aff['branch_history'] = bh[-200:]
+
+    if scene_id:
+        album = list(aff.get('memory_album', []) or [])
+        scene = str(scene_id or '')[:64]
+        if scene and all(str(x.get('scene_id') or '') != scene for x in album if isinstance(x, dict)):
+            chapter_for_scene = int(aff.get('chapter', 1) or 1)
+            rarity = 'rare' if evt in {'relationship_positive', 'relationship_negative'} else 'common'
+            album.append({
+                'scene_id': scene,
+                'title': scene.replace('_', ' '),
+                'chapter': chapter_for_scene,
+                'rarity': rarity,
+                'unlocked_at': _now_iso(),
+                'week_key': datetime.now().astimezone().strftime('%Y-W%W'),
+            })
+            aff['memory_album'] = album[-120:]
 
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
