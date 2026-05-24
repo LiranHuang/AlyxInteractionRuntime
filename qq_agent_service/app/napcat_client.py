@@ -76,6 +76,9 @@ class NapCatClientService:
     def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
         return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': list(segments or [])})
 
+    def set_input_status(self, user_id: str | int, event_type: int = 1) -> dict[str, Any]:
+        return self.call_api('set_input_status', {'user_id': int(user_id), 'event_type': int(event_type)}, timeout=3)
+
     def set_group_card(self, group_id: str | int, user_id: str | int, card: str) -> dict[str, Any]:
         audit('napcat_set_group_card_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), card=preview_text(card, 80))
         return self.call_api('set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card or '')})
