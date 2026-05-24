@@ -220,6 +220,38 @@ def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
     assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
 
 
+def test_group_non_at_pure_image_is_submitted_to_qqma():
+    image = Path('/tmp/qqagent-observed-pure-image.jpg')
+    image.write_bytes(b'fake image bytes')
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    old_download = router._download_inbound_image
+    try:
+        router._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            reply, events = router.handle_message(
+                'group', '534612161', '1072756612', '',
+                message_id='observed-pure-image', display_name='Leon', raw_text='',
+                media={'images': [{'url': 'https://example.invalid/pure.jpg'}], 'audio': [], 'files': []},
+                message_segments=[{'type': 'image', 'data': {'url': 'https://example.invalid/pure.jpg'}}],
+            )
+    finally:
+        router._download_inbound_image = old_download
+        image.unlink(missing_ok=True)
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['task_type'] == 'observed_group_chat'
+    assert '【群内图片消息】' in payload['current_user_message']
+    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert len(image_facts) == 1
+    assert image_facts[0]['image_context'] == 'current_user_message'
+    assert payload['image_tool_required'] is True
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
 def test_observed_non_at_current_image_uses_image_tool_injection():
     image = Path('/tmp/qqagent-observed-current-image.jpg')
     image.write_bytes(b'fake image bytes')
@@ -473,6 +505,49 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
     assert started[0]['args'][-1] is True
 
 
+def test_napcat_non_at_group_path_queues_pure_image_without_memory_record():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_image_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda event_type, payload: events.append((event_type, payload))
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'pure-image', 'media': {'images': [{'url': 'https://example.invalid/pure.jpg'}], 'audio': [], 'files': []}},
+            {}, False, '', '', [{'type': 'image', 'data': {'url': 'https://example.invalid/pure.jpg'}}],
+            'group', 'u', '894271601', 'd', '', '', '', '', 0.0,
+            group_memory_recorded=False,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is True
+    assert len(started) == 1
+    assert started[0]['target'] is main._process_napcat_message_async
+    assert started[0]['args'][3] == '【群内图片消息】'
+    assert started[0]['args'][4] == '【群内图片消息】'
+    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
+    assert queued_event['reason'] == 'observed_non_at_image'
+    assert queued_event['has_image'] is True
+
+
 def test_napcat_non_at_group_path_skips_short_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
@@ -709,6 +784,7 @@ if __name__ == '__main__':
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_five_chars_is_not_submitted_to_qqma()
+    test_group_non_at_pure_image_is_submitted_to_qqma()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()
     test_observed_non_at_quoted_forward_records_expand_into_qqma_payload()
@@ -716,6 +792,7 @@ if __name__ == '__main__':
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
+    test_napcat_non_at_group_path_queues_pure_image_without_memory_record()
     test_napcat_non_at_group_path_skips_short_text()
     test_napcat_non_at_group_path_queues_six_chars()
     test_router_expands_forward_card_text_before_qqma_payload()

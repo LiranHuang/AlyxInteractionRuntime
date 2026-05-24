@@ -367,12 +367,16 @@ def _decide_observed_non_at_route(
     team_match_keyword_hit: bool,
     newcomer_active: bool,
     force_team_match_tool: bool,
+    has_image: bool = False,
 ) -> dict[str, Any]:
     if scene != 'group' or not str(group_id or '').strip():
         return {'allowed': False, 'reason': 'non_group', 'reply': '__NO_REPLY__', 'team_match_keyword_hit': False}
-    if not force_team_match_tool and _is_low_value_passive_game_troubleshooting(cleaned):
+    if not has_image and not force_team_match_tool and _is_low_value_passive_game_troubleshooting(cleaned):
         return {'allowed': False, 'reason': 'low_value_game_troubleshooting', 'reply': '__NO_REPLY__', 'team_match_keyword_hit': False}
-    if not newcomer_active and len(str(cleaned or '').strip()) <= 5 and not team_match_keyword_hit:
+    # Messages with images are high-signal context for QQMA旁听 even when
+    # text is empty or short; keep the normal text short-gate for text-only
+    # chatter but do not drop group images.
+    if not has_image and not newcomer_active and len(str(cleaned or '').strip()) <= 5 and not team_match_keyword_hit:
         return {'allowed': False, 'reason': 'too_short', 'reply': '__NO_REPLY__', 'team_match_keyword_hit': False}
     return {
         'allowed': True,
@@ -403,9 +407,10 @@ def _submit_observed_non_at_to_qqma(
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
+    has_image = _has_qq_image(media, message_segments)
     if scene != 'group' or not str(group_id or '').strip():
         return events
-    if not force_team_match_tool and _is_low_value_passive_game_troubleshooting(text):
+    if not has_image and not force_team_match_tool and _is_low_value_passive_game_troubleshooting(text):
         events.append({'event_type': 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text)}})
         return events
     team_tool_context = {
@@ -592,6 +597,11 @@ def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> b
     if text in {'团长帮助', '副团长帮助', 'help leader', 'help deputy', 'leader help', 'deputy help'}:
         return True
     return False
+
+
+def _has_qq_image(media: dict | None, message_segments: list[dict] | None) -> bool:
+    media_obj = media if isinstance(media, dict) else {}
+    return bool(media_obj.get('images')) or any(isinstance(seg, dict) and str(seg.get('type') or '') == 'image' for seg in (message_segments or []))
 
 
 def _iter_image_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
@@ -1088,8 +1098,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 message_id=str(message_id or ''),
             )
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+        has_group_image = _has_qq_image(media, message_segments)
+        if not cleaned and has_group_image:
+            cleaned = '【群内图片消息】'
+            content = cleaned
         if not cleaned:
-            audit_events.append({'event_type': 'non_at_qqma_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
+            audit_events.append({'event_type': 'non_at_qqma_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'has_image': bool(has_group_image)}})
             return '__NO_REPLY__', audit_events
         team_match_keyword_hit = team_match.is_team_match_keyword_message(cleaned, {
             'scene': scene,
@@ -1105,11 +1119,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             team_match_keyword_hit=team_match_keyword_hit,
             newcomer_active=newcomer_active,
             force_team_match_tool=bool(team_match_keyword_hit),
+            has_image=has_group_image,
         )
         if not route_gate.get('allowed', False):
             reason = str(route_gate.get('reason') or '')
             if reason == 'too_short':
-                audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 5, 'operator': '>'}})
+                audit_events.append({'event_type': 'non_at_qqma_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 5, 'operator': '>', 'has_image': bool(has_group_image)}})
             elif reason == 'low_value_game_troubleshooting':
                 audit_events.append({'event_type': 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
             return route_gate.get('reply') or '__NO_REPLY__', audit_events
