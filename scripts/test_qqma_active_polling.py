@@ -35,6 +35,13 @@ def test_route_activation_observe_and_expiry():
             data = routes._read_json(routes.ROUTES_PATH)
             data['private:10001']['qqma_observe_until_ms'] = 1
             routes._write_json(routes.ROUTES_PATH, data)
+            still_active = routes.active_routes()[0]
+            assert still_active['route_key'] == 'private:10001'
+            assert still_active['active_run_ids'] == ['run-1']
+
+            data = routes._read_json(routes.ROUTES_PATH)
+            data['private:10001']['qqma_poll_until_ms'] = 1
+            routes._write_json(routes.ROUTES_PATH, data)
             assert routes.active_routes() == []
             cleaned = routes._read_json(routes.ROUTES_PATH)['private:10001']
             assert cleaned['qqma_poll_active'] is False
@@ -92,13 +99,18 @@ def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
             'user_id': '1',
             'last_seen_timestamp_ms': 100,
             'last_seen_output_ids': [],
+            'active_run_ids': ['run-1'],
         }]
-        mirror._post_json = lambda *_a, **_k: {'outputs': [{
-            'id': 'tool-1',
-            'timestamp_ms': 200,
-            'text': 'NO_REPLY',
-            'output_type': 'tool_activity',
-        }]}
+        def fake_post(_url, payload, **_k):
+            assert payload['active_run_ids'] == ['run-1']
+            return {'outputs': [{
+                'id': 'tool-1',
+                'timestamp_ms': 200,
+                'text': 'NO_REPLY',
+                'output_type': 'tool_activity',
+                'run_id': 'run-1',
+            }]}
+        mirror._post_json = fake_post
         mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
         mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))

@@ -278,8 +278,16 @@ function messageLooksToolResult(msg) {
   return roleLooksToolResult(msg.role) || roleLooksToolResult(msg.author) || roleLooksToolResult(msg.sender) || roleLooksToolResult(msg.type);
 }
 
-export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
+function fallbackRunIdForOutput(msg, fallbackRunIds = []) {
+  const explicit = String(msg?.runId || msg?.run_id || '').trim();
+  if (explicit) return explicit;
+  const ids = Array.isArray(fallbackRunIds) ? fallbackRunIds.map((value) => String(value || '').trim()).filter(Boolean) : [];
+  return ids.length === 1 ? ids[0] : '';
+}
+
+export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   const messages = Array.isArray(sess?.messages) ? sess.messages : [];
+  const fallbackRunIds = Array.isArray(opts?.activeRunIds) ? opts.activeRunIds : [];
   const out = [];
   let pendingToolMedia = [];
   for (let i = 0; i < messages.length; i++) {
@@ -292,7 +300,7 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
           id: stableOutputId(msg, '__tool_activity__', timestampMs, i),
           text: 'NO_REPLY',
           timestamp_ms: timestampMs,
-          run_id: String(msg?.runId || msg?.run_id || ''),
+          run_id: fallbackRunIdForOutput(msg, fallbackRunIds),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
           output_type: 'tool_activity',
         });
@@ -310,7 +318,7 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0) {
       id: stableOutputId(msg, text, timestampMs, i),
       text,
       timestamp_ms: timestampMs,
-      run_id: String(msg?.runId || msg?.run_id || ''),
+      run_id: fallbackRunIdForOutput(msg, fallbackRunIds),
       role: String(msg?.role || msg?.author || msg?.sender || ''),
     });
   }

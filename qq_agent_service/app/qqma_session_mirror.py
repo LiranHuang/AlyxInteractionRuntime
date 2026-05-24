@@ -120,7 +120,12 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     try:
         payload = _post_json(
             f"{worker_url.rstrip('/')}/session-outputs",
-            {'session_key': session_id, 'after_timestamp_ms': after_ts, 'limit': 20},
+            {
+                'session_key': session_id,
+                'after_timestamp_ms': after_ts,
+                'limit': 20,
+                'active_run_ids': [str(x) for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()],
+            },
             timeout_seconds=20,
         )
         outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []

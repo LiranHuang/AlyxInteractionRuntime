@@ -171,8 +171,9 @@ const server = http.createServer(async (req, res) => {
       const sessionKey = String(body.session_key || DEFAULT_SESSION_KEY);
       const afterTimestampMs = Number(body.after_timestamp_ms || 0);
       const limit = Math.max(1, Math.min(50, Number(body.limit || 20)));
+      const activeRunIds = Array.isArray(body.active_run_ids) ? body.active_run_ids.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
       const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit }, false, 15000);
-      const outputs = collectAssistantOutputs(sess, afterTimestampMs);
+      const outputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds });
       return json(res, 200, { ok: true, session_key: sessionKey, outputs });
     }
     if (req.method === 'POST' && req.url === '/generate') {

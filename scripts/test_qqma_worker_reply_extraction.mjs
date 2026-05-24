@@ -69,6 +69,16 @@ const outputs = collectAssistantOutputs(mixedTranscript, 0);
 if (outputs.length !== 3 || !outputs[0].text.includes('好的主人，猫猫开始动工！') || outputs[1].output_type !== 'tool_activity' || !outputs[2].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
 }
+
+const outputsWithFallbackRun = collectAssistantOutputs(mixedTranscript, 0, { activeRunIds: ['run-submit-only-1'] });
+if (outputsWithFallbackRun.length !== 3 || outputsWithFallbackRun.some((item) => item.run_id !== 'run-submit-only-1')) {
+  throw new Error(`active run id was not preserved for assistant/tool outputs: ${JSON.stringify(outputsWithFallbackRun)}`);
+}
+
+const outputsWithAmbiguousFallbackRun = collectAssistantOutputs(mixedTranscript, 0, { activeRunIds: ['run-a', 'run-b'] });
+if (outputsWithAmbiguousFallbackRun.some((item) => item.run_id)) {
+  throw new Error(`ambiguous active run ids should not be guessed: ${JSON.stringify(outputsWithAmbiguousFallbackRun)}`);
+}
 if (outputs[0].text.includes('toolCall') || outputs[0].text.includes('arguments')) {
   throw new Error(`mirror progress output leaked tool call internals: ${JSON.stringify(outputs)}`);
 }

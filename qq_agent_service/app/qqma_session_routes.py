@@ -176,7 +176,8 @@ def active_routes() -> list[dict[str, Any]]:
             active = bool(route.get('qqma_poll_active', False))
             poll_until = int(route.get('qqma_poll_until_ms') or 0)
             observe_until = int(route.get('qqma_observe_until_ms') or 0)
-            keep = active and ((state == 'pending' and poll_until > now_ms) or (state == 'observing' and observe_until > now_ms))
+            has_live_run_window = bool(route.get('active_run_ids')) and poll_until > now_ms
+            keep = active and (has_live_run_window or (state == 'pending' and poll_until > now_ms) or (state == 'observing' and observe_until > now_ms))
             if keep:
                 route['route_key'] = route_key
                 out.append(route)
