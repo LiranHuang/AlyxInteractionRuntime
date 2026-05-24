@@ -42,12 +42,23 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
 def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
+        ordinary_supportive = ups.apply_affinity_delta(
+            user_id='10002',
+            delta=1,
+            confidence=0.99,
+            reason_tag='supportive_feedback',
+            reason='普通安慰和游戏表现评价',
+            group_id='g1',
+            message_id='m-supportive-feedback',
+        )
+        assert ordinary_supportive == {'updated': False, 'reason': 'ordinary_positive_tag'}
+
         low_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.6,
-            reason_tag='friendly_gesture',
-            reason='只是普通摸摸头',
+            confidence=0.84,
+            reason_tag='meaningful_trust',
+            reason='阈值不足的正向互动',
             group_id='g1',
             message_id='m-low-positive',
         )
@@ -58,7 +69,7 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
         strong_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.75,
+            confidence=0.85,
             reason_tag='meaningful_trust',
             reason='持续可靠地帮助 Alyx 和群友',
             group_id='g1',
