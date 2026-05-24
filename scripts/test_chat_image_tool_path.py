@@ -191,9 +191,45 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
     assert 'MUST use the image tool' in system_prompt
 
 
+def test_observed_non_at_image_bypasses_probability_sampling() -> None:
+    original_sample = router._observed_sample_hit
+    original_submit = router._submit_observed_non_at_to_qqma
+    called: dict = {'count': 0}
+
+    def fake_submit(**kwargs):
+        called['count'] += 1
+        return [{'event_type': 'observed_non_at_qqma_submitted', 'payload': {'message_id': kwargs.get('message_id', '')}}]
+
+    try:
+        router._observed_sample_hit = lambda **_kwargs: False
+        router._submit_observed_non_at_to_qqma = fake_submit
+        reply, events = router.handle_message(
+            'group',
+            '534612161',
+            '111840729',
+            '',
+            message_id='observed-image-sample-bypass-test',
+            raw_text='[图片]'
+            ,media={'images': [{'url': 'https://example.invalid/obs.jpg'}], 'audio': [], 'files': []},
+            message_segments=[{'type': 'image', 'data': {'url': 'https://example.invalid/obs.jpg'}}],
+            observed_non_at=True,
+            sender_card='LeonYellow',
+            nickname='LeonYellow',
+            display_name='LeonYellow',
+        )
+    finally:
+        router._observed_sample_hit = original_sample
+        router._submit_observed_non_at_to_qqma = original_submit
+
+    assert reply == '__NO_REPLY__'
+    assert called['count'] == 1
+    assert any(e.get('event_type') == 'observed_non_at_image_bypassed_sampling' for e in events)
+
+
 if __name__ == '__main__':
     test_chat_image_sources_do_not_become_model_attachments()
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
+    test_observed_non_at_image_bypasses_probability_sampling()
     print('OK: chat image tool path verified')
