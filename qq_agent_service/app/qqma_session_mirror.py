@@ -255,6 +255,30 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 dedupe_ttl_seconds=3600,
             )
         success = bool(sent.get('success', False))
+        sent_output_id = str(sent.get('output_id') or '').strip() if isinstance(sent, dict) else ''
+        sent_session_id = str(sent.get('session_id') or '').strip() if isinstance(sent, dict) else ''
+        expected_output_id = str(output_id or '').strip()
+        expected_session_id = str(session_id or '').strip()
+        if success and ((sent_output_id and sent_output_id != expected_output_id) or (sent_session_id and sent_session_id != expected_session_id)):
+            audit(
+                'mirror_delivery_mismatch',
+                route_key=route_key,
+                session_id=expected_session_id,
+                output_id=expected_output_id,
+                sent_session_id=sent_session_id,
+                sent_output_id=sent_output_id,
+                reason='send_result_context_mismatch',
+            )
+        if success and (not sent_output_id or not sent_session_id):
+            audit(
+                'mirror_delivery_mismatch',
+                route_key=route_key,
+                session_id=expected_session_id,
+                output_id=expected_output_id,
+                sent_session_id=sent_session_id,
+                sent_output_id=sent_output_id,
+                reason='send_result_context_missing',
+            )
         if terminal_run_id:
             terminal_run_ids.add(terminal_run_id)
             complete_route_runs(route_key, [terminal_run_id])

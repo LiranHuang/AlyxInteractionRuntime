@@ -193,7 +193,8 @@ def _resolve_mentions(context: dict[str, Any] | None, mention_user_ids: list[str
     return out
 
 
-def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str) -> dict[str, Any]:
+def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
+    ctx = context or {}
     return {
         'success': bool(success),
         'status_code': int(status_code or 0),
@@ -206,6 +207,8 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'user_id': '' if is_group else safe_user_id(target_id),
         'message_preview': preview_text(message, 120),
         'message_chars': len(str(message or '')),
+        'session_id': str(ctx.get('session_id') or ''),
+        'output_id': str(ctx.get('output_id') or ''),
     }
 
 
@@ -261,6 +264,9 @@ def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, An
     if not gid or not clean:
         return
     ctx = context or {}
+    if str(source or '') == 'qqma_session_mirror' and (not str(ctx.get('session_id') or '').strip() or not str(ctx.get('output_id') or '').strip()):
+        audit('non_deliverable_output', source=str(source or ''), group_id=safe_group_id(gid), reason='missing_session_or_output_id', message_preview=preview_text(clean, 120))
+        return
     identity = get_bot_identity()
     bot_user_id = str(ctx.get('bot_self_id') or ctx.get('self_id') or identity.get('self_id') or '').strip()
     bot_name = str(ctx.get('bot_name') or identity.get('name') or 'Alyx').strip() or 'Alyx'
@@ -424,7 +430,7 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     res = get_napcat_client().send_private_segments(user_id, normalized)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]')
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context)
     audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
     return payload
 
@@ -520,7 +526,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared)
+    payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared, context=context)
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
         _write_group_outbound_memory(group_id, prepared, body=body, source=source, context=context)
@@ -552,7 +558,7 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared)
+    payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared, context=context)
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     return payload
 
@@ -576,7 +582,7 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     res = get_napcat_client().send_group_segments(group_id, segments)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]')
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context)
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
         _write_group_outbound_memory(group_id, _segments_text(segments), body=body, source=source, context=context)
