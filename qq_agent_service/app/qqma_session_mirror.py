@@ -189,6 +189,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             # Sliding window: every tool activity refreshes observe TTL to keep
             # waiting for delayed final assistant outputs in the same session.
             extend_route_observe_window(route_key, observe_ms=300_000)
+            if scene == 'private':
+                _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
             audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, observe_extend_ms=300000)
             continue
         text, metadata = _normalized_output(output)
