@@ -315,10 +315,10 @@ def test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
     assert '消耗 高级鱼饵×1' in chum_reply
-    assert '精窝：更低空军并提高稀有鱼/品质鱼概率' in chum_reply
+    assert '精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率' in chum_reply
     assert calls['removes'] == [{'farm:item:高级鱼饵': 1}]
     assert '鱼饵效果：普通鱼饵，剩余 9/10 次。' in fish_reply
-    assert '打窝效果：高级鱼饵（精窝：更低空军并提高稀有鱼/品质鱼概率），剩余 4/5 次。' in fish_reply
+    assert '打窝效果：高级鱼饵（精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率），剩余 4/5 次。' in fish_reply
     assert user['buffs']['bait_ready'] == '普通鱼饵'
     assert user['buffs']['bait_uses_left'] == 9
     assert user['buffs']['chum_bait'] == '高级鱼饵'
@@ -334,14 +334,14 @@ def test_fishing_chum_specs_change_probabilities_without_new_drop_table() -> Non
     normal_chummed_junk = max(0.03, no_bait_junk + float(normal_spec.get('junk_delta') or 0.0))
     premium_chummed_junk = max(0.03, no_bait_junk + float(premium_spec.get('junk_delta') or 0.0))
     assert round(no_bait_junk, 2) == 0.34
-    assert round(normal_chummed_junk, 2) == 0.30
-    assert round(premium_chummed_junk, 2) == 0.31
-    assert int(premium_spec.get('rare_bonus') or 0) == 2
+    assert round(normal_chummed_junk, 2) == 0.33
+    assert round(premium_chummed_junk, 2) == 0.32
+    assert int(premium_spec.get('rare_bonus') or 0) == 3
     assert int(premium_spec.get('quality_bonus') or 0) == 2
     assert round(ironblood_farm._fish_empty_rate(chum_spec={}), 2) == 0.50
-    assert round(ironblood_farm._fish_empty_rate(bait_name='普通鱼饵', chum_spec={}), 2) == 0.20
-    assert round(ironblood_farm._fish_empty_rate(chum_spec=normal_spec), 2) == 0.25
-    assert round(ironblood_farm._fish_empty_rate(bait_name='高级鱼饵', chum_spec=premium_spec), 2) == 0.06
+    assert round(ironblood_farm._fish_empty_rate(bait_name='普通鱼饵', chum_spec={}), 2) == 0.28
+    assert round(ironblood_farm._fish_empty_rate(chum_spec=normal_spec), 2) == 0.45
+    assert round(ironblood_farm._fish_empty_rate(bait_name='高级鱼饵', chum_spec=premium_spec), 2) == 0.19
 
 
 def test_farm_rank_includes_fishing_boards() -> None:
