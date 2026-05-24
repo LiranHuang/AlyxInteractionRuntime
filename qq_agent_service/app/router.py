@@ -1023,9 +1023,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if inbound_text_max_chars > 0:
         original_content = str(content or '')
         original_raw_text = str(raw_text or '')
-        if len(original_content) > inbound_text_max_chars or len(original_raw_text) > inbound_text_max_chars:
+        is_role_exempt = is_leader_or_above(user_id)
+        if (len(original_content) > inbound_text_max_chars or len(original_raw_text) > inbound_text_max_chars) and not is_role_exempt:
             audit_events.append({'event_type': 'input_text_rejected_too_long', 'payload': {'original_content_len': len(original_content), 'original_raw_text_len': len(original_raw_text), 'max_chars': inbound_text_max_chars}})
             return '这么多看不完喵，想清楚再发哦。', audit_events
+        if (len(original_content) > inbound_text_max_chars or len(original_raw_text) > inbound_text_max_chars) and is_role_exempt:
+            audit_events.append({'event_type': 'input_text_limit_bypassed_for_privileged_role', 'payload': {'user_id': str(user_id or ''), 'original_content_len': len(original_content), 'original_raw_text_len': len(original_raw_text), 'max_chars': inbound_text_max_chars}})
     try:
         content, raw_text, _forward_records_text, _forward_image_segments = _append_forward_records_context(content, raw_text, message_segments, audit_events, group_id=group_id, user_id=user_id, message_id=str(message_id or ''))
     except Exception as exc:
