@@ -237,10 +237,12 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
     return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': '', 'already_unlocked': True, 'access_index': access_index, 'access_context': {**context_before, 'charged_amount': 0}}
 
 
-def daily_access_charge_text(amount: int, wallet_available: int | None = None, access_index: int | None = None) -> str:
+def daily_access_charge_text(amount: int, wallet_available: int | None = None, access_index: int | None = None, charged_user_id: str | None = None) -> str:
     conversation_count = QQMA_DAILY_ACCESS_CHARGE_INTERVAL
     balance_text = f'可用功勋 {wallet_available}。' if wallet_available is not None else ''
-    return f'已自动扣除 {int(amount)} 功勋与Alyx对话。当前可用对话次数{conversation_count}，{balance_text}'.strip()
+    charged_uid = str(charged_user_id or '').strip()
+    charged_text = f'扣费对象 {charged_uid}。' if charged_uid else ''
+    return f'已自动扣除 {int(amount)} 功勋与Alyx对话。当前可用对话次数{conversation_count}，{balance_text}{charged_text}'.strip()
 
 
 def daily_access_insufficient_text(access_context: dict[str, Any] | None = None) -> str:

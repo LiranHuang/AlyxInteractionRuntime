@@ -552,7 +552,7 @@ def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, cont
         event_type = 'qqma_daily_access_reused' if charge.get('already_unlocked') else 'qqma_daily_access_charged'
         audit_events.append({'event_type': event_type, 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'access_context': quota_info.get('access_context')}})
         if int(charge.get('amount') or 0) > 0:
-            quota_info['billing_note'] = daily_access_charge_text(int(charge.get('amount') or 0), charge.get('wallet_available'), charge.get('access_index'))
+            quota_info['billing_note'] = daily_access_charge_text(int(charge.get('amount') or 0), charge.get('wallet_available'), charge.get('access_index'), charged_user_id=str(user_id or ''))
         return True, None, quota_info
     audit_events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context')}})
     return False, daily_access_insufficient_text(quota_info.get('access_context')), quota_info

@@ -56,10 +56,10 @@ def test_paid_member_first_daily_chat_auto_charges_then_appends_notice():
     access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'charged_amount': 1}
     patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-paid', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == 'QQMA回答\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。）'
+    assert reply == 'QQMA回答\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。扣费对象 u1。）'
     assert len(calls) == 1
     assert calls[0]['payload']['qqma_access_context']['wallet_available_after'] == 9
-    assert calls[0]['payload']['billing_note'] == '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'
+    assert calls[0]['payload']['billing_note'] == '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。扣费对象 u1。'
     assert any(e.get('event_type') == 'qqma_daily_access_charged' for e in events)
     assert not any(e.get('event_type') == 'quota_overage_confirmation_requested' for e in events)
 
