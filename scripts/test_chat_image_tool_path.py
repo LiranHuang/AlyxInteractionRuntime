@@ -123,6 +123,57 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
     assert any(e.get('event_type') == 'quoted_message_resolved' and e.get('payload', {}).get('quoted_image_source_count') == 1 for e in events)
 
 
+def test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool() -> None:
+    image = Path('/tmp/qqagent-sticker-image-tool-test.jpg')
+    image.write_bytes(b'fake sticker bytes')
+
+    original_download = router._download_inbound_image
+    original_generate = router.generate_model_reply
+    original_rate = router.check_rate_limit
+    captured: dict = {}
+    download_calls: list[str] = []
+
+    def fake_download(url: str, message_id: str, idx: int) -> tuple[str, str]:
+        download_calls.append(url)
+        return str(image), image.name
+
+    def fake_generate(payload: dict, timeout_seconds: int) -> dict:
+        captured['payload'] = payload
+        captured['timeout_seconds'] = timeout_seconds
+        return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:test', 'run_id': 'test-run', 'reason': 'submitted_to_qqma_session'}
+
+    try:
+        router._download_inbound_image = fake_download
+        router.generate_model_reply = fake_generate
+        router.check_rate_limit = lambda *args, **kwargs: True
+        reply, events = router.handle_message(
+            'private',
+            '534612161',
+            '',
+            '看看这个表情',
+            message_id='sticker-image-tool-test',
+            media={'images': [{'url': 'https://example.invalid/sticker.jpg', 'summary': '[动画表情]', 'emoji_id': '123', 'emoji_package_id': '456', 'key': 'mface-key'}], 'audio': [], 'files': []},
+            message_segments=[{'type': 'text', 'data': {'text': '看看这个表情'}}, {'type': 'image', 'data': {'url': 'https://example.invalid/sticker.jpg', 'summary': '[动画表情]', 'emoji_id': '123', 'emoji_package_id': '456', 'key': 'mface-key'}}],
+            display_name='LeonYellow',
+            nickname='LeonYellow',
+        )
+    finally:
+        router._download_inbound_image = original_download
+        router.generate_model_reply = original_generate
+        router.check_rate_limit = original_rate
+        image.unlink(missing_ok=True)
+
+    assert reply == '__NO_REPLY__'
+    assert download_calls == []
+    payload = captured['payload']
+    assert 'source_facts' not in payload or not [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert '用户自己发送了图片' not in payload['current_user_message']
+    collected = [e for e in events if e.get('event_type') == 'image_tool_source_collected']
+    assert collected
+    assert collected[-1]['payload']['image_source_count'] == 0
+    assert collected[-1]['payload']['items'][0]['note'] == 'qq_sticker_image_skipped'
+
+
 def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
     payload = {
         'task_type': 'chat',
@@ -143,5 +194,6 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
 if __name__ == '__main__':
     test_chat_image_sources_do_not_become_model_attachments()
     test_quoted_image_sources_are_marked_as_reference_images()
+    test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
     print('OK: chat image tool path verified')

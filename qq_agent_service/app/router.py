@@ -599,9 +599,37 @@ def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> b
     return False
 
 
+QQ_STICKER_IMAGE_MARKER_KEYS = {
+    'emoji_id',
+    'emojiId',
+    'emoji_package_id',
+    'emojiPackageId',
+    'key',
+    'summary',
+    'face_id',
+    'faceId',
+    'template_id',
+    'templateId',
+}
+QQ_STICKER_IMAGE_SUBTYPES = {'sticker', 'emoji', 'mface', 'market_face', 'marketface', 'face'}
+
+
+def _is_qq_sticker_image_data(data: dict | None) -> bool:
+    if not isinstance(data, dict):
+        return False
+    for key in QQ_STICKER_IMAGE_MARKER_KEYS:
+        if str(data.get(key, '') or '').strip():
+            return True
+    sub_type = str(data.get('sub_type', '') or data.get('subType', '') or data.get('subtype', '') or '').strip().lower()
+    return sub_type in QQ_STICKER_IMAGE_SUBTYPES
+
+
+def _is_transferable_qq_chat_image(data: dict | None) -> bool:
+    return isinstance(data, dict) and not _is_qq_sticker_image_data(data)
+
+
 def _has_qq_image(media: dict | None, message_segments: list[dict] | None) -> bool:
-    media_obj = media if isinstance(media, dict) else {}
-    return bool(media_obj.get('images')) or any(isinstance(seg, dict) and str(seg.get('type') or '') == 'image' for seg in (message_segments or []))
+    return any(_is_transferable_qq_chat_image(item) for item in _iter_image_candidates(media, message_segments))
 
 
 def _iter_image_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
@@ -854,6 +882,18 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
         chosen_path = ''
         source = ''
         note = ''
+        if not _is_transferable_qq_chat_image(item):
+            audit.append({
+                'source': 'skipped',
+                'name': Path(raw_path or raw_url).name[:120],
+                'mime_type': '',
+                'file_id_present': bool(raw_file_id),
+                'note': 'qq_sticker_image_skipped',
+                'image_context': image_context,
+                'is_quoted_image': image_context == 'quoted_message',
+                'is_forward_record_image': image_context == 'forward_record_image',
+            })
+            continue
         if raw_path:
             candidate = Path(raw_path)
             if candidate.exists() and candidate.is_file():
