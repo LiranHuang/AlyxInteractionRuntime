@@ -172,6 +172,8 @@ def main() -> None:
     assert 'Ordinary open questions, routine user-to-user chat' in observed_system, 'ordinary group chat should still be excluded from observed replies'
     assert 'WOTB/UE5/game troubleshooting statements not addressed to Alyx' in observed_system, 'passive WOTB/UE5 troubleshooting should not trigger replies'
     assert 'do not answer "UE5版本找不到这车" unless Alyx is called or a tool-intent exception is marked' in observed_system, 'UE5 passive regression example missing'
+    assert 'reply at most once per 60 seconds' in observed_system, 'observed-lane group reply cooldown rule missing'
+    assert 'if Alyx already replied in this group within the last minute, return NO_REPLY' in observed_system, 'observed-lane one-minute no-repeat rule missing'
     persona_block = group_message.split('【Alyx人设】', 1)[1].split('【被引用内容】', 1)[0]
     assert '当前用户画像摘要' not in persona_block, 'user profile summary duplicated in Alyx persona block'
     assert '当前关系语气参考' not in persona_block, 'affinity summary duplicated in Alyx persona block'
