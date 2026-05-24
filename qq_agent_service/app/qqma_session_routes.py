@@ -13,7 +13,7 @@ TURNS_PATH = SERVICE_ROOT / 'state' / 'qqma_turn_correlation.json'
 _LOCK = threading.RLock()
 
 DEFAULT_PENDING_TIMEOUT_MS = 300_000
-DEFAULT_OBSERVE_WINDOW_MS = 30_000
+DEFAULT_OBSERVE_WINDOW_MS = 180_000
 
 
 def now_iso() -> str:
