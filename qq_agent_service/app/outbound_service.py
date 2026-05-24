@@ -232,6 +232,29 @@ def _segments_text(segments: list[dict[str, Any]]) -> str:
     return ' '.join(' '.join(parts).split()).strip()
 
 
+def _quote_message_id_from_context(context: dict[str, Any] | None) -> str:
+    ctx = context or {}
+    for value in (
+        ctx.get('quote_message_id'),
+        ctx.get('inbound_message_id'),
+        ((ctx.get('current_turn') or {}).get('inbound_message_id') if isinstance(ctx.get('current_turn'), dict) else ''),
+    ):
+        msg_id = str(value or '').strip()
+        if msg_id and msg_id.isdigit():
+            return msg_id
+    return ''
+
+
+def _prepend_quote_segment_if_needed(segments: list[dict[str, Any]], context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    quote_id = _quote_message_id_from_context(context)
+    if not quote_id:
+        return list(segments or [])
+    for seg in list(segments or []):
+        if isinstance(seg, dict) and str(seg.get('type') or '').strip().lower() == 'reply':
+            return list(segments or [])
+    return [{'type': 'reply', 'data': {'id': int(quote_id)}}] + list(segments or [])
+
+
 def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
     gid = str(group_id or '').strip()
     clean = ' '.join(str(text or '').split()).strip()
@@ -485,8 +508,12 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     if prepared:
         segments.append({'type': 'text', 'data': {'text': prepared}})
     use_segments = len(resolved_mentions) > 0
+    quote_id = _quote_message_id_from_context(context)
+    if quote_id and not use_segments:
+        use_segments = True
     if use_segments:
-        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120))
+        segments = _prepend_quote_segment_if_needed(segments, context)
+        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120), quote_message_id=quote_id)
     else:
         audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared))
     res = get_napcat_client().send_group_segments(group_id, segments) if use_segments else get_napcat_client().send_group_msg(group_id, prepared)
@@ -544,6 +571,7 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
         else:
             normalized.append(seg)
     segments = normalized
+    segments = _prepend_quote_segment_if_needed(segments, context)
     audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])))
     res = get_napcat_client().send_group_segments(group_id, segments)
     ok = bool(res.get('ok'))
