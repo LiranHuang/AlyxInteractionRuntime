@@ -163,7 +163,11 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             continue
         output_type = str(output.get('output_type') or '').strip()
         output_run_id = str(output.get('run_id') or '').strip()
-        terminal_run_id = output_run_id if output_run_id in active_run_ids else (active_run_ids[0] if not output_run_id and len(active_run_ids) == 1 and output_type != 'tool_activity' else '')
+        # Main path: only complete a pending run when upstream output carries a
+        # concrete run_id that matches an active run. Do not guess completion
+        # from run-less interim text (e.g. "Let me check...") because final
+        # content may arrive later in the same polling window.
+        terminal_run_id = output_run_id if output_run_id in active_run_ids else ''
         if output_type == 'tool_activity':
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=0)
             mark_route_typing_activity(route_key)
