@@ -238,9 +238,9 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
 
 
 def daily_access_charge_text(amount: int, wallet_available: int | None = None, access_index: int | None = None) -> str:
-    suffix = f'当前可用功勋 {wallet_available}。' if wallet_available is not None else ''
-    index_text = f'今日第 {int(access_index)} 次 Alyx 对话，' if access_index else ''
-    return f'{index_text}已自动扣除 {int(amount)} 功勋。{suffix}'.strip()
+    conversation_count = QQMA_DAILY_ACCESS_CHARGE_INTERVAL
+    balance_text = f'可用功勋 {wallet_available}。' if wallet_available is not None else ''
+    return f'已自动扣除 {int(amount)} 功勋与Alyx对话。当前可用对话次数{conversation_count}，{balance_text}'.strip()
 
 
 def daily_access_insufficient_text(access_context: dict[str, Any] | None = None) -> str:
