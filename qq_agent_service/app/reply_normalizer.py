@@ -95,29 +95,6 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    actions: list[dict[str, Any]] = []
-    for item in value[:3]:
-        if not isinstance(item, dict):
-            continue
-        action = str(item.get('action') or '').strip().lower()
-        if action != 'mute':
-            continue
-        user_id = _normalize_reply_user_id(item.get('user_id'))
-        if not user_id:
-            continue
-        try:
-            duration_seconds = int(item.get('duration_seconds') or item.get('duration') or 0)
-        except Exception:
-            duration_seconds = 0
-        duration_seconds = max(60, min(600, duration_seconds))
-        reason = str(item.get('reason') or '')[:120]
-        actions.append({'action': 'mute', 'user_id': user_id, 'duration_seconds': duration_seconds, 'reason': reason})
-    return actions
-
-
 def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]:
     current = value
     depth = 0
@@ -136,10 +113,6 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 item_changes = normalize_item_changes(current.get('item_changes'))
                 if item_changes:
                     found['item_changes'] = item_changes
-            if isinstance(current.get('moderation_actions'), list) and not isinstance(found.get('moderation_actions'), list):
-                moderation_actions = _normalize_moderation_actions(current.get('moderation_actions'))
-                if moderation_actions:
-                    found['moderation_actions'] = moderation_actions
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1

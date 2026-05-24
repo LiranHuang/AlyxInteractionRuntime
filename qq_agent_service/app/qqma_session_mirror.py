@@ -9,7 +9,6 @@ from typing import Any
 
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
@@ -110,40 +109,6 @@ def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: d
     return [uid] if uid else []
 
 
-def _apply_moderation_actions(metadata: dict[str, Any], route: dict[str, Any], output_id: str, *, dry_run: bool = False) -> list[dict[str, Any]]:
-    if str(route.get('scene') or '').strip() != 'group':
-        return []
-    group_id = str(route.get('group_id') or '').strip()
-    if not group_id or not group_id.isdigit():
-        return []
-    actions = metadata.get('moderation_actions') if isinstance(metadata.get('moderation_actions'), list) else []
-    results: list[dict[str, Any]] = []
-    for action in actions:
-        if not isinstance(action, dict) or str(action.get('action') or '').strip().lower() != 'mute':
-            continue
-        user_id = str(action.get('user_id') or '').strip()
-        if not user_id.isdigit():
-            continue
-        duration = max(60, min(600, int(action.get('duration_seconds') or 0)))
-        reason = str(action.get('reason') or '')[:120]
-        if dry_run:
-            result = {'success': True, 'dry_run': True}
-        else:
-            result = get_napcat_client().set_group_ban(group_id, user_id, duration)
-        success = bool(result.get('success') if 'success' in result else result.get('ok'))
-        event = {
-            'action': 'mute',
-            'user_id': user_id,
-            'duration_seconds': duration,
-            'reason': reason,
-            'success': success,
-            'dry_run': bool(dry_run),
-        }
-        results.append(event)
-        audit('qqma_mirror_moderation_action', route_key=str(route.get('route_key') or ''), group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), output_id=output_id, action='mute', duration_seconds=duration, reason=preview_text(reason, 120), success=success, dry_run=bool(dry_run))
-    return results
-
-
 def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False) -> int:
     delivered = 0
     route_key = str(route.get('route_key') or '').strip()
@@ -198,7 +163,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
             affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
             audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
-            _apply_moderation_actions(metadata, route, output_id, dry_run=dry_run)
             observed_non_at = _is_observed_non_at_output(output, turn_context)
             audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if observed_non_at else 'qqma_json_user_id')
             sent = send_group_reply(
