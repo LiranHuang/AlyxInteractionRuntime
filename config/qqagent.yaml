@@ -373,7 +373,7 @@ reply_policy:
   summary_max_chars: 800
   memory_query_max_chars: 800
   default_max_chars: 800
-  long_answer_trigger_chars: 5
+  long_answer_trigger_chars: 10
   medium_answer_max_chars: 800
   long_answer_max_chars: 800
 reply_limits:

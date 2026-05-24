@@ -45,12 +45,12 @@ def should_defer_llm(content: str, task_type: str, cache_hit: bool, skill_hit: b
     normalized = _normalize_command_text(content)
     if skill_hit:
         return False, 'skill_hit'
-    if len(normalized) < 12 and task_type not in {'persona', 'technical', 'analysis', 'summary', 'explain'} and not is_persona_question(content):
+    if len(normalized) <= 10 and task_type not in {'persona', 'technical', 'analysis', 'summary', 'explain'} and not is_persona_question(content):
         return False, 'short_message'
     if task_type in {'chat_long', 'explain', 'analysis', 'summary', 'technical'}:
         return True, 'task_type'
     long_trigger = int((load_config().get('reply_policy', {}) or {}).get('long_answer_trigger_chars', 12))
-    if task_type == 'chat' and len(normalized) >= long_trigger:
+    if task_type == 'chat' and len(normalized) > long_trigger:
         return True, 'long_chat'
     return False, 'default'
 
