@@ -209,6 +209,8 @@ def main() -> None:
     group_memory_text = str(group_memory_path('987654321'))
     assert group_memory_text in group_message, 'group memory address missing from actual group message text'
     assert 'group_memory_path:' not in group_message and 'group_memory_address:' in group_message, 'group memory path/address duplicated or label missing'
+    assert 'Alyx旁听时，对于非直接对话Alyx的发言，必须读取上述文件内的群组聊天上下文，再判断发言是否与自己有关，是否需要回复。' in group_message, 'observed group memory read-before-reply instruction missing'
+    assert '如需群内历史事实/人物关系/近况' not in group_message, 'old optional group memory instruction still present'
     assert '本轮为私聊或无 group_id' not in private_message, 'private-turn no-group-memory noise should be omitted'
     assert 'group_memory_status: absent_for_private_turn' not in private_message, 'private-turn absent group memory status should be omitted'
 

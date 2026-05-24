@@ -64,7 +64,7 @@ def _group_memory_lines(payload: dict[str, Any]) -> list[str]:
             '【群组记忆上下文】',
             f'group_id: {gid}',
             f'group_memory_address: {path}',
-            '如需群内历史事实/人物关系/近况，请优先搜索或读取这份群组记忆，再结合 Alyx 实时查询。',
+            'Alyx旁听时，对于非直接对话Alyx的发言，必须读取上述文件内的群组聊天上下文，再判断发言是否与自己有关，是否需要回复。',
         ]
     if status and status not in {'absent_for_private_turn', 'disabled'}:
         return ['【群组记忆上下文】', f'group_memory_status: {status}']
