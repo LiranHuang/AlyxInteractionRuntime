@@ -136,6 +136,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         return 0
     scene = str(route.get('scene') or '').strip()
     active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
+    last_submit_ms = int(route.get('qqma_last_submit_ms') or 0)
     after_ts = int(route.get('last_seen_timestamp_ms') or 0)
     seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
     try:
@@ -168,6 +169,20 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         # from run-less interim text (e.g. "Let me check...") because final
         # content may arrive later in the same polling window.
         terminal_run_id = output_run_id if output_run_id in active_run_ids else ''
+        if output_run_id and active_run_ids and output_run_id not in active_run_ids and ts <= last_submit_ms:
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            extend_route_observe_window(route_key)
+            audit(
+                'qqma_mirror_stale_output_skipped',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                output_run_id=output_run_id,
+                active_run_ids=active_run_ids[:8],
+                timestamp_ms=ts,
+                last_submit_ms=last_submit_ms,
+            )
+            continue
         if output_type == 'tool_activity':
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=0)
             mark_route_typing_activity(route_key)

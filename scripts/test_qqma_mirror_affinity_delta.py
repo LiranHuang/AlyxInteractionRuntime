@@ -255,6 +255,42 @@ def test_mirror_does_not_guess_mention_when_json_user_id_missing():
     assert calls['send'][0][2]['mention_sender'] is False
 
 
+def test_mirror_skips_stale_previous_run_output_when_new_run_is_active():
+    calls = {'send': [], 'cursor': []}
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess1',
+        'scene': 'group',
+        'group_id': '123',
+        'active_run_ids': ['run-new'],
+        'qqma_last_submit_ms': 500,
+    }
+    output = {
+        'id': 'out-old',
+        'run_id': 'run-old',
+        'timestamp_ms': 480,
+        'text': '{"user_id":"10001","reply":"这是上一轮回复","safety":"ok"}',
+    }
+    old_all = mirror.active_routes
+    old_post = mirror._post_json
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': [output]}
+        mirror.send_group_reply = lambda *a, **k: calls['send'].append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_all
+        mirror._post_json = old_post
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert delivered == 0
+    assert calls['send'] == []
+    assert calls['cursor'] == [('group:123', 'out-old', 480)]
+
+
 def test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missing():
     calls = {'apply': [], 'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
@@ -295,5 +331,6 @@ if __name__ == '__main__':
     test_mirror_sends_clean_reply_when_media_precedes_json_shell()
     test_mirror_suppresses_internal_delivery_status_after_tool_reply()
     test_mirror_does_not_guess_mention_when_json_user_id_missing()
+    test_mirror_skips_stale_previous_run_output_when_new_run_is_active()
     test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missing()
     print('OK: QQMA mirror affinity/user_id routing verified')
