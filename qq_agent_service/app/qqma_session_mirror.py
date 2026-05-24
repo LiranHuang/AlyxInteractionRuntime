@@ -13,7 +13,7 @@ from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import active_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window
+from qq_agent_service.app.qqma_session_routes import active_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_typing_activity
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -135,8 +135,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     if not route_key or not session_id:
         return 0
     scene = str(route.get('scene') or '').strip()
-    if scene == 'private':
-        _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
+    active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
     after_ts = int(route.get('last_seen_timestamp_ms') or 0)
     seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
     try:
@@ -154,6 +153,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     except Exception as exc:
         audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return 0
+    terminal_run_ids: set[str] = set()
     for output in outputs:
         if not isinstance(output, dict):
             continue
@@ -162,16 +162,22 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         if output_id and output_id in seen_ids:
             continue
         output_type = str(output.get('output_type') or '').strip()
+        output_run_id = str(output.get('run_id') or '').strip()
+        terminal_run_id = output_run_id if output_run_id in active_run_ids else (active_run_ids[0] if not output_run_id and len(active_run_ids) == 1 and output_type != 'tool_activity' else '')
         if output_type == 'tool_activity':
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=0)
+            mark_route_typing_activity(route_key)
             extend_route_observe_window(route_key)
             audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
             continue
         text, metadata = _normalized_output(output)
         if not text:
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                complete_route_runs(route_key, [terminal_run_id])
             extend_route_observe_window(route_key)
-            audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts)
+            audit('qqma_mirror_silence_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id)
             continue
         if dry_run:
             sent = {'success': True, 'dry_run': True}
@@ -227,6 +233,9 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 dedupe_ttl_seconds=3600,
             )
         success = bool(sent.get('success', False))
+        if terminal_run_id:
+            terminal_run_ids.add(terminal_run_id)
+            complete_route_runs(route_key, [terminal_run_id])
         if success or bool(sent.get('skipped', False)):
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
             extend_route_observe_window(route_key)
@@ -244,6 +253,12 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             send_success=success,
             dry_run=bool(dry_run),
         )
+    remaining_typing_run_ids = [rid for rid in active_run_ids if rid not in terminal_run_ids]
+    state = str(route.get('qqma_poll_state') or '').strip()
+    typing_until_ms = int(route.get('qqma_typing_until_ms') or 0)
+    typing_allowed = state == 'pending' or typing_until_ms > int(time.time() * 1000)
+    if scene == 'private' and remaining_typing_run_ids and typing_allowed:
+        _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
     return delivered
 
 

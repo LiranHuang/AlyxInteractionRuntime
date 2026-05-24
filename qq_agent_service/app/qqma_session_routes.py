@@ -114,6 +114,34 @@ def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: in
         _write_json(ROUTES_PATH, data)
 
 
+def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | set[str]) -> None:
+    key = str(route_key or '').strip()
+    done = {str(x).strip() for x in (run_ids or []) if str(x).strip()}
+    if not key or not done:
+        return
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        active_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
+        remaining = [x for x in active_ids if x not in done]
+        if remaining == active_ids:
+            return
+        route['active_run_ids'] = remaining
+        if not remaining:
+            route['qqma_poll_until_ms'] = 0
+            route['qqma_typing_until_ms'] = 0
+            if int(route.get('qqma_observe_until_ms') or 0) <= int(time.time() * 1000):
+                route['qqma_poll_active'] = False
+                route['qqma_poll_state'] = 'idle'
+            else:
+                route['qqma_poll_state'] = 'observing'
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
+
 def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS) -> dict[str, Any]:
     route = upsert_route(scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
     route_key = str(route.get('route_key') or route_key_for(scene, group_id, user_id, lane)).strip()
@@ -132,12 +160,29 @@ def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | N
             'qqma_poll_until_ms': now_ms + max(1_000, int(timeout_ms or DEFAULT_PENDING_TIMEOUT_MS)),
             'qqma_observe_until_ms': max(int(current.get('qqma_observe_until_ms') or 0), 0),
             'qqma_last_submit_ms': now_ms,
+            'qqma_typing_until_ms': now_ms + 30_000,
             'active_run_ids': run_ids[-20:],
             'updated_at': now_iso(),
         })
         data[route_key] = current
         _write_json(ROUTES_PATH, data)
         return dict(current)
+
+
+def mark_route_typing_activity(route_key: str, *, typing_ms: int = 8_000) -> None:
+    key = str(route_key or '').strip()
+    if not key:
+        return
+    now_ms = int(time.time() * 1000)
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        route['qqma_typing_until_ms'] = max(int(route.get('qqma_typing_until_ms') or 0), now_ms + max(1_000, int(typing_ms or 8_000)))
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
 
 
 def extend_route_observe_window(route_key: str, *, observe_ms: int = DEFAULT_OBSERVE_WINDOW_MS) -> None:
@@ -188,6 +233,7 @@ def active_routes() -> list[dict[str, Any]]:
                 raw['qqma_poll_until_ms'] = 0
                 raw['qqma_observe_until_ms'] = 0
                 raw['active_run_ids'] = []
+                raw['qqma_typing_until_ms'] = 0
                 raw['updated_at'] = now_iso()
                 data[raw_key] = raw
                 changed = True

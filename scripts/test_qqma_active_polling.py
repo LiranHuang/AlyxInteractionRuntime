@@ -25,6 +25,7 @@ def test_route_activation_observe_and_expiry():
             )
             assert active['qqma_poll_active'] is True
             assert active['qqma_poll_state'] == 'pending'
+            assert active['qqma_typing_until_ms'] > active['qqma_last_submit_ms']
             assert routes.active_routes()[0]['route_key'] == 'private:10001'
 
             routes.extend_route_observe_window('private:10001', observe_ms=30_000)
@@ -46,6 +47,21 @@ def test_route_activation_observe_and_expiry():
             cleaned = routes._read_json(routes.ROUTES_PATH)['private:10001']
             assert cleaned['qqma_poll_active'] is False
             assert cleaned['qqma_poll_state'] == 'idle'
+
+            active = routes.activate_route_polling(
+                scene='private',
+                group_id='',
+                user_id='10001',
+                session_id='sess-private',
+                run_id='run-2',
+                timeout_ms=60_000,
+            )
+            assert active['active_run_ids'] == ['run-2']
+            routes.complete_route_runs('private:10001', ['run-2'])
+            completed = routes._read_json(routes.ROUTES_PATH)['private:10001']
+            assert completed['active_run_ids'] == []
+            assert completed['qqma_poll_until_ms'] == 0
+            assert completed['qqma_typing_until_ms'] == 0
         finally:
             routes.ROUTES_PATH = old_routes_path
             routes.TURNS_PATH = old_turns_path
