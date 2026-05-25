@@ -246,6 +246,48 @@ def test_storyline_memory_hint_skips_unlocked_node():
     assert '投喂小鱼干' not in storyline['memory_hint']
 
 
+def test_chapter_progress_never_regresses_on_later_low_hint_event():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        first = ups.apply_affinity_delta(
+            user_id='20005',
+            delta=1,
+            confidence=0.9,
+            reason_tag='quality_companionship',
+            reason='先推进到更后节点',
+            group_id='g1',
+            message_id='m-progress-high',
+            event_type='relationship_positive',
+            scene_id='cat_feed_cream_pudding',
+            branch_flag='cat_feed_accepted',
+            chapter_progress=12,
+        )
+        assert first['updated'] is True
+        profile = ups.load_user_profile('20005')
+        assert int(profile['affinity']['chapter_progress']) == 12
+
+        second = ups.apply_affinity_delta(
+            user_id='20005',
+            delta=1,
+            confidence=0.88,
+            reason_tag='gift_feed',
+            reason='后续再次小鱼干事件给出较低hint',
+            group_id='g1',
+            message_id='m-progress-low',
+            event_type='relationship_positive',
+            scene_id='cat_feed_dried_fish',
+            branch_flag='cat_feed_accepted',
+            chapter_progress=5,
+        )
+        assert second['updated'] is True
+        profile = ups.load_user_profile('20005')
+        assert int(profile['affinity']['chapter_progress']) == 12
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict()
@@ -254,4 +296,5 @@ if __name__ == '__main__':
     test_affinity_context_injects_route_tags_events_and_boundaries()
     test_storyline_catalog_exposes_chapter_animation_nodes()
     test_storyline_memory_hint_skips_unlocked_node()
+    test_chapter_progress_never_regresses_on_later_low_hint_event()
     print('OK: affinity galgame relationship status verified')

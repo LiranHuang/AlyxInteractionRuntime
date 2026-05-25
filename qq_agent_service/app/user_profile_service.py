@@ -934,12 +934,16 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     if trust_applied < 0:
         aff['daily_trust_negative_count'] = int(aff.get('daily_trust_negative_count', 0) or 0) + abs(trust_applied)
 
-    cp = aff.get('chapter_progress', 0)
+    old_cp = int(aff.get('chapter_progress', 0) or 0)
+    cp = old_cp
     if chapter_progress is not None:
         try:
-            cp = int(chapter_progress)
+            requested_cp = int(chapter_progress)
         except Exception:
-            cp = int(aff.get('chapter_progress', 0) or 0)
+            requested_cp = old_cp
+        # Story progression is monotonic in normal runtime updates.
+        # Avoid regressing chapter progress when later low-value events carry a smaller hint.
+        cp = max(old_cp, requested_cp)
     cp = max(0, min(100, int(cp)))
     aff['chapter_progress'] = cp
     chapter = 1 if cp < 20 else 2 if cp < 40 else 3 if cp < 60 else 4 if cp < 80 else 5
