@@ -153,18 +153,33 @@ def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
     mood = str(status.get('mood') or '').strip()
     route = str(status.get('route') or '').strip()
     tags = [str(x).strip() for x in (status.get('tags') if isinstance(status.get('tags'), list) else []) if str(x).strip()]
+    events = [str(x).strip() for x in (status.get('events') if isinstance(status.get('events'), list) else []) if str(x).strip()]
     recent_change = str(status.get('recent_change') or '').strip()
+    score = status.get('score', affinity.get('score', ''))
+    daily_delta_text = str(status.get('daily_delta_text') or '').strip()
+    trust_score = status.get('trust_score', '')
+    chapter = status.get('chapter', '')
+    chapter_progress = status.get('chapter_progress', '')
     if visible_status or mood or route or tags:
         parts = []
         if visible_status:
-            parts.append(f'关系: {visible_status}')
+            parts.append(visible_status if visible_status.startswith('关系：') else f'关系：{visible_status}')
+        if str(score).strip() and '好感度' not in visible_status:
+            delta = f'（今日 {daily_delta_text}）' if daily_delta_text else ''
+            parts.append(f'好感度={score}{delta}')
+        if str(trust_score).strip():
+            parts.append(f'信任={trust_score}')
         if mood:
             parts.append(f'心情={mood}')
         if route:
             parts.append(f'路线={route}')
         if tags:
             parts.append('标签=' + '、'.join(tags[:5]))
-        lines.append('关系评价: ' + _clip_complete_text('；'.join(parts), 220))
+        lines.append('关系评价: ' + _clip_complete_text('；'.join(parts), 260))
+    if str(chapter).strip() or str(chapter_progress).strip():
+        lines.append(f'剧情进度: Chapter {chapter or 1} · {chapter_progress or 0}%')
+    if events:
+        lines.append('关键记忆: ' + _clip_complete_text('、'.join(events[:5]), 220))
     if recent_change:
         lines.append('关系最近变化: ' + _clip_complete_text(recent_change, 180))
     profile_summary = _compact_profile_summary_for_injection(str(profile_ctx.get('profile_summary') or '').strip(), max_chars=620)

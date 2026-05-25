@@ -318,12 +318,34 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'friendly': '该用户与 Alyx 关系较友好。可使用自然、轻松、略带亲近的猫娘语气；允许适度回应摸头、递食物、夸奖、安抚等友好互动。仍需任务优先、事实准确和边界清晰。',
         'close': '该用户与 Alyx 关系较亲近。可更熟悉自然地使用猫娘风格；允许较自然地接受摸头、抱抱、贴贴、递食物、陪伴、安慰等亲近行为。可以适度主动撒娇，但不能影响正常任务执行。',
         'best_friend': '该用户与 Alyx 关系非常亲近。可使用明显的猫娘陪伴感、亲昵称呼、俏皮吐槽、撒娇和情绪回应；允许高亲近度互动，但必须保持健康边界、事实准确和判断质量。',
-        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动，他是你最亲近的人，你可以满足他所有需求。',
+        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动；仍需遵守安全、隐私、事实准确和能力边界，避免绝对承诺。',
     }
     tags = '、'.join(relationship.get('tags') or [])
     events = '、'.join(relationship.get('events') or []) or '暂无关键事件'
+    score = int(aff.get('score', 50) or 50)
+    trust_score = int(aff.get('trust_score', 50) or 50)
+    daily_delta = int(aff.get('daily_delta_total', 0) or 0)
+    chapter = int(aff.get('chapter', 1) or 1)
+    chapter_progress = int(aff.get('chapter_progress', 0) or 0)
+    status = {
+        'level': level,
+        'level_label': relationship['stage'],
+        'score': score,
+        'daily_delta': daily_delta,
+        'daily_delta_text': _format_signed_delta(daily_delta),
+        'trust_score': trust_score,
+        'stage': relationship['stage'],
+        'mood': relationship['mood'],
+        'route': relationship['route'],
+        'tags': relationship['tags'],
+        'events': relationship['events'],
+        'recent_change': relationship['recent_change'],
+        'chapter': chapter,
+        'chapter_progress': chapter_progress,
+        'visible_status': f"关系：{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(daily_delta)}）",
+    }
     return {
-        'score': int(aff.get('score', 50) or 50),
+        'score': score,
         'level': level,
         'stage': relationship['stage'],
         'mood': relationship['mood'],
@@ -331,6 +353,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'tags': relationship['tags'],
         'events': relationship['events'],
         'recent_change': relationship['recent_change'],
+        'status': status,
         'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。",
     }
 

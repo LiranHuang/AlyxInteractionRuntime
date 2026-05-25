@@ -128,6 +128,12 @@ def main() -> None:
             'mood': '平稳',
             'route': '共通线',
             'tags': ['需要修复信任', '投喂常客'],
+            'events': ['记得第一次好感提升', '记得被投喂过'],
+            'score': 57,
+            'daily_delta_text': '+1',
+            'trust_score': 62,
+            'chapter': 2,
+            'chapter_progress': 40,
             'recent_change': '用户希望关闭自动回复，好感度轻微下降' * 20,
         },
     }
@@ -141,7 +147,9 @@ def main() -> None:
     long_message = _message_text_for_payload(long_payload)
     assert len(long_message) < 6000, 'prompt builder should stay under worker blind-compaction threshold'
     assert '【当前用户消息】\n这条消息必须保留在尾部' in long_message, 'current message must survive compact profile injection'
-    assert '关系评价: 关系: 普通；心情=平稳；路线=共通线；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
+    assert '关系评价: 关系：普通；好感度=57（今日 +1）；信任=62；心情=平稳；路线=共通线；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
+    assert '剧情进度: Chapter 2 · 40%' in long_message, 'galgame chapter progress missing from prompt injection'
+    assert '关键记忆: 记得第一次好感提升、记得被投喂过' in long_message, 'galgame events missing from prompt injection'
     assert '关系最近变化:' in long_message and '…' in long_message, 'long relationship change should be clipped cleanly'
     assert long_message.count('关系最近变化:') == 1, 'relationship recent-change should not be duplicated in profile_summary'
     assert 'display_name:' not in long_message, 'duplicate profile display_name leaked into compact profile block'

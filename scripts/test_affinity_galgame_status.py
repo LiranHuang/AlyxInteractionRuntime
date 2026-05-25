@@ -20,19 +20,20 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
             user_id='10001',
             delta=2,
             confidence=0.95,
-            reason_tag='cat_feeding',
+            reason_tag='gift_feed',
             reason='用户投喂小鱼干，Alyx 接受了投喂',
             group_id='g1',
             message_id='m1',
+            event_type='relationship_positive',
         )
         assert ret['updated'] is True
         text = ups.get_affinity_status_text('10001')
-        assert 'Alyx 对你的印象：' in text
+        assert text.startswith('关系：')
+        assert '｜好感度 52（今日 +2）' in text
         assert '关系标签：投喂常客' in text
         assert '关键记忆：记得第一次好感提升、记得被投喂过' in text
-        assert '52 / 100' not in text
         admin_text = ups.get_affinity_status_text('10001', include_score=True)
-        assert '内部隐藏值：52 / 100' in admin_text
+        assert '管理查看：Affinity=52 / 100' in admin_text
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -57,12 +58,13 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
             user_id='10002',
             delta=1,
             confidence=0.84,
-            reason_tag='meaningful_trust',
+            reason_tag='trust_build',
             reason='阈值不足的正向互动',
             group_id='g1',
             message_id='m-low-positive',
+            event_type='relationship_positive',
         )
-        assert low_positive == {'updated': False, 'reason': 'low_confidence'}
+        assert low_positive == {'updated': False, 'reason': 'zero_delta'}
         profile = ups.load_user_profile('10002')
         assert profile['affinity']['score'] == 50
 
@@ -70,10 +72,11 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
             user_id='10002',
             delta=1,
             confidence=0.85,
-            reason_tag='meaningful_trust',
+            reason_tag='trust_build',
             reason='持续可靠地帮助 Alyx 和群友',
             group_id='g1',
             message_id='m-strong-positive',
+            event_type='relationship_positive',
         )
         assert strong_positive['updated'] is True
         assert strong_positive['new_score'] == 51
@@ -82,10 +85,11 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
             user_id='10002',
             delta=-1,
             confidence=0.6,
-            reason_tag='boundary_discomfort',
+            reason_tag='boundary_violation',
             reason='明确越界',
             group_id='g1',
             message_id='m-negative',
+            event_type='relationship_negative',
         )
         assert negative['updated'] is True
         assert negative['new_score'] == 50
@@ -99,6 +103,7 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
     profile = ups._default_profile('20002')
     aff = ups._ensure_affinity(profile)
     aff['score'] = 91
+    aff['affinity_score'] = 91
     aff['level'] = 'best_friend'
     aff['relationship_events'] = {'purple_mood_seen': True, 'battle_bond': True, 'first_positive': True}
     aff['history'] = [{'delta': 1, 'reason_tag': 'purple_gift'}]
@@ -109,8 +114,11 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
     assert '战友' in ctx['tags']
     assert '特别在意的人' in ctx['tags']
     assert '紫色心情已留下印象' in ctx['events']
-    assert '不要主动展示具体数字' in ctx['summary']
-    assert '所有要求' not in ctx['summary']
+    assert '普通聊天里主动展示' in ctx['summary']
+    assert '所有需求' not in ctx['summary']
+    assert ctx['status']['visible_status'].startswith('关系：亲密｜好感度 91')
+    assert ctx['status']['score'] == 91
+    assert ctx['status']['events'] == ctx['events']
 
 
 if __name__ == '__main__':
