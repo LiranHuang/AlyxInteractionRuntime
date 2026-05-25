@@ -358,9 +358,69 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_RARITY_DISPLAY = {
+    'common': '普通',
+    'rare': '稀有',
+    'epic': '史诗',
+    'legendary': '传说',
+}
+
+_CAT_SCENE_DISPLAY = {
+    'dried_fish': '投喂小鱼干',
+    'cat_stick': '投喂猫条',
+    'cat_can': '投喂猫罐头',
+    'freeze_dried': '投喂冻干',
+    'tuna_can': '投喂金枪鱼罐头',
+    'catnip_cookie': '投喂猫薄荷饼干',
+    'salmon_cube': '投喂三文鱼小方',
+    'cream_pudding': '投喂奶油布丁',
+    'premium_cat_meal': '投喂豪华猫饭',
+    'seafood_platter': '投喂深海拼盘',
+    'teaser_wand': '一起玩逗猫棒',
+    'yarn_ball': '一起玩毛线球',
+    'laser_pointer': '追逐小红点',
+    'bell_mouse': '一起玩铃铛小鼠',
+    'feather_bell': '一起玩羽毛铃铛',
+    'cardboard_castle': '占领纸箱城堡',
+    'purple_mood': '紫色心情事件',
+}
+
+_SCENE_DISPLAY = {
+    'trust_bridge_01': '信任之桥',
+    'bond_night_01': '羁绊夜谈',
+    'test_scene': '测试场景',
+}
+
 def _format_signed_delta(value: int) -> str:
     v = int(value or 0)
     return f"{v:+d}" if v else "+0"
+
+
+def _display_chapter(chapter: Any) -> str:
+    try:
+        c = int(chapter)
+    except Exception:
+        c = 1
+    return f"第 {max(1, c)} 章"
+
+
+def _display_rarity(value: str) -> str:
+    key = _normalize_event_key(value) or 'common'
+    return _RARITY_DISPLAY.get(key, key.replace('_', ' '))
+
+
+def _display_scene_id(value: str) -> str:
+    raw = str(value or '').strip()
+    key = _normalize_event_key(raw)
+    if key in _SCENE_DISPLAY:
+        return _SCENE_DISPLAY[key]
+    for prefix in ('cat_feed_', 'cat_toy_'):
+        if key.startswith(prefix):
+            slug = key[len(prefix):]
+            if slug in _CAT_SCENE_DISPLAY:
+                return _CAT_SCENE_DISPLAY[slug]
+    text = raw.replace('_', ' ').strip()
+    return text or '未命名回忆'
 
 
 def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> str:
@@ -376,7 +436,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
         f"关系路线：{relationship['route']}",
         f"关系标签：{'、'.join(relationship['tags'])}",
         f"最近变化：{relationship['recent_change']}",
-        f"剧情进度：Chapter {int(aff.get('chapter', 1) or 1)} · {int(aff.get('chapter_progress', 0) or 0)}%",
+        f"剧情进度：{_display_chapter(aff.get('chapter', 1))} · {int(aff.get('chapter_progress', 0) or 0)}%",
     ]
     if relationship['events']:
         lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
@@ -395,10 +455,10 @@ def get_memory_album_text(user_id: str) -> str:
     for item in album[-8:]:
         if not isinstance(item, dict):
             continue
-        title = str(item.get('title') or item.get('scene_id') or '未命名回忆')[:24]
-        chapter = int(item.get('chapter', aff.get('chapter', 1)) or 1)
-        rarity = str(item.get('rarity') or 'common')
-        lines.append(f"- C{chapter} · {title} ({rarity})")
+        title = _display_scene_id(str(item.get('scene_id') or item.get('title') or ''))[:24]
+        chapter = _display_chapter(item.get('chapter', aff.get('chapter', 1)))
+        rarity = _display_rarity(str(item.get('rarity') or 'common'))
+        lines.append(f"- {chapter} · {title}（{rarity}）")
     return '\n'.join(lines)
 
 
@@ -420,17 +480,17 @@ def get_weekly_settlement_text(user_id: str) -> str:
     d_aff = sum(int(x.get('delta', 0) or 0) for x in week_rows)
     d_trust = sum(int(x.get('trust_delta', 0) or 0) for x in week_rows)
     scenes = [str(x.get('scene_id') or '').strip() for x in week_rows if str(x.get('scene_id') or '').strip()]
-    scenes = list(dict.fromkeys(scenes))[-4:]
+    scenes = [_display_scene_id(x) for x in list(dict.fromkeys(scenes))[-4:]]
     unlocked = [x for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict) and str(x.get('week_key') or '') == week_key]
     target = '完成 1 次共创任务（co_execute）'
     if int(aff.get('trust_score', 50) or 50) < 70:
         target = '完成 1 次修复对话（conflict_repair）'
     lines = [
         '【本周章节结算】',
-        f"- 关系变化：Affinity {d_aff:+d} / Trust {d_trust:+d}",
+        f"- 关系变化：好感 {d_aff:+d} / 信任 {d_trust:+d}",
         f"- 已解锁：{len(unlocked)} 条新回忆",
         f"- 关键节点：{'、'.join(scenes) if scenes else '暂无'}",
-        f"- 当前进度：Chapter {int(aff.get('chapter', 1) or 1)} · {int(aff.get('chapter_progress', 0) or 0)}%",
+        f"- 当前进度：{_display_chapter(aff.get('chapter', 1))} · {int(aff.get('chapter_progress', 0) or 0)}%",
         f"- 下周目标：{target}",
     ]
     return '\n'.join(lines)

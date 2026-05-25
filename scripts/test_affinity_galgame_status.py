@@ -121,6 +121,9 @@ def test_zero_delta_story_node_and_relationship_trust_are_persisted():
         assert ret['delta'] == 0
         assert ret['trust_delta'] == 1
         assert ret['chapter_progress'] == 40
+        assert '信任之桥' in ups.get_memory_album_text('10003')
+        assert '关系变化：好感 +0 / 信任 +1' in ups.get_weekly_settlement_text('10003')
+        assert '关键节点：信任之桥' in ups.get_weekly_settlement_text('10003')
         profile = ups.load_user_profile('10003')
         aff = profile['affinity']
         assert aff['score'] == 50
@@ -160,6 +163,10 @@ def test_cat_store_v3_event_updates_story_album():
         assert aff['relationship_events']['accepted_feeding'] is True
         assert aff['branch_history'][-1]['scene_id'] == 'cat_feed_dried_fish'
         assert any(x.get('scene_id') == 'cat_feed_dried_fish' for x in aff['memory_album'])
+        album_text = ups.get_memory_album_text('10004')
+        assert '投喂小鱼干' in album_text
+        assert 'cat feed dried fish' not in album_text
+        assert '稀有' in album_text
         ctx = ups.get_affinity_context(profile)
         assert '投喂常客' in ctx['tags']
         assert '记得被投喂过' in ctx['events']
