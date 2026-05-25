@@ -273,7 +273,13 @@ _SCENE_TITLE_BY_ID = {
 
 
 def _normalize_event_key(value: str) -> str:
-    return re.sub(r'[^a-z0-9_]+', '_', str(value or '').strip().lower()).strip('_')[:48]
+    key = re.sub(r'[^a-z0-9_]+', '_', str(value or '').strip().lower()).strip('_')[:48]
+    alias = {
+        'boundary': 'boundary_violation',
+        'harassment': 'boundary_violation',
+        'sexual_harassment': 'boundary_violation',
+    }
+    return alias.get(key, key)
 
 
 def _event_updates_for_affinity_delta(delta: int, reason_tag: str, reason: str) -> dict[str, Any]:
@@ -819,6 +825,10 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     if sanitize_reason == 'non_galgame_event':
         _log('affinity_delta_neutralized_non_galgame_event', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': int(base_affinity_delta) if str(base_affinity_delta).lstrip('-').isdigit() else 0, 'sanitized_delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
 
+    if tag == 'boundary_violation' and evt in {'system', 'casual'}:
+        evt = 'relationship_negative'
+        if d == 0:
+            d = -1
     if evt in {'system', 'casual'}:
         d = 0
         td = 0
@@ -831,6 +841,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     )
 
     min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
+    if d < 0 and tag == 'boundary_violation':
+        min_confidence = min(min_confidence, 0.50)
     if (
         d > 0
         and evt == 'relationship_positive'
