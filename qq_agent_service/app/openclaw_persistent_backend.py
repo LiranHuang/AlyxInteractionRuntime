@@ -518,12 +518,15 @@ TECHNICAL_EXPLAIN_KEYWORDS = (
 )
 
 QQMA_JSON_REPLY_SYSTEM_PROMPT = (
-    'Output contract for QQMA: reply with exactly one valid JSON object parseable by JSON.parse; '
+    'Output contract for QQMA (hard): reply with exactly one valid JSON object parseable by JSON.parse; '
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
-    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}. '
+    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}. '
     'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
-    'Required affinity fields: delta (integer -3..3), confidence (number 0..1), reason_tag (string), reason (string). Positive affinity is intentionally hard to earn: use delta>0 only for clearly meaningful warmth, trust, help, gifts, sustained care, or relationship-building with confidence>=0.85. Ordinary supportive feedback, routine comfort, game-performance evaluation, casual gestures/banter/flattery such as 摸摸头, 普通夸夸, emoji, quick greetings, jokes, or one-off playful teasing must be delta=0 confidence=0.5. '
-    'Use reply="" for intentional silence. If there is no affinity change, use delta=0, confidence=0.5, reason_tag="unclear", reason="". If no inventory item changed, use item_changes=[].'
+    'Required affinity fields: event_type, delta_affinity (integer -3..3), delta_trust (integer -3..3), scene_id (string), branch_flag (string), chapter_progress (0..100), confidence (0..1), reason_tag (string), reason (string). '
+    'Never stringify affinity as text; affinity must be a JSON object, not a quoted JSON string. '
+    'Tool-call short replies are allowed and should be forwarded normally when useful (for example: brief progress/ack/result). Do not force silence just because reply is short. '
+    'If no meaningful visible reply is needed, use reply="NO_REPLY" (still inside the same single JSON object). '
+    'If there is no affinity change, use event_type="casual", delta_affinity=0, delta_trust=0, confidence=0.5, reason_tag="unclear", reason="". If no inventory item changed, use item_changes=[].'
 )
 
 QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
@@ -710,6 +713,9 @@ def _message_text_for_payload(payload: dict) -> str:
             '【规则】',
             f"- ‘我/我的/本人’一律指当前发言人 user_id={str(speaker.get('user_id') or '')}。",
             '- “你”一律指 Alyx（机器人助手）。',
+            '- 正向好感极难获得，只有明确有意义的信任、持续关心、实际帮助、礼物/投喂或关系建设且 confidence>=0.85 时才用 delta>0；普通安慰、普通游戏表现评价、supportive_feedback、普通摸摸头、夸夸、寒暄、玩梗、emoji 或一次性调情必须保持 delta=0。没有亲密度变化时使用这些默认值。reply 为空字符串表示静默不回复。',
+            '- 风格上注意 QQMA 输出必须是单个合法 JSON 对象，可被 JSON.parse 解析；不要 Markdown、代码块、XML、多余前后缀或多个 JSON。',
+            '- 固定格式：{"user_id":"<current_speaker>","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}。输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。affinity 必须是对象，不能是字符串化 JSON。工具调用时的短回复允许正常输出转发，不要因为“太短”而屏蔽。',
         ])
         base = '\n'.join(ctx_lines)
 
