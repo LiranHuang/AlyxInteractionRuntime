@@ -398,6 +398,14 @@ def test_commission_npc_weight_uses_bias() -> None:
     assert ironblood_farm._commission_npc_weight('未知', {'laozhou': 3}) == 1
 
 
+def test_commission_bias_rollover_decays_by_one() -> None:
+    meta = {'commission_bias_date': '2026-05-25', 'commission_bias': {'laozhou': 3, 'miaomiao': 1}}
+    out = ironblood_farm._rollover_commission_bias(meta, '2026-05-26')
+    assert out == {'laozhou': 2}
+    assert meta['commission_bias'] == {'laozhou': 2}
+    assert meta['commission_bias_date'] == '2026-05-26'
+
+
 def test_npc_affinity_tier_bonus_applies_to_commission_reward() -> None:
     original_count = ironblood_farm._warehouse_count_base
     original_remove = ironblood_farm._warehouse_remove_bases
@@ -486,6 +494,7 @@ if __name__ == '__main__':
     test_weekly_theme_commission_is_injected_into_board()
     test_visit_hosting_sets_next_day_commission_bias()
     test_commission_npc_weight_uses_bias()
+    test_commission_bias_rollover_decays_by_one()
     test_npc_affinity_tier_bonus_applies_to_commission_reward()
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()

@@ -2399,6 +2399,21 @@ def _commission_npc_weight(npc_name: str, bias: dict[str, Any] | None = None) ->
     return max(1, base + max(0, bonus))
 
 
+def _rollover_commission_bias(meta: dict[str, Any], today: str) -> dict[str, Any]:
+    bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
+    bias_date = str(meta.get('commission_bias_date') or '')
+    if not bias:
+        return {}
+    if bias_date == today:
+        return {str(k): max(0, int(v or 0)) for k, v in bias.items() if int(v or 0) > 0}
+    # day passed: decay by 1 then keep for current day
+    decayed = {str(k): max(0, int(v or 0) - 1) for k, v in bias.items()}
+    decayed = {k: v for k, v in decayed.items() if v > 0}
+    meta['commission_bias'] = decayed
+    meta['commission_bias_date'] = today
+    return decayed
+
+
 def _npc_relation_info(u: dict[str, Any], npc_name: str) -> tuple[str, int, float]:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
@@ -2543,10 +2558,7 @@ def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str
     legacy = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and str(u.get('npc_commission', {}).get('date') or '') == today else None
     rng = _rng_for('farm_npc_commission_board', uid, today)
     meta = _npc_meta(u)
-    bias_date = str(meta.get('commission_bias_date') or '')
-    bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
-    if bias_date != today:
-        bias = {}
+    bias = _rollover_commission_bias(meta, today)
     weighted_npcs = list(NPCS)
     weights = [_commission_npc_weight(str(item.get('name') or ''), bias) for item in weighted_npcs]
     picked = [dict(rng.choices(weighted_npcs, weights=weights, k=1)[0]) for _ in range(3)]
@@ -2596,6 +2608,11 @@ def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: s
     accepted_id = str(board.get('accepted_id') or '')
     items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
     lines = ['【今日委托板】可用：接委托 <编号>｜交委托｜放弃委托']
+    meta = _npc_meta(u)
+    today_bias = _rollover_commission_bias(meta, _today())
+    if today_bias:
+        bias_text = '、'.join(f"{k}+{int(v)}" for k, v in sorted(today_bias.items()))
+        lines.append(f'今日NPC权重偏置：{bias_text}')
     for idx, item in enumerate(items, start=1):
         lines.append(_format_commission_line(uid, u, item, idx, accepted_id))
     lines.append(_commission_alias_note(source_command).strip())
