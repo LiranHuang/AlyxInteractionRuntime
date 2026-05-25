@@ -331,8 +331,13 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'tags': relationship['tags'],
         'events': relationship['events'],
         'recent_change': relationship['recent_change'],
-        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分是隐藏内部值，不要主动展示具体数字。",
+        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。",
     }
+
+
+def _format_signed_delta(value: int) -> str:
+    v = int(value or 0)
+    return f"{v:+d}" if v else "+0"
 
 
 def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> str:
@@ -340,8 +345,10 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     aff = _ensure_affinity(profile)
     relationship = _relationship_state(aff)
     cap = _affinity_score_cap(str(profile.get('user_id', '') or user_id or ''))
+    score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    today_delta = int(aff.get('daily_delta_total', 0) or 0)
     lines = [
-        f"Alyx 对你的印象：{relationship['stage']}喵。",
+        f"关系：{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(today_delta)}）",
         f"当前心情：{relationship['mood']}",
         f"关系路线：{relationship['route']}",
         f"关系标签：{'、'.join(relationship['tags'])}",
@@ -351,7 +358,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     if relationship['events']:
         lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
     if include_score:
-        lines.append(f"内部隐藏值：Affinity={int(aff.get('affinity_score', aff.get('score', 50)) or 50)} / {cap}，Trust={int(aff.get('trust_score', 50) or 50)}（仅管理查看）")
+        lines.append(f"管理查看：Affinity={score} / {cap}，Trust={int(aff.get('trust_score', 50) or 50)}")
     return '\n'.join(lines)
 
 

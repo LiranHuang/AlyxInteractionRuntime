@@ -242,7 +242,11 @@ def main() -> None:
     assert 'current_speaker user_id' in group_system, 'QQMA user_id source instruction missing'
     assert 'before calling image_generate' in group_system, 'image generation affinity gate missing from system prompt'
     assert 'affinity_level best_friend or soulmate' in group_system, 'image generation best_friend gate missing from system prompt'
-    assert 'do not call image generation tools and answer with text only' in group_system, 'lower-affinity image generation denial missing from system prompt'
+    assert 'lower affinity should answer with text only' in group_system, 'lower-affinity image generation denial missing from system prompt'
+    assert 'QQMA should use image2/image_generate to create one SFW cinematic cutscene' in group_system, 'galgame cutscene generation rule missing'
+    assert 'affinity.scene_id plus event_type relationship_positive or relationship_negative' in group_system, 'key story node definition missing'
+    assert 'Cutscene generation is allowed only for affinity_level close, best_friend, or soulmate' in group_system, 'cutscene affinity gate missing'
+    assert 'do not block the affinity update' in group_system, 'cutscene generation failure isolation missing'
     assert worker_req.get('group_memory_context', {}).get('path') == group_memory_text, 'group memory context missing from worker request'
 
     print('OK: QQMA payload injection verified')

@@ -134,6 +134,7 @@ def _affinity_guidance_summary_for_injection(affinity: dict[str, Any]) -> str:
             raw = raw.split(marker, 1)[0].strip()
             break
     raw = re.sub(r'\s*好感分是隐藏内部值，不要主动展示具体数字。?\s*$', '', raw).strip()
+    raw = re.sub(r'\s*好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。?\s*$', '', raw).strip()
     return _clip_complete_text(raw, 220)
 
 
@@ -522,7 +523,8 @@ QQMA_JSON_REPLY_SYSTEM_PROMPT = (
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
     'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}. '
     'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
-    'Required affinity fields: event_type, delta_affinity (integer -3..3), delta_trust (integer -3..3), scene_id (string), branch_flag (string), chapter_progress (0..100), confidence (0..1), reason_tag (string), reason (string). '
+    'Required affinity fields: event_type, delta_affinity (integer -3..3), delta_trust (integer -3..3), scene_id (string), branch_flag (string), chapter_progress (0..100), confidence (0..1), reason_tag (string), reason (string). For key galgame story nodes, scene_id should be a stable short id and chapter_progress should mark the node reached; this metadata is what QQA persists to the affinity route. '
+    'Positive affinity is intentionally hard to earn: only clear relationship-event tags should produce positive delta_affinity. Ordinary supportive feedback, routine comfort, game-performance evaluation, casual gestures/banter/flattery such as 摸摸头, compliments, or image replies should usually use delta_affinity=0 unless they are part of an explicit galgame relationship event. '
     'Never stringify affinity as text; affinity must be a JSON object, not a quoted JSON string. '
     'Tool-call short replies are allowed and should be forwarded normally when useful (for example: brief progress/ack/result). Do not force silence just because reply is short. '
     'If no meaningful visible reply is needed, use reply="NO_REPLY" (still inside the same single JSON object). '
@@ -549,10 +551,12 @@ QQMA_STICKER_REPLY_SYSTEM_PROMPT = (
 )
 
 QQMA_MEDIA_REPLY_SYSTEM_PROMPT = (
-    'Image/file reply contract for QQMA: when a tool generates or returns an image that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
-    'Image generation gate: before calling image_generate or any tool whose purpose is to create a new image for the user, read the current_speaker affinity_level from 【用户画像上下文】. Only users with affinity_level best_friend or soulmate may receive newly generated images. If affinity_level is missing, neutral, familiar, friend, or any lower level, do not call image generation tools and answer with text only. This gate applies to generating new images, not to analyzing user-provided images or choosing one fixed local sticker token. '
-    'Example: {\"user_id\":\"<current_speaker user_id>\",\"reply\":\"图来了喵\\nMEDIA:/absolute/or/allowed/path/image.png\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"}}. '
-    'Do not use Markdown image syntax, do not create image/media fields, and do not leave generated images only as tool output; Alyx runtime reads standalone MEDIA lines from reply and sends them as QQ image segments.'
+    'Image/file reply contract for QQMA: when a tool generates or returns an image/video that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
+    'Image generation gate: before calling image_generate, image2, or any tool whose purpose is to create new visual media for the user, read the current_speaker affinity_level from 【用户画像上下文】. Ordinary user-requested generation is allowed only for affinity_level best_friend or soulmate; lower affinity should answer with text only. '
+    'Galgame cutscene rule: when the current reply is a key relationship story node, QQMA should use image2/image_generate to create one SFW cinematic cutscene from the剧情背景 before replying. A key node means a non-empty stable affinity.scene_id plus event_type relationship_positive or relationship_negative, a chapter boundary/progress milestone such as 20/40/60/80/100, a route/level transition, or a memory-album-worthy branch. Cutscene generation is allowed only for affinity_level close, best_friend, or soulmate, and must stay SFW, cinematic, non-explicit, and consistent with Alyx/persona context. '
+    'For cutscenes, prompt image2 with the scene background, relationship mood, route, scene_id, chapter_progress, and concise visual direction; if the tool returns a still image rather than video, send it as the cutscene poster. If generation fails or no visual tool is available, continue the story in text and do not block the affinity update. '
+    'Example: {"user_id":"<current_speaker user_id>","reply":"过场动画解锁了喵\nMEDIA:/absolute/or/allowed/path/cutscene.png","safety":"ok","reason":"","affinity":{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"scene_id":"trust_bridge_01","branch_flag":"accepted_care","chapter_progress":40,"confidence":0.9,"reason_tag":"care_support","reason":"关键剧情节点"},"item_changes":[]}. '
+    'Do not use Markdown image syntax, do not create image/media fields, and do not leave generated media only as tool output; Alyx runtime reads standalone MEDIA lines from reply and sends them as QQ image segments.'
 )
 
 
