@@ -70,10 +70,13 @@ FISHING_SHOP_COMMANDS = {'农场渔具', '渔具商店', '农场渔具商店', '
 FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小屋家具'}
 BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
 SPECIALIZATION_COMMANDS = {'农场专精', '铁血农场专精'}
-NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托', '接委托', '交委托', '接订单', '交订单'}
+NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托'}
 NPC_STATUS_COMMANDS = {'农场NPC'}
 NPC_VISIT_COMMANDS = {'农场来访', '接待来访', '婉拒来访'}
 NPC_WEEKLY_COMMANDS = {'农场周闻'}
+NPC_ACCEPT_PREFIXES = ('接委托', '接订单')
+NPC_SUBMIT_COMMANDS = {'交委托', '交订单'}
+NPC_DROP_COMMANDS = {'放弃委托', '放弃订单'}
 PROCESS_COMMANDS = {'农场加工', '加工'}
 DISASTER_COMMANDS = {'农场灾害', '农场保险', '购买保险'}
 HOUSE_COMMANDS = {'农场小屋', '我的小屋', '小屋'}
@@ -1337,7 +1340,7 @@ def _help() -> str:
         '• 使用道具 <道具名>：使用农场资产道具\n'
         '• 购买农田：扩建农田\n'
         '• 农场委托 / 今日委托 / 农场订单 / 今日订单（已合并）\n'
-        '• 接委托 <编号> / 交委托（V1先复用同一委托板逻辑）\n'
+        '• 接委托 <编号> / 交委托 / 放弃委托\n'
         '• 后勤提交 <物品名> <数量>\n'
         '• 农场建筑 / 升级建筑 <名称>：谷仓、温室、鱼塘、加工坊、保险站、农场小屋\n'
         '• 农场加工 / 加工 <成品名> [数量]：把库存做成军需品\n'
@@ -2415,37 +2418,138 @@ def _npc_weekly_story_reply(u: dict[str, Any]) -> str:
     return '\n'.join(lines)
 
 
-def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
-    today = _today()
-    commission = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and u.get('npc_commission', {}).get('date') == today else _daily_commission(uid, today)
-    u['npc_commission'] = commission
-    req = {str(k): int(v) for k, v in dict(commission.get('req') or {}).items()}
+def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str, Any]:
+    board = u.get('npc_commission_board')
+    if isinstance(board, dict) and str(board.get('date') or '') == today:
+        return board
+    legacy = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and str(u.get('npc_commission', {}).get('date') or '') == today else None
+    rng = _rng_for('farm_npc_commission_board', uid, today)
+    picked = [dict(rng.choice(NPCS)) for _ in range(3)]
+    items: list[dict[str, Any]] = []
+    for idx, npc in enumerate(picked, start=1):
+        items.append({
+            'id': f'c{idx}',
+            'npc': str(npc.get('name') or f'委托人{idx}'),
+            'line': str(npc.get('line') or ''),
+            'req': {str(k): int(v) for k, v in dict(npc.get('req') or {}).items()},
+            'farm_coins': int(npc.get('reward') or 20),
+            'done': False,
+        })
+    if isinstance(legacy, dict):
+        items[0].update({
+            'npc': str(legacy.get('npc') or items[0]['npc']),
+            'line': str(legacy.get('line') or items[0]['line']),
+            'req': {str(k): int(v) for k, v in dict(legacy.get('req') or {}).items()},
+            'farm_coins': int(legacy.get('farm_coins') or items[0]['farm_coins']),
+            'done': bool(legacy.get('done', False)),
+        })
+    board = {'date': today, 'list': items, 'accepted_id': '', 'completed_ids': []}
+    u['npc_commission_board'] = board
+    return board
+
+
+def _format_commission_line(uid: str, u: dict[str, Any], item: dict[str, Any], index: int, accepted_id: str) -> str:
+    req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
     req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
-    base_reward = int(commission.get('farm_coins') or 20)
-    logistics_level = _skill_level(u, 'logistics')
+    base_reward = int(item.get('farm_coins') or 20)
     reward = _commission_reward(u, base_reward)
-    reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
-    reward_note = _farm_coin_reward_note(base_reward, logistics_level=logistics_level, shipping_multiplier=multiplier)
-    npc_name = str(commission.get('npc') or '今日委托')
-    header = _farm_task_header('今日委托', npc_name)
-    commission_line = str(commission.get('line') or '').strip()
-    alias_note = _commission_alias_note(source_command)
-    if commission.get('done'):
-        return f'{header}已完成。\n需求：{req_text}{alias_note}'
+    reward, _ = _apply_farm_coin_settlement_multiplier(reward, _today())
+    status = '✅已完成' if bool(item.get('done', False)) else ('🎯已接取' if str(item.get('id') or '') == accepted_id else '可接取')
+    missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
+    missing_text = '' if not missing else f'｜缺：{"、".join(missing)}'
+    return f"{index}. {item.get('npc','委托人')}｜{status}\n   需求：{req_text}\n   奖励：农场币 {reward}{missing_text}"
+
+
+def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
+    today = _today()
+    board = _daily_commission_board(uid, u, today)
+    accepted_id = str(board.get('accepted_id') or '')
+    items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
+    lines = ['【今日委托板】可用：接委托 <编号>｜交委托｜放弃委托']
+    for idx, item in enumerate(items, start=1):
+        lines.append(_format_commission_line(uid, u, item, idx, accepted_id))
+    lines.append(_commission_alias_note(source_command).strip())
+    return '\n'.join([x for x in lines if str(x).strip()])
+
+
+def _npc_accept_commission(uid: str, u: dict[str, Any], text: str) -> str:
+    m = re.match(r'^(接委托|接订单)\s*(\d+)?', str(text or '').strip())
+    if not m or not m.group(2):
+        return '用法：接委托 <编号>（例如：接委托 2）'
+    idx = int(m.group(2))
+    board = _daily_commission_board(uid, u, _today())
+    items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
+    if idx < 1 or idx > len(items):
+        return f'编号无效，当前可选 1~{len(items)}。'
+    target = items[idx - 1]
+    if bool(target.get('done', False)):
+        return '这条委托已经完成啦，换一条吧。'
+    board['accepted_id'] = str(target.get('id') or '')
+    u['updated_at'] = beijing_iso()
+    return f"已接取 {idx} 号委托：{target.get('npc','委托人')}。\n可发送“交委托”尝试交付。"
+
+
+def _npc_drop_commission(uid: str, u: dict[str, Any]) -> str:
+    board = _daily_commission_board(uid, u, _today())
+    accepted_id = str(board.get('accepted_id') or '')
+    if not accepted_id:
+        return '当前没有已接取委托。'
+    board['accepted_id'] = ''
+    u['updated_at'] = beijing_iso()
+    return '已放弃当前委托，可重新接取其他编号。'
+
+
+def _npc_submit_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
+    today = _today()
+    board = _daily_commission_board(uid, u, today)
+    accepted_id = str(board.get('accepted_id') or '')
+    items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
+    if not accepted_id:
+        return '你还没接委托，先发送「接委托 <编号>」。'
+    item = next((x for x in items if str(x.get('id') or '') == accepted_id), None)
+    if not isinstance(item, dict):
+        board['accepted_id'] = ''
+        return '当前已接委托不存在了，请重新接取。'
+    if bool(item.get('done', False)):
+        board['accepted_id'] = ''
+        return '该委托已完成，请接取新的委托。'
+    req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
+    req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
     missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
     if missing:
-        line_text = f'\n{commission_line}' if commission_line else ''
-        return f'{header}{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}{alias_note}'
+        return f'材料不足，当前还缺：{"、".join(missing)}'
     try:
         _warehouse_remove_bases(uid, req, reason='farm_npc_commission')
     except WarehouseError:
         return '委托交付失败，材料不足喵。'
+    base_reward = int(item.get('farm_coins') or 20)
+    reward = _commission_reward(u, base_reward)
+    reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
+    reward_note = _farm_coin_reward_note(base_reward, logistics_level=_skill_level(u, 'logistics'), shipping_multiplier=multiplier)
     _add_farm_coins(u, reward)
-    commission['done'] = True
+    item['done'] = True
+    board['accepted_id'] = ''
+    completed = board.get('completed_ids') if isinstance(board.get('completed_ids'), list) else []
+    if str(item.get('id') or '') not in completed:
+        completed.append(str(item.get('id') or ''))
+    board['completed_ids'] = completed
     _stat(u, 'npc_commissions_done')
     _gain_skill(u, 'logistics')
-    _title(u); u['updated_at'] = beijing_iso()
-    return f'{header}完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。{alias_note}'
+    _title(u)
+    u['updated_at'] = beijing_iso()
+    alias_note = _commission_alias_note(source_command)
+    return f"【今日委托｜{item.get('npc','委托人')}】完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。{alias_note}"
+
+
+def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
+    cmd = str(source_command or '').strip()
+    if any(cmd.startswith(prefix) for prefix in NPC_ACCEPT_PREFIXES):
+        return _npc_accept_commission(uid, u, cmd)
+    if cmd in NPC_SUBMIT_COMMANDS:
+        return _npc_submit_commission(uid, u, source_command=cmd)
+    if cmd in NPC_DROP_COMMANDS:
+        return _npc_drop_commission(uid, u)
+    return _npc_commission_board_text(uid, u, source_command=cmd)
 
 
 def _disaster_reply(uid: str, u: dict[str, Any], text: str) -> str:
@@ -3908,8 +4012,9 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
         or text.startswith(FISH_CHUM_PREFIXES)
+        or text.startswith(NPC_ACCEPT_PREFIXES)
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
         or text.startswith(SPECIALIZATION_PREFIXES)
@@ -3986,7 +4091,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _npc_visit_reply(u, text)
             elif text in NPC_WEEKLY_COMMANDS:
                 reply = _npc_weekly_story_reply(u)
-            elif text in NPC_COMMANDS:
+            elif text in NPC_COMMANDS or text in NPC_SUBMIT_COMMANDS or text in NPC_DROP_COMMANDS or text.startswith(NPC_ACCEPT_PREFIXES):
                 reply = _npc_commission(uid, u, source_command=text)
             elif text in DISASTER_COMMANDS:
                 reply = _disaster_reply(uid, u, text)
@@ -3998,7 +4103,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _buy(uid, u, text)
             elif text in SELL_COMMANDS or text.startswith(SELL_PREFIXES):
                 reply = _sell(uid, u, text)
-            elif text in ORDER_COMMANDS:
+            elif text in ORDER_COMMANDS or text.startswith('接订单 ') or text.startswith('接委托 ') or text.startswith('放弃订单') or text.startswith('放弃委托'):
                 reply = _npc_commission(uid, u, source_command=text)
             elif text in LOGISTICS_COMMANDS:
                 reply = _logistics_status(_logistics_order(data, _logistics_scope(ctx)), _bound_subgroup(uid, ctx))

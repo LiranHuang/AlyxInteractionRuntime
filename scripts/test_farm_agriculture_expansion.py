@@ -249,31 +249,61 @@ def test_today_order_event_text_is_displayed() -> None:
     assert '\n还缺：小麦×1' in reply
 
 
-def test_today_commission_uses_unified_display_format() -> None:
+def test_today_commission_board_displays_three_selectable_items() -> None:
     original_count = ironblood_farm._warehouse_count_base
     try:
         ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
-        user = {'npc_commission': {'date': ironblood_farm._today(), 'npc': '测试委托人', 'line': '这是一条测试委托剧情。', 'req': {'土豆': 2}, 'farm_coins': 20, 'done': False}, 'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
-        reply = ironblood_farm._npc_commission('u1', user)
+        user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        reply = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
     finally:
         ironblood_farm._warehouse_count_base = original_count
-    assert '【今日委托｜测试委托人】' in reply
-    assert '这是一条测试委托剧情。' in reply
-    assert '\n需求：土豆×2' in reply
-    assert '\n奖励：农场币 ' in reply
-    assert '\n还缺：土豆×2' in reply
+    assert '【今日委托板】' in reply
+    assert '1.' in reply and '2.' in reply and '3.' in reply
+    assert '接委托 <编号>' in reply
 
 
 def test_order_alias_is_merged_into_commission_with_note() -> None:
     original_count = ironblood_farm._warehouse_count_base
     try:
         ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
-        user = {'npc_commission': {'date': ironblood_farm._today(), 'npc': '测试委托人', 'line': '测试委托剧情', 'req': {'土豆': 2}, 'farm_coins': 20, 'done': False}, 'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
         reply = ironblood_farm._npc_commission('u1', user, source_command='农场订单')
     finally:
         ironblood_farm._warehouse_count_base = original_count
-    assert '【今日委托｜测试委托人】' in reply
+    assert '【今日委托板】' in reply
     assert '（订单已并入委托板）' in reply
+
+
+def test_commission_accept_submit_and_drop_flow() -> None:
+    original_count = ironblood_farm._warehouse_count_base
+    original_remove = ironblood_farm._warehouse_remove_bases
+    try:
+        have = {'土豆': 99, '小麦': 99, '番茄': 99, '玉米': 99, '水稻': 99, '胡萝卜': 99, '甜菜': 99, '鲤鱼': 99, '鲫鱼': 99, '鲈鱼': 99, '螺丝': 99}
+        ironblood_farm._warehouse_count_base = lambda _uid, name: int(have.get(name, 0))
+        ironblood_farm._warehouse_remove_bases = lambda *_args, **_kwargs: None
+        user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}, 'npc_commission_board': {
+            'date': ironblood_farm._today(),
+            'accepted_id': '',
+            'completed_ids': [],
+            'list': [
+                {'id': 'c1', 'npc': '测试A', 'line': 'A线', 'req': {'土豆': 1}, 'farm_coins': 20, 'done': False},
+                {'id': 'c2', 'npc': '测试B', 'line': 'B线', 'req': {'小麦': 1}, 'farm_coins': 22, 'done': False},
+                {'id': 'c3', 'npc': '测试C', 'line': 'C线', 'req': {'番茄': 1}, 'farm_coins': 24, 'done': False},
+            ],
+        }}
+        board = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
+        assert '【今日委托板】' in board
+        pick = ironblood_farm._npc_commission('u1', user, source_command='接委托 2')
+        assert '已接取 2 号委托' in pick
+        submit = ironblood_farm._npc_commission('u1', user, source_command='交委托')
+        assert '完成！' in submit
+        pick2 = ironblood_farm._npc_commission('u1', user, source_command='接委托 1')
+        assert '已接取 1 号委托' in pick2
+        drop = ironblood_farm._npc_commission('u1', user, source_command='放弃委托')
+        assert '已放弃当前委托' in drop
+    finally:
+        ironblood_farm._warehouse_count_base = original_count
+        ironblood_farm._warehouse_remove_bases = original_remove
 
 
 def test_order_streak_unlocks_title() -> None:
@@ -338,8 +368,9 @@ if __name__ == '__main__':
     test_today_order_and_commission_event_pools_are_expanded()
     test_farm_task_header_avoids_duplicate_default_title()
     test_today_order_event_text_is_displayed()
-    test_today_commission_uses_unified_display_format()
+    test_today_commission_board_displays_three_selectable_items()
     test_order_alias_is_merged_into_commission_with_note()
+    test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
