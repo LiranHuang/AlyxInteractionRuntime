@@ -198,10 +198,29 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
     assert ctx['status']['events'] == ctx['events']
 
 
+def test_storyline_catalog_exposes_chapter_animation_nodes():
+    profile = ups._default_profile('20003')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 82
+    aff['affinity_score'] = 82
+    aff['trust_score'] = 78
+    aff['chapter_progress'] = 70
+    aff['chapter'] = 4
+    ctx = ups.get_affinity_context(profile)
+    storyline = ctx['storyline']
+    assert storyline['chapter'] == 4
+    assert storyline['title'] == '偏心与依赖'
+    assert storyline['animation_node'] == 'chapter_4_special_bias'
+    assert storyline['animation_title'] == '只给你的反应'
+    assert storyline['eligible'] is True
+    assert any(node['scene_id'] == 'cat_toy_cardboard_castle' for node in storyline['next_nodes'])
+
+
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
+    test_storyline_catalog_exposes_chapter_animation_nodes()
     print('OK: affinity galgame relationship status verified')

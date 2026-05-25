@@ -173,6 +173,97 @@ _LEVEL_DISPLAY = {
 }
 
 
+CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
+    {
+        'chapter': 1,
+        'title': '初识与观察',
+        'theme': 'Alyx 开始认识你，但仍保持距离。',
+        'required_affinity': 50,
+        'required_trust': 50,
+        'progress_range': (0, 19),
+        'animation_node': 'chapter_1_first_observe',
+        'animation_title': '第一次被 Alyx 记住',
+        'animation_prompt': '房间角落或窗边，Alyx 猫耳微竖，手里拿着用户送的小鱼干，警惕又好奇，cinematic anime, soft lighting, SFW。',
+        'nodes': (
+            {'scene_id': 'first_normal_interaction', 'title': '第一次正常互动', 'progress': 3, 'trigger_tags': ('trust_build',)},
+            {'scene_id': 'cat_feed_dried_fish', 'title': '投喂小鱼干', 'progress': 5, 'trigger_tags': ('gift_feed',)},
+            {'scene_id': 'chapter_1_first_observe', 'title': '第一次被 Alyx 记住', 'progress': 18, 'trigger_tags': ('gift_feed', 'trust_build')},
+        ),
+    },
+    {
+        'chapter': 2,
+        'title': '习惯你的存在',
+        'theme': 'Alyx 开始习惯你的出现，回应更自然。',
+        'required_affinity': 60,
+        'required_trust': 55,
+        'progress_range': (20, 39),
+        'animation_node': 'chapter_2_familiar_presence',
+        'animation_title': '熟悉的气味',
+        'animation_prompt': 'Alyx 坐在用户旁边，抱着零食或玩具，尾巴轻轻碰到身边的位置，表情比之前放松，cinematic anime, warm light, SFW。',
+        'nodes': (
+            {'scene_id': 'familiar_scent_01', 'title': '熟悉的气味', 'progress': 24, 'trigger_tags': ('gift_feed', 'quality_companionship')},
+            {'scene_id': 'cat_toy_teaser_wand', 'title': '一起玩逗猫棒', 'progress': 28, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'chapter_2_familiar_presence', 'title': '习惯你的存在', 'progress': 38, 'trigger_tags': ('quality_companionship', 'trust_build')},
+        ),
+    },
+    {
+        'chapter': 3,
+        'title': '信任建立',
+        'theme': 'Alyx 不只是接受投喂，而是开始信任你。',
+        'required_affinity': 70,
+        'required_trust': 65,
+        'progress_range': (40, 59),
+        'animation_node': 'chapter_3_trust_bridge',
+        'animation_title': '信任之桥',
+        'animation_prompt': '夜晚窗边或安静房间里，Alyx 放下戒备，靠近一点坐下，猫耳放松，像是在认真听用户说话，cinematic anime, emotional, SFW。',
+        'nodes': (
+            {'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'progress': 40, 'trigger_tags': ('care_support', 'trust_build')},
+            {'scene_id': 'conflict_repair_01', 'title': '关系修复', 'progress': 48, 'trigger_tags': ('trust_build',)},
+            {'scene_id': 'chapter_3_trust_bridge', 'title': '放下戒备', 'progress': 58, 'trigger_tags': ('care_support', 'trust_build')},
+        ),
+    },
+    {
+        'chapter': 4,
+        'title': '偏心与依赖',
+        'theme': 'Alyx 对你明显区别对待，出现偏心和依赖感。',
+        'required_affinity': 80,
+        'required_trust': 75,
+        'progress_range': (60, 79),
+        'animation_node': 'chapter_4_special_bias',
+        'animation_title': '只给你的反应',
+        'animation_prompt': 'Alyx 把纸箱城堡、毛毯或专属位置让给用户，表面嘴硬，动作却明显偏心，cinematic anime, cozy room, SFW。',
+        'nodes': (
+            {'scene_id': 'special_bias_01', 'title': '只给你的反应', 'progress': 64, 'trigger_tags': ('quality_companionship', 'promise_kept')},
+            {'scene_id': 'cat_toy_cardboard_castle', 'title': '占领纸箱城堡', 'progress': 70, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'chapter_4_special_bias', 'title': '偏心与依赖', 'progress': 78, 'trigger_tags': ('quality_companionship', 'trust_build')},
+        ),
+    },
+    {
+        'chapter': 5,
+        'title': '专属羁绊',
+        'theme': '进入个人专属路线，Alyx 承认你是特别的人。',
+        'required_affinity': 90,
+        'required_trust': 85,
+        'progress_range': (80, 100),
+        'animation_node': 'chapter_5_exclusive_bond',
+        'animation_title': '专属羁绊',
+        'animation_prompt': 'Alyx 主动靠近，在柔和灯光下看向用户，背景里有此前互动留下的小鱼干包装、毛线球、纸箱城堡或紫色心情，cinematic anime, intimate but SFW, non-explicit。',
+        'nodes': (
+            {'scene_id': 'exclusive_bond_01', 'title': '专属羁绊', 'progress': 84, 'trigger_tags': ('promise_kept', 'trust_build')},
+            {'scene_id': 'purple_mood_memory_01', 'title': '紫色心情纪念', 'progress': 92, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'chapter_5_exclusive_bond', 'title': '特别的人', 'progress': 100, 'trigger_tags': ('trust_build', 'care_support')},
+        ),
+    },
+)
+
+
+_SCENE_TITLE_BY_ID = {
+    str(node['scene_id']): str(node['title'])
+    for chapter in CHAPTER_STORYLINE
+    for node in chapter.get('nodes', ())
+}
+
+
 def _normalize_event_key(value: str) -> str:
     return re.sub(r'[^a-z0-9_]+', '_', str(value or '').strip().lower()).strip('_')[:48]
 
@@ -204,6 +295,50 @@ def _ensure_relationship_events(aff: dict[str, Any]) -> dict[str, Any]:
     events = aff.get('relationship_events') if isinstance(aff.get('relationship_events'), dict) else {}
     aff['relationship_events'] = events
     return events
+
+
+def _chapter_storyline_for_progress(progress: int) -> dict[str, Any]:
+    cp = max(0, min(100, int(progress or 0)))
+    for chapter in CHAPTER_STORYLINE:
+        low, high = chapter.get('progress_range', (0, 100))
+        if int(low) <= cp <= int(high):
+            return chapter
+    return CHAPTER_STORYLINE[-1]
+
+
+def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
+    score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    trust = int(aff.get('trust_score', 50) or 50)
+    progress = int(aff.get('chapter_progress', 0) or 0)
+    chapter = _chapter_storyline_for_progress(progress)
+    nodes = list(chapter.get('nodes', ()) or [])
+    next_nodes = [n for n in nodes if int(n.get('progress', 0) or 0) >= progress][:3]
+    if not next_nodes:
+        next_nodes = nodes[-2:]
+    unlocked_ids = {str(x.get('scene_id') or '') for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict)}
+    animation_node = str(chapter.get('animation_node') or '')
+    animation_unlocked = bool(animation_node and animation_node in unlocked_ids)
+    return {
+        'chapter': int(chapter.get('chapter', 1) or 1),
+        'title': str(chapter.get('title') or ''),
+        'theme': str(chapter.get('theme') or ''),
+        'required_affinity': int(chapter.get('required_affinity', 50) or 50),
+        'required_trust': int(chapter.get('required_trust', 50) or 50),
+        'eligible': bool(score >= int(chapter.get('required_affinity', 50) or 50) and trust >= int(chapter.get('required_trust', 50) or 50)),
+        'animation_node': animation_node,
+        'animation_title': str(chapter.get('animation_title') or ''),
+        'animation_prompt': str(chapter.get('animation_prompt') or ''),
+        'animation_unlocked': animation_unlocked,
+        'next_nodes': [
+            {
+                'scene_id': str(n.get('scene_id') or ''),
+                'title': str(n.get('title') or ''),
+                'progress': int(n.get('progress', 0) or 0),
+                'trigger_tags': [str(x) for x in n.get('trigger_tags', ())],
+            }
+            for n in next_nodes
+        ],
+    }
 
 
 def _relationship_state(aff: dict[str, Any]) -> dict[str, Any]:
@@ -327,6 +462,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     daily_delta = int(aff.get('daily_delta_total', 0) or 0)
     chapter = int(aff.get('chapter', 1) or 1)
     chapter_progress = int(aff.get('chapter_progress', 0) or 0)
+    storyline = _storyline_context(aff)
     status = {
         'level': level,
         'level_label': relationship['stage'],
@@ -343,6 +479,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'chapter': chapter,
         'chapter_progress': chapter_progress,
         'visible_status': f"关系：{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(daily_delta)}）",
+        'storyline': storyline,
     }
     return {
         'score': score,
@@ -354,7 +491,8 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'events': relationship['events'],
         'recent_change': relationship['recent_change'],
         'status': status,
-        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。",
+        'storyline': storyline,
+        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；当前章节=第{storyline['chapter']}章《{storyline['title']}》；章节动画节点={storyline['animation_node']}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。",
     }
 
 
@@ -386,7 +524,7 @@ _CAT_SCENE_DISPLAY = {
 }
 
 _SCENE_DISPLAY = {
-    'trust_bridge_01': '信任之桥',
+    **_SCENE_TITLE_BY_ID,
     'bond_night_01': '羁绊夜谈',
     'test_scene': '测试场景',
 }
@@ -436,8 +574,10 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
         f"关系路线：{relationship['route']}",
         f"关系标签：{'、'.join(relationship['tags'])}",
         f"最近变化：{relationship['recent_change']}",
-        f"剧情进度：{_display_chapter(aff.get('chapter', 1))} · {int(aff.get('chapter_progress', 0) or 0)}%",
+        f"剧情进度：{_display_chapter(_storyline_context(aff)['chapter'])}《{_storyline_context(aff)['title']}》 · {int(aff.get('chapter_progress', 0) or 0)}%",
     ]
+    storyline = _storyline_context(aff)
+    lines.append(f"章节动画：{storyline['animation_title']}（{'已解锁' if storyline['animation_unlocked'] else '待解锁'}）")
     if relationship['events']:
         lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
     if include_score:

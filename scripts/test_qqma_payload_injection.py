@@ -135,6 +135,21 @@ def main() -> None:
             'chapter': 2,
             'chapter_progress': 40,
             'recent_change': '用户希望关闭自动回复，好感度轻微下降' * 20,
+            'storyline': {
+                'chapter': 3,
+                'title': '信任建立',
+                'theme': 'Alyx 不只是接受投喂，而是开始信任你。',
+                'required_affinity': 70,
+                'required_trust': 65,
+                'animation_node': 'chapter_3_trust_bridge',
+                'animation_title': '信任之桥',
+                'animation_prompt': '夜晚窗边，Alyx 放下戒备，靠近一点坐下，猫耳放松，cinematic anime, SFW。',
+                'animation_unlocked': False,
+                'next_nodes': [
+                    {'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'progress': 40},
+                    {'scene_id': 'conflict_repair_01', 'title': '关系修复', 'progress': 48},
+                ],
+            },
         },
     }
     long_payload['user_profile_context']['profile_summary'] = '\n'.join([
@@ -148,7 +163,9 @@ def main() -> None:
     assert len(long_message) < 6000, 'prompt builder should stay under worker blind-compaction threshold'
     assert '【当前用户消息】\n这条消息必须保留在尾部' in long_message, 'current message must survive compact profile injection'
     assert '关系评价: 关系：普通；好感度=57（今日 +1）；信任=62；心情=平稳；路线=共通线；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
-    assert '剧情进度: Chapter 2 · 40%' in long_message, 'galgame chapter progress missing from prompt injection'
+    assert '剧情进度: 第 3 章《信任建立》 · 40%' in long_message, 'galgame chapter progress missing from prompt injection'
+    assert '章节主线: 第3章《信任建立》' in long_message, 'chapter storyline missing from prompt injection'
+    assert '章节动画: 每章必须有 image2 情景动画节点；当前节点=chapter_3_trust_bridge《信任之桥》（待解锁）' in long_message, 'chapter image2 animation node missing from prompt injection'
     assert '关键记忆: 记得第一次好感提升、记得被投喂过' in long_message, 'galgame events missing from prompt injection'
     assert '关系最近变化:' in long_message and '…' in long_message, 'long relationship change should be clipped cleanly'
     assert long_message.count('关系最近变化:') == 1, 'relationship recent-change should not be duplicated in profile_summary'
@@ -256,7 +273,8 @@ def main() -> None:
     assert 'before calling image_generate' in group_system, 'image generation affinity gate missing from system prompt'
     assert 'affinity_level best_friend or soulmate' in group_system, 'image generation best_friend gate missing from system prompt'
     assert 'lower affinity should answer with text only' in group_system, 'lower-affinity image generation denial missing from system prompt'
-    assert 'QQMA should use image2/image_generate to create one SFW cinematic cutscene' in group_system, 'galgame cutscene generation rule missing'
+    assert 'every chapter has exactly one required image2/image_generate SFW cinematic cutscene node' in group_system, 'per-chapter cutscene requirement missing'
+    assert 'QQMA should use image2/image_generate to create the chapter scene before replying' in group_system, 'galgame cutscene generation rule missing'
     assert 'affinity.scene_id plus event_type relationship_positive or relationship_negative' in group_system, 'key story node definition missing'
     assert 'Cutscene generation is allowed only for affinity_level close, best_friend, or soulmate' in group_system, 'cutscene affinity gate missing'
     assert 'do not block the affinity update' in group_system, 'cutscene generation failure isolation missing'
