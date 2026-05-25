@@ -96,6 +96,7 @@ ADMIN_REBIND_PREFIXES = ('代换绑WOTB账号', '代换绑wotb账号', '代换�
 ADMIN_UNBIND_PREFIXES = ('解除WOTB绑定', '解除wotb绑定', '解除坦闪绑定', '解除账号绑定', '代解绑WOTB账号', '代解绑坦闪账号', '代解绑账号')
 REFRESH_PREFIXES = ('刷新我的战绩', '刷新我的WOTB', '刷新WOTB', '刷新战绩')
 COMPARE_REFRESH_PREFIXES = ('刷新对比', '强制对比', '刷新战绩对比')
+STRICT_WOTB_NICKNAME_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.\-]{1,31}$')
 REFRESH_IDENTITY_INDEX_COMMANDS = {'刷新群身份索引'}
 AUTO_BIND_CONFIRM_PATTERNS = ('确认绑定', '绑定这个', '就这个', '是我的')
 AUTO_BIND_PROXY_PATTERNS = ('替他确认绑定', '确认给他绑定', '帮他绑定这个')
@@ -1525,6 +1526,33 @@ def _parse_server_and_name(raw: str) -> tuple[str | None, str]:
     return None, text
 
 
+def _is_strict_queryable_game_nickname(value: str) -> bool:
+    raw = str(value or '').strip()
+    if not raw:
+        return False
+    if any(ch.isspace() for ch in raw):
+        return False
+    return bool(STRICT_WOTB_NICKNAME_PATTERN.fullmatch(raw))
+
+
+def _parse_strict_prefixed_player_query(raw: str, prefixes: tuple[str, ...]) -> tuple[str, str | None] | None:
+    text = str(raw or '').strip()
+    prefix = next((p for p in prefixes if text.startswith(p)), None)
+    if not prefix:
+        return None
+    tail = str(text[len(prefix):] or '').strip()
+    if not tail:
+        return None
+    server, query = _parse_server_and_name(tail)
+    division_hint, query2 = _extract_division_hint_and_query(query)
+    if division_hint:
+        query = str(query2 or '').strip()
+    if not _is_strict_queryable_game_nickname(query):
+        _log('wotb_query_strict_gate_rejected', {'raw_content': text[:160], 'prefix': prefix, 'query': str(query or '')[:80], 'server': normalize_server(str(server or '')) if server else None})
+        return None
+    return query, server
+
+
 def _extract_division_hint_and_query(target_text: str) -> tuple[str, str]:
     raw = str(target_text or '').strip()
     if not raw:
@@ -1575,24 +1603,10 @@ def _parse_generic_query_command(text: str) -> tuple[str, str | None] | None:
         return None
     if any(raw.startswith(p) for p in (QUERY_PREFIXES + CLAN_QUERY_PREFIXES + BIND_PREFIXES + ADMIN_BIND_PREFIXES + ADMIN_REBIND_PREFIXES + ADMIN_UNBIND_PREFIXES + FORCE_REFRESH_PREFIXES + DELETE_BIND_PREFIXES + REFRESH_PREFIXES + COMPARE_REFRESH_PREFIXES + CLAN_REFRESH_PREFIXES)):
         return None
-    for p in GENERIC_QUERY_PREFIXES:
-        if not raw.startswith(p):
-            continue
-        if p == '查' and raw.startswith('查看'):
-            return None
-        tail = raw[len(p):].strip()
-        if not tail:
-            return None
-        server, query = _parse_server_and_name(tail)
-        division_hint, query2 = _extract_division_hint_and_query(query)
-        query = str(query2 or '').strip()
-        if not query:
-            return None
-        if division_hint:
-            _log('wotb_query_division_prefix_detected', {'raw_target': tail[:120], 'division_hint': division_hint, 'nickname_query': query, 'target_type': 'player'})
-            _log('wotb_query_game_id_extracted_from_prefixed_text', {'raw_target': tail[:120], 'division_hint': division_hint, 'nickname_query': query, 'target_type': 'player'})
-        return query, server
-    return None
+    parsed = _parse_strict_prefixed_player_query(raw, GENERIC_QUERY_PREFIXES)
+    if not parsed:
+        return None
+    return parsed
 
 
 def _looks_like_clan_tag_query(query: str) -> bool:
@@ -3378,7 +3392,13 @@ def _looks_like_wotb_command(text: str, context: dict[str, Any]) -> bool:
         REFRESH_PREFIXES,
         COMPARE_REFRESH_PREFIXES,
     ]
-    if any(text.startswith(prefix) for prefixes in prefix_groups for prefix in prefixes):
+    if any(text.startswith(prefix) for prefix in QUERY_PREFIXES):
+        if _parse_strict_prefixed_player_query(text, QUERY_PREFIXES):
+            return True
+        return False
+    if _parse_strict_prefixed_player_query(text, GENERIC_QUERY_PREFIXES):
+        return True
+    if any(text.startswith(prefix) for prefixes in prefix_groups[1:] for prefix in prefixes):
         return True
     if any(text.startswith(prefix) for prefix in DELEGATE_BIND_PREFIXES):
         return True
@@ -3614,8 +3634,13 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
 
     for prefix in QUERY_PREFIXES:
         if text.startswith(prefix):
+            parsed = _parse_strict_prefixed_player_query(text, QUERY_PREFIXES)
+            if not parsed:
+                _log('wotb_query_strict_gate_skipped', {'raw_content': text[:160], 'prefix': prefix})
+                return None
+            query, server = parsed
             try:
-                return _query_player(ctx, text[len(prefix):].strip(), force_refresh=False)
+                return _query_by_name(ctx, query, server, force_refresh=False)
             except BlitzStarsUnavailable:
                 return 'BlitzStars 暂时查不到这个账号喵，稍后再试。'
 
