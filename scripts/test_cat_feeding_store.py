@@ -127,6 +127,8 @@ def main() -> None:
             lines = '\n'.join(cat_feeding.injection_lines(missing))
             assert '当前库存: 无' in lines
             assert '官方商店: 猫猫士多店' in lines
+            assert '日常互动: 用户平时可以购买零食/玩具来投喂、逗猫、陪 Alyx 玩' in lines
+            assert '普通日常投喂可 item_changes 消耗道具但 affinity 保持 casual/0' in lines
             assert 'V3好感联动' in lines
             assert 'reason_tag=gift_feed' in lines
             assert '不代表好感度一定增加' not in lines
