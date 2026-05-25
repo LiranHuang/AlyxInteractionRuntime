@@ -71,6 +71,9 @@ FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小
 BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
 SPECIALIZATION_COMMANDS = {'农场专精', '铁血农场专精'}
 NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托', '接委托', '交委托', '接订单', '交订单'}
+NPC_STATUS_COMMANDS = {'农场NPC'}
+NPC_VISIT_COMMANDS = {'农场来访', '接待来访', '婉拒来访'}
+NPC_WEEKLY_COMMANDS = {'农场周闻'}
 PROCESS_COMMANDS = {'农场加工', '加工'}
 DISASTER_COMMANDS = {'农场灾害', '农场保险', '购买保险'}
 HOUSE_COMMANDS = {'农场小屋', '我的小屋', '小屋'}
@@ -762,7 +765,7 @@ def _new_user(uid: str, name: str) -> dict[str, Any]:
     return {
         'user_id': uid, 'name': name, 'farm_coins': INITIAL_FARM_COINS, 'energy_date': '', 'energy': DAILY_ENERGY, 'energy_updated_at': beijing_iso(),
         'inventory_migrated_to_warehouse': True, 'fields': _starter_fields(), 'dex': {}, 'stats': {}, 'buffs': {}, 'permanent': {},
-        'buildings': {}, 'house': {}, 'specialization': '', 'npc_commission': {}, 'insurance_date': '',
+        'buildings': {}, 'house': {}, 'specialization': '', 'npc_commission': {}, 'npc_meta': {}, 'insurance_date': '',
         'title': '新手农夫', 'order': {}, 'withdraw_daily': {}, 'created_at': beijing_iso(), 'updated_at': beijing_iso(),
     }
 
@@ -2295,6 +2298,123 @@ def _commission_alias_note(source_command: str) -> str:
     return '\n（订单已并入委托板）' if str(source_command or '').strip() in ORDER_ALIAS_TO_COMMISSION_COMMANDS else ''
 
 
+def _npc_meta(u: dict[str, Any]) -> dict[str, Any]:
+    meta = u.setdefault('npc_meta', {})
+    if not isinstance(meta, dict):
+        meta = {}
+        u['npc_meta'] = meta
+    aff = meta.setdefault('affinity', {})
+    if not isinstance(aff, dict):
+        aff = {}
+        meta['affinity'] = aff
+    visit = meta.setdefault('visit', {'active': None, 'last_trigger_at': '', 'today_count': 0, 'today': _today()})
+    if not isinstance(visit, dict):
+        visit = {'active': None, 'last_trigger_at': '', 'today_count': 0, 'today': _today()}
+        meta['visit'] = visit
+    weekly = meta.setdefault('weekly_story', {'week_key': '', 'stage_flags': {'mon': False, 'wed': False, 'sun': False}, 'ending_claimed': False})
+    if not isinstance(weekly, dict):
+        weekly = {'week_key': '', 'stage_flags': {'mon': False, 'wed': False, 'sun': False}, 'ending_claimed': False}
+        meta['weekly_story'] = weekly
+    return meta
+
+
+def _npc_relation_level(score: int) -> str:
+    if score >= 50:
+        return '朋友'
+    if score >= 20:
+        return '熟悉'
+    return '陌生'
+
+
+def _npc_status(u: dict[str, Any]) -> str:
+    meta = _npc_meta(u)
+    aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
+    rows = [('laozhou', '老周（渔夫）'), ('miaomiao', '喵喵（黑市猫娘）'), ('laotie', '老铁（后勤）')]
+    lines = ['【铁血农场｜NPC关系】']
+    for key, name in rows:
+        score = int(aff.get(key, 0) or 0)
+        lines.append(f'- {name}：{_npc_relation_level(score)}（好感 {score}）')
+    return '\n'.join(lines)
+
+
+def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
+    meta = _npc_meta(u)
+    visit = meta.get('visit') if isinstance(meta.get('visit'), dict) else {}
+    today = _today()
+    if str(visit.get('today') or '') != today:
+        visit['today'] = today
+        visit['today_count'] = 0
+    active = visit.get('active') if isinstance(visit.get('active'), dict) else None
+    cmd = str(text or '').strip()
+    if cmd == '农场来访':
+        if active:
+            return f"【农场来访】{active.get('npc_name', '访客')}：{active.get('line', '')}\n可用：接待来访 / 婉拒来访"
+        if int(visit.get('today_count', 0) or 0) >= 3:
+            return '【农场来访】今天已经没有新的访客了喵。'
+        candidates = [
+            {'npc_id': 'laozhou', 'npc_name': '老周', 'line': '老周扛着渔网来问：要不要帮我清点今天的鱼获？', 'coin': 16, 'aff': 3},
+            {'npc_id': 'miaomiao', 'npc_name': '喵喵', 'line': '喵喵抱着纸箱凑过来：我这里有点临时活，接不接？', 'coin': 14, 'aff': 3},
+            {'npc_id': 'laotie', 'npc_name': '老铁', 'line': '老铁翻着账本叹气：仓库盘点缺人，来搭把手？', 'coin': 18, 'aff': 2},
+        ]
+        pick = random.SystemRandom().choice(candidates)
+        visit['active'] = pick
+        visit['today_count'] = int(visit.get('today_count', 0) or 0) + 1
+        visit['last_trigger_at'] = beijing_iso()
+        u['updated_at'] = beijing_iso()
+        return f"【农场来访】{pick['npc_name']}来访：{pick['line']}\n可用：接待来访 / 婉拒来访"
+    if not active:
+        return '当前没有待处理来访，发送「农场来访」看看今天谁会来。'
+    if cmd == '婉拒来访':
+        who = str(active.get('npc_name') or '访客')
+        visit['active'] = None
+        u['updated_at'] = beijing_iso()
+        return f'你婉拒了 {who} 的来访，对方点点头离开了。'
+    if cmd == '接待来访':
+        who = str(active.get('npc_name') or '访客')
+        coin = int(active.get('coin', 12) or 12)
+        aff_delta = int(active.get('aff', 2) or 2)
+        npc_id = str(active.get('npc_id') or '')
+        _add_farm_coins(u, coin)
+        aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
+        aff[npc_id] = int(aff.get(npc_id, 0) or 0) + aff_delta
+        visit['active'] = None
+        _stat(u, 'npc_visits_hosted')
+        u['updated_at'] = beijing_iso()
+        return f'你接待了 {who}，获得农场币 {coin}，{who} 好感 +{aff_delta}。'
+    return '可用：农场来访 / 接待来访 / 婉拒来访'
+
+
+def _npc_weekly_story_reply(u: dict[str, Any]) -> str:
+    meta = _npc_meta(u)
+    weekly = meta.get('weekly_story') if isinstance(meta.get('weekly_story'), dict) else {}
+    now = beijing_now()
+    week_key = now.strftime('%G-W%V')
+    if str(weekly.get('week_key') or '') != week_key:
+        weekly['week_key'] = week_key
+        weekly['stage_flags'] = {'mon': False, 'wed': False, 'sun': False}
+        weekly['ending_claimed'] = False
+    flags = weekly.get('stage_flags') if isinstance(weekly.get('stage_flags'), dict) else {'mon': False, 'wed': False, 'sun': False}
+    wd = int(now.weekday())
+    if wd == 0:
+        flags['mon'] = True
+    elif wd == 2:
+        flags['wed'] = True
+    elif wd >= 5:
+        flags['sun'] = True
+    weekly['stage_flags'] = flags
+    done = [k for k in ('mon', 'wed', 'sun') if flags.get(k)]
+    lines = ['【铁血农场｜农场周闻】', f"本周进度：{len(done)}/3（周一/周三/周末）"]
+    lines.append(f"- 周一引子：{'已解锁' if flags.get('mon') else '未解锁'}")
+    lines.append(f"- 周三冲突：{'已解锁' if flags.get('wed') else '未解锁'}")
+    lines.append(f"- 周末收束：{'已解锁' if flags.get('sun') else '未解锁'}")
+    if len(done) == 3 and not bool(weekly.get('ending_claimed', False)):
+        _add_farm_coins(u, 28)
+        weekly['ending_claimed'] = True
+        lines.append('周闻三段已完成：获得周结奖励 农场币 28。')
+    u['updated_at'] = beijing_iso()
+    return '\n'.join(lines)
+
+
 def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
     today = _today()
     commission = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and u.get('npc_commission', {}).get('date') == today else _daily_commission(uid, today)
@@ -3788,7 +3908,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
         or text.startswith(FISH_CHUM_PREFIXES)
         or text.startswith(SELL_PREFIXES)
         or text.startswith(BUILDING_UPGRADE_PREFIXES)
@@ -3860,6 +3980,12 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _choose_specialization(u, text)
             elif text in PROCESS_COMMANDS or text.startswith(PROCESS_PREFIXES):
                 reply = _process_reply(uid, u, text)
+            elif text in NPC_STATUS_COMMANDS:
+                reply = _npc_status(u)
+            elif text in NPC_VISIT_COMMANDS:
+                reply = _npc_visit_reply(u, text)
+            elif text in NPC_WEEKLY_COMMANDS:
+                reply = _npc_weekly_story_reply(u)
             elif text in NPC_COMMANDS:
                 reply = _npc_commission(uid, u, source_command=text)
             elif text in DISASTER_COMMANDS:

@@ -292,6 +292,23 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_npc_status_visit_and_weekly_story_commands() -> None:
+    user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'npc_meta': {}}
+    status = ironblood_farm._npc_status(user)
+    assert '【铁血农场｜NPC关系】' in status
+    assert '老周（渔夫）' in status
+
+    visit = ironblood_farm._npc_visit_reply(user, '农场来访')
+    assert '【农场来访】' in visit
+    hosted = ironblood_farm._npc_visit_reply(user, '接待来访')
+    assert '获得农场币' in hosted
+    assert user['farm_coins'] > 0
+
+    weekly = ironblood_farm._npc_weekly_story_reply(user)
+    assert '【铁血农场｜农场周闻】' in weekly
+    assert '本周进度：' in weekly
+
+
 def test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp() -> None:
     user = {'specialization': '种植户', 'skills': {'fishing': 999}}
     exp, level = ironblood_farm._gain_skill(user, 'fishing')
@@ -324,5 +341,6 @@ if __name__ == '__main__':
     test_today_commission_uses_unified_display_format()
     test_order_alias_is_merged_into_commission_with_note()
     test_order_streak_unlocks_title()
+    test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')
