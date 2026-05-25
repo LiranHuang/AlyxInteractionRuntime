@@ -22,7 +22,9 @@ OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 DEFAULT_TTL_SECONDS = 3
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AFFINITY_DEFAULT_SCORE = 50
-AFFINITY_DISPLAY_RE = re.compile(r'\s*[（(]\s*好感度\s*[:：]\s*\d+\s*(?:[,，]\s*[^）)]{1,20})?\s*[）)]\s*$')
+AFFINITY_DISPLAY_RE = re.compile(
+    r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
+)
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -157,7 +159,7 @@ def _with_affinity_display(text: str, *, target_id: str, is_group: bool, context
     if is_system_master(uid):
         return body
     score, stage = _affinity_display_for_user(uid)
-    return f'{body}\n(好感度:{score}, {stage})'
+    return f'{body}\n（关系：{stage}｜好感度 {score}）'
 
 
 def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = None) -> tuple[str, bool]:
