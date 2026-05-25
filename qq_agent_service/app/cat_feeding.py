@@ -153,7 +153,8 @@ def _product_for_change(row: dict[str, Any]) -> dict[str, Any] | None:
     if item_key in CAT_FEEDING_ITEM_IDS:
         slug = item_key.split(':', 1)[1]
         return next((p for p in CAT_FEEDING_PRODUCTS if str(p.get('slug') or '') == slug), None)
-    return find_product(str(row.get('name') or row.get('item') or '').strip())
+    # compatibility: accept both legacy and newer key styles
+    return find_product(str(row.get('name') or row.get('item') or row.get('item_name') or '').strip())
 
 
 def normalize_item_changes(value: Any) -> list[dict[str, Any]]:
@@ -166,7 +167,7 @@ def normalize_item_changes(value: Any) -> list[dict[str, Any]]:
         if not product:
             continue
         try:
-            delta = int(raw.get('delta', raw.get('count_delta', 0)) or 0)
+            delta = int(raw.get('delta', raw.get('count_delta', raw.get('change', 0))) or 0)
         except Exception:
             delta = 0
         if delta == 0:

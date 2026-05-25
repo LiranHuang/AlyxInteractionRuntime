@@ -94,6 +94,12 @@ def main() -> None:
             applied = cat_feeding.apply_item_changes_from_qqma('u-cat', changes, source='unit_test')
             assert applied.get('applied') is True
             assert cat_feeding.injection_context('u-cat').get('total_count') == 1
+
+            # compatibility: qqma may emit item_name/change instead of name/delta
+            compat_changes = [{'item_name': '小鱼干', 'change': -1, 'reason': 'compat_field_names'}]
+            compat_applied = cat_feeding.apply_item_changes_from_qqma('u-cat', compat_changes, source='unit_test')
+            assert compat_applied.get('applied') is True
+            assert cat_feeding.injection_context('u-cat').get('total_count') == 0
             blocked = cat_feeding.apply_item_changes_from_qqma('u-empty', changes, source='unit_test')
             assert blocked.get('applied') is False
             assert 'insufficient item' in str(blocked.get('reason') or '')
