@@ -214,6 +214,10 @@ def test_storyline_catalog_exposes_chapter_animation_nodes():
     assert storyline['animation_title'] == '只给你的反应'
     assert storyline['eligible'] is True
     assert any(node['scene_id'] == 'cat_toy_cardboard_castle' for node in storyline['next_nodes'])
+    assert '下一段可能和' in storyline['next_hint']
+    assert '未解锁回忆线索' in storyline['memory_hint']
+    assert storyline['weekly_goal']
+    assert '不要每次回复都提示' in storyline['natural_hint']
 
 
 if __name__ == '__main__':

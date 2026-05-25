@@ -190,6 +190,8 @@ def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
         animation_state = '已解锁' if bool(storyline.get('animation_unlocked')) else '待解锁'
         lines.append('章节主线: ' + _clip_complete_text(f"第{storyline.get('chapter', chapter or 1)}章《{storyline.get('title', '')}》；主题={storyline.get('theme', '')}；达成条件=好感{storyline.get('required_affinity', '')}/信任{storyline.get('required_trust', '')}；下一节点={ '、'.join(node_bits) if node_bits else '暂无'}", 360))
         lines.append('章节动画: ' + _clip_complete_text(f"每章必须有 image2 情景动画节点；当前节点={storyline.get('animation_node', '')}《{storyline.get('animation_title', '')}》（{animation_state}）；画面提示={storyline.get('animation_prompt', '')}", 420))
+        if str(storyline.get('natural_hint') or '').strip():
+            lines.append('探索提示策略: ' + _clip_complete_text(str(storyline.get('natural_hint') or ''), 300))
     if events:
         lines.append('关键记忆: ' + _clip_complete_text('、'.join(events[:5]), 220))
     if recent_change:

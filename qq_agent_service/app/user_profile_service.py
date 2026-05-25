@@ -306,6 +306,65 @@ def _chapter_storyline_for_progress(progress: int) -> dict[str, Any]:
     return CHAPTER_STORYLINE[-1]
 
 
+_TAG_HINTS = {
+    'gift_feed': '认真投喂一次猫猫士多店里的零食，重点是自然互动，不是刷数量。',
+    'quality_companionship': '用玩具陪 Alyx 玩一会儿，或者给她一个舒服的陪伴场景。',
+    'trust_build': '做一次可靠、真诚、不催促的互动，让 Alyx 觉得你说到做到。',
+    'care_support': '在合适的时候安慰或陪伴 Alyx，别急着推进关系。',
+    'promise_kept': '完成一个之前答应过的小约定。',
+}
+
+
+def _node_hint(node: dict[str, Any] | None, chapter: dict[str, Any]) -> str:
+    n = node if isinstance(node, dict) else {}
+    title = str(n.get('title') or chapter.get('animation_title') or chapter.get('title') or '下一段回忆')
+    tags = [str(x) for x in (n.get('trigger_tags') or ()) if str(x).strip()]
+    if tags:
+        hint = _TAG_HINTS.get(tags[0], '')
+        if hint:
+            return f"下一段可能和「{title}」有关：{hint}"
+    ch = int(chapter.get('chapter', 1) or 1)
+    if ch <= 2:
+        return f"下一段可能和「{title}」有关：试试自然投喂、陪玩，或者认真聊一次。"
+    if ch == 3:
+        return f"下一段可能和「{title}」有关：多一些安慰、陪伴或信任建立，比刷道具更重要。"
+    if ch == 4:
+        return f"下一段可能和「{title}」有关：留意“只给你的反应”和长期陪伴。"
+    return f"下一段可能和「{title}」有关：把已经共同经历过的回忆串起来，别急着刷进度。"
+
+
+def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: list[dict[str, Any]], animation_unlocked: bool) -> dict[str, str]:
+    score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    trust = int(aff.get('trust_score', 50) or 50)
+    required_affinity = int(chapter.get('required_affinity', 50) or 50)
+    required_trust = int(chapter.get('required_trust', 50) or 50)
+    missing: list[str] = []
+    if score < required_affinity:
+        missing.append(f"好感还差 {required_affinity - score}")
+    if trust < required_trust:
+        missing.append(f"信任还差 {required_trust - trust}")
+    next_node = next_nodes[0] if next_nodes else {}
+    base_hint = _node_hint(next_node, chapter)
+    if missing:
+        next_hint = f"{base_hint}（{ '，'.join(missing) }）"
+    elif not animation_unlocked:
+        next_hint = f"{base_hint} 达成后会接近本章动画「{chapter.get('animation_title', '')}」。"
+    else:
+        next_hint = f"本章动画已解锁。可以继续推进下一段更深的关系节点。"
+    locked_title = str((next_node or {}).get('title') or chapter.get('animation_title') or '下一段回忆')
+    memory_hint = f"未解锁回忆线索：第 {chapter.get('chapter', 1)} 章还有一段和「{locked_title}」有关的回忆。"
+    weekly_goal = _TAG_HINTS.get(str(((next_node or {}).get('trigger_tags') or [''])[0]), '') if next_node else ''
+    if not weekly_goal:
+        weekly_goal = base_hint.split('：', 1)[-1]
+    natural_hint = f"如果用户在探索关系进度，可偶尔自然暗示：{base_hint} 不要每次回复都提示，也不要直接剧透完整触发条件。"
+    return {
+        'next_hint': next_hint,
+        'memory_hint': memory_hint,
+        'weekly_goal': weekly_goal,
+        'natural_hint': natural_hint,
+    }
+
+
 def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
     trust = int(aff.get('trust_score', 50) or 50)
@@ -318,6 +377,16 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
     unlocked_ids = {str(x.get('scene_id') or '') for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict)}
     animation_node = str(chapter.get('animation_node') or '')
     animation_unlocked = bool(animation_node and animation_node in unlocked_ids)
+    next_node_payload = [
+        {
+            'scene_id': str(n.get('scene_id') or ''),
+            'title': str(n.get('title') or ''),
+            'progress': int(n.get('progress', 0) or 0),
+            'trigger_tags': [str(x) for x in n.get('trigger_tags', ())],
+        }
+        for n in next_nodes
+    ]
+    hints = _storyline_hints(aff, chapter, next_nodes, animation_unlocked)
     return {
         'chapter': int(chapter.get('chapter', 1) or 1),
         'title': str(chapter.get('title') or ''),
@@ -329,15 +398,12 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
         'animation_title': str(chapter.get('animation_title') or ''),
         'animation_prompt': str(chapter.get('animation_prompt') or ''),
         'animation_unlocked': animation_unlocked,
-        'next_nodes': [
-            {
-                'scene_id': str(n.get('scene_id') or ''),
-                'title': str(n.get('title') or ''),
-                'progress': int(n.get('progress', 0) or 0),
-                'trigger_tags': [str(x) for x in n.get('trigger_tags', ())],
-            }
-            for n in next_nodes
-        ],
+        'next_nodes': next_node_payload,
+        'hints': hints,
+        'next_hint': hints['next_hint'],
+        'memory_hint': hints['memory_hint'],
+        'weekly_goal': hints['weekly_goal'],
+        'natural_hint': hints['natural_hint'],
     }
 
 
@@ -578,6 +644,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     ]
     storyline = _storyline_context(aff)
     lines.append(f"章节动画：{storyline['animation_title']}（{'已解锁' if storyline['animation_unlocked'] else '待解锁'}）")
+    lines.append(f"下一步线索：{storyline['next_hint']}")
     if relationship['events']:
         lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
     if include_score:
@@ -589,8 +656,9 @@ def get_memory_album_text(user_id: str) -> str:
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
     album = list(aff.get('memory_album', []) or [])
+    storyline = _storyline_context(aff)
     if not album:
-        return '回忆册还是空的喵。先一起推进几个关键剧情节点吧～'
+        return '回忆册还是空的喵。先一起推进几个关键剧情节点吧～\n' + storyline['memory_hint']
     lines = ['【回忆册】']
     for item in album[-8:]:
         if not isinstance(item, dict):
@@ -599,6 +667,7 @@ def get_memory_album_text(user_id: str) -> str:
         chapter = _display_chapter(item.get('chapter', aff.get('chapter', 1)))
         rarity = _display_rarity(str(item.get('rarity') or 'common'))
         lines.append(f"- {chapter} · {title}（{rarity}）")
+    lines.append(storyline['memory_hint'])
     return '\n'.join(lines)
 
 
@@ -622,16 +691,16 @@ def get_weekly_settlement_text(user_id: str) -> str:
     scenes = [str(x.get('scene_id') or '').strip() for x in week_rows if str(x.get('scene_id') or '').strip()]
     scenes = [_display_scene_id(x) for x in list(dict.fromkeys(scenes))[-4:]]
     unlocked = [x for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict) and str(x.get('week_key') or '') == week_key]
-    target = '完成 1 次共创任务（co_execute）'
-    if int(aff.get('trust_score', 50) or 50) < 70:
-        target = '完成 1 次修复对话（conflict_repair）'
+    storyline = _storyline_context(aff)
+    target = storyline['weekly_goal']
     lines = [
         '【本周章节结算】',
         f"- 关系变化：好感 {d_aff:+d} / 信任 {d_trust:+d}",
         f"- 已解锁：{len(unlocked)} 条新回忆",
         f"- 关键节点：{'、'.join(scenes) if scenes else '暂无'}",
-        f"- 当前进度：{_display_chapter(aff.get('chapter', 1))} · {int(aff.get('chapter_progress', 0) or 0)}%",
+        f"- 当前进度：{_display_chapter(storyline['chapter'])}《{storyline['title']}》 · {int(aff.get('chapter_progress', 0) or 0)}%",
         f"- 下周目标：{target}",
+        f"- 下一步线索：{storyline['next_hint']}",
     ]
     return '\n'.join(lines)
 

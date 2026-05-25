@@ -51,6 +51,7 @@ def main() -> None:
             assert status['mention_sender'] is True
             assert '关系：' in status['reply']
             assert '好感度 52' in status['reply']
+            assert '下一步线索：' in status['reply']
             assert status['source'] == 'affinity_self_service_non_at'
 
             album = non_at_group_commands.route('我的回忆册', _ctx())
@@ -59,6 +60,7 @@ def main() -> None:
             assert '【回忆册】' in album['reply']
             assert '测试场景' in album['reply']
             assert '稀有' in album['reply']
+            assert '未解锁回忆线索：' in album['reply']
 
             settlement = non_at_group_commands.route('本周结算', _ctx())
             assert settlement and settlement['handled'] is True
@@ -66,6 +68,8 @@ def main() -> None:
             assert '【本周章节结算】' in settlement['reply']
             assert '关系变化：好感 +2 / 信任 +1' in settlement['reply']
             assert '关键节点：测试场景' in settlement['reply']
+            assert '下周目标：' in settlement['reply']
+            assert '下一步线索：' in settlement['reply']
 
             assert non_at_group_commands.route('今天好像心情不错', _ctx()) is None
             assert non_at_group_commands.route('查看别人好感度', _ctx()) is None

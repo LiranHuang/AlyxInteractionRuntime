@@ -149,6 +149,7 @@ def main() -> None:
                     {'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'progress': 40},
                     {'scene_id': 'conflict_repair_01', 'title': '关系修复', 'progress': 48},
                 ],
+                'natural_hint': '如果用户在探索关系进度，可偶尔自然暗示：多一些安慰、陪伴或信任建立。不要每次回复都提示，也不要直接剧透完整触发条件。',
             },
         },
     }
@@ -166,6 +167,7 @@ def main() -> None:
     assert '剧情进度: 第 3 章《信任建立》 · 40%' in long_message, 'galgame chapter progress missing from prompt injection'
     assert '章节主线: 第3章《信任建立》' in long_message, 'chapter storyline missing from prompt injection'
     assert '章节动画: 每章必须有 image2 情景动画节点；当前节点=chapter_3_trust_bridge《信任之桥》（待解锁）' in long_message, 'chapter image2 animation node missing from prompt injection'
+    assert '探索提示策略:' in long_message and '不要每次回复都提示' in long_message, 'natural exploration hint policy missing from prompt injection'
     assert '关键记忆: 记得第一次好感提升、记得被投喂过' in long_message, 'galgame events missing from prompt injection'
     assert '关系最近变化:' in long_message and '…' in long_message, 'long relationship change should be clipped cleanly'
     assert long_message.count('关系最近变化:') == 1, 'relationship recent-change should not be duplicated in profile_summary'
