@@ -1572,14 +1572,16 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     except Exception as exc:
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
     if not newcomer_active and len(text) <= 10 and not team_match_keyword_hit and not has_image:
-        audit('non_at_group_observed_queue_short_text_forward_enabled', {
+        audit('non_at_group_observed_queue_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
             'chars': len(text),
             'threshold': 10,
+            'operator': '>',
             'has_image': bool(has_image),
         })
+        return False
     effective_group_memory_recorded = bool(group_memory_recorded or paired_image_memory_recorded)
     if not effective_group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not has_image:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
