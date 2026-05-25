@@ -1005,7 +1005,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=3)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, observed_force_submit: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
@@ -1224,7 +1224,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         })
         has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
-        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active and not has_forward_card:
+        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active and not has_forward_card and not observed_force_submit:
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>'}})
             return '__NO_REPLY__', audit_events
         if newcomer_active:
@@ -1241,7 +1241,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
-        if not team_match_keyword_hit and not has_group_image and not has_forward_card and not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
+        if not observed_force_submit and not team_match_keyword_hit and not has_group_image and not has_forward_card and not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_probability', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
             return '__NO_REPLY__', audit_events
         if has_group_image and not team_match_keyword_hit:
@@ -1250,6 +1250,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
         else:
             audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 100 if has_forward_card else 10, 'forward_card': bool(has_forward_card)}})
+        if observed_force_submit:
+            audit_events.append({'event_type': 'observed_non_at_idle_force_submit', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'idle_seconds': 60}})
         audit_events.extend(_submit_observed_non_at_to_qqma(
             content=cleaned,
             cleaned=cleaned,

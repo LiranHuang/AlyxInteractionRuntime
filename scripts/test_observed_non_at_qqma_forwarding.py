@@ -207,6 +207,22 @@ def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
     assert skip['payload']['operator'] == '>'
 
 
+
+def test_group_non_at_idle_force_submit_bypasses_short_and_sampling():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15],          Patch(router, '_observed_sample_hit', lambda *a, **k: False):
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '看',
+            message_id='observed-idle-force-short', display_name='Leon', raw_text='看',
+            observed_non_at=True,
+            observed_force_submit=True,
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    assert any(e.get('event_type') == 'observed_non_at_idle_force_submit' for e in events)
+
+
 def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)

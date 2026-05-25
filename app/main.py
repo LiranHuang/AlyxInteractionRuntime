@@ -63,6 +63,12 @@ OBSERVED_IMAGE_HOLD_TTL_SECONDS = 300
 OBSERVED_IMAGE_HOLD_MAX = 200
 OBSERVED_IMAGE_HOLD_LOCK = threading.Lock()
 OBSERVED_IMAGE_HOLD: dict[tuple[str, str], dict[str, Any]] = {}
+OBSERVED_IDLE_FORWARD_SECONDS = 60
+OBSERVED_IDLE_FORWARD_SCAN_SECONDS = 5
+OBSERVED_IDLE_FORWARD_LOCK = threading.Lock()
+OBSERVED_IDLE_FORWARD_LAST_BY_GROUP: dict[str, dict[str, Any]] = {}
+OBSERVED_IDLE_FORWARD_THREAD: threading.Thread | None = None
+OBSERVED_IDLE_FORWARD_STOP = threading.Event()
 
 
 def _has_observed_image(media: dict[str, Any] | None, message_segments: list[dict] | None) -> bool:
@@ -157,9 +163,96 @@ def _merge_observed_image_with_text(text_envelope: dict[str, Any], text_body: di
     return merged_envelope, merged_body, raw, clean, merged_segments, memory_recorded
 
 
+def _remember_observed_idle_last_message(group_id: str, envelope: dict[str, Any], body: dict[str, Any], raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str) -> None:
+    gid = str(group_id or '').strip()
+    if not gid:
+        return
+    cleaned = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+    if not cleaned:
+        return
+    item = {
+        'group_id': gid,
+        'envelope': dict(envelope or {}),
+        'body': dict(body or {}),
+        'raw_text': str(raw_text or ''),
+        'clean_content': str(clean_content or ''),
+        'message_segments': list(message_segments or []),
+        'scene': str(scene or 'group'),
+        'user_id': str(user_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
+        'sender_title': str(sender_title or ''),
+        'sender_role': str(sender_role or ''),
+        'last_seen_at': time.time(),
+        'last_forwarded_message_id': '',
+    }
+    with OBSERVED_IDLE_FORWARD_LOCK:
+        prev = OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.get(gid)
+        if isinstance(prev, dict):
+            item['last_forwarded_message_id'] = str(prev.get('last_forwarded_message_id') or '')
+        OBSERVED_IDLE_FORWARD_LAST_BY_GROUP[gid] = item
+
+
+def _observed_idle_forward_loop() -> None:
+    while not OBSERVED_IDLE_FORWARD_STOP.is_set():
+        now_ts = time.time()
+        due_items: list[dict[str, Any]] = []
+        with OBSERVED_IDLE_FORWARD_LOCK:
+            for gid, item in list(OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.items()):
+                if not isinstance(item, dict):
+                    continue
+                last_seen = float(item.get('last_seen_at', 0) or 0)
+                if not last_seen or (now_ts - last_seen) < OBSERVED_IDLE_FORWARD_SECONDS:
+                    continue
+                message_id = str((item.get('envelope') or {}).get('message_id') or '')
+                if not message_id:
+                    continue
+                if str(item.get('last_forwarded_message_id') or '') == message_id:
+                    continue
+                item['last_forwarded_message_id'] = message_id
+                OBSERVED_IDLE_FORWARD_LAST_BY_GROUP[gid] = item
+                due_items.append(dict(item))
+        for item in due_items:
+            envelope = item.get('envelope') if isinstance(item.get('envelope'), dict) else {}
+            body = item.get('body') if isinstance(item.get('body'), dict) else {}
+            force_body = dict(body)
+            force_body['observed_force_submit'] = True
+            audit('observed_non_at_idle_forward_triggered', {
+                'group_id': str(item.get('group_id') or ''),
+                'user_id': str(item.get('user_id') or ''),
+                'message_id': str(envelope.get('message_id') or ''),
+                'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS,
+            })
+            threading.Thread(
+                target=_process_napcat_message_async,
+                args=(
+                    envelope,
+                    force_body,
+                    False,
+                    str(item.get('raw_text') or ''),
+                    str(item.get('clean_content') or ''),
+                    list(item.get('message_segments') or []),
+                    str(item.get('scene') or 'group'),
+                    str(item.get('user_id') or ''),
+                    str(item.get('group_id') or ''),
+                    str(item.get('display_name') or ''),
+                    str(item.get('sender_card') or ''),
+                    str(item.get('nickname') or ''),
+                    str(item.get('sender_title') or ''),
+                    str(item.get('sender_role') or ''),
+                    time.time(),
+                    True,
+                    True,
+                ),
+                daemon=True,
+            ).start()
+        OBSERVED_IDLE_FORWARD_STOP.wait(OBSERVED_IDLE_FORWARD_SCAN_SECONDS)
+
+
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
-    global WEEKLY_AUTO_THREAD
+    global WEEKLY_AUTO_THREAD, OBSERVED_IDLE_FORWARD_THREAD
     if WEEKLY_AUTO_THREAD and WEEKLY_AUTO_THREAD.is_alive():
         return
     WEEKLY_AUTO_STOP.clear()
@@ -176,6 +269,11 @@ async def _startup_weekly_auto_finalize() -> None:
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
         )
     _start_join_request_system_poll_thread()
+    if not (OBSERVED_IDLE_FORWARD_THREAD and OBSERVED_IDLE_FORWARD_THREAD.is_alive()):
+        OBSERVED_IDLE_FORWARD_STOP.clear()
+        OBSERVED_IDLE_FORWARD_THREAD = threading.Thread(target=_observed_idle_forward_loop, name='observed-idle-forward', daemon=True)
+        OBSERVED_IDLE_FORWARD_THREAD.start()
+        audit('observed_non_at_idle_forward_started', {'enabled': True, 'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS})
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -184,6 +282,7 @@ async def _startup_weekly_auto_finalize() -> None:
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
     WEEKLY_AUTO_STOP.set()
+    OBSERVED_IDLE_FORWARD_STOP.set()
     JOIN_REQ_SYSTEM_POLL_STOP.set()
     stop_qqma_mirror_listener()
     audit('weekly_auto_finalize_stopped', {})
@@ -963,7 +1062,7 @@ def _tail_runtime_from_log() -> dict[str, Any]:
     return runtime
 
 
-def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False) -> None:
+def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, observed_force_submit: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
     audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
@@ -988,6 +1087,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         debug_skip_rate_limit=allow_debug_skip_rate_limit,
         dry_run=staging_outbound_dry_run(),
         observed_non_at=observed_non_at,
+        observed_force_submit=observed_force_submit or bool((body or {}).get('observed_force_submit', False)),
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:
@@ -1550,6 +1650,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
                 'text_message_id': str(envelope.get('message_id', '') or ''),
                 'chars': len(text),
             })
+    _remember_observed_idle_last_message(group_id, envelope, body, raw_text, clean_content, message_segments, scene, user_id, display_name, sender_card, nickname, sender_title, sender_role)
     if not text:
         audit('non_at_group_observed_queue_skipped_empty', {
             'group_id': str(group_id or ''),
