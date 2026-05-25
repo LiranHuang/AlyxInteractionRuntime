@@ -401,7 +401,7 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
             final_reason = 'manual_review_core_strict'
         _log(audit, 'join_request_final_decision_core_strict', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': True, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'final_decision': final_decision, 'final_reason': final_reason})
     else:
-        if bool(wotb.get('success')) and bool(wotb.get('managed_clan')) and q_decision != 'reject' and 'suspicious_comment' not in q_risks:
+        if bool(wotb.get('success')) and bool(wotb.get('managed_clan')) and q_conf >= 0.70 and 'suspicious_comment' not in q_risks:
             final_decision = 'auto_approve'
             final_reason = 'non_core_wotb_verified'
         elif bool(cfg.get('allow_qqma_assisted_approve_non_core', True)) and q_decision == 'approve' and q_conf >= 0.85 and not q_risks.intersection({'suspicious_comment', 'ambiguous_game_id', 'low_confidence', 'not_managed_clan', 'clan_mismatch'}):

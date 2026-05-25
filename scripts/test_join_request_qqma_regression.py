@@ -149,14 +149,7 @@ def run() -> dict:
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u9', 'flag': 'f9', 'comment': 'hhc goddeity'}, audit=audit)
             assert r.get('status') == 'approved'
 
-        # 10 non-core should still auto-approve when WOTB verified managed clan even if QQMA fails/low-confidence
-        def t10():
-            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'godfree_Xu', 'clan_tag': 'HHC-V', 'region': 'asia'}}
-            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': '这不是json'}
-            r = m.handle_group_add_request({'group_id': '222222227', 'user_id': 'u10', 'flag': 'f10', 'comment': 'godfree_Xu 有活跃做任务打联赛'}, audit=audit)
-            assert r.get('status') == 'approved'
-
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10)]
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9)]
         for n, fn in tests:
             test_case(n, fn)
 
