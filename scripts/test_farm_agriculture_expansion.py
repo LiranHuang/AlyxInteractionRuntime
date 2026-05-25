@@ -322,6 +322,14 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_npc_encounter_expires_after_timeout() -> None:
+    now = ironblood_farm.beijing_now()
+    old = (now - ironblood_farm.timedelta(seconds=ironblood_farm.NPC_ENCOUNTER_EXPIRE_SECONDS + 5)).isoformat(timespec='seconds')
+    meta = {'encounter': {'date': ironblood_farm._today(), 'active': {'npc': '老周', 'created_at': old}, 'count': 1}}
+    ironblood_farm._cleanup_expired_encounter(meta)
+    assert meta['encounter']['active'] is None
+
+
 def test_npc_encounter_trigger_and_resolve() -> None:
     original_random = ironblood_farm.random.SystemRandom
     class FixedRandom:
@@ -453,6 +461,7 @@ if __name__ == '__main__':
     test_order_alias_is_merged_into_commission_with_note()
     test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
+    test_npc_encounter_expires_after_timeout()
     test_npc_encounter_trigger_and_resolve()
     test_weekly_theme_commission_is_injected_into_board()
     test_visit_hosting_sets_next_day_commission_bias()

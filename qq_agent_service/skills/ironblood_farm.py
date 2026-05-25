@@ -75,6 +75,7 @@ NPC_STATUS_COMMANDS = {'农场NPC'}
 NPC_VISIT_COMMANDS = {'农场来访', '接待来访', '婉拒来访'}
 NPC_WEEKLY_COMMANDS = {'农场周闻'}
 NPC_ENCOUNTER_PREFIX = '偶遇'
+NPC_ENCOUNTER_EXPIRE_SECONDS = 30 * 60
 NPC_ACCEPT_PREFIXES = ('接委托', '接订单')
 NPC_SUBMIT_COMMANDS = {'交委托', '交订单'}
 NPC_DROP_COMMANDS = {'放弃委托', '放弃订单'}
@@ -2407,6 +2408,22 @@ def _npc_relation_info(u: dict[str, Any], npc_name: str) -> tuple[str, int, floa
     return level, score, _npc_relation_multiplier(score)
 
 
+def _cleanup_expired_encounter(meta: dict[str, Any]) -> None:
+    enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
+    active = enc.get('active') if isinstance(enc.get('active'), dict) else None
+    if not active:
+        return
+    created = str(active.get('created_at') or '')
+    if not created:
+        return
+    dt = _parse_beijing_iso(created)
+    if not dt:
+        return
+    if (beijing_now() - dt).total_seconds() >= NPC_ENCOUNTER_EXPIRE_SECONDS:
+        enc['active'] = None
+        meta['encounter'] = enc
+
+
 def _npc_status(u: dict[str, Any]) -> str:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
@@ -2415,13 +2432,20 @@ def _npc_status(u: dict[str, Any]) -> str:
     if str(enc.get('date') or '') != _today():
         enc = {'date': _today(), 'active': None, 'count': 0}
         meta['encounter'] = enc
+    _cleanup_expired_encounter(meta)
+    enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
     lines = ['【铁血农场｜NPC关系】']
     for key, name in rows:
         score = int(aff.get(key, 0) or 0)
         lines.append(f'- {name}：{_npc_relation_level(score)}（好感 {score}）')
     lines.append(f'今日偶遇：{int(enc.get("count", 0) or 0)}/2')
     if isinstance(enc.get('active'), dict):
-        lines.append('当前有待处理偶遇：发送「偶遇」查看并选择。')
+        created = _parse_beijing_iso(str((enc.get('active') or {}).get('created_at') or ''))
+        left = ''
+        if created:
+            remain = max(0, NPC_ENCOUNTER_EXPIRE_SECONDS - int((beijing_now() - created).total_seconds()))
+            left = f'（约剩 {remain//60} 分钟）'
+        lines.append(f'当前有待处理偶遇{left}：发送「偶遇」查看并选择。')
     return '\n'.join(lines)
 
 
@@ -2674,6 +2698,7 @@ def _maybe_trigger_npc_encounter(u: dict[str, Any], kind: str) -> str:
     if random.SystemRandom().random() > 0.12:
         return ''
     candidate = random.SystemRandom().choice(_encounter_candidates(kind))
+    candidate['created_at'] = beijing_iso()
     enc['active'] = candidate
     enc['count'] = int(enc.get('count', 0) or 0) + 1
     u['updated_at'] = beijing_iso()
@@ -2683,6 +2708,7 @@ def _maybe_trigger_npc_encounter(u: dict[str, Any], kind: str) -> str:
 def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
     cmd = str(text or '').strip()
     meta = _npc_meta(u)
+    _cleanup_expired_encounter(meta)
     enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
     active = enc.get('active') if isinstance(enc.get('active'), dict) else None
     if cmd == '偶遇':
