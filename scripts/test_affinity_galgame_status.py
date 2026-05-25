@@ -232,6 +232,20 @@ def test_storyline_catalog_exposes_chapter_animation_nodes():
     assert '不要每次回复都提示' in storyline['natural_hint']
 
 
+def test_storyline_memory_hint_skips_unlocked_node():
+    profile = ups._default_profile('20004')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 52
+    aff['affinity_score'] = 52
+    aff['trust_score'] = 51
+    aff['chapter_progress'] = 5
+    aff['chapter'] = 1
+    aff['memory_album'] = [{'scene_id': 'cat_feed_dried_fish', 'title': '投喂小鱼干'}]
+    ctx = ups.get_affinity_context(profile)
+    storyline = ctx['storyline']
+    assert '投喂小鱼干' not in storyline['memory_hint']
+
+
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict()
@@ -239,4 +253,5 @@ if __name__ == '__main__':
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     test_storyline_catalog_exposes_chapter_animation_nodes()
+    test_storyline_memory_hint_skips_unlocked_node()
     print('OK: affinity galgame relationship status verified')

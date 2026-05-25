@@ -379,10 +379,16 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
     progress = int(aff.get('chapter_progress', 0) or 0)
     chapter = _chapter_storyline_for_progress(progress)
     nodes = list(chapter.get('nodes', ()) or [])
-    next_nodes = [n for n in nodes if int(n.get('progress', 0) or 0) >= progress][:3]
+    unlocked_ids = {str(x.get('scene_id') or '') for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict)}
+    next_nodes = [
+        n for n in nodes
+        if int(n.get('progress', 0) or 0) >= progress
+        and str(n.get('scene_id') or '') not in unlocked_ids
+    ][:3]
+    if not next_nodes:
+        next_nodes = [n for n in nodes if str(n.get('scene_id') or '') not in unlocked_ids][-2:]
     if not next_nodes:
         next_nodes = nodes[-2:]
-    unlocked_ids = {str(x.get('scene_id') or '') for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict)}
     animation_node = str(chapter.get('animation_node') or '')
     animation_unlocked = bool(animation_node and animation_node in unlocked_ids)
     next_node_payload = [
