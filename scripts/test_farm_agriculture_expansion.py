@@ -406,6 +406,13 @@ def test_commission_bias_rollover_decays_by_one() -> None:
     assert meta['commission_bias_date'] == '2026-05-26'
 
 
+def test_commission_bias_cap_and_name_mapping() -> None:
+    assert ironblood_farm._npc_name_by_id('laozhou') == '老周'
+    assert ironblood_farm._npc_name_by_id('miaomiao') == '喵喵'
+    assert ironblood_farm._npc_name_by_id('laotie') == '老铁'
+    assert ironblood_farm.NPC_COMMISSION_BIAS_CAP == 5
+
+
 def test_npc_affinity_tier_bonus_applies_to_commission_reward() -> None:
     original_count = ironblood_farm._warehouse_count_base
     original_remove = ironblood_farm._warehouse_remove_bases
@@ -495,6 +502,7 @@ if __name__ == '__main__':
     test_visit_hosting_sets_next_day_commission_bias()
     test_commission_npc_weight_uses_bias()
     test_commission_bias_rollover_decays_by_one()
+    test_commission_bias_cap_and_name_mapping()
     test_npc_affinity_tier_bonus_applies_to_commission_reward()
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()

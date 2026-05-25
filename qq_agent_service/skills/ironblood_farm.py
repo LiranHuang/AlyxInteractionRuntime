@@ -76,6 +76,7 @@ NPC_VISIT_COMMANDS = {'农场来访', '接待来访', '婉拒来访'}
 NPC_WEEKLY_COMMANDS = {'农场周闻'}
 NPC_ENCOUNTER_PREFIX = '偶遇'
 NPC_ENCOUNTER_EXPIRE_SECONDS = 30 * 60
+NPC_COMMISSION_BIAS_CAP = 5
 NPC_ACCEPT_PREFIXES = ('接委托', '接订单')
 NPC_SUBMIT_COMMANDS = {'交委托', '交订单'}
 NPC_DROP_COMMANDS = {'放弃委托', '放弃订单'}
@@ -2414,6 +2415,11 @@ def _rollover_commission_bias(meta: dict[str, Any], today: str) -> dict[str, Any
     return decayed
 
 
+def _npc_name_by_id(npc_id: str) -> str:
+    key = str(npc_id or '').strip().lower()
+    return {'laozhou': '老周', 'miaomiao': '喵喵', 'laotie': '老铁'}.get(key, key or '未知')
+
+
 def _npc_relation_info(u: dict[str, Any], npc_name: str) -> tuple[str, int, float]:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
@@ -2510,7 +2516,7 @@ def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
             bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
             if old_date != tomorrow:
                 bias = {}
-            bias[npc_id] = int(bias.get(npc_id, 0) or 0) + 3
+            bias[npc_id] = min(NPC_COMMISSION_BIAS_CAP, int(bias.get(npc_id, 0) or 0) + 3)
             meta['commission_bias_date'] = tomorrow
             meta['commission_bias'] = bias
         visit['active'] = None
@@ -2611,7 +2617,7 @@ def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: s
     meta = _npc_meta(u)
     today_bias = _rollover_commission_bias(meta, _today())
     if today_bias:
-        bias_text = '、'.join(f"{k}+{int(v)}" for k, v in sorted(today_bias.items()))
+        bias_text = '、'.join(f"{_npc_name_by_id(k)}+{int(v)}" for k, v in sorted(today_bias.items()))
         lines.append(f'今日NPC权重偏置：{bias_text}')
     for idx, item in enumerate(items, start=1):
         lines.append(_format_commission_line(uid, u, item, idx, accepted_id))
@@ -2762,7 +2768,7 @@ def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
         bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
         if old_date != tomorrow:
             bias = {}
-        bias[npc_id] = int(bias.get(npc_id, 0) or 0) + 1
+        bias[npc_id] = min(NPC_COMMISSION_BIAS_CAP, int(bias.get(npc_id, 0) or 0) + 1)
         meta['commission_bias_date'] = tomorrow
         meta['commission_bias'] = bias
     enc['active'] = None
