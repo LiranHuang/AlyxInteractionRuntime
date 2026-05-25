@@ -2271,6 +2271,41 @@ def _process_reply(uid: str, u: dict[str, Any], text: str) -> str:
     return f'【铁血农场｜{title}】完成 {name}×{count}：获得 {out_text}{bonus_text}。行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'
 
 
+WEEKLY_COMMISSION_THEMES = {
+    'mon': {'npc': '老铁（周一调度）', 'line': '周一开工，老铁要你先把基础补给备齐。', 'req': {'小麦': 2, '土豆': 1}, 'farm_coins': 26},
+    'wed': {'npc': '喵喵（周三突发）', 'line': '周三半程突发，喵喵要一份应急物资。', 'req': {'番茄': 1, '鲫鱼': 1}, 'farm_coins': 30},
+    'sun': {'npc': '老周（周末收束）', 'line': '周末结算前，老周想收最后一批渔获。', 'req': {'鲤鱼': 1, '鲈鱼': 1}, 'farm_coins': 34},
+}
+
+
+def _weekly_theme_key_for_now() -> str:
+    wd = int(beijing_now().weekday())
+    if wd == 0:
+        return 'mon'
+    if wd == 2:
+        return 'wed'
+    if wd >= 5:
+        return 'sun'
+    return ''
+
+
+def _weekly_themed_commission() -> dict[str, Any] | None:
+    key = _weekly_theme_key_for_now()
+    if not key:
+        return None
+    tpl = WEEKLY_COMMISSION_THEMES.get(key)
+    if not isinstance(tpl, dict):
+        return None
+    return {
+        'id': 'weekly',
+        'npc': str(tpl.get('npc') or '周闻委托'),
+        'line': str(tpl.get('line') or ''),
+        'req': {str(k): int(v) for k, v in dict(tpl.get('req') or {}).items()},
+        'farm_coins': int(tpl.get('farm_coins') or 28),
+        'done': False,
+    }
+
+
 def _daily_commission(uid: str, today: str | None = None) -> dict[str, Any]:
     date_key = today or _today()
     rng = _rng_for('farm_npc_commission', uid, date_key)
@@ -2500,6 +2535,9 @@ def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str
             'farm_coins': int(legacy.get('farm_coins') or items[0]['farm_coins']),
             'done': bool(legacy.get('done', False)),
         })
+    themed = _weekly_themed_commission()
+    if isinstance(themed, dict):
+        items[0] = themed
     board = {'date': today, 'list': items, 'accepted_id': '', 'completed_ids': []}
     u['npc_commission_board'] = board
     return board

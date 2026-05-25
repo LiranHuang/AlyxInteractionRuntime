@@ -322,6 +322,18 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_weekly_theme_commission_is_injected_into_board() -> None:
+    original_weekly_key = ironblood_farm._weekly_theme_key_for_now
+    try:
+        ironblood_farm._weekly_theme_key_for_now = lambda: 'wed'
+        user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        board_text = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
+    finally:
+        ironblood_farm._weekly_theme_key_for_now = original_weekly_key
+    assert '喵喵（周三突发）' in board_text
+    assert '奖励：农场币 30' in board_text
+
+
 def test_visit_hosting_sets_next_day_commission_bias() -> None:
     user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'npc_meta': {'visit': {'active': {'npc_id': 'laozhou', 'npc_name': '老周', 'coin': 12, 'aff': 2}, 'today': ironblood_farm._today(), 'today_count': 0}}}
     reply = ironblood_farm._npc_visit_reply(user, '接待来访')
@@ -413,6 +425,7 @@ if __name__ == '__main__':
     test_order_alias_is_merged_into_commission_with_note()
     test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
+    test_weekly_theme_commission_is_injected_into_board()
     test_visit_hosting_sets_next_day_commission_bias()
     test_commission_npc_weight_uses_bias()
     test_npc_affinity_tier_bonus_applies_to_commission_reward()
