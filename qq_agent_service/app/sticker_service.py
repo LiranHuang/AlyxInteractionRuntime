@@ -32,6 +32,8 @@ LEGACY_STICKER_ALIASES = {
     'cat_playful_vsign': 'cat_playful_cute',
     'cat_tsundere_pout': 'cat_pleased_blush',
     'cat_turn_warning': 'cat_turn_transform_ominous',
+    'group_meme_blue_catgirl_shy_thinking': 'cat_meme_blue_catgirl_shy_thinking',
+    'group_meme_catgirl_pink_punch': 'cat_meme_catgirl_pink_punch',
 }
 AFFINITY_LEVEL_ORDER = {
     'hostile': 0,
@@ -381,16 +383,10 @@ def resolve_sticker_path(sticker_id: str, *, affinity_level: str | None = None) 
             audit('sticker_id_rejected', sticker_id=sid, reason='affinity_gate', required_affinity=_min_affinity_level(item), current_affinity=str(affinity_level or 'neutral'))
             return None
         file_name = str(item.get('file') or '')
-        recent_files = _recent_files()
-        if file_name in recent_files:
-            related = _related_fresh_candidate(item, sid, file_name, affinity_level=affinity_level)
-            if related:
-                picked_id, picked_file = related
-                path = _safe_sticker_file_path(picked_file, sticker_id=sid, source='manifest_id_recent_substitute')
-                if path:
-                    _remember_sticker(sid, picked_file)
-                    audit('sticker_manifest_id_recent_substituted', sticker_id=sid, picked_id=picked_id, original_file=preview_text(file_name, 120), file=preview_text(str(path), 160))
-                    return path
+        # Direct manifest IDs are explicit user/LLM choices: [sticker:specific_id]
+        # must resolve to that exact sticker. Recent-use substitution belongs only
+        # to semantic/category aliases below, where the caller intentionally asked
+        # for a broad mood/tag rather than a concrete asset.
         path = _safe_sticker_file_path(file_name, sticker_id=sid, source='manifest_id')
         if path:
             _remember_sticker(sid, file_name)

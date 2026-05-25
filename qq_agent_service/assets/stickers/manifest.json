@@ -121,14 +121,17 @@
       "cat_meme_cute_1",
       "cat_meme_cute_2",
       "cat_meme_cute_3",
-      "cat_meme_cute_4"
+      "cat_meme_cute_4",
+      "cat_meme_blue_catgirl_shy_thinking",
+      "cat_meme_catgirl_pink_punch"
     ],
     "cat_meme_mocking": [
       "cat_meme_mocking_happy_schadenfreude"
     ],
     "cat_meme_thinking": [
       "cat_meme_thinking_helpless_speechless",
-      "cat_meme_thinking_speechless"
+      "cat_meme_thinking_speechless",
+      "cat_meme_blue_catgirl_shy_thinking"
     ],
     "cat_meme_surprised": [
       "cat_meme_surprised_1",
@@ -200,20 +203,20 @@
       "alyx_bestfriend_osakaka_shy_flustered",
       "alyx_bestfriend_osakaka_shy_bedroom"
     ],
-    "group_meme_blue_catgirl_shy_thinking": [
-      "group_meme_blue_catgirl_shy_thinking"
+    "cat_meme_blue_catgirl_shy_thinking": [
+      "cat_meme_blue_catgirl_shy_thinking"
     ],
-    "group_meme_cute_shy_thinking": [
-      "group_meme_blue_catgirl_shy_thinking"
+    "cat_meme_cute_shy_thinking": [
+      "cat_meme_blue_catgirl_shy_thinking"
     ],
-    "group_meme_cute": [
-      "group_meme_blue_catgirl_shy_thinking"
+    "cat_meme_shy": [
+      "cat_meme_blue_catgirl_shy_thinking"
     ],
-    "group_meme_shy": [
-      "group_meme_blue_catgirl_shy_thinking"
+    "cat_meme_catgirl_pink_punch": [
+      "cat_meme_catgirl_pink_punch"
     ],
-    "group_meme_thinking": [
-      "group_meme_blue_catgirl_shy_thinking"
+    "cat_meme_cute_punch": [
+      "cat_meme_catgirl_pink_punch"
     ]
   },
   "stickers": {
@@ -1567,12 +1570,12 @@
       "affinity_gate": "best_friend_plus_only",
       "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
     },
-    "group_meme_blue_catgirl_shy_thinking": {
-      "file": "group_meme_blue_catgirl_shy_thinking.gif",
-      "category": "group_meme_cute_shy_thinking",
+    "cat_meme_blue_catgirl_shy_thinking": {
+      "file": "cat_meme_blue_catgirl_shy_thinking.gif",
+      "category": "cat_meme_blue_catgirl_shy_thinking",
       "description": "群聊泛用蓝发猫耳小女孩 GIF 表情：脸红、抿嘴托腮/思考，偏可爱害羞、乖巧卖萌、轻微犹豫。",
       "tags": [
-        "group_meme",
+        "cat_meme",
         "nonself",
         "anime",
         "catgirl",
@@ -1584,13 +1587,38 @@
         "soft",
         "meme"
       ],
-      "source": "napcat_message_2026-05-21",
+      "source": "qqma_download_nonself_2026-05-25",
       "source_file": "group:111840729 message_id:538670690 file:ECCF1F58726F4D25340309EC8E7D631C.jpg content-type:image/gif",
       "identity": "nonself",
-      "identity_description": "非 Alyx 本体的群聊泛用动漫猫娘表情包",
+      "identity_description": "非 Alyx 本体泛用表情包",
       "mood": "cute_shy_thinking",
       "fit_when": "群聊里可爱卖萌、害羞犹豫、乖巧装傻、轻松回应“诶嘿/想想/不好意思”一类语境",
       "avoid_when": "需要严肃管理、明确表达愤怒/警告/悲伤，或需要 Alyx 本体亲密表情时。"
+    },
+    "cat_meme_catgirl_pink_punch": {
+      "file": "cat_meme_catgirl_pink_punch.gif",
+      "category": "cat_meme_catgirl_pink_punch",
+      "description": "群聊泛用粉发猫耳少女挥拳动图，适合卖萌、活泼打招呼、加油打气、轻度傲娇威胁“打你哦”。",
+      "tags": [
+        "cat_meme",
+        "nonself",
+        "anime",
+        "catgirl",
+        "pink_hair",
+        "cute",
+        "playful",
+        "punch",
+        "cheer",
+        "energetic",
+        "tease"
+      ],
+      "source": "qqma_download_nonself_2026-05-25",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-napcat-in-48cea906-9e2d-45c6-83aa-acab99649d7a---image-0.jpg",
+      "identity": "nonself",
+      "identity_description": "非 Alyx 本体泛用表情包",
+      "mood": "cute_playful_punch",
+      "fit_when": "打招呼、撒娇、加油打气、开心兴奋、可爱威胁“打你哦”",
+      "avoid_when": "严肃管理、真实冲突、道歉、悲伤安慰、Alyx 本体亲密表情"
     }
   }
 }
