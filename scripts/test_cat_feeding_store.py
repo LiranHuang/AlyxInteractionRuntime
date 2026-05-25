@@ -54,9 +54,9 @@ def main() -> None:
             assert shop_reply.index('【猫猫投喂】') < shop_reply.index('【猫猫玩具】')
             assert '小鱼干：1 功勋｜基础投喂零食' in shop_reply
             assert '猫薄荷饼干：6 功勋｜会让猫耳抖一下的薄荷点心' in shop_reply
-            assert '深海拼盘：12 功勋｜金枪鱼、虾仁和鱼籽拼盘' in shop_reply
+            assert '深海拼盘：15 功勋｜金枪鱼、虾仁和鱼籽拼盘' in shop_reply
             assert '逗猫棒：2 功勋｜经典高互动玩具' in shop_reply
-            assert '纸箱城堡：10 功勋｜可以占领一整晚的纸箱据点' in shop_reply
+            assert '纸箱城堡：9 功勋｜可以占领一整晚的纸箱据点' in shop_reply
             assert '紫色心情：999 功勋｜神秘的紫色麦克风' in shop_reply
             assert '购买 <名称> [数量]' in shop_reply
             assert '购买道具 <名称>' not in shop_reply
