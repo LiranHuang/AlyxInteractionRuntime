@@ -322,6 +322,25 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_npc_encounter_trigger_and_resolve() -> None:
+    original_random = ironblood_farm.random.SystemRandom
+    class FixedRandom:
+        def random(self):
+            return 0.0
+        def choice(self, seq):
+            return list(seq)[0]
+    try:
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'skills': {}, 'npc_meta': {}}
+        note = ironblood_farm._maybe_trigger_npc_encounter(user, 'farm')
+        assert '【NPC偶遇】' in note
+        reply = ironblood_farm._resolve_npc_encounter(user, '偶遇 1')
+        assert '获得农场币' in reply
+        assert user['farm_coins'] > 0
+    finally:
+        ironblood_farm.random.SystemRandom = original_random
+
+
 def test_weekly_theme_commission_is_injected_into_board() -> None:
     original_weekly_key = ironblood_farm._weekly_theme_key_for_now
     try:
@@ -425,6 +444,7 @@ if __name__ == '__main__':
     test_order_alias_is_merged_into_commission_with_note()
     test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
+    test_npc_encounter_trigger_and_resolve()
     test_weekly_theme_commission_is_injected_into_board()
     test_visit_hosting_sets_next_day_commission_bias()
     test_commission_npc_weight_uses_bias()

@@ -74,6 +74,7 @@ NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托'}
 NPC_STATUS_COMMANDS = {'农场NPC'}
 NPC_VISIT_COMMANDS = {'农场来访', '接待来访', '婉拒来访'}
 NPC_WEEKLY_COMMANDS = {'农场周闻'}
+NPC_ENCOUNTER_PREFIX = '偶遇'
 NPC_ACCEPT_PREFIXES = ('接委托', '接订单')
 NPC_SUBMIT_COMMANDS = {'交委托', '交订单'}
 NPC_DROP_COMMANDS = {'放弃委托', '放弃订单'}
@@ -2640,6 +2641,67 @@ def _npc_submit_commission(uid: str, u: dict[str, Any], *, source_command: str =
     return f"【今日委托｜{item.get('npc','委托人')}】完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。{alias_note}"
 
 
+def _encounter_candidates(kind: str) -> list[dict[str, Any]]:
+    if kind == 'fish':
+        return [
+            {'npc_id': 'laozhou', 'npc': '老周', 'line': '老周递来一把旧鱼钩：要稳一点，还是赌大货？', 'opt1': {'text': '稳一点', 'coin': 10, 'aff': 1}, 'opt2': {'text': '赌大货', 'coin': 0, 'aff': 2, 'chance': 0.45, 'coin_win': 24}},
+            {'npc_id': 'miaomiao', 'npc': '喵喵', 'line': '喵喵悄悄问：要不要换条偏门水路？', 'opt1': {'text': '保守走原路', 'coin': 8, 'aff': 1}, 'opt2': {'text': '走偏门', 'coin': 0, 'aff': 2, 'chance': 0.4, 'coin_win': 26}},
+        ]
+    return [
+        {'npc_id': 'laotie', 'npc': '老铁', 'line': '老铁抱着账本问：先补仓，还是先冲高价作物？', 'opt1': {'text': '先补仓', 'coin': 10, 'aff': 1}, 'opt2': {'text': '冲高价', 'coin': 0, 'aff': 2, 'chance': 0.4, 'coin_win': 22}},
+        {'npc_id': 'miaomiao', 'npc': '喵喵', 'line': '喵喵把纸箱推来：要不要试试临时交换种子？', 'opt1': {'text': '稳妥交换', 'coin': 9, 'aff': 1}, 'opt2': {'text': '激进加码', 'coin': 0, 'aff': 2, 'chance': 0.38, 'coin_win': 24}},
+    ]
+
+
+def _maybe_trigger_npc_encounter(u: dict[str, Any], kind: str) -> str:
+    meta = _npc_meta(u)
+    enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
+    if str(enc.get('date') or '') != _today():
+        enc = {'date': _today(), 'active': None, 'count': 0}
+        meta['encounter'] = enc
+    if enc.get('active'):
+        return ''
+    if int(enc.get('count', 0) or 0) >= 2:
+        return ''
+    if random.SystemRandom().random() > 0.12:
+        return ''
+    candidate = random.SystemRandom().choice(_encounter_candidates(kind))
+    enc['active'] = candidate
+    enc['count'] = int(enc.get('count', 0) or 0) + 1
+    u['updated_at'] = beijing_iso()
+    return f"\n【NPC偶遇】{candidate.get('npc','访客')}：{candidate.get('line','')}\n发送「偶遇 1」选择{candidate.get('opt1',{}).get('text','方案1')}，或「偶遇 2」选择{candidate.get('opt2',{}).get('text','方案2')}。"
+
+
+def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
+    m = re.match(r'^偶遇(?:选择)?\s*([12])$', str(text or '').strip())
+    if not m:
+        return '用法：偶遇 1 或 偶遇 2'
+    meta = _npc_meta(u)
+    enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
+    active = enc.get('active') if isinstance(enc.get('active'), dict) else None
+    if not active:
+        return '当前没有待选择的偶遇事件。'
+    pick = 'opt1' if m.group(1) == '1' else 'opt2'
+    opt = active.get(pick) if isinstance(active.get(pick), dict) else {}
+    coin = int(opt.get('coin', 0) or 0)
+    aff = int(opt.get('aff', 0) or 0)
+    if pick == 'opt2' and float(opt.get('chance', 1.0) or 1.0) < 1.0:
+        if random.SystemRandom().random() <= float(opt.get('chance', 0.0) or 0.0):
+            coin += int(opt.get('coin_win', 0) or 0)
+        else:
+            coin += 4
+    if coin > 0:
+        _add_farm_coins(u, coin)
+    npc_id = str(active.get('npc_id') or '')
+    if npc_id and aff:
+        meta.setdefault('affinity', {})
+        if isinstance(meta.get('affinity'), dict):
+            meta['affinity'][npc_id] = int(meta['affinity'].get(npc_id, 0) or 0) + aff
+    enc['active'] = None
+    u['updated_at'] = beijing_iso()
+    return f"【NPC偶遇】你选择了{opt.get('text','方案')}，获得农场币 {coin}，NPC好感 +{aff}。"
+
+
 def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
     cmd = str(source_command or '').strip()
     if any(cmd.startswith(prefix) for prefix in NPC_ACCEPT_PREFIXES):
@@ -4129,6 +4191,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         or _is_care_command(text)
         or re.match(r'^(偷菜|农场偷菜)\s*\S+', text)
         or _looks_like_farm_shop_purchase(text)
+        or text.startswith(NPC_ENCOUNTER_PREFIX)
     )
     if not commandish:
         return None
@@ -4150,6 +4213,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _farm_tv(_farm_tv_days(text))
             elif text in FARM_COMMANDS or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text):
                 reply = _farm(uid, u, text)
+                reply += _maybe_trigger_npc_encounter(u, 'farm')
             elif text in HARVEST_COMMANDS:
                 reply = _harvest(uid, u)
             elif _is_care_command(text):
@@ -4162,6 +4226,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _chum_fishing(uid, u, text)
             elif text in FISH_COMMANDS or re.match(r'^(农场钓鱼|钓鱼)\s+\S+', text):
                 reply = _fish(uid, u, text, data)
+                reply += _maybe_trigger_npc_encounter(u, 'fish')
             elif text in FISHING_SPOT_COMMANDS:
                 reply = _fishing_spots_reply(u)
             elif text in FISHING_CONTEST_COMMANDS:
@@ -4190,6 +4255,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 reply = _npc_visit_reply(u, text)
             elif text in NPC_WEEKLY_COMMANDS:
                 reply = _npc_weekly_story_reply(u)
+            elif text.startswith(NPC_ENCOUNTER_PREFIX):
+                reply = _resolve_npc_encounter(u, text)
             elif text in NPC_COMMANDS or text in NPC_SUBMIT_COMMANDS or text in NPC_DROP_COMMANDS or text.startswith(NPC_ACCEPT_PREFIXES):
                 reply = _npc_commission(uid, u, source_command=text)
             elif text in DISASTER_COMMANDS:
