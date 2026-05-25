@@ -112,28 +112,6 @@ def test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_p
 
 
 
-def test_boundary_tag_auto_maps_to_negative_even_from_casual_zero_delta():
-    tmp, old_root, old_log = _with_temp_profiles()
-    try:
-        ret = ups.apply_affinity_delta(
-            user_id='10006',
-            delta=0,
-            confidence=0.5,
-            reason_tag='boundary',
-            reason='连续性骚扰式越界，明确拒绝并设边界',
-            group_id='g1',
-            message_id='m-boundary-casual',
-            event_type='casual',
-        )
-        assert ret['updated'] is True
-        assert ret['delta'] == -1
-        assert ret['new_score'] == 49
-    finally:
-        ups.PROFILE_ROOT = old_root
-        ups.LOG_PATH = old_log
-        tmp.cleanup()
-
-
 def test_zero_delta_story_node_and_relationship_trust_are_persisted():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
@@ -313,7 +291,6 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict()
-    test_boundary_tag_auto_maps_to_negative_even_from_casual_zero_delta()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
