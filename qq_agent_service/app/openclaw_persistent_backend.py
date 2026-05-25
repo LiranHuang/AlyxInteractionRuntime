@@ -723,13 +723,13 @@ def _message_text_for_payload(payload: dict) -> str:
             ctx_lines.extend(_profile_context_lines(profile_ctx))
         ctx_lines.extend(_group_memory_lines(payload))
         ctx_lines.extend(_qqma_access_context_lines(payload))
-        ctx_lines.extend(_user_recent_context_lines(payload))
         ctx_lines.extend(cat_feeding.injection_lines(payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}))
         if persona_context:
             ctx_lines.extend([
                 '【Alyx人设】',
                 _clip_complete_text(persona_context, 1400),
             ])
+        ctx_lines.extend(_user_recent_context_lines(payload))
         if quoted_present:
             ctx_lines.extend(['【被引用内容】'])
             if quoted_author:
