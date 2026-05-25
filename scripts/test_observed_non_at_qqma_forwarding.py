@@ -192,7 +192,7 @@ def test_non_at_wotb_command_still_keeps_identity_gate():
     assert result == {'handled': True, 'reply': '身份校验未通过喵。'}
     assert gate_calls == [{'group_id': '1072756612', 'user_id': '534612161', 'text': '我的战绩', 'explicit_query': False}]
 
-def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
+def test_group_non_at_ten_chars_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
@@ -201,10 +201,9 @@ def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
             message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五六七八九十',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 0
-    skip = next(e for e in events if e.get('event_type') == 'non_at_qqma_skipped_short')
-    assert skip['payload']['threshold'] == 10
-    assert skip['payload']['operator'] == '>'
+    assert len(calls) == 1
+    selected = next(e for e in events if e.get('event_type') == 'observed_non_at_sampling_selected')
+    assert selected['payload']['sample_rate_percent'] == 100
 
 
 def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
@@ -565,7 +564,7 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
         main.active_newcomer_followup = old_active
 
 
-def test_napcat_non_at_group_path_skips_ten_chars_text():
+def test_napcat_non_at_group_path_queues_ten_chars_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -590,8 +589,8 @@ def test_napcat_non_at_group_path_skips_ten_chars_text():
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
-    assert queued is False
-    assert len(started) == 0
+    assert queued is True
+    assert len(started) == 1
 
 
 def test_napcat_non_at_group_path_queues_eleven_chars():
@@ -715,7 +714,7 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
     assert started == []
     assert any(name == 'non_at_group_observed_queue_blocked_memory_missing' for name, _ in events)
 
-def test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma():
+def test_passive_game_troubleshooting_statement_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with contextlib.ExitStack() as stack:
@@ -726,9 +725,8 @@ def test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma():
             message_id='observed-ue5-troubleshooting', display_name='总部 MEME___', raw_text='UE5版本找不到这车',
         )
     assert reply == '__NO_REPLY__'
-    assert calls == []
-    assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
-    assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert len(calls) == 1
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
 def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
@@ -800,7 +798,7 @@ if __name__ == '__main__':
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
-    test_group_non_at_ten_chars_is_not_submitted_to_qqma()
+    test_group_non_at_ten_chars_is_submitted_to_qqma()
     test_group_non_at_pure_image_waits_for_same_user_text()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()
@@ -810,12 +808,12 @@ if __name__ == '__main__':
     test_team_match_negative_join_guard_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_holds_pure_image_until_same_user_text()
-    test_napcat_non_at_group_path_skips_ten_chars_text()
+    test_napcat_non_at_group_path_queues_ten_chars_text()
     test_napcat_non_at_group_path_queues_eleven_chars()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
     test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()
-    test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma()
+    test_passive_game_troubleshooting_statement_is_submitted_to_qqma()
     test_napcat_team_match_keyword_short_text_queues_even_without_memory_record()
     print('OK: observed non-at QQMA forwarding verified')
