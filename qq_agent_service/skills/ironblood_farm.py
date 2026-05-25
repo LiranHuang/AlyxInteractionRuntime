@@ -2739,7 +2739,17 @@ def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
         meta.setdefault('affinity', {})
         if isinstance(meta.get('affinity'), dict):
             meta['affinity'][npc_id] = int(meta['affinity'].get(npc_id, 0) or 0) + aff
+    if npc_id:
+        tomorrow = (beijing_now() + timedelta(days=1)).strftime('%Y-%m-%d')
+        old_date = str(meta.get('commission_bias_date') or '')
+        bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
+        if old_date != tomorrow:
+            bias = {}
+        bias[npc_id] = int(bias.get(npc_id, 0) or 0) + 1
+        meta['commission_bias_date'] = tomorrow
+        meta['commission_bias'] = bias
     enc['active'] = None
+    _stat(u, 'npc_encounters_resolved')
     u['updated_at'] = beijing_iso()
     return f"【NPC偶遇】你选择了{opt.get('text','方案')}，获得农场币 {coin}（关系：{npc_level}），NPC好感 +{aff}。"
 

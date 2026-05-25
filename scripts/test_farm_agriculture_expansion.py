@@ -330,6 +330,25 @@ def test_npc_encounter_expires_after_timeout() -> None:
     assert meta['encounter']['active'] is None
 
 
+def test_encounter_resolve_adds_next_day_commission_bias() -> None:
+    original_random = ironblood_farm.random.SystemRandom
+    class FixedRandom:
+        def random(self):
+            return 0.0
+        def choice(self, seq):
+            return list(seq)[0]
+    try:
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'skills': {}, 'npc_meta': {'affinity': {'laotie': 50}}}
+        ironblood_farm._maybe_trigger_npc_encounter(user, 'farm')
+        reply = ironblood_farm._resolve_npc_encounter(user, '偶遇 1')
+    finally:
+        ironblood_farm.random.SystemRandom = original_random
+    assert '获得农场币' in reply
+    bias = (user.get('npc_meta') or {}).get('commission_bias') or {}
+    assert int(bias.get('laotie', 0) or 0) >= 1
+
+
 def test_npc_encounter_trigger_and_resolve() -> None:
     original_random = ironblood_farm.random.SystemRandom
     class FixedRandom:
@@ -462,6 +481,7 @@ if __name__ == '__main__':
     test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
     test_npc_encounter_expires_after_timeout()
+    test_encounter_resolve_adds_next_day_commission_bias()
     test_npc_encounter_trigger_and_resolve()
     test_weekly_theme_commission_is_injected_into_board()
     test_visit_hosting_sets_next_day_commission_bias()
