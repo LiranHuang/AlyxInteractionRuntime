@@ -3123,7 +3123,16 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     text = str(content or '').strip()
     group_id = str(ctx.get('group_id', '') or '').strip()
     report_group = _is_report_group(group_id)
-    if not _has_explicit_weekly_mention(ctx):
+    is_control_command = bool(
+        text in WEEKLY_CONTROL_KEYWORDS
+        or text in WEEKLY_FORWARD_COMMANDS
+        or text in WEEKLY_SETTLE_COMMANDS
+        or text in {'重发本周汇报长图', '重发周报长图', '重新发送本周汇报长图', '发送本周汇报长图'}
+        or text == '生成本周汇报'
+        or text == '自动生成本周汇报'
+        or bool(_parse_manual_correction(text))
+    )
+    if not is_control_command and not _has_explicit_weekly_mention(ctx):
         return None
 
     if not report_group:
