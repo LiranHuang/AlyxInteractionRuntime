@@ -2282,16 +2282,18 @@ def _logistics_reward_rate(u: dict[str, Any]) -> float:
     return min(0.20, _skill_level(u, 'logistics') * 0.02)
 
 
-def _commission_reward(u: dict[str, Any], base: int) -> int:
-    return int(round(int(base) * (1 + _logistics_reward_rate(u))))
+def _commission_reward(u: dict[str, Any], base: int, *, npc_multiplier: float = 1.0) -> int:
+    return int(round(int(base) * (1 + _logistics_reward_rate(u)) * float(npc_multiplier or 1.0)))
 
 
-def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_level: int = 0, shipping_multiplier: int = 1) -> str:
+def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_level: int = 0, shipping_multiplier: int = 1, npc_multiplier: float = 1.0, npc_level: str = '') -> str:
     parts: list[str] = [f'基础{int(base or 0)}']
     if int(warehouse_level or 0) > 0:
         parts.append(f'谷仓+{int(warehouse_level) * 5}%')
     if int(logistics_level or 0) > 0:
         parts.append(f'后勤Lv{int(logistics_level)}+{min(20, int(logistics_level) * 2)}%')
+    if float(npc_multiplier or 1.0) > 1.0:
+        parts.append(f'NPC关系({npc_level or "熟悉"})×{float(npc_multiplier):.1f}')
     if int(shipping_multiplier or 1) > 1:
         parts.append(f'出货日×{int(shipping_multiplier)}')
     return f'（{"，".join(parts)}）'
@@ -2327,6 +2329,34 @@ def _npc_relation_level(score: int) -> str:
     if score >= 20:
         return '熟悉'
     return '陌生'
+
+
+def _npc_relation_multiplier(score: int) -> float:
+    if score >= 50:
+        return 1.20
+    if score >= 20:
+        return 1.10
+    return 1.00
+
+
+def _npc_id_by_name(name: str) -> str:
+    text = str(name or '')
+    if '老周' in text:
+        return 'laozhou'
+    if '喵喵' in text:
+        return 'miaomiao'
+    if '老铁' in text:
+        return 'laotie'
+    return ''
+
+
+def _npc_relation_info(u: dict[str, Any], npc_name: str) -> tuple[str, int, float]:
+    meta = _npc_meta(u)
+    aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
+    npc_id = _npc_id_by_name(npc_name)
+    score = int(aff.get(npc_id, 0) or 0) if npc_id else 0
+    level = _npc_relation_level(score)
+    return level, score, _npc_relation_multiplier(score)
 
 
 def _npc_status(u: dict[str, Any]) -> str:
@@ -2452,12 +2482,14 @@ def _format_commission_line(uid: str, u: dict[str, Any], item: dict[str, Any], i
     req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
     req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
     base_reward = int(item.get('farm_coins') or 20)
-    reward = _commission_reward(u, base_reward)
+    npc_name = str(item.get('npc') or '')
+    npc_level, npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
+    reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
     reward, _ = _apply_farm_coin_settlement_multiplier(reward, _today())
     status = '✅已完成' if bool(item.get('done', False)) else ('🎯已接取' if str(item.get('id') or '') == accepted_id else '可接取')
     missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
     missing_text = '' if not missing else f'｜缺：{"、".join(missing)}'
-    return f"{index}. {item.get('npc','委托人')}｜{status}\n   需求：{req_text}\n   奖励：农场币 {reward}{missing_text}"
+    return f"{index}. {item.get('npc','委托人')}｜{status}｜关系：{npc_level}({npc_score})\n   需求：{req_text}\n   奖励：农场币 {reward}{missing_text}"
 
 
 def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
@@ -2523,9 +2555,11 @@ def _npc_submit_commission(uid: str, u: dict[str, Any], *, source_command: str =
     except WarehouseError:
         return '委托交付失败，材料不足喵。'
     base_reward = int(item.get('farm_coins') or 20)
-    reward = _commission_reward(u, base_reward)
+    npc_name = str(item.get('npc') or '')
+    npc_level, _npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
+    reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
     reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
-    reward_note = _farm_coin_reward_note(base_reward, logistics_level=_skill_level(u, 'logistics'), shipping_multiplier=multiplier)
+    reward_note = _farm_coin_reward_note(base_reward, logistics_level=_skill_level(u, 'logistics'), shipping_multiplier=multiplier, npc_multiplier=npc_multiplier, npc_level=npc_level)
     _add_farm_coins(u, reward)
     item['done'] = True
     board['accepted_id'] = ''

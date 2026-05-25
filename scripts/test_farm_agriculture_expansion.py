@@ -322,6 +322,32 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_npc_affinity_tier_bonus_applies_to_commission_reward() -> None:
+    original_count = ironblood_farm._warehouse_count_base
+    original_remove = ironblood_farm._warehouse_remove_bases
+    try:
+        ironblood_farm._warehouse_count_base = lambda _uid, _name: 99
+        ironblood_farm._warehouse_remove_bases = lambda *_args, **_kwargs: None
+        user = {
+            'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {},
+            'npc_meta': {'affinity': {'laozhou': 50}},
+            'npc_commission_board': {
+                'date': ironblood_farm._today(),
+                'accepted_id': 'c1',
+                'completed_ids': [],
+                'list': [
+                    {'id': 'c1', 'npc': '老周', 'line': '测试', 'req': {'小麦': 1}, 'farm_coins': 20, 'done': False},
+                ],
+            },
+        }
+        reply = ironblood_farm._npc_commission('u1', user, source_command='交委托')
+    finally:
+        ironblood_farm._warehouse_count_base = original_count
+        ironblood_farm._warehouse_remove_bases = original_remove
+    assert 'NPC关系(朋友)×1.2' in reply
+    assert '获得：农场币 24' in reply
+
+
 def test_npc_status_visit_and_weekly_story_commands() -> None:
     user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'npc_meta': {}}
     status = ironblood_farm._npc_status(user)
@@ -372,6 +398,7 @@ if __name__ == '__main__':
     test_order_alias_is_merged_into_commission_with_note()
     test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
+    test_npc_affinity_tier_bonus_applies_to_commission_reward()
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')
