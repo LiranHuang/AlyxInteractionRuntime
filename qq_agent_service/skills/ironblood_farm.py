@@ -70,12 +70,13 @@ FISHING_SHOP_COMMANDS = {'农场渔具', '渔具商店', '农场渔具商店', '
 FURNITURE_COMMANDS = {'农场家具', '铁血农场家具', '家具商店', '小屋家具'}
 BUILDING_COMMANDS = {'农场建筑', '农场建筑列表', '铁血农场建筑'}
 SPECIALIZATION_COMMANDS = {'农场专精', '铁血农场专精'}
-NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托'}
+NPC_COMMANDS = {'农场委托', '农场剧情', '今日委托', '接委托', '交委托', '接订单', '交订单'}
 PROCESS_COMMANDS = {'农场加工', '加工'}
 DISASTER_COMMANDS = {'农场灾害', '农场保险', '购买保险'}
 HOUSE_COMMANDS = {'农场小屋', '我的小屋', '小屋'}
 SELL_COMMANDS = {'出售', '出售收成', '出售农产', '出售作物', '出售渔获', '出售垃圾', '出售杂物'}
 ORDER_COMMANDS = {'农场订单', '今日订单'}
+ORDER_ALIAS_TO_COMMISSION_COMMANDS = {'农场订单', '今日订单', '接订单', '交订单'}
 LOGISTICS_COMMANDS = {'军团后勤', '军团后勤订单', '后勤订单', '查看后勤订单'}
 SELL_PREFIXES = ('出售收成', '出售农产', '出售作物', '出售渔获', '出售垃圾', '出售杂物', '出售')
 BUILDING_UPGRADE_PREFIXES = ('升级建筑', '农场升级建筑', '农场升级', '升级')
@@ -1332,7 +1333,9 @@ def _help() -> str:
         '• 出售 <物品名> [数量]：指定出售\n'
         '• 使用道具 <道具名>：使用农场资产道具\n'
         '• 购买农田：扩建农田\n'
-        '• 农场订单 / 后勤提交 <物品名> <数量>\n'
+        '• 农场委托 / 今日委托 / 农场订单 / 今日订单（已合并）\n'
+        '• 接委托 <编号> / 交委托（V1先复用同一委托板逻辑）\n'
+        '• 后勤提交 <物品名> <数量>\n'
         '• 农场建筑 / 升级建筑 <名称>：谷仓、温室、鱼塘、加工坊、保险站、农场小屋\n'
         '• 农场加工 / 加工 <成品名> [数量]：把库存做成军需品\n'
         '• 农场专精 / 选择专精 <路线>：种植户、渔夫、后勤官、工匠\n'
@@ -2288,7 +2291,11 @@ def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_lev
     return f'（{"，".join(parts)}）'
 
 
-def _npc_commission(uid: str, u: dict[str, Any]) -> str:
+def _commission_alias_note(source_command: str) -> str:
+    return '\n（订单已并入委托板）' if str(source_command or '').strip() in ORDER_ALIAS_TO_COMMISSION_COMMANDS else ''
+
+
+def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
     today = _today()
     commission = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and u.get('npc_commission', {}).get('date') == today else _daily_commission(uid, today)
     u['npc_commission'] = commission
@@ -2302,12 +2309,13 @@ def _npc_commission(uid: str, u: dict[str, Any]) -> str:
     npc_name = str(commission.get('npc') or '今日委托')
     header = _farm_task_header('今日委托', npc_name)
     commission_line = str(commission.get('line') or '').strip()
+    alias_note = _commission_alias_note(source_command)
     if commission.get('done'):
-        return f'{header}已完成。\n需求：{req_text}'
+        return f'{header}已完成。\n需求：{req_text}{alias_note}'
     missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
     if missing:
         line_text = f'\n{commission_line}' if commission_line else ''
-        return f'{header}{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
+        return f'{header}{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}{alias_note}'
     try:
         _warehouse_remove_bases(uid, req, reason='farm_npc_commission')
     except WarehouseError:
@@ -2317,7 +2325,7 @@ def _npc_commission(uid: str, u: dict[str, Any]) -> str:
     _stat(u, 'npc_commissions_done')
     _gain_skill(u, 'logistics')
     _title(u); u['updated_at'] = beijing_iso()
-    return f'{header}完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。'
+    return f'{header}完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。{alias_note}'
 
 
 def _disaster_reply(uid: str, u: dict[str, Any], text: str) -> str:
@@ -3853,7 +3861,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
             elif text in PROCESS_COMMANDS or text.startswith(PROCESS_PREFIXES):
                 reply = _process_reply(uid, u, text)
             elif text in NPC_COMMANDS:
-                reply = _npc_commission(uid, u)
+                reply = _npc_commission(uid, u, source_command=text)
             elif text in DISASTER_COMMANDS:
                 reply = _disaster_reply(uid, u, text)
             elif text in HOUSE_COMMANDS:
@@ -3865,7 +3873,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
             elif text in SELL_COMMANDS or text.startswith(SELL_PREFIXES):
                 reply = _sell(uid, u, text)
             elif text in ORDER_COMMANDS:
-                reply = _order(uid, u)
+                reply = _npc_commission(uid, u, source_command=text)
             elif text in LOGISTICS_COMMANDS:
                 reply = _logistics_status(_logistics_order(data, _logistics_scope(ctx)), _bound_subgroup(uid, ctx))
             elif text.startswith(LOGISTICS_SUBMIT_PREFIXES):

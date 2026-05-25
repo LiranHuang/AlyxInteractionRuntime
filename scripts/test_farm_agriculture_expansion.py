@@ -264,6 +264,18 @@ def test_today_commission_uses_unified_display_format() -> None:
     assert '\n还缺：土豆×2' in reply
 
 
+def test_order_alias_is_merged_into_commission_with_note() -> None:
+    original_count = ironblood_farm._warehouse_count_base
+    try:
+        ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
+        user = {'npc_commission': {'date': ironblood_farm._today(), 'npc': '测试委托人', 'line': '测试委托剧情', 'req': {'土豆': 2}, 'farm_coins': 20, 'done': False}, 'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
+        reply = ironblood_farm._npc_commission('u1', user, source_command='农场订单')
+    finally:
+        ironblood_farm._warehouse_count_base = original_count
+    assert '【今日委托｜测试委托人】' in reply
+    assert '（订单已并入委托板）' in reply
+
+
 def test_order_streak_unlocks_title() -> None:
     original_remove = ironblood_farm._warehouse_remove_bases
     original_count = ironblood_farm._warehouse_count_base
@@ -310,6 +322,7 @@ if __name__ == '__main__':
     test_farm_task_header_avoids_duplicate_default_title()
     test_today_order_event_text_is_displayed()
     test_today_commission_uses_unified_display_format()
+    test_order_alias_is_merged_into_commission_with_note()
     test_order_streak_unlocks_title()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     print('OK: farm agriculture expansion verified')
