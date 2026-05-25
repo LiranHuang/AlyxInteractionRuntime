@@ -134,6 +134,41 @@ def test_zero_delta_story_node_and_relationship_trust_are_persisted():
         tmp.cleanup()
 
 
+def test_cat_store_v3_event_updates_story_album():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        ret = ups.apply_affinity_delta(
+            user_id='10004',
+            delta=1,
+            delta_trust=1,
+            confidence=0.9,
+            reason_tag='gift_feed',
+            reason='猫猫士多店投喂小鱼干，Alyx 真心接受',
+            group_id='g1',
+            message_id='m-cat-feed-v3',
+            event_type='relationship_positive',
+            scene_id='cat_feed_dried_fish',
+            branch_flag='cat_feed_accepted',
+            chapter_progress=5,
+        )
+        assert ret['updated'] is True
+        assert ret['delta'] == 1
+        assert ret['trust_delta'] == 1
+        assert ret['chapter_progress'] == 5
+        profile = ups.load_user_profile('10004')
+        aff = profile['affinity']
+        assert aff['relationship_events']['accepted_feeding'] is True
+        assert aff['branch_history'][-1]['scene_id'] == 'cat_feed_dried_fish'
+        assert any(x.get('scene_id') == 'cat_feed_dried_fish' for x in aff['memory_album'])
+        ctx = ups.get_affinity_context(profile)
+        assert '投喂常客' in ctx['tags']
+        assert '记得被投喂过' in ctx['events']
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 def test_affinity_context_injects_route_tags_events_and_boundaries():
     profile = ups._default_profile('20002')
     aff = ups._ensure_affinity(profile)
@@ -160,5 +195,6 @@ if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
+    test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     print('OK: affinity galgame relationship status verified')

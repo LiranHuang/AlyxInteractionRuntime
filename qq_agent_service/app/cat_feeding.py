@@ -42,6 +42,44 @@ for _product in CAT_FEEDING_PRODUCTS:
 CAT_FEEDING_ITEM_IDS = {item_id(str(p['slug'])) for p in CAT_FEEDING_PRODUCTS}
 CAT_FEEDING_NAMES_BY_ID = {item_id(str(p['slug'])): str(p['name']) for p in CAT_FEEDING_PRODUCTS}
 
+
+_V3_PROGRESS_HINT_BY_SLUG = {
+    'dried_fish': 5,
+    'cat_stick': 8,
+    'cat_can': 10,
+    'freeze_dried': 12,
+    'tuna_can': 15,
+    'catnip_cookie': 18,
+    'salmon_cube': 18,
+    'cream_pudding': 20,
+    'premium_cat_meal': 25,
+    'seafood_platter': 30,
+    'teaser_wand': 8,
+    'yarn_ball': 10,
+    'laser_pointer': 12,
+    'bell_mouse': 14,
+    'feather_bell': 16,
+    'cardboard_castle': 24,
+    'purple_mood': 40,
+}
+
+
+def v3_affinity_event(product: dict[str, Any]) -> dict[str, Any]:
+    slug = str(product.get('slug') or '').strip()
+    section = str(product.get('section') or '')
+    is_toy = section == '猫猫玩具'
+    reason_tag = 'quality_companionship' if is_toy else 'gift_feed'
+    branch_kind = 'cat_toy' if is_toy else 'cat_feed'
+    return {
+        'event_type': 'relationship_positive',
+        'reason_tag': reason_tag,
+        'scene_id': f'{branch_kind}_{slug}',
+        'branch_flag': f'{branch_kind}_accepted',
+        'chapter_progress_hint': int(_V3_PROGRESS_HINT_BY_SLUG.get(slug, 10)),
+        'rule': '仅当确实消耗该库存道具且 Alyx 在上下文中真心接受/享受时使用；普通、敷衍、越界、刷屏或库存不匹配时保持 casual/0。',
+    }
+
+
 def canonicalize_cat_store_terms(text: str) -> str:
     value = str(text or '')
     if not value:
@@ -131,7 +169,14 @@ def inventory(user_id: str) -> list[dict[str, Any]]:
         rec = items.get(iid) if isinstance(items.get(iid), dict) else {}
         count = int((rec or {}).get('count', 0) or 0)
         if count > 0:
-            out.append({'item_id': iid, 'name': str(product['name']), 'count': count, 'price': int(product['price']), 'affinity_hint': str(product.get('affinity_hint') or '')})
+            out.append({
+                'item_id': iid,
+                'name': str(product['name']),
+                'count': count,
+                'price': int(product['price']),
+                'affinity_hint': str(product.get('affinity_hint') or ''),
+                'v3_affinity_event': v3_affinity_event(product),
+            })
     return out
 
 
@@ -212,6 +257,17 @@ def apply_item_changes_from_qqma(user_id: str, changes: Any, *, source: str = 'q
     return {'applied': True, 'reason': 'applied', 'changes': normalized, 'removes': removes, 'items': row.get('items') if isinstance(row, dict) else {}}
 
 
+def _v3_item_event_summary(row: dict[str, Any]) -> str:
+    event = row.get('v3_affinity_event') if isinstance(row.get('v3_affinity_event'), dict) else {}
+    name = str(row.get('name') or '').strip()
+    scene_id = str(event.get('scene_id') or '').strip()
+    branch_flag = str(event.get('branch_flag') or '').strip()
+    progress = int(event.get('chapter_progress_hint') or 0)
+    if not name or not scene_id or not branch_flag:
+        return ''
+    return f'{name}→{scene_id}/{branch_flag}/progress≤{progress}'
+
+
 def injection_lines(ctx: dict[str, Any]) -> list[str]:
     if not isinstance(ctx, dict) or not bool(ctx.get('enabled')):
         return []
@@ -230,5 +286,11 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
         '使用说明: 只能使用当前【猫娘道具库存】里已购买且确实存在的道具进行投喂或玩耍。',
         '使用说明: 没有对应库存就不要虚空投喂、不要虚构已消耗道具、不要默认产生好感变化。',
         '使用说明: 若上下文里只有“喂你/投喂你”但库存为空或不匹配，应视为未实际投喂，提示先购买对应道具。',
+        'V3好感联动: 如果确实消耗库存道具且 Alyx 真心接受/享受，可同时输出 item_changes 和 affinity 事件；投喂用 reason_tag=gift_feed，玩具互动用 reason_tag=quality_companionship。',
+        'V3好感联动: routine/敷衍/越界/刷屏/库存不匹配时保持 event_type=casual、delta_affinity=0、delta_trust=0、scene_id/branch_flag 为空。',
     ])
+    if items:
+        summaries = [summary for summary in (_v3_item_event_summary(x) for x in items[:8] if isinstance(x, dict)) if summary]
+        if summaries:
+            lines.append(('可用V3事件: ' + '；'.join(summaries))[:600])
     return lines

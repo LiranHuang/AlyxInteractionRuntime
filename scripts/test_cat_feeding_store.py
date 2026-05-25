@@ -82,7 +82,21 @@ def main() -> None:
             assert [row.get('amount') for row in econ.get('transactions', []) if row.get('type') == 'store_purchase'] == [2, 2], econ.get('transactions')
             inv = cat_feeding.injection_context('u-cat')
             assert inv.get('total_count') == 2
-            assert inv.get('items') == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1, 'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1'}]
+            assert inv.get('items') == [{
+                'item_id': 'cat_feed:dried_fish',
+                'name': '小鱼干',
+                'count': 2,
+                'price': 1,
+                'affinity_hint': '低概率小幅好感：通常 delta=0，接受且氛围好时可 +1',
+                'v3_affinity_event': {
+                    'event_type': 'relationship_positive',
+                    'reason_tag': 'gift_feed',
+                    'scene_id': 'cat_feed_dried_fish',
+                    'branch_flag': 'cat_feed_accepted',
+                    'chapter_progress_hint': 5,
+                    'rule': '仅当确实消耗该库存道具且 Alyx 在上下文中真心接受/享受时使用；普通、敷衍、越界、刷屏或库存不匹配时保持 casual/0。',
+                },
+            }]
 
             assets = merit_system.try_handle('我的资产', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(assets, dict) and assets.get('handled')
@@ -113,12 +127,23 @@ def main() -> None:
             lines = '\n'.join(cat_feeding.injection_lines(missing))
             assert '当前库存: 无' in lines
             assert '官方商店: 猫猫士多店' in lines
+            assert 'V3好感联动' in lines
+            assert 'reason_tag=gift_feed' in lines
             assert '不代表好感度一定增加' not in lines
             assert '小鱼干低概率 +1' not in lines
             assert '猫薄荷饼干/奶油布丁看氛围可 +1 或 +2' not in lines
             assert '豪华猫饭/深海拼盘高价值投喂可 +2、极少数特别场景可 +3' not in lines
             assert '逗猫棒/毛线球/激光笔/铃铛小鼠/羽毛铃铛/纸箱城堡属于互动玩具' not in lines
             assert cat_feeding.canonicalize_cat_store_terms('再去猫猫商店进货喵') == '再去猫猫士多店进货喵'
+
+            asset_service.change_merit('u-toy', available_delta=20, lifetime_earned_delta=20, reason='seed', tx_type='seed')
+            merit_system.try_handle('购买 逗猫棒 1', {'user_id': 'u-toy', 'group_id': 'g1'})
+            toy_inv = cat_feeding.injection_context('u-toy')
+            toy_event = toy_inv['items'][0]['v3_affinity_event']
+            assert toy_event['reason_tag'] == 'quality_companionship'
+            assert toy_event['scene_id'] == 'cat_toy_teaser_wand'
+            toy_lines = '\n'.join(cat_feeding.injection_lines(toy_inv))
+            assert '逗猫棒→cat_toy_teaser_wand/cat_toy_accepted/progress≤8' in toy_lines
 
             old_store_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')
             assert old_store_reply.get('reply') == '再去猫猫士多店进货喵'
