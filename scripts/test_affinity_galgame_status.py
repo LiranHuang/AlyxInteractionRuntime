@@ -99,6 +99,41 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
         tmp.cleanup()
 
 
+
+def test_zero_delta_story_node_and_relationship_trust_are_persisted():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        ret = ups.apply_affinity_delta(
+            user_id='10003',
+            delta=0,
+            delta_trust=1,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='关键剧情节点推进但好感不变',
+            group_id='g1',
+            message_id='m-story-zero',
+            event_type='relationship_positive',
+            scene_id='trust_bridge_01',
+            branch_flag='accepted_care',
+            chapter_progress=40,
+        )
+        assert ret['updated'] is True
+        assert ret['delta'] == 0
+        assert ret['trust_delta'] == 1
+        assert ret['chapter_progress'] == 40
+        profile = ups.load_user_profile('10003')
+        aff = profile['affinity']
+        assert aff['score'] == 50
+        assert aff['trust_score'] == 51
+        assert aff['chapter'] == 3
+        assert aff['branch_history'][-1]['scene_id'] == 'trust_bridge_01'
+        assert any(x.get('scene_id') == 'trust_bridge_01' for x in aff['memory_album'])
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 def test_affinity_context_injects_route_tags_events_and_boundaries():
     profile = ups._default_profile('20002')
     aff = ups._ensure_affinity(profile)
@@ -124,5 +159,6 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path()
+    test_zero_delta_story_node_and_relationship_trust_are_persisted()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     print('OK: affinity galgame relationship status verified')

@@ -40,6 +40,26 @@ def main() -> None:
             pinned = ups.load_user_profile('534612161')
             assert pinned['affinity']['score'] == 101
             assert pinned['affinity']['level'] == 'soulmate'
+            story = ups.apply_affinity_delta(
+                '534612161',
+                0,
+                0.99,
+                'trust_build',
+                'pinned soulmate story progress',
+                message_id='m-story',
+                event_type='relationship_positive',
+                delta_trust=1,
+                scene_id='soulmate_scene_01',
+                chapter_progress=80,
+            )
+            assert story['updated'] is True
+            assert story['new_score'] == 101
+            assert story['trust_delta'] == 1
+            pinned = ups.load_user_profile('534612161')
+            assert pinned['affinity']['score'] == 101
+            assert pinned['affinity']['level'] == 'soulmate'
+            assert pinned['affinity']['chapter_progress'] == 80
+            assert any(x.get('scene_id') == 'soulmate_scene_01' for x in pinned['affinity']['memory_album'])
             normal = ups.set_affinity_score('123', 101)
             assert normal['new_score'] == 100
             assert normal['level'] == 'best_friend'

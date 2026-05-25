@@ -539,10 +539,13 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     if evt in {'system', 'casual'}:
         d = 0
         td = 0
-    if evt.startswith('relationship_'):
-        td = 0
     if evt.startswith('reliability_'):
         d = 0
+
+    story_state_requested = bool(
+        evt not in {'system', 'casual'}
+        and (str(scene_id or '').strip() or str(branch_flag or '').strip() or chapter_progress is not None)
+    )
 
     min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
     if conf < min_confidence and d != 0:
@@ -553,16 +556,13 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
 
     profile = load_user_profile(uid)
     aff = _ensure_affinity(profile)
-    if _is_pinned_soulmate_user(uid):
-        if int(aff.get('score', 0) or 0) != 101 or str(aff.get('level') or '') != 'soulmate':
-            aff['score'] = 101
-            aff['affinity_score'] = 101
-            aff['level'] = 'soulmate'
-            aff['stage'] = 'soulmate'
-            aff['updated_at'] = _now_iso()
-            profile['affinity'] = aff
-            save_user_profile(profile)
-        return {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
+    pinned_soulmate = _is_pinned_soulmate_user(uid)
+    if pinned_soulmate and (int(aff.get('score', 0) or 0) != 101 or str(aff.get('level') or '') != 'soulmate'):
+        aff['score'] = 101
+        aff['affinity_score'] = 101
+        aff['level'] = 'soulmate'
+        aff['stage'] = 'soulmate'
+        aff['updated_at'] = _now_iso()
 
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
@@ -594,6 +594,9 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         elif abs(d) > left:
             applied = -left
 
+    if pinned_soulmate:
+        applied = 0
+
     trust_applied = td
     if td > 0:
         left_t = 4 - int(aff.get('daily_trust_positive_count', 0) or 0)
@@ -608,11 +611,15 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         elif abs(td) > left_t:
             trust_applied = -left_t
 
-    if applied == 0 and trust_applied == 0:
+    if applied == 0 and trust_applied == 0 and not story_state_requested:
+        if pinned_soulmate:
+            profile['affinity'] = aff
+            save_user_profile(profile)
+            return {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
         return {'updated': False, 'reason': 'zero_delta'}
 
     cap = _affinity_score_cap(uid)
-    new_score = max(0, min(cap, old_score + applied))
+    new_score = 101 if pinned_soulmate else max(0, min(cap, old_score + applied))
     new_trust = max(0, min(100, old_trust + trust_applied))
 
     aff['score'] = new_score
