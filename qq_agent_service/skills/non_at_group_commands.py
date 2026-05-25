@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
+from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text
 from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pdf_reader, ping, summarize, tank_stats, weekly_legion_report, wotb_stats, zombie_base
 
 Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
@@ -37,6 +38,21 @@ def _safe_weekly_control_try_handle(content: str, context: dict[str, Any] | None
     ):
         return None
     return weekly_legion_report.try_handle(text, context)
+
+
+def _safe_affinity_self_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    text = str(content or '').strip()
+    ctx = context or {}
+    user_id = str(ctx.get('user_id') or '').strip()
+    if not user_id:
+        return None
+    if text in {'查看我的好感度', '我的好感度'}:
+        return {'handled': True, 'reply': get_affinity_status_text(user_id, include_score=False), 'action': 'affinity_self_view'}
+    if text in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
+        return {'handled': True, 'reply': get_memory_album_text(user_id), 'action': 'affinity_memory_album'}
+    if text in {'本周结算', '章节结算', '周结算'}:
+        return {'handled': True, 'reply': get_weekly_settlement_text(user_id), 'action': 'affinity_weekly_settlement'}
+    return None
 
 
 def _safe_merit_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
@@ -110,6 +126,13 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'handler': _safe_group_card_preview_try_handle,
         'source': 'group_card_audit_non_at',
         'reason': 'group_card_audit_preview',
+    },
+    {
+        'name': 'affinity_self_service',
+        'handler': _safe_affinity_self_try_handle,
+        'source': 'affinity_self_service_non_at',
+        'reason': 'affinity_self_service',
+        'mention_sender': True,
     },
     {
         'name': 'merit_self_service',
