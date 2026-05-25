@@ -1260,10 +1260,28 @@ async def napcat_webhook(request: Request):
 
     _cleanup_join_state()
     post_type = str(body.get('post_type', '') or '')
-    if post_type == 'request' and str(body.get('request_type', '') or '') == 'group' and str(body.get('sub_type', '') or '') == 'add':
-        audit('join_request_dispatch_started', {'group_id': str(body.get('group_id') or ''), 'user_id': str(body.get('user_id') or '')})
-        result = join_request_review.handle_group_add_request(body, audit=audit)
-        return JSONResponse(result)
+    if post_type == 'request':
+        request_type = str(body.get('request_type', '') or '')
+        sub_type = str(body.get('sub_type', '') or '')
+        audit('join_request_webhook_received', {
+            'request_type': request_type,
+            'sub_type': sub_type,
+            'group_id': str(body.get('group_id') or ''),
+            'user_id': str(body.get('user_id') or body.get('requester_uin') or body.get('invitor_uin') or ''),
+            'flag': str(body.get('flag') or body.get('request_id') or ''),
+            'comment_preview': str(body.get('comment') or body.get('answer') or body.get('message') or '')[:120],
+        })
+        if request_type == 'group' and sub_type in {'add', 'invite', ''}:
+            event = dict(body or {})
+            if not event.get('user_id'):
+                event['user_id'] = event.get('requester_uin') or event.get('invitor_uin') or ''
+            if not event.get('flag'):
+                event['flag'] = event.get('request_id') or ''
+            if not event.get('comment'):
+                event['comment'] = event.get('answer') or event.get('message') or ''
+            audit('join_request_dispatch_started', {'group_id': str(event.get('group_id') or ''), 'user_id': str(event.get('user_id') or ''), 'flag': str(event.get('flag') or '')})
+            result = join_request_review.handle_group_add_request(event, audit=audit)
+            return JSONResponse(result)
 
     if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase':
         group_id = str(body.get('group_id') or '')
