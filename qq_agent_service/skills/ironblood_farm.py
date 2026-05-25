@@ -2350,6 +2350,17 @@ def _npc_id_by_name(name: str) -> str:
     return ''
 
 
+def _commission_npc_weight(npc_name: str, bias: dict[str, Any] | None = None) -> int:
+    base = 1
+    if not isinstance(bias, dict):
+        return base
+    npc_id = _npc_id_by_name(npc_name)
+    if not npc_id:
+        return base
+    bonus = int(bias.get(npc_id, 0) or 0)
+    return max(1, base + max(0, bonus))
+
+
 def _npc_relation_info(u: dict[str, Any], npc_name: str) -> tuple[str, int, float]:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
@@ -2410,6 +2421,15 @@ def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
         _add_farm_coins(u, coin)
         aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
         aff[npc_id] = int(aff.get(npc_id, 0) or 0) + aff_delta
+        if npc_id:
+            tomorrow = (beijing_now() + timedelta(days=1)).strftime('%Y-%m-%d')
+            old_date = str(meta.get('commission_bias_date') or '')
+            bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
+            if old_date != tomorrow:
+                bias = {}
+            bias[npc_id] = int(bias.get(npc_id, 0) or 0) + 3
+            meta['commission_bias_date'] = tomorrow
+            meta['commission_bias'] = bias
         visit['active'] = None
         _stat(u, 'npc_visits_hosted')
         u['updated_at'] = beijing_iso()
@@ -2454,7 +2474,14 @@ def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str
         return board
     legacy = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and str(u.get('npc_commission', {}).get('date') or '') == today else None
     rng = _rng_for('farm_npc_commission_board', uid, today)
-    picked = [dict(rng.choice(NPCS)) for _ in range(3)]
+    meta = _npc_meta(u)
+    bias_date = str(meta.get('commission_bias_date') or '')
+    bias = meta.get('commission_bias') if isinstance(meta.get('commission_bias'), dict) else {}
+    if bias_date != today:
+        bias = {}
+    weighted_npcs = list(NPCS)
+    weights = [_commission_npc_weight(str(item.get('name') or ''), bias) for item in weighted_npcs]
+    picked = [dict(rng.choices(weighted_npcs, weights=weights, k=1)[0]) for _ in range(3)]
     items: list[dict[str, Any]] = []
     for idx, npc in enumerate(picked, start=1):
         items.append({

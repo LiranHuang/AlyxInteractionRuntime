@@ -322,6 +322,21 @@ def test_order_streak_unlocks_title() -> None:
     assert user['title'] == '连续履约人'
 
 
+def test_visit_hosting_sets_next_day_commission_bias() -> None:
+    user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'npc_meta': {'visit': {'active': {'npc_id': 'laozhou', 'npc_name': '老周', 'coin': 12, 'aff': 2}, 'today': ironblood_farm._today(), 'today_count': 0}}}
+    reply = ironblood_farm._npc_visit_reply(user, '接待来访')
+    assert '老周 好感 +2' in reply
+    meta = user['npc_meta']
+    assert int((meta.get('commission_bias') or {}).get('laozhou', 0)) >= 3
+    assert meta.get('commission_bias_date')
+
+
+def test_commission_npc_weight_uses_bias() -> None:
+    assert ironblood_farm._commission_npc_weight('老周', {'laozhou': 3}) == 4
+    assert ironblood_farm._commission_npc_weight('喵喵', {'laozhou': 3}) == 1
+    assert ironblood_farm._commission_npc_weight('未知', {'laozhou': 3}) == 1
+
+
 def test_npc_affinity_tier_bonus_applies_to_commission_reward() -> None:
     original_count = ironblood_farm._warehouse_count_base
     original_remove = ironblood_farm._warehouse_remove_bases
@@ -398,6 +413,8 @@ if __name__ == '__main__':
     test_order_alias_is_merged_into_commission_with_note()
     test_commission_accept_submit_and_drop_flow()
     test_order_streak_unlocks_title()
+    test_visit_hosting_sets_next_day_commission_bias()
+    test_commission_npc_weight_uses_bias()
     test_npc_affinity_tier_bonus_applies_to_commission_reward()
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
