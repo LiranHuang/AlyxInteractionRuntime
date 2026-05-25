@@ -1222,8 +1222,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
         })
+        has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
-        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active:
+        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active and not has_forward_card:
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>'}})
             return '__NO_REPLY__', audit_events
         if newcomer_active:
@@ -1240,7 +1241,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
-        if not team_match_keyword_hit and not has_group_image and not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
+        if not team_match_keyword_hit and not has_group_image and not has_forward_card and not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_probability', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
             return '__NO_REPLY__', audit_events
         if has_group_image and not team_match_keyword_hit:
@@ -1248,7 +1249,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if team_match_keyword_hit:
             audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
         else:
-            audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
+            audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 100 if has_forward_card else 10, 'forward_card': bool(has_forward_card)}})
         audit_events.extend(_submit_observed_non_at_to_qqma(
             content=cleaned,
             cleaned=cleaned,

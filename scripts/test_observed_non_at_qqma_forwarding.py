@@ -39,7 +39,7 @@ def _base_patches(calls: list[dict]):
         Patch(router, 'skill_route', lambda *a, **k: None),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
-        Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
+        Patch(router, '_observed_sample_hit', lambda *a, **k: True),
         Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': True}}) or (True, None, {'allowed': True}))),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
     ]
@@ -202,9 +202,26 @@ def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 0
-    skip = next(e for e in events if e.get('event_type') == 'non_at_qqma_skipped_short')
+    skip = next(e for e in events if e.get('event_type') in {'non_at_qqma_skipped_short', 'observed_non_at_sampling_skipped_short'})
     assert skip['payload']['threshold'] == 10
     assert skip['payload']['operator'] == '>'
+
+
+def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    segs = [{'type': 'forward', 'data': {'id': '123'}}]
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
+         Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda *_a, **_k: [{'ok': True, 'forward_id': '123', 'records': [{'sender': '甲', 'user_id': '1', 'time': '', 'text': '转发里长文本'}], 'truncated': False}]):
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '看',
+            message_id='observed-forward-short', display_name='Leon', raw_text='看', message_segments=segs,
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    selected = next(e for e in events if e.get('event_type') == 'observed_non_at_sampling_selected')
+    assert selected['payload']['sample_rate_percent'] == 100
+    assert selected['payload']['forward_card'] is True
 
 
 def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
@@ -594,6 +611,41 @@ def test_napcat_non_at_group_path_skips_ten_chars_text():
     assert len(started) == 0
 
 
+def test_napcat_non_at_group_path_queues_forward_card_short_text():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_forward_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda *a, **k: None
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'forward-short', 'media': {'images': [], 'audio': [], 'files': []}},
+            {}, False, '看', '看', [{'type': 'forward', 'data': {'id': '123'}}],
+            'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is True
+    assert len(started) == 1
+
+
 def test_napcat_non_at_group_path_queues_eleven_chars():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_ten', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
@@ -727,7 +779,7 @@ def test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma():
         )
     assert reply == '__NO_REPLY__'
     assert calls == []
-    assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
+    assert any(e.get('event_type') in {'observed_non_at_qqma_suppressed_low_value_game_troubleshooting', 'observed_non_at_sampling_skipped_short'} for e in events)
     assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
@@ -801,6 +853,7 @@ if __name__ == '__main__':
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_ten_chars_is_not_submitted_to_qqma()
+    test_group_non_at_forward_card_short_text_is_submitted_to_qqma()
     test_group_non_at_pure_image_waits_for_same_user_text()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()
@@ -811,6 +864,7 @@ if __name__ == '__main__':
     test_napcat_non_at_group_path_queues_observed_router_worker()
     test_napcat_non_at_group_path_holds_pure_image_until_same_user_text()
     test_napcat_non_at_group_path_skips_ten_chars_text()
+    test_napcat_non_at_group_path_queues_forward_card_short_text()
     test_napcat_non_at_group_path_queues_eleven_chars()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_napcat_newcomer_non_at_group_path_queues_short_text()

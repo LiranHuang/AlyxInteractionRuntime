@@ -1561,6 +1561,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
         return False
     newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+    has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
     team_match_keyword_hit = False
     try:
         team_match_keyword_hit = team_match.is_team_match_keyword_message(text, {
@@ -1571,7 +1572,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
     except Exception as exc:
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
-    if not newcomer_active and len(text) <= 10 and not team_match_keyword_hit and not has_image:
+    if not newcomer_active and len(text) <= 10 and not team_match_keyword_hit and not has_image and not has_forward_card:
         audit('non_at_group_observed_queue_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
