@@ -13,7 +13,9 @@ import urllib.request
 import urllib.error
 import uuid
 import hashlib
+import subprocess
 import yaml
+from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, extract_acl_code, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke, revoke_role, role_members, validate_command_permission_detail
 from qq_agent_service.app import cat_feeding
@@ -29,7 +31,7 @@ from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_
 from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
@@ -50,7 +52,92 @@ OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Pa
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
+OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
+CUTSCENE_TIMEOUT_MS = 90000
 
+
+def _chapter_by_progress(progress: int) -> dict[str, Any]:
+    value = max(0, min(100, int(progress or 0)))
+    for chapter in CHAPTER_STORYLINE:
+        pr = chapter.get('progress_range') if isinstance(chapter.get('progress_range'), (tuple, list)) else (0, 100)
+        start = int(pr[0] if len(pr) > 0 else 0)
+        end = int(pr[1] if len(pr) > 1 else 100)
+        if start <= value <= end:
+            return chapter
+    return CHAPTER_STORYLINE[-1] if CHAPTER_STORYLINE else {}
+
+
+def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, Any], apply_ret: dict[str, Any], group_id: str, message_id: str, audit_events: list[dict]) -> str:
+    scene_id = str(affinity_meta.get('scene_id', '') or '').strip()
+    evt = str(affinity_meta.get('event_type', 'casual') or 'casual')
+    if evt not in {'relationship_positive', 'relationship_negative'} or not scene_id:
+        return ''
+    if not bool(apply_ret.get('updated', False)):
+        return ''
+    try:
+        profile = load_user_profile(target_user_id)
+        affinity_ctx = get_affinity_context(profile)
+        storyline = affinity_ctx.get('storyline') if isinstance(affinity_ctx.get('storyline'), dict) else {}
+        chapter_progress = int((apply_ret.get('chapter_progress') if isinstance(apply_ret, dict) else None) or affinity_ctx.get('chapter_progress', 0) or 0)
+        chapter = _chapter_by_progress(chapter_progress)
+        animation_node = str(chapter.get('animation_node') or storyline.get('animation_node') or '').strip()
+        animation_title = str(chapter.get('animation_title') or storyline.get('animation_title') or '').strip()
+        animation_prompt = str(chapter.get('animation_prompt') or storyline.get('animation_prompt') or '').strip()
+        if not animation_node or scene_id != animation_node:
+            return ''
+        prompt = animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
+        audit_events.append({'event_type': 'cutscene_generation_started', 'payload': {
+            'group_id': str(group_id or ''),
+            'user_id': str(target_user_id or ''),
+            'message_id': str(message_id or ''),
+            'scene_id': scene_id,
+            'chapter_progress': chapter_progress,
+            'animation_node': animation_node,
+            'animation_title': animation_title,
+        }})
+        cmd = [
+            OPENCLAW_BIN, 'capability', 'image', 'generate',
+            '--json',
+            '--size', '1024x1024',
+            '--output-format', 'png',
+            '--timeout-ms', str(CUTSCENE_TIMEOUT_MS),
+            '--prompt', prompt,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
+                'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
+                'scene_id': scene_id, 'error': (proc.stderr or proc.stdout or '')[:300], 'return_code': int(proc.returncode),
+            }})
+            return ''
+        raw = str(proc.stdout or '').strip()
+        parsed = json.loads(raw) if raw.startswith('{') else {}
+        media_path = ''
+        if isinstance(parsed, dict):
+            media_paths = parsed.get('mediaPaths') or parsed.get('paths') or []
+            if isinstance(media_paths, list) and media_paths:
+                media_path = str(media_paths[0]).strip()
+            if not media_path:
+                outputs = parsed.get('outputs') if isinstance(parsed.get('outputs'), list) else []
+                if outputs and isinstance(outputs[0], dict):
+                    media_path = str(outputs[0].get('path') or '').strip()
+        if not media_path:
+            audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
+                'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
+                'scene_id': scene_id, 'error': 'no_media_path_from_cli',
+            }})
+            return ''
+        audit_events.append({'event_type': 'cutscene_generation_succeeded', 'payload': {
+            'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
+            'scene_id': scene_id, 'media_path': media_path,
+        }})
+        return media_path
+    except Exception as exc:
+        audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
+            'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
+            'scene_id': scene_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:300],
+        }})
+        return ''
 
 
 def _bot_self_id() -> str:
@@ -1643,6 +1730,17 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 )
                 if not bool(apply_ret.get('updated', False)) and str(apply_ret.get('reason', '')) == 'low_confidence':
                     audit_events.append({'event_type': 'affinity_delta_ignored_low_confidence', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5)}})
+                if 'MEDIA:' not in str(reply or ''):
+                    forced_media = _try_force_cutscene_media(
+                        target_user_id=qqma_target_user_id,
+                        affinity_meta=affinity_meta,
+                        apply_ret=apply_ret if isinstance(apply_ret, dict) else {},
+                        group_id=str(group_id or ''),
+                        message_id=str(message_id or ''),
+                        audit_events=audit_events,
+                    )
+                    if forced_media:
+                        reply = (str(reply or '').strip() + '\n' + f'MEDIA:{forced_media}').strip()
             except Exception as affinity_exc:
                 audit_events.append({'event_type': 'affinity_update_failed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': affinity_exc.__class__.__name__}})
         else:
