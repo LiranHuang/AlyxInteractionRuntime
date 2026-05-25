@@ -1347,6 +1347,7 @@ def _help() -> str:
         '• 农场加工 / 加工 <成品名> [数量]：把库存做成军需品\n'
         '• 农场专精 / 选择专精 <路线>：种植户、渔夫、后勤官、工匠\n'
         '• 农场委托：每日 NPC 剧情交付\n'
+        '• 偶遇 / 偶遇 1 / 偶遇 2：处理种田/钓鱼后触发的NPC偶遇\n'
         '• 农场灾害 / 购买保险：查看并抵消今日灾害\n'
         '• 农场小屋：展示家具、成就、图鉴；升级增加展示位并提高体力恢复\n'
         '• 农场图鉴 / 农场排行\n'
@@ -2410,10 +2411,17 @@ def _npc_status(u: dict[str, Any]) -> str:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
     rows = [('laozhou', '老周（渔夫）'), ('miaomiao', '喵喵（黑市猫娘）'), ('laotie', '老铁（后勤）')]
+    enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
+    if str(enc.get('date') or '') != _today():
+        enc = {'date': _today(), 'active': None, 'count': 0}
+        meta['encounter'] = enc
     lines = ['【铁血农场｜NPC关系】']
     for key, name in rows:
         score = int(aff.get(key, 0) or 0)
         lines.append(f'- {name}：{_npc_relation_level(score)}（好感 {score}）')
+    lines.append(f'今日偶遇：{int(enc.get("count", 0) or 0)}/2')
+    if isinstance(enc.get('active'), dict):
+        lines.append('当前有待处理偶遇：发送「偶遇」查看并选择。')
     return '\n'.join(lines)
 
 

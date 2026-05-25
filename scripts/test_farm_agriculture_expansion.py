@@ -402,6 +402,12 @@ def test_npc_status_visit_and_weekly_story_commands() -> None:
     status = ironblood_farm._npc_status(user)
     assert '【铁血农场｜NPC关系】' in status
     assert '老周（渔夫）' in status
+    assert '今日偶遇：0/2' in status
+
+    user['npc_meta']['encounter'] = {'date': ironblood_farm._today(), 'active': {'npc': '老周'}, 'count': 1}
+    status2 = ironblood_farm._npc_status(user)
+    assert '今日偶遇：1/2' in status2
+    assert '当前有待处理偶遇' in status2
 
     visit = ironblood_farm._npc_visit_reply(user, '农场来访')
     assert '【农场来访】' in visit
