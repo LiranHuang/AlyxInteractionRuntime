@@ -687,13 +687,42 @@ def chat_gate_wotb_identity_check(context: dict[str, Any], content: str) -> dict
         _log('chat_gate_card_game_id_not_found', {'group_id': group_id, 'user_id': user_id, 'decision': 'deny'})
         return {'allowed': False, 'reply': '我没能从你的群名片里识别出游戏ID喵，请把群名片改成：x团+【个性名】+游戏昵称。', 'decision': 'deny'}
 
+    bound = _find_binding_for_user({'group_id': group_id, 'user_id': user_id}, user_id) or {}
+    bound_game_id = str(bound.get('nickname') or '')
+
     if not bool(prefix.get('prefix_valid')):
         _log('group_card_prefix_invalid', {'group_id': group_id, 'user_id': user_id, 'candidate_count': len(candidates_text)})
         _log('chat_gate_card_id_found_but_prefix_invalid', {'group_id': group_id, 'user_id': user_id, 'matched_game_id': candidates_text[0]})
+        if not bound_game_id:
+            hits: list[tuple[str, list[dict[str, Any]], bool]] = []
+            for token in candidates_text:
+                _log('group_card_candidate_lookup_started', {'group_id': group_id, 'user_id': user_id, 'card_game_id': token})
+                rows = _search_candidates(token, None)
+                used_norm = False
+                if not rows:
+                    retry_name = re.sub(r'[^A-Za-z0-9]', '', token)
+                    if retry_name and retry_name != token:
+                        rows = _search_candidates(retry_name, None)
+                        if rows:
+                            used_norm = True
+                            _log('chat_gate_wotb_lookup_retry_normalized', {'group_id': group_id, 'user_id': user_id, 'card_game_id': token, 'normalized_retry': retry_name})
+                if rows:
+                    _log('group_card_candidate_lookup_success', {'group_id': group_id, 'user_id': user_id, 'card_game_id': token, 'count': len(rows)})
+                    hits.append((token, rows, used_norm))
+                else:
+                    _log('group_card_candidate_lookup_failed', {'group_id': group_id, 'user_id': user_id, 'card_game_id': token})
+            if len(hits) == 1 and hits[0][1]:
+                chosen = hits[0][1][0]
+                wotb_binding.configure(globals())
+                reply = wotb_binding._finalize_bind_candidate(context, user_id, chosen)
+                _log('chat_gate_card_prefix_invalid_autobind_applied', {
+                    'group_id': group_id,
+                    'user_id': user_id,
+                    'card_game_id': str(hits[0][0] or ''),
+                    'decision': 'auto_bind_and_fix_card',
+                })
+                return {'allowed': False, 'reply': reply, 'decision': 'auto_bind'}
         return {'allowed': False, 'reply': f'我识别到了你的游戏ID：{candidates_text[0]}，但你的群名片开头没有合法分团/职务前缀喵，请改成：x团+【个性名】+游戏昵称。', 'decision': 'deny'}
-
-    bound = _find_binding_for_user({'group_id': group_id, 'user_id': user_id}, user_id) or {}
-    bound_game_id = str(bound.get('nickname') or '')
     if bound_game_id:
         bn = _normalize_identity_token(bound_game_id)
         hit = next((c for c in candidates_text if _normalize_identity_token(c) == bn), '')
