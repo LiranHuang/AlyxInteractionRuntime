@@ -331,11 +331,14 @@ def test_npc_encounter_trigger_and_resolve() -> None:
             return list(seq)[0]
     try:
         ironblood_farm.random.SystemRandom = lambda: FixedRandom()
-        user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'skills': {}, 'npc_meta': {}}
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'skills': {}, 'npc_meta': {'affinity': {'laotie': 50}}}
         note = ironblood_farm._maybe_trigger_npc_encounter(user, 'farm')
         assert '【NPC偶遇】' in note
+        peek = ironblood_farm._resolve_npc_encounter(user, '偶遇')
+        assert '发送「偶遇 1」或「偶遇 2」' in peek
         reply = ironblood_farm._resolve_npc_encounter(user, '偶遇 1')
         assert '获得农场币' in reply
+        assert '关系：朋友' in reply
         assert user['farm_coins'] > 0
     finally:
         ironblood_farm.random.SystemRandom = original_random

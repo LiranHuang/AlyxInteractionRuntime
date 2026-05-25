@@ -2673,24 +2673,32 @@ def _maybe_trigger_npc_encounter(u: dict[str, Any], kind: str) -> str:
 
 
 def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
-    m = re.match(r'^偶遇(?:选择)?\s*([12])$', str(text or '').strip())
-    if not m:
-        return '用法：偶遇 1 或 偶遇 2'
+    cmd = str(text or '').strip()
     meta = _npc_meta(u)
     enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
     active = enc.get('active') if isinstance(enc.get('active'), dict) else None
+    if cmd == '偶遇':
+        if not active:
+            return '当前没有待选择的偶遇事件。'
+        return f"【NPC偶遇】{active.get('npc','访客')}：{active.get('line','')}\n发送「偶遇 1」或「偶遇 2」进行选择。"
+    m = re.match(r'^偶遇(?:选择)?\s*([12])$', cmd)
+    if not m:
+        return '用法：偶遇 / 偶遇 1 / 偶遇 2'
     if not active:
         return '当前没有待选择的偶遇事件。'
     pick = 'opt1' if m.group(1) == '1' else 'opt2'
     opt = active.get(pick) if isinstance(active.get(pick), dict) else {}
     coin = int(opt.get('coin', 0) or 0)
     aff = int(opt.get('aff', 0) or 0)
+    npc_name = str(active.get('npc') or '')
+    npc_level, _npc_score, npc_mul = _npc_relation_info(u, npc_name)
     if pick == 'opt2' and float(opt.get('chance', 1.0) or 1.0) < 1.0:
         if random.SystemRandom().random() <= float(opt.get('chance', 0.0) or 0.0):
             coin += int(opt.get('coin_win', 0) or 0)
         else:
             coin += 4
     if coin > 0:
+        coin = int(round(coin * npc_mul))
         _add_farm_coins(u, coin)
     npc_id = str(active.get('npc_id') or '')
     if npc_id and aff:
@@ -2699,7 +2707,7 @@ def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
             meta['affinity'][npc_id] = int(meta['affinity'].get(npc_id, 0) or 0) + aff
     enc['active'] = None
     u['updated_at'] = beijing_iso()
-    return f"【NPC偶遇】你选择了{opt.get('text','方案')}，获得农场币 {coin}，NPC好感 +{aff}。"
+    return f"【NPC偶遇】你选择了{opt.get('text','方案')}，获得农场币 {coin}（关系：{npc_level}），NPC好感 +{aff}。"
 
 
 def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
