@@ -191,7 +191,7 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
     assert 'MUST use the image tool' in system_prompt
 
 
-def test_observed_non_at_image_bypasses_probability_sampling() -> None:
+def test_observed_non_at_image_without_text_waits_for_pairing() -> None:
     original_sample = router._observed_sample_hit
     original_submit = router._submit_observed_non_at_to_qqma
     called: dict = {'count': 0}
@@ -222,8 +222,8 @@ def test_observed_non_at_image_bypasses_probability_sampling() -> None:
         router._submit_observed_non_at_to_qqma = original_submit
 
     assert reply == '__NO_REPLY__'
-    assert called['count'] == 1
-    assert any(e.get('event_type') == 'observed_non_at_image_bypassed_sampling' for e in events)
+    assert called['count'] == 0
+    assert any(e.get('event_type') == 'observed_non_at_image_waiting_for_same_user_text' for e in events)
 
 
 if __name__ == '__main__':
@@ -231,5 +231,5 @@ if __name__ == '__main__':
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
-    test_observed_non_at_image_bypasses_probability_sampling()
+    test_observed_non_at_image_without_text_waits_for_pairing()
     print('OK: chat image tool path verified')

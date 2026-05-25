@@ -59,6 +59,103 @@ ensure_safe_path(str(BASE / 'qq_agent_service'))
 app = FastAPI(title='Alyx Unified Runtime')
 napcat_adapter = NapCatAdapter(NAPCAT_CFG)
 
+OBSERVED_IMAGE_HOLD_TTL_SECONDS = 300
+OBSERVED_IMAGE_HOLD_MAX = 200
+OBSERVED_IMAGE_HOLD_LOCK = threading.Lock()
+OBSERVED_IMAGE_HOLD: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _has_observed_image(media: dict[str, Any] | None, message_segments: list[dict] | None) -> bool:
+    media_obj = media if isinstance(media, dict) else {}
+    return bool(media_obj.get('images')) or any(isinstance(seg, dict) and str(seg.get('type') or '') == 'image' for seg in (message_segments or []))
+
+
+def _observed_image_hold_key(group_id: str, user_id: str) -> tuple[str, str]:
+    return (str(group_id or '').strip(), str(user_id or '').strip())
+
+
+def _prune_observed_image_hold(now: float | None = None) -> None:
+    ts = float(now if now is not None else time.time())
+    expired = [key for key, item in OBSERVED_IMAGE_HOLD.items() if ts - float(item.get('created_at', 0) or 0) > OBSERVED_IMAGE_HOLD_TTL_SECONDS]
+    for key in expired:
+        OBSERVED_IMAGE_HOLD.pop(key, None)
+    if len(OBSERVED_IMAGE_HOLD) > OBSERVED_IMAGE_HOLD_MAX:
+        oldest = sorted(OBSERVED_IMAGE_HOLD.items(), key=lambda kv: float(kv[1].get('created_at', 0) or 0))
+        for key, _ in oldest[:len(OBSERVED_IMAGE_HOLD) - OBSERVED_IMAGE_HOLD_MAX]:
+            OBSERVED_IMAGE_HOLD.pop(key, None)
+
+
+def _hold_observed_image_message(envelope: dict[str, Any], body: dict[str, Any], raw_text: str, clean_content: str, message_segments: list[dict], *, group_id: str, user_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, group_memory_recorded: bool) -> bool:
+    key = _observed_image_hold_key(group_id, user_id)
+    if not key[0] or not key[1]:
+        return False
+    item = {
+        'envelope': dict(envelope or {}),
+        'body': dict(body or {}),
+        'raw_text': str(raw_text or ''),
+        'clean_content': str(clean_content or ''),
+        'message_segments': list(message_segments or []),
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
+        'sender_title': str(sender_title or ''),
+        'sender_role': str(sender_role or ''),
+        'ingress_started_at': float(ingress_started_at or time.time()),
+        'group_memory_recorded': bool(group_memory_recorded),
+        'created_at': time.time(),
+    }
+    with OBSERVED_IMAGE_HOLD_LOCK:
+        _prune_observed_image_hold()
+        OBSERVED_IMAGE_HOLD[key] = item
+    audit('observed_non_at_image_held_for_text', {
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str((envelope or {}).get('message_id') or ''),
+        'group_memory_recorded': bool(group_memory_recorded),
+    })
+    return True
+
+
+def _pop_observed_image_for_text(group_id: str, user_id: str) -> dict[str, Any] | None:
+    key = _observed_image_hold_key(group_id, user_id)
+    if not key[0] or not key[1]:
+        return None
+    with OBSERVED_IMAGE_HOLD_LOCK:
+        _prune_observed_image_hold()
+        return OBSERVED_IMAGE_HOLD.pop(key, None)
+
+
+def _merge_observed_image_with_text(text_envelope: dict[str, Any], text_body: dict[str, Any], text_raw: str, text_clean: str, text_segments: list[dict], held: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str, str, list[dict], bool]:
+    image_envelope = held.get('envelope') if isinstance(held.get('envelope'), dict) else {}
+    merged_envelope = dict(text_envelope or {})
+    text_media = merged_envelope.get('media') if isinstance(merged_envelope.get('media'), dict) else {}
+    image_media = image_envelope.get('media') if isinstance(image_envelope.get('media'), dict) else {}
+    merged_media = {
+        'images': list(image_media.get('images') or []) + list(text_media.get('images') or []),
+        'audio': list(text_media.get('audio') or []),
+        'files': list(text_media.get('files') or []),
+    }
+    for key, value in text_media.items():
+        merged_media.setdefault(key, value)
+    merged_envelope['media'] = merged_media
+    image_segments = [seg for seg in list(held.get('message_segments') or []) if isinstance(seg, dict)]
+    merged_segments = image_segments + list(text_segments or [])
+    merged_body = dict(text_body or {})
+    merged_body['observed_paired_image_message_id'] = str(image_envelope.get('message_id') or '')
+    image_placeholders = {'[图片]', '[CQ:image]', '【图片】', '图片'}
+    held_raw = str(held.get('raw_text') or held.get('clean_content') or '').strip()
+    held_clean = str(held.get('clean_content') or held.get('raw_text') or '').strip()
+    if held_raw in image_placeholders:
+        held_raw = ''
+    if held_clean in image_placeholders:
+        held_clean = ''
+    raw = '\n'.join(x for x in (held_raw, str(text_raw or text_clean or '').strip()) if x)
+    clean = '\n'.join(x for x in (held_clean, str(text_clean or text_raw or '').strip()) if x)
+    memory_recorded = bool(held.get('group_memory_recorded'))
+    return merged_envelope, merged_body, raw, clean, merged_segments, memory_recorded
+
 
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
@@ -1401,11 +1498,40 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         return False
     text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
     media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
-    has_image = bool(media.get('images')) or any(isinstance(seg, dict) and str(seg.get('type') or '') == 'image' for seg in (message_segments or []))
-    if not text and has_image:
-        text = '【群内图片消息】'
-        clean_content = text
-        raw_text = str(raw_text or '').strip() or text
+    has_image = _has_observed_image(media, message_segments)
+    image_placeholder_only = has_image and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
+    if has_image and (not text or image_placeholder_only):
+        return _hold_observed_image_message(
+            envelope,
+            body,
+            raw_text,
+            clean_content,
+            message_segments,
+            group_id=group_id,
+            user_id=user_id,
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            sender_title=sender_title,
+            sender_role=sender_role,
+            ingress_started_at=ingress_started_at,
+            group_memory_recorded=group_memory_recorded,
+        )
+    paired_image_memory_recorded = False
+    if text:
+        held = _pop_observed_image_for_text(group_id, user_id)
+        if held:
+            envelope, body, raw_text, clean_content, message_segments, paired_image_memory_recorded = _merge_observed_image_with_text(envelope, body, raw_text, clean_content, message_segments, held)
+            media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
+            has_image = _has_observed_image(media, message_segments)
+            text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+            audit('observed_non_at_image_paired_with_text', {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'image_message_id': str((held.get('envelope') or {}).get('message_id') or ''),
+                'text_message_id': str(envelope.get('message_id', '') or ''),
+                'chars': len(text),
+            })
     if not text:
         audit('non_at_group_observed_queue_skipped_empty', {
             'group_id': str(group_id or ''),
@@ -1438,7 +1564,8 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'has_image': bool(has_image),
         })
         return False
-    if not group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not has_image:
+    effective_group_memory_recorded = bool(group_memory_recorded or paired_image_memory_recorded)
+    if not effective_group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not has_image:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -1457,8 +1584,8 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'user_id': str(user_id or ''),
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
-        'reason': 'team_match_keyword' if team_match_keyword_hit else ('observed_non_at_image' if has_image else 'observed_non_at_text'),
-        'group_memory_recorded': bool(group_memory_recorded),
+        'reason': 'team_match_keyword' if team_match_keyword_hit else ('observed_non_at_text_with_image' if has_image else 'observed_non_at_text'),
+        'group_memory_recorded': bool(effective_group_memory_recorded),
         'newcomer_active': bool(newcomer_active),
         'team_match_keyword_hit': bool(team_match_keyword_hit),
         'has_image': bool(has_image),

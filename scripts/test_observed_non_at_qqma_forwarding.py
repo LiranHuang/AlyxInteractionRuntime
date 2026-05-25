@@ -220,7 +220,7 @@ def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
     assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
 
 
-def test_group_non_at_pure_image_is_submitted_to_qqma():
+def test_group_non_at_pure_image_waits_for_same_user_text():
     image = Path('/tmp/qqagent-observed-pure-image.jpg')
     image.write_bytes(b'fake image bytes')
     calls: list[dict] = []
@@ -241,15 +241,8 @@ def test_group_non_at_pure_image_is_submitted_to_qqma():
         router._download_inbound_image = old_download
         image.unlink(missing_ok=True)
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    payload = calls[0]['payload']
-    assert payload['task_type'] == 'observed_group_chat'
-    assert '【群内图片消息】' in payload['current_user_message']
-    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
-    assert len(image_facts) == 1
-    assert image_facts[0]['image_context'] == 'current_user_message'
-    assert payload['image_tool_required'] is True
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert len(calls) == 0
+    assert any(e.get('event_type') == 'observed_non_at_image_waiting_for_same_user_text' for e in events)
 
 
 def test_observed_non_at_current_image_uses_image_tool_injection():
@@ -505,7 +498,7 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
     assert started[0]['args'][-1] is True
 
 
-def test_napcat_non_at_group_path_queues_pure_image_without_memory_record():
+def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_image_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -534,18 +527,42 @@ def test_napcat_non_at_group_path_queues_pure_image_without_memory_record():
             'group', 'u', '894271601', 'd', '', '', '', '', 0.0,
             group_memory_recorded=False,
         )
+        assert queued is True
+        assert len(started) == 0
+        held_event = next(payload for name, payload in events if name == 'observed_non_at_image_held_for_text')
+        assert held_event['message_id'] == 'pure-image'
+
+        queued_other = main._queue_observed_non_at_group_message(
+            {'message_id': 'other-text'}, {}, False,
+            '这是另一个用户发送的配图说明文字', '这是另一个用户发送的配图说明文字', [],
+            'group', 'other-user', '894271601', 'Other', '', '', '', '', 0.0,
+            group_memory_recorded=True,
+        )
+        assert queued_other is True
+        assert len(started) == 1
+        assert not main._has_observed_image(started[0]['args'][0].get('media'), started[0]['args'][5])
+
+        queued_text = main._queue_observed_non_at_group_message(
+            {'message_id': 'same-user-text'}, {}, False,
+            '这是同一个用户补充的配图说明文字', '这是同一个用户补充的配图说明文字', [],
+            'group', 'u', '894271601', 'd', '', '', '', '', 0.0,
+            group_memory_recorded=True,
+        )
+        assert queued_text is True
+        assert len(started) == 2
+        assert started[1]['target'] is main._process_napcat_message_async
+        assert started[1]['args'][3] == '这是同一个用户补充的配图说明文字'
+        assert started[1]['args'][4] == '这是同一个用户补充的配图说明文字'
+        assert main._has_observed_image(started[1]['args'][0].get('media'), started[1]['args'][5])
+        paired_event = next(payload for name, payload in events if name == 'observed_non_at_image_paired_with_text')
+        assert paired_event['image_message_id'] == 'pure-image'
+        queued_event = [payload for name, payload in events if name == 'non_at_group_observed_queued'][-1]
+        assert queued_event['reason'] == 'observed_non_at_text_with_image'
+        assert queued_event['has_image'] is True
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
-    assert queued is True
-    assert len(started) == 1
-    assert started[0]['target'] is main._process_napcat_message_async
-    assert started[0]['args'][3] == '【群内图片消息】'
-    assert started[0]['args'][4] == '【群内图片消息】'
-    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
-    assert queued_event['reason'] == 'observed_non_at_image'
-    assert queued_event['has_image'] is True
 
 
 def test_napcat_non_at_group_path_skips_ten_chars_text():
@@ -784,7 +801,7 @@ if __name__ == '__main__':
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_ten_chars_is_not_submitted_to_qqma()
-    test_group_non_at_pure_image_is_submitted_to_qqma()
+    test_group_non_at_pure_image_waits_for_same_user_text()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()
     test_observed_non_at_quoted_forward_records_expand_into_qqma_payload()
@@ -792,7 +809,7 @@ if __name__ == '__main__':
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
     test_napcat_non_at_group_path_queues_observed_router_worker()
-    test_napcat_non_at_group_path_queues_pure_image_without_memory_record()
+    test_napcat_non_at_group_path_holds_pure_image_until_same_user_text()
     test_napcat_non_at_group_path_skips_ten_chars_text()
     test_napcat_non_at_group_path_queues_eleven_chars()
     test_router_expands_forward_card_text_before_qqma_payload()

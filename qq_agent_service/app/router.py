@@ -1122,9 +1122,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 message_id=str(message_id or ''),
             )
         has_group_image = _has_qq_image(media, message_segments)
-        if not cleaned and has_group_image:
-            cleaned = '【群内图片消息】'
-            content = cleaned
+        image_placeholder_only = has_group_image and cleaned in {'[图片]', '[CQ:image]', '【图片】', '图片'}
+        if has_group_image and (not cleaned or image_placeholder_only):
+            audit_events.append({'event_type': 'observed_non_at_image_waiting_for_same_user_text', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
+            return '__NO_REPLY__', audit_events
         if not cleaned:
             audit_events.append({'event_type': 'observed_non_at_sampling_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})
             return '__NO_REPLY__', audit_events
