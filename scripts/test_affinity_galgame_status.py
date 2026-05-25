@@ -40,7 +40,7 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
         tmp.cleanup()
 
 
-def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path():
+def test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
         ordinary_supportive = ups.apply_affinity_delta(
@@ -57,9 +57,9 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
         low_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.84,
+            confidence=0.79,
             reason_tag='trust_build',
-            reason='阈值不足的正向互动',
+            reason='低于前期放宽阈值的正向互动',
             group_id='g1',
             message_id='m-low-positive',
             event_type='relationship_positive',
@@ -68,18 +68,30 @@ def test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_
         profile = ups.load_user_profile('10002')
         assert profile['affinity']['score'] == 50
 
-        strong_positive = ups.apply_affinity_delta(
+        relaxed_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.85,
+            confidence=0.80,
             reason_tag='trust_build',
-            reason='持续可靠地帮助 Alyx 和群友',
+            reason='前期剧情关键互动，达到放宽阈值',
             group_id='g1',
-            message_id='m-strong-positive',
+            message_id='m-relaxed-positive',
             event_type='relationship_positive',
         )
-        assert strong_positive['updated'] is True
-        assert strong_positive['new_score'] == 51
+        assert relaxed_positive['updated'] is True
+        assert relaxed_positive['new_score'] == 51
+
+        strict_positive = ups.apply_affinity_delta(
+            user_id='10002',
+            delta=1,
+            confidence=0.84,
+            reason_tag='helpful_action',
+            reason='不在放宽白名单，仍按原阈值处理',
+            group_id='g1',
+            message_id='m-strict-positive',
+            event_type='relationship_positive',
+        )
+        assert strict_positive == {'updated': False, 'reason': 'zero_delta'}
 
         negative = ups.apply_affinity_delta(
             user_id='10002',
@@ -222,7 +234,7 @@ def test_storyline_catalog_exposes_chapter_animation_nodes():
 
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
-    test_positive_affinity_requires_high_confidence_but_negative_keeps_boundary_path()
+    test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
