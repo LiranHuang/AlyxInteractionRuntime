@@ -648,19 +648,22 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     cap = _affinity_score_cap(str(profile.get('user_id', '') or user_id or ''))
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
     today_delta = int(aff.get('daily_delta_total', 0) or 0)
-    lines = [
-        f"关系：{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(today_delta)}）",
-        f"当前心情：{relationship['mood']}",
-        f"关系路线：{relationship['route']}",
-        f"关系标签：{'、'.join(relationship['tags'])}",
-        f"最近变化：{relationship['recent_change']}",
-        f"剧情进度：{_display_chapter(_storyline_context(aff)['chapter'])}《{_storyline_context(aff)['title']}》 · {int(aff.get('chapter_progress', 0) or 0)}%",
-    ]
     storyline = _storyline_context(aff)
-    lines.append(f"章节动画：{storyline['animation_title']}（{'已解锁' if storyline['animation_unlocked'] else '待解锁'}）")
-    lines.append(f"下一步线索：{storyline['next_hint']}")
+    chapter_progress = int(aff.get('chapter_progress', 0) or 0)
+    animation_status = '已解锁' if storyline['animation_unlocked'] else '待解锁'
+
+    lines = [
+        f"【关系状态】{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(today_delta)}）",
+        f"【当前】心情：{relationship['mood']}｜路线：{relationship['route']}",
+        f"【标签】{'、'.join(relationship['tags'])}",
+        f"【最近】{relationship['recent_change']}",
+        f"【剧情】{_display_chapter(storyline['chapter'])}《{storyline['title']}》｜进度 {chapter_progress}%",
+        f"【动画】{storyline['animation_title']}（{animation_status}）",
+        f"【下一步】{storyline['next_hint']}",
+    ]
     if relationship['events']:
-        lines.append(f"关键记忆：{'、'.join(relationship['events'])}")
+        lines.append(f"【记忆】{'、'.join(relationship['events'])}")
+    lines.append("【可用命令】我的好感度｜回忆册｜周结算")
     if include_score:
         lines.append(f"管理查看：Affinity={score} / {cap}，Trust={int(aff.get('trust_score', 50) or 50)}")
     return '\n'.join(lines)
