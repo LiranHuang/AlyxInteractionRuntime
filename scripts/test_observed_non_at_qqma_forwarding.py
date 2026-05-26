@@ -765,7 +765,7 @@ def test_observed_idle_forward_loop_requires_long_recent_last_message():
     assert any(name == 'observed_non_at_idle_forward_skipped_stale' for name, _ in events)
     triggered = next(payload for name, payload in events if name == 'observed_non_at_idle_forward_triggered')
     assert triggered['message_id'] == 'eligible-msg'
-    assert triggered['max_age_seconds'] == 300
+    assert triggered['max_age_seconds'] == 150
 
 
 
