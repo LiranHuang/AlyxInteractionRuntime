@@ -21,6 +21,7 @@ _SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
 _BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
 _CROP_SPRITE_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'crops' / 'sprites'
+_CJK_FONT_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
 _FALLBACK_BG_PATH = _BG_DIR / 'stardew_statuspanel_v1.png'
 _HOUSE_STAGE_BG = {
     1: _BG_DIR / 'house_stage_1.jpg',
@@ -55,9 +56,41 @@ _CROP_SLUGS = {
     '军需豆': 'military_bean',
 }
 _SPRITE_CACHE: dict[tuple[str, str], Any] = {}
+_FONT_CACHE: dict[int, Any] = {}
 
 
-RENDER_VERSION = 'v10'
+RENDER_VERSION = 'v11'
+
+
+def _font(size: int):
+    if size in _FONT_CACHE:
+        return _FONT_CACHE[size]
+    try:
+        from PIL import ImageFont
+        if _CJK_FONT_PATH.exists():
+            font = ImageFont.truetype(str(_CJK_FONT_PATH), size)
+        else:
+            font = ImageFont.truetype('DejaVuSans.ttf', size)
+    except Exception:
+        try:
+            from PIL import ImageFont
+            font = ImageFont.load_default()
+        except Exception:
+            font = None
+    _FONT_CACHE[size] = font
+    return font
+
+
+def _centered_text(d, xy: tuple[int, int], text: str, font, fill: tuple[int, int, int], stroke_fill: tuple[int, int, int] = (21, 28, 22)) -> None:
+    x, y = xy
+    value = str(text or '')
+    try:
+        box = d.textbbox((0, 0), value, font=font, stroke_width=2)
+        w = box[2] - box[0]
+        h = box[3] - box[1]
+    except Exception:
+        w, h = len(value) * 12, 18
+    d.text((x - w // 2, y - h // 2), value, font=font, fill=fill, stroke_width=2, stroke_fill=stroke_fill)
 
 
 def _load_crop_sprite(crop_name: str, stage: str):
@@ -174,13 +207,9 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-    # 作物状态图层：种子/成长期/成熟期，底部只放 ASCII 剩余时间，避免中文乱码。
-    time_font = None
-    try:
-        from PIL import ImageFont
-        time_font = ImageFont.truetype('DejaVuSans.ttf', 20)
-    except Exception:
-        time_font = None
+    # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
+    crop_font = _font(19)
+    time_font = _font(18)
     sprite_size = int(_H * 0.10)
     for slot in range(1, 7):
         fx, fy = _SLOT_FRAC[slot]
@@ -196,11 +225,14 @@ def render_farm_status_image(
             tile.thumbnail((sprite_size, sprite_size), Image.Resampling.LANCZOS)
             img.paste(tile, (cx - tile.width // 2, cy - tile.height // 2), tile)
         remain = _remaining_text(str((f or {}).get('ready_at') or ''))
+        label_y = cy + sprite_size // 2 + 14
+        label_w = 96
+        label_h = 48
+        tx0, ty0, tx1, ty1 = cx - label_w // 2, label_y, cx + label_w // 2, label_y + label_h
+        d.rounded_rectangle((tx0, ty0, tx1, ty1), radius=4, fill=(28, 35, 30), outline=(225, 204, 137), width=2)
+        _centered_text(d, (cx, ty0 + 15), crop[:5], crop_font, (244, 235, 199))
         if remain:
-            # Small high-contrast tag with ASCII only: e.g. 2h14m / READY.
-            tx0, ty0, tx1, ty1 = cx - 44, cy + sprite_size // 2 + 4, cx + 44, cy + sprite_size // 2 + 28
-            d.rectangle((tx0, ty0, tx1, ty1), fill=(28, 35, 30), outline=(225, 204, 137), width=2)
-            d.text((tx0 + 7, ty0 + 2), remain[:8], fill=(244, 235, 199), font=time_font)
+            _centered_text(d, (cx, ty0 + 36), remain[:8], time_font, (203, 235, 178))
 
     quality = 82
     while True:
