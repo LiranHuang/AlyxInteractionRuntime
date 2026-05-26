@@ -73,7 +73,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v21'
+RENDER_VERSION = 'v22'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -396,19 +396,19 @@ def render_farm_status_image(
     # 底部状态条：体力+恢复；右下玩家栏采用星露谷风格边框并承载农场币。
     bottom_font = _font(19)
     player_font = _font(20)
-    coin_font = _font(22)
+    coin_font = _font(18)
     player_text = f'玩家：{user_name}'
     coin_text = f'农场币：{farm_coins}'
     player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
     coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
-    avatar_size = 52
-    player_panel_w = min(390, max(310, max(player_w, coin_w) + avatar_size + 74))
+    avatar_size = 50
+    player_panel_w = min(430, max(340, max(player_w, coin_w) + avatar_size + 96))
     player_panel_h = 78
     player_panel = (_W - player_panel_w - 18, 16, _W - 18, 16 + player_panel_h)
     # Stardew-like warm pixel HUD frame: thick orange outer frame + pale inset panels.
     d.rectangle(player_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
     d.rectangle((player_panel[0] + 4, player_panel[1] + 4, player_panel[2] - 4, player_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-    content = (player_panel[0] + 12, player_panel[1] + 10, player_panel[2] - avatar_size - 20, player_panel[3] - 10)
+    content = (player_panel[0] + 12, player_panel[1] + 10, player_panel[2] - avatar_size - 26, player_panel[3] - 10)
     d.rectangle(content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
     split_y = content[1] + (content[3] - content[1]) // 2
     d.line((content[0] + 4, split_y, content[2] - 4, split_y), fill=(198, 112, 28), width=2)
@@ -425,9 +425,9 @@ def render_farm_status_image(
             d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
     else:
         d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
-    text_max_w = max(80, content[2] - content[0] - 20)
+    text_max_w = max(80, content[2] - content[0] - 30)
     _draw_fit_text(d, (content[0] + 10, content[1] + 5), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
-    _draw_fit_text(d, (content[0] + 10, split_y + 4), coin_text, text_max_w, 22, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=15)
+    _draw_fit_text(d, (content[0] + 10, split_y + 6), coin_text, text_max_w, 18, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=13)
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
     energy_label = '体力'
