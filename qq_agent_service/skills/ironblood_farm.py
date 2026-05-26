@@ -471,9 +471,9 @@ def _fish_product_names() -> set[str]:
     return {str(x['name']) for x in FISH} | set(FISH_KING_VALUES)
 QUALITY_MULTIPLIER = {'普通': 1.0, '优质': 1.5, '精品': 2.2, '极品': 3.5}
 SKILL_EXP_PER_ACTION = 1
-SKILL_LEVEL_THRESHOLDS = (0, 20, 45, 75, 110, 150, 195, 245, 300, 360, 430)
+SKILL_LEVEL_THRESHOLDS = (0, 20, 45, 75, 110, 150, 195, 245, 300, 360, 430, 520, 630, 760, 910, 1080)
 MAX_SKILL_LEVEL = len(SKILL_LEVEL_THRESHOLDS) - 1
-NON_SPECIALIZED_SKILL_LEVEL_CAP = 5
+NON_SPECIALIZED_SKILL_LEVEL_CAP = 10
 SPECIALIZATION_BONUS_EVERY = 2
 PLANTING_GROWTH_REDUCTION_PER_LEVEL = 0.012
 MAX_GROWTH_REDUCTION_RATE = 0.35
@@ -2363,7 +2363,7 @@ def _specialization_reply(u: dict[str, Any]) -> str:
         level = _skill_level(u, skill) if skill else 0
         cap = _skill_level_cap(u, skill) if skill else NON_SPECIALIZED_SKILL_LEVEL_CAP
         lines.append(f'• {name}：{desc}｜对应{SKILL_LABELS.get(skill, skill)}Lv{level}/上限{cap}')
-    lines.append(f'非主修经验可继续累计但效果最高到 Lv5；首次选择免费；切换专精 {SPECIALIZATION_SWITCH_COST} 农场币。指令：选择专精 <名称>')
+    lines.append(f'非主修经验可继续累计但效果最高到 Lv{NON_SPECIALIZED_SKILL_LEVEL_CAP}；首次选择免费；切换专精 {SPECIALIZATION_SWITCH_COST} 农场币。指令：选择专精 <名称>')
     return '\n'.join(lines)[:1200]
 
 

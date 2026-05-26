@@ -123,6 +123,10 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
 
     assert '需要种植Lv10解锁' in ironblood_farm._crop_unlock_block_reason(non_specialized, '黄金麦穗')
 
+    capped_non_specialized = {'specialization': '渔夫', 'skills': {'planting': ironblood_farm.SKILL_LEVEL_THRESHOLDS[10]}, 'farm_coins': 999}
+    assert ironblood_farm._skill_level(capped_non_specialized, 'planting') == 10
+    assert ironblood_farm._crop_unlock_block_reason(capped_non_specialized, '黄金麦穗') == ''
+
 
 def test_fertilizer_no_longer_increases_crop_quantity() -> None:
     adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, rare_bonus=4, disease_chance=0.0, continuous_yield_penalty=1)
@@ -468,10 +472,22 @@ def test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp() ->
     assert exp == 1000
     assert level == ironblood_farm.NON_SPECIALIZED_SKILL_LEVEL_CAP
     assert ironblood_farm._skill_level(user, 'fishing') == ironblood_farm.NON_SPECIALIZED_SKILL_LEVEL_CAP
-    assert ironblood_farm._skill_level_from_exp(exp) == ironblood_farm.MAX_SKILL_LEVEL
+    assert ironblood_farm._skill_level_from_exp(exp) < ironblood_farm.MAX_SKILL_LEVEL
 
     user['specialization'] = '渔夫'
+    assert ironblood_farm._skill_level(user, 'fishing') == ironblood_farm._skill_level_from_exp(exp)
+
+    user['skills']['fishing'] = ironblood_farm.SKILL_LEVEL_THRESHOLDS[-1]
     assert ironblood_farm._skill_level(user, 'fishing') == ironblood_farm.MAX_SKILL_LEVEL
+
+
+def test_specialized_skill_gains_faster_than_non_specialized() -> None:
+    specialized = {'specialization': '渔夫', 'skills': {'fishing': 0}}
+    non_specialized = {'specialization': '种植户', 'skills': {'fishing': 0}}
+    for _ in range(2):
+        ironblood_farm._gain_skill(specialized, 'fishing')
+        ironblood_farm._gain_skill(non_specialized, 'fishing')
+    assert specialized['skills']['fishing'] > non_specialized['skills']['fishing']
 
 
 if __name__ == '__main__':
@@ -506,4 +522,5 @@ if __name__ == '__main__':
     test_npc_affinity_tier_bonus_applies_to_commission_reward()
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
+    test_specialized_skill_gains_faster_than_non_specialized()
     print('OK: farm agriculture expansion verified')
