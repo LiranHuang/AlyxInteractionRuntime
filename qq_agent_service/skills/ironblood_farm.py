@@ -1557,6 +1557,31 @@ def _other_status(data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
     return _status(target_uid, target)
 
 
+def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]) -> str:
+    today = _today(); weather, desc, _, _ = _weather(today)
+    try:
+        media_path = render_farm_status_image(
+            user_id=str(user_id or ''),
+            user_name=str(u.get('name') or '农场主'),
+            weather=str(weather),
+            energy=int(u.get('energy', 0) or 0),
+            energy_max=DAILY_ENERGY,
+            farm_coins=_farm_coin_balance(u),
+            fields=_normalize_fields(u),
+            status_lines=[],
+            house_level=_building_level(u, '农场小屋'),
+            weather_desc=str(desc),
+            energy_recover_text=_energy_next_recover_text(u),
+            terrain=_terrain_key(u),
+            game_info_lines=info_lines,
+        )
+    except Exception:
+        media_path = ''
+    if media_path:
+        return f'MEDIA:{media_path}'
+    return '\n'.join(info_lines)[:1000]
+
+
 def _terrain_key(u: dict[str, Any]) -> str:
     key = str((u or {}).get('terrain') or 'valley').strip()
     return key if key in TERRAIN_LABELS else 'valley'
@@ -1869,12 +1894,37 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         wither_text = f'最晚收获：{_wither_window_text(single_ready_at)}，超时作物会枯萎。'
         event_text = event_lines[0].split('：', 1)[-1] if event_lines else ''
         reward_text = reward_lines[0].split('号', 1)[-1] if reward_lines else '奖励：无'
-        return f'【铁血农场｜播种】{empty_fields[0]["slot"]}号农田 ← {seed_name}\n【成熟】{ready_text}\n【枯萎】{wither_text}\n【速度】{speed_text}\n【事件】{event_text}\n【奖励】{reward_text}{rain_note}\n【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+        info = [
+            f'播种：{empty_fields[0]["slot"]}号 ← {crop_name}',
+            ready_text.replace('。', ''),
+            wither_text.replace('。', ''),
+            speed_text,
+        ]
+        if event_text:
+            info.append(f'事件：{event_text}')
+        if reward_text and reward_text != '奖励：无':
+            info.append(reward_text)
+        if rain_note:
+            info.append(rain_note.strip())
+        return _farm_scene_hud_reply(uid, u, info)
     event_text = '\n'.join(event_lines) if event_lines else '无'
     reward_text = '；'.join(reward_lines) if reward_lines else '奖励：无'
     greenhouse_note = '；温室券已用于第1片。' if any((_parse_beijing_iso(str(field.get('ready_at') or '')) or now) <= now for field in ready_fields) else ''
     ready_text = '\n'.join(_field_line(field, now) for field in sorted(ready_fields, key=lambda row: _safe_positive_int(row.get('slot'), 0)))
-    return f'【铁血农场｜批量播种】{seed_name}×{plant_count} → {"、".join(planted)}号田{greenhouse_note}\n【成熟时间】\n{ready_text}\n【速度】{speed_text}\n【随机事件】\n{event_text}\n【奖励】{reward_text}{rain_note}\n【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    info = [
+        f'批量播种：{crop_name}×{plant_count}',
+        f'农田：{"、".join(planted)}号',
+        speed_text,
+    ]
+    if greenhouse_note:
+        info.append(greenhouse_note.strip('；'))
+    if event_text and event_text != '无':
+        info.extend([f'事件：{line}' for line in event_text.splitlines()[:2]])
+    if reward_text and reward_text != '奖励：无':
+        info.append(reward_text)
+    if rain_note:
+        info.append(rain_note.strip())
+    return _farm_scene_hud_reply(uid, u, info)
 
 
 def _care_actions(text: str) -> list[str]:
@@ -1988,9 +2038,12 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
         return f'{prefix}没有已播种的农田可操作喵。'
     _stat(target_user, 'care_actions', len(changed))
     actor_text = f'{actor_name} 帮 {target_name}' if helping else target_name
-    changed_text = '\n'.join(changed[:8])
-    withered_text = f'\n枯萎清理：{"、".join(withered)}。' if withered else ''
-    return f'【铁血农场｜施肥浇水】{actor_text} 操作完成：\n{changed_text}\n每项操作让对应作物成熟时间缩短 {int(CARE_SPEEDUP_RATE * 100)}%，每个作物每项限一次。{withered_text}'[:1200]
+    info = [f'{actor_text}完成{"/".join(actions)}']
+    info.extend(changed[:6])
+    info.append(f'成熟缩短 {int(CARE_SPEEDUP_RATE * 100)}%')
+    if withered:
+        info.append(f'清理枯萎：{"、".join(withered)}')
+    return _farm_scene_hud_reply(target_uid, target_user, info)
 
 
 def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
@@ -2089,8 +2142,17 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         extra += f'\n天气加成：{weather} 仅提升了作物品质概率，不再额外增加产量份数。'
     if fertilizer_used:
         extra += '\n丰收肥料：本次仅提升稀有率，没有增加产量份数。'
-    withered_text = f'\n枯萎清理：{"、".join(withered)}。' if withered else ''
-    return f'【铁血农场｜收获】收获：{"、".join(harvested)}。{extra}{withered_text}\n农田：\n{_field_summary(u)}'[:1000]
+    info = ['收获完成']
+    info.extend(harvested[:6])
+    if first_unlocks:
+        info.append(f'图鉴：{"、".join(first_unlocks[:3])}')
+    if crop_bonus > 0 and weather_quality_bonus_active:
+        info.append(f'{weather}：品质概率提升')
+    if fertilizer_used:
+        info.append('丰收肥料：稀有率提升')
+    if withered:
+        info.append(f'清理枯萎：{"、".join(withered)}')
+    return _farm_scene_hud_reply(uid, u, info)
 
 
 def _steal_target_user_id(text: str, ctx: dict[str, Any]) -> str:

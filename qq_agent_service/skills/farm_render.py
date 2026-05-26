@@ -78,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v26'
+RENDER_VERSION = 'v27'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -412,6 +412,7 @@ def render_farm_status_image(
     energy_recover_text: str = '',
     terrain: str = 'valley',
     time_period: str = '',
+    game_info_lines: list[str] | None = None,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -421,7 +422,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or '')]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
@@ -500,8 +501,6 @@ def render_farm_status_image(
     x += bar_w + 18
     _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
 
-    # 左下游戏信息框只接受未来显式传入的专门提示；不要把常规 status_lines 自动塞进去。
-
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
     time_font = _font(18)
@@ -528,6 +527,28 @@ def render_farm_status_image(
         _centered_text(d, (cx, ty0 + 15), crop[:5], crop_font, (244, 235, 199))
         if remain:
             _centered_text(d, (cx, ty0 + 36), remain[:8], time_font, (203, 235, 178))
+
+    info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
+    if info_lines:
+        panel_w = 210
+        line_font = _font(16)
+        wrapped: list[str] = []
+        max_chars = 10
+        for raw_line in info_lines[:8]:
+            text = str(raw_line).strip()
+            while text and len(wrapped) < 10:
+                wrapped.append(text[:max_chars])
+                text = text[max_chars:]
+        line_h = 22
+        panel_h = min(320, max(240, 42 + len(wrapped) * line_h))
+        info_panel = (18, _H - panel_h - 16, 18 + panel_w, _H - 16)
+        d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+        d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
+        info_content = (info_panel[0] + 12, info_panel[1] + 12, info_panel[2] - 12, info_panel[3] - 12)
+        d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
+        y0 = info_content[1] + 10
+        for idx, line in enumerate(wrapped[:10]):
+            d.text((info_content[0] + 10, y0 + idx * line_h), line, font=line_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
 
     quality = 82
     while True:

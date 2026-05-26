@@ -119,7 +119,7 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
         ironblood_farm._available_seeds = original_available_seeds
         ironblood_farm._warehouse_count = original_warehouse_count
         ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
-    assert '1号农田 ← 军需豆种子' in reply
+    assert reply.startswith('MEDIA:')
 
     assert '需要种植Lv10解锁' in ironblood_farm._crop_unlock_block_reason(non_specialized, '黄金麦穗')
 
