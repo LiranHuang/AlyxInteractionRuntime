@@ -22,6 +22,7 @@ _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
 _BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
 _CROP_SPRITE_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'crops' / 'sprites'
 _WEATHER_ICON_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'icons'
+_WEATHER_EFFECT_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'effects'
 _CJK_FONT_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
 _FALLBACK_BG_PATH = _BG_DIR / 'stardew_statuspanel_v1.png'
 _HOUSE_STAGE_BG = {
@@ -59,9 +60,10 @@ _CROP_SLUGS = {
 _SPRITE_CACHE: dict[tuple[str, str], Any] = {}
 _FONT_CACHE: dict[int, Any] = {}
 _WEATHER_ICON_CACHE: dict[str, Any] = {}
+_WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v13'
+RENDER_VERSION = 'v14'
 
 
 def _font(size: int):
@@ -106,6 +108,23 @@ def _weather_icon_key(weather: str) -> str:
         '寒潮': 'cold',
         '和风': 'breeze',
     }.get(name, 'sunny')
+
+
+def _load_weather_effect(name: str):
+    if Image is None:
+        return None
+    key = str(name or '').strip()
+    if key in _WEATHER_EFFECT_CACHE:
+        return _WEATHER_EFFECT_CACHE[key]
+    path = _WEATHER_EFFECT_DIR / f'{key}.png'
+    if not path.exists():
+        return None
+    try:
+        effect = Image.open(path).convert('RGBA').resize((_W, _H), Image.Resampling.LANCZOS)
+    except Exception:
+        return None
+    _WEATHER_EFFECT_CACHE[key] = effect
+    return effect
 
 
 def _load_weather_icon(weather: str):
@@ -218,8 +237,19 @@ def _draw_weather_overlay(img, d, weather: str, desc: str) -> None:
 
     # Subtle generated-weather visual mood. Avoid low-quality hand-drawn rain/wind glyphs.
     if name == '暴雨':
-        overlay = Image.new('RGBA', (_W, _H), (40, 66, 92, 54))
+        overlay = Image.new('RGBA', (_W, _H), (32, 55, 86, 72))
         img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
+        rain = _load_weather_effect('storm_rain_overlay')
+        if rain is not None:
+            composed = Image.alpha_composite(img.convert('RGBA'), rain)
+            img.paste(composed.convert('RGB'))
+    elif name == '小雨':
+        rain = _load_weather_effect('storm_rain_overlay')
+        if rain is not None:
+            light = rain.copy()
+            alpha = light.getchannel('A').point(lambda value: int(value * 0.35))
+            light.putalpha(alpha)
+            img.paste(Image.alpha_composite(img.convert('RGBA'), light).convert('RGB'))
     elif name == '寒潮':
         overlay = Image.new('RGBA', (_W, _H), (165, 215, 255, 38))
         img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
