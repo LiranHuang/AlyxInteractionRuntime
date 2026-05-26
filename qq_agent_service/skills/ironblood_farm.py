@@ -1553,17 +1553,17 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     disaster = _daily_disaster(user_id, today)
     spec_text = _specialization(u) or '未选择'
     return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
-            f'天气：{weather}｜{desc}\n节日：{_festival(today)}\n'
+            f'【天气】{weather}｜{desc}｜节日：{_festival(today)}\n'
             f'{rain_text}'
-            f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}｜恢复间隔：{_energy_recover_seconds(u)//60}分钟\n'
-            f'农场币：{_farm_coin_balance(u)}｜今日可提现：{_daily_withdraw_left(u)} 功勋\n'
-            f'熟练度：{_skill_text(u)}｜专精：{spec_text}\n'
-            f'建筑：{building_text}\n'
-            f'灾害：{disaster["name"]}（随天气：{disaster.get("weather", weather)}）｜{"已投保" if _has_insurance_today(u) else "未投保"}\n'
-            f'防护：{defense_text}\n'
-            f'农田：\n{_field_summary(u)}\n'
-            f'资产：种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}\n'
-            '发送“种田 作物名”或“种植 作物名”播种；到点后发送“收获”。')[:1200]
+            f'【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}｜间隔：{_energy_recover_seconds(u)//60}分钟\n'
+            f'【经济】农场币：{_farm_coin_balance(u)}｜今日可提现：{_daily_withdraw_left(u)} 功勋\n'
+            f'【成长】{_skill_text(u)}｜专精：{spec_text}\n'
+            f'【设施】{building_text}\n'
+            f'【风险】{disaster["name"]}（随天气：{disaster.get("weather", weather)}）｜{"已投保" if _has_insurance_today(u) else "未投保"}\n'
+            f'【防护】{defense_text}\n'
+            f'【农田】\n{_field_summary(u)}\n'
+            f'【仓库】种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}\n'
+            '【快捷】种田 作物名｜种植 作物名｜收获')[:1200]
 
 
 def _event_reward(uid: str, u: dict[str, Any], event: str, kind: str) -> str:
@@ -1767,12 +1767,12 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         wither_text = f'最晚收获：{_wither_window_text(single_ready_at)}，超时作物会枯萎。'
         event_text = event_lines[0].split('：', 1)[-1] if event_lines else ''
         reward_text = reward_lines[0].split('号', 1)[-1] if reward_lines else '奖励：无'
-        return f'【铁血农场｜播种】已在 {empty_fields[0]["slot"]} 号农田种下 {seed_name}。\n{ready_text}\n{wither_text}\n{speed_text}\n事件：{event_text}\n{reward_text}{rain_note}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+        return f'【铁血农场｜播种】{empty_fields[0]["slot"]}号农田 ← {seed_name}\n【成熟】{ready_text}\n【枯萎】{wither_text}\n【速度】{speed_text}\n【事件】{event_text}\n【奖励】{reward_text}{rain_note}\n【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
     event_text = '\n'.join(event_lines) if event_lines else '无'
     reward_text = '；'.join(reward_lines) if reward_lines else '奖励：无'
     greenhouse_note = '；温室券已用于第1片。' if any((_parse_beijing_iso(str(field.get('ready_at') or '')) or now) <= now for field in ready_fields) else ''
     ready_text = '\n'.join(_field_line(field, now) for field in sorted(ready_fields, key=lambda row: _safe_positive_int(row.get('slot'), 0)))
-    return f'【铁血农场｜批量播种】已在 {"、".join(planted)} 农田种下 {seed_name}×{plant_count}。{greenhouse_note}\n成熟：\n{ready_text}\n{speed_text}\n事件：\n{event_text}\n{reward_text}{rain_note}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    return f'【铁血农场｜批量播种】{seed_name}×{plant_count} → {"、".join(planted)}号田{greenhouse_note}\n【成熟时间】\n{ready_text}\n【速度】{speed_text}\n【随机事件】\n{event_text}\n【奖励】{reward_text}{rain_note}\n【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1200]
 
 
 def _care_actions(text: str) -> list[str]:
