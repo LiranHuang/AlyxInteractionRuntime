@@ -1133,9 +1133,20 @@ def _growth_minutes_for(crop_name: str, planting_level: int) -> int:
 def _growth_minutes_for_user(crop_name: str, planting_level: int, uid: str, u: dict[str, Any]) -> int:
     minutes = _growth_minutes_for(crop_name, planting_level)
     rate = 1.0 - _building_level(u, '温室') * 0.05
-    if _disaster_penalty_active(uid, u, 'growth_slow'):
+    growth_slow = _disaster_penalty_active(uid, u, 'growth_slow')
+    if growth_slow:
         rate += 0.10
-    return max(1, int(minutes * max(0.40, rate)))
+    minutes = max(1, int(minutes * max(0.40, rate)))
+    # 关联成熟时间与体力恢复：在作物增益天气下，尽量让“恢复满体力”与“成熟”时间窗口接近。
+    weather_name, _desc, crop_bonus, _fish_bonus = _weather(_today())
+    if int(crop_bonus or 0) > 0 and not growth_slow:
+        current_energy = max(0, min(DAILY_ENERGY, int(u.get('energy', DAILY_ENERGY) or 0)))
+        deficit = max(0, DAILY_ENERGY - current_energy)
+        if deficit > 0:
+            recover_minutes = max(1, int((_energy_recover_seconds(u) * deficit + 59) // 60))
+            target_ceiling = max(15, recover_minutes + 15)
+            minutes = min(minutes, target_ceiling)
+    return max(1, minutes)
 
 
 def _growth_speed_text(base_minutes: int, minutes: int, planting_level: int) -> str:
@@ -3558,6 +3569,13 @@ def _sellable_value(name: str) -> int:
     return _quality_value(name, base_values[base_name])
 
 
+def _planting_sell_bonus_rate(u: dict[str, Any]) -> float:
+    level = max(0, int(_skill_level(u, 'planting') or 0))
+    # 等级收益加成：1%~5%
+    percent = min(5, max(1, 1 + level // 2))
+    return percent / 100.0
+
+
 def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
     base_values.update(FISH_KING_VALUES)
@@ -3565,7 +3583,7 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
     base_values.update(PROCESSED_PRODUCTS)
     requested_name, requested_count, requested_category = _sell_request(text)
     wh = _farm_warehouse_items(uid, include_special=bool(requested_name))
-    total = 0; sold = []; removes: dict[str, int] = {}
+    total = 0; crop_total = 0; sold = []; removes: dict[str, int] = {}
     requested_quality = requested_name if requested_category == 'quality' else ''
     requested_base = _split_quality_name(requested_name)[1] if requested_name and requested_category != 'quality' else ''
     requested_exact_quality = bool(requested_quality)
@@ -3593,7 +3611,10 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
         sell_count = min(count, remaining) if requested_name and remaining is not None else count
         if sell_count <= 0:
             break
-        total += sell_count * _sellable_value(name)
+        line_value = sell_count * _sellable_value(name)
+        total += line_value
+        if base_name in CROP_BY_NAME or base_name in MUTATION_VALUES:
+            crop_total += line_value
         sold.append(f'{name}×{sell_count}')
         removes[_farm_item_id(name)] = sell_count
         if requested_name and remaining is not None:
@@ -3616,10 +3637,13 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
         warehouse_apply_changes(uid, removes=removes, reason='farm_sell')
     except WarehouseError:
         return '资产物品不足，出售失败喵。'
+    planting_bonus = int(round(crop_total * _planting_sell_bonus_rate(u))) if crop_total > 0 else 0
+    total += max(0, planting_bonus)
     total, multiplier = _apply_farm_coin_settlement_multiplier(total)
     _add_farm_coins(u, total)
     _title(u); u['updated_at'] = beijing_iso()
-    return f'出售成功：{"、".join(sold[:12])}，获得农场币 {total}{_shipping_day_suffix(multiplier)}。'[:900]
+    bonus_text = f'（种植熟练加成+{planting_bonus}）' if planting_bonus > 0 else ''
+    return f'出售成功：{"、".join(sold[:12])}，获得农场币 {total}{bonus_text}{_shipping_day_suffix(multiplier)}。'[:900]
 
 
 def _order_for(uid: str, today: str) -> dict[str, Any]:
