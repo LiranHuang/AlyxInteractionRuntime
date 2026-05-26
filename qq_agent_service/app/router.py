@@ -1224,8 +1224,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         })
         has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
-        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active and not has_forward_card and not observed_force_submit:
-            audit_events.append({'event_type': 'observed_non_at_sampling_skipped_short', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>'}})
+        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active and not has_forward_card:
+            event_type = 'observed_non_at_idle_force_skipped_short' if observed_force_submit else 'observed_non_at_sampling_skipped_short'
+            audit_events.append({'event_type': event_type, 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>'}})
             return '__NO_REPLY__', audit_events
         if newcomer_active:
             try:

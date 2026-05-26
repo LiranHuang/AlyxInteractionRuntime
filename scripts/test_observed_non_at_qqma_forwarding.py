@@ -208,7 +208,7 @@ def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
 
 
 
-def test_group_non_at_idle_force_submit_bypasses_short_and_sampling():
+def test_group_non_at_idle_force_submit_keeps_short_gate():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15],          Patch(router, '_observed_sample_hit', lambda *a, **k: False):
@@ -219,8 +219,10 @@ def test_group_non_at_idle_force_submit_bypasses_short_and_sampling():
             observed_force_submit=True,
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    assert any(e.get('event_type') == 'observed_non_at_idle_force_submit' for e in events)
+    assert len(calls) == 0
+    skip = next(e for e in events if e.get('event_type') == 'observed_non_at_idle_force_skipped_short')
+    assert skip['payload']['threshold'] == 10
+    assert skip['payload']['operator'] == '>'
 
 
 def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
@@ -692,6 +694,78 @@ def test_napcat_non_at_group_path_queues_eleven_chars():
     assert queued is True
     assert len(started) == 1
 
+
+def test_observed_idle_forward_loop_requires_long_recent_last_message():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_idle_gate_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    class StopAfterOneScan:
+        def is_set(self):
+            return False
+        def wait(self, seconds):
+            raise StopIteration
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_stop = main.OBSERVED_IDLE_FORWARD_STOP
+    old_time = main.time.time
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda event_type, payload: events.append((event_type, payload))
+        main.OBSERVED_IDLE_FORWARD_STOP = StopAfterOneScan()
+        main.time.time = lambda: 1000.0
+        main.OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.clear()
+        main.OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.update({
+            'short': {
+                'group_id': 'short', 'user_id': 'u', 'envelope': {'message_id': 'short-msg'}, 'body': {},
+                'raw_text': '一二三四五六七八九十', 'clean_content': '一二三四五六七八九十', 'message_segments': [],
+                'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
+                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS - 1, 'last_forwarded_message_id': '',
+            },
+            'stale': {
+                'group_id': 'stale', 'user_id': 'u', 'envelope': {'message_id': 'stale-msg'}, 'body': {},
+                'raw_text': '一二三四五六七八九十一', 'clean_content': '一二三四五六七八九十一', 'message_segments': [],
+                'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
+                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS - 1, 'last_forwarded_message_id': '',
+            },
+            'eligible': {
+                'group_id': 'eligible', 'user_id': 'u', 'envelope': {'message_id': 'eligible-msg'}, 'body': {},
+                'raw_text': '一二三四五六七八九十一', 'clean_content': '一二三四五六七八九十一', 'message_segments': [],
+                'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
+                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS - 1, 'last_forwarded_message_id': '',
+            },
+        })
+        try:
+            main._observed_idle_forward_loop()
+        except StopIteration:
+            pass
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.OBSERVED_IDLE_FORWARD_STOP = old_stop
+        main.time.time = old_time
+        main.OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.clear()
+    assert len(started) == 1
+    assert started[0]['args'][0]['message_id'] == 'eligible-msg'
+    assert started[0]['args'][1]['observed_force_submit'] is True
+    assert started[0]['args'][-2:] == (True, True)
+    assert any(name == 'observed_non_at_idle_forward_skipped_short' for name, _ in events)
+    assert any(name == 'observed_non_at_idle_forward_skipped_stale' for name, _ in events)
+    triggered = next(payload for name, payload in events if name == 'observed_non_at_idle_forward_triggered')
+    assert triggered['message_id'] == 'eligible-msg'
+    assert triggered['max_age_seconds'] == 300
 
 
 
