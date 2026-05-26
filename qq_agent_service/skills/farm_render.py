@@ -55,7 +55,7 @@ _CROP_COLORS = {
 }
 
 
-RENDER_VERSION = 'v7'
+RENDER_VERSION = 'v8'
 
 
 def _stage_bg_path(house_level: int) -> Path:
@@ -70,6 +70,7 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
         rows.append({
             'slot': int(f.get('slot', 0) or 0),
             'crop': str(f.get('crop') or ''),
+            'planted_at': str(f.get('planted_at') or ''),
             'ready_at': str(f.get('ready_at') or ''),
         })
     bg_sig = ''
@@ -81,19 +82,66 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
     except Exception:
         bg_sig = ''
     lines_sig = '|'.join((status_lines or [])[:10])
-    payload = f'{RENDER_VERSION}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{energy}|{coins}|{rows}|{lines_sig}'
+    minute_bucket = int(beijing_now().timestamp() // 300)
+    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{energy}|{coins}|{rows}|{lines_sig}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
-def _is_ready(ready_at: str) -> bool:
-    text = str(ready_at or '').strip()
+def _parse_dt(value: str):
+    text = str(value or '').strip()
     if not text:
-        return False
+        return None
     try:
-        dt = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        return datetime.fromisoformat(text.replace('Z', '+00:00'))
     except Exception:
-        return False
-    return dt <= beijing_now()
+        return None
+
+
+def _remaining_text(ready_at: str) -> str:
+    dt = _parse_dt(ready_at)
+    if not dt:
+        return ''
+    now = beijing_now()
+    if dt <= now:
+        return 'READY'
+    minutes = max(1, int((dt - now).total_seconds() // 60))
+    h, m = divmod(minutes, 60)
+    return f'{h}h{m:02d}m' if h else f'{m}m'
+
+
+def _crop_stage(field: dict[str, Any]) -> str:
+    planted = _parse_dt(str(field.get('planted_at') or ''))
+    ready = _parse_dt(str(field.get('ready_at') or ''))
+    now = beijing_now()
+    if ready and ready <= now:
+        return 'mature'
+    if not planted or not ready or ready <= planted:
+        return 'grow'
+    progress = (now - planted).total_seconds() / max(60, (ready - planted).total_seconds())
+    if progress < 0.12:
+        return 'seed'
+    return 'grow'
+
+
+def _draw_seed(d, cx: int, cy: int, size: int, color: tuple[int, int, int]) -> None:
+    r = max(8, size // 5)
+    d.ellipse((cx - r, cy - r // 2, cx + r, cy + r // 2), fill=(145, 96, 55), outline=(74, 49, 30), width=2)
+    d.line((cx, cy, cx + r, cy - r), fill=color, width=3)
+
+
+def _draw_grow(d, cx: int, cy: int, size: int, color: tuple[int, int, int]) -> None:
+    stem = (58, 111, 55)
+    d.line((cx, cy + size // 3, cx, cy - size // 4), fill=stem, width=max(4, size // 10))
+    d.ellipse((cx - size // 2, cy - size // 5, cx, cy + size // 5), fill=color, outline=(38, 76, 40), width=3)
+    d.ellipse((cx, cy - size // 5, cx + size // 2, cy + size // 5), fill=color, outline=(38, 76, 40), width=3)
+
+
+def _draw_mature(d, cx: int, cy: int, size: int, color: tuple[int, int, int]) -> None:
+    stem = (55, 104, 48)
+    d.line((cx, cy + size // 2, cx, cy - size // 3), fill=stem, width=max(5, size // 9))
+    for dx, dy in ((0, -18), (-22, -2), (22, -2), (-12, 20), (12, 20)):
+        r = max(10, size // 5)
+        d.ellipse((cx + dx - r, cy + dy - r, cx + dx + r, cy + dy + r), fill=color, outline=(39, 76, 39), width=3)
 
 
 def render_farm_status_image(
@@ -125,8 +173,35 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-    # 用户要求：删除无明确作用的临时框线/占位框；农田状态全部由聊天纯文本承载。
-    # 后续只在有 GPT Image 2 正式作物贴图时，再绘制有明确语义的作物图层。
+    # 作物状态图层：种子/成长期/成熟期，底部只放 ASCII 剩余时间，避免中文乱码。
+    time_font = None
+    try:
+        from PIL import ImageFont
+        time_font = ImageFont.truetype('DejaVuSans.ttf', 20)
+    except Exception:
+        time_font = None
+    sprite_size = int(_H * 0.10)
+    for slot in range(1, 7):
+        fx, fy = _SLOT_FRAC[slot]
+        cx, cy = int(_W * fx), int(_H * fy)
+        f = next((x for x in fields if int(x.get('slot', 0) or 0) == slot), None)
+        crop = str((f or {}).get('crop') or '').strip()
+        if not crop:
+            continue
+        color = _CROP_COLORS.get(crop, (176, 214, 120))
+        stage = _crop_stage(f or {})
+        if stage == 'seed':
+            _draw_seed(d, cx, cy, sprite_size, color)
+        elif stage == 'mature':
+            _draw_mature(d, cx, cy, sprite_size, color)
+        else:
+            _draw_grow(d, cx, cy, sprite_size, color)
+        remain = _remaining_text(str((f or {}).get('ready_at') or ''))
+        if remain:
+            # Small high-contrast tag with ASCII only: e.g. 2h14m / READY.
+            tx0, ty0, tx1, ty1 = cx - 44, cy + sprite_size // 2 + 4, cx + 44, cy + sprite_size // 2 + 28
+            d.rectangle((tx0, ty0, tx1, ty1), fill=(28, 35, 30), outline=(225, 204, 137), width=2)
+            d.text((tx0 + 7, ty0 + 2), remain[:8], fill=(244, 235, 199), font=time_font)
 
     quality = 82
     while True:
