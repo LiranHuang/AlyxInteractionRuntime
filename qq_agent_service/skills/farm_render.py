@@ -19,7 +19,14 @@ _H = 540
 _MAX_BYTES = 500 * 1024
 _SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
-_BG_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'bg' / 'stardew_statuspanel_v1.png'
+_BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
+_FALLBACK_BG_PATH = _BG_DIR / 'stardew_statuspanel_v1.png'
+_HOUSE_STAGE_BG = {
+    1: _BG_DIR / 'house_stage_1.jpg',
+    2: _BG_DIR / 'house_stage_2.jpg',
+    3: _BG_DIR / 'house_stage_3.jpg',
+    4: _BG_DIR / 'house_stage_4.jpg',
+}
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
 _SLOT_FRAC = {
@@ -48,10 +55,16 @@ _CROP_COLORS = {
 }
 
 
-RENDER_VERSION = 'v6'
+RENDER_VERSION = 'v7'
 
 
-def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None) -> str:
+def _stage_bg_path(house_level: int) -> Path:
+    level = max(1, min(4, int(house_level or 1)))
+    path = _HOUSE_STAGE_BG.get(level) or _HOUSE_STAGE_BG[1]
+    return path if path.exists() else _FALLBACK_BG_PATH
+
+
+def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1) -> str:
     rows = []
     for f in fields:
         rows.append({
@@ -61,13 +74,14 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
         })
     bg_sig = ''
     try:
-        if _BG_PATH.exists():
-            st = _BG_PATH.stat()
+        bg_path = _stage_bg_path(house_level)
+        if bg_path.exists():
+            st = bg_path.stat()
             bg_sig = f'{int(st.st_size)}:{int(st.st_mtime)}'
     except Exception:
         bg_sig = ''
     lines_sig = '|'.join((status_lines or [])[:10])
-    payload = f'{RENDER_VERSION}|{bg_sig}|{user_id}|{weather}|{energy}|{coins}|{rows}|{lines_sig}'
+    payload = f'{RENDER_VERSION}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{energy}|{coins}|{rows}|{lines_sig}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
@@ -91,6 +105,7 @@ def render_farm_status_image(
     farm_coins: int,
     fields: list[dict[str, Any]],
     status_lines: list[str] | None = None,
+    house_level: int = 1,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -98,14 +113,15 @@ def render_farm_status_image(
     if not uid:
         return ''
 
-    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines)
+    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines, house_level)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
     if out.exists():
         return str(out)
 
-    if _BG_PATH.exists():
-        img = Image.open(_BG_PATH).convert('RGB').resize((_W, _H))
+    bg_path = _stage_bg_path(house_level)
+    if bg_path.exists():
+        img = Image.open(bg_path).convert('RGB').resize((_W, _H))
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)

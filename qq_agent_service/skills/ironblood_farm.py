@@ -1581,6 +1581,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             farm_coins=_farm_coin_balance(u),
             fields=_normalize_fields(u),
             status_lines=status_lines,
+            house_level=_building_level(u, '农场小屋'),
         )
     except Exception:
         media_path = ''
