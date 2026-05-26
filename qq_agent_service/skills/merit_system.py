@@ -18,6 +18,7 @@ from qq_agent_service.app.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
 from qq_agent_service.app.time_service import beijing_now, beijing_iso
 from qq_agent_service.app.user_warehouse import WarehouseError, summary as warehouse_summary
+from qq_agent_service.skills import title_customization
 
 WEEKLY_SALARY_PATH = STATE_DIR / 'weekly_salary.json'
 MISC_LOCK_PATH = STATE_DIR / 'merit_misc.lock'
@@ -268,14 +269,9 @@ def _sell_asset_item(user_id: str, text: str) -> str | None:
 
 
 def _fmt_products() -> str:
-    cats = {'arsenal_topup': '铁血军火库代充', 'qqa_item': 'Alyx 道具'}
-    rows = list_products(enabled_only=True)
-    lines = ['铁血军火库商品展示：', '说明：铁血军火库自助购买入口已关闭；当前仅保留商品展示、订单查询和管理员订单处理。Alyx 对话次数不再出售；master 不限额度，团长每日 10 次、副团长每日 5 次免费额度，其他群友当天第 1、6、11… 次 Alyx 对话各自动扣除 1 功勋。']
-    for cat, title in cats.items():
-        lines.append(f'【{title}】')
-        for p in [x for x in rows if x.get('category') == cat]:
-            mode = '人工处理' if p.get('delivery_mode') == 'manual' else '自动发放'
-            lines.append(f"- {p.get('name')}：{p.get('price_merit')} 功勋（{mode}）")
+    lines = ['铁血军火库商品展示：', '说明：当前只出售定制头衔卡。购买后 10 分钟内发送“头衔 确认”，头衔最多 6 字。']
+    lines.extend(title_customization.format_shop_lines())
+    lines.append('指令：购买 定制头衔卡7天 / 购买 定制头衔卡30天')
     return '\n'.join(lines)
 
 
@@ -409,12 +405,15 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'我的订单', '查看我的订单'}:
         return {'handled': True, 'reply': _fmt_orders(list_orders(user_id=user_id, limit=8))}
     if text.startswith(('购买道具', '购买', '买')):
+        product_name = re.sub(r'^(购买道具|购买|买)\s*', '', text).strip()
+        title_reply = title_customization.start_purchase(user_id, str(ctx.get('group_id') or ''), product_name)
+        if title_reply:
+            return {'handled': True, 'reply': title_reply}
         asset_reply = _buy_asset_item(user_id, text)
         if asset_reply:
             return {'handled': True, 'reply': asset_reply}
-        product_name = re.sub(r'^(购买道具|购买|买)\s*', '', text).strip()
         if product_name and find_product(product_name):
-            return {'handled': True, 'reply': '铁血军火库自助购买入口已关闭喵。当前仅保留商品展示、订单查询和管理员订单处理。'}
+            return {'handled': True, 'reply': '这个军火库商品暂不支持购买喵。发送“铁血军火库”查看当前商品。'}
         return None
     if text.startswith(('出售', '卖')):
         sell_reply = _sell_asset_item(user_id, text)

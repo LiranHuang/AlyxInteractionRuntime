@@ -83,6 +83,10 @@ class NapCatClientService:
         audit('napcat_set_group_card_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), card=preview_text(card, 80))
         return self.call_api('set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card or '')})
 
+    def set_group_special_title(self, group_id: str | int, user_id: str | int, title: str, duration_seconds: int = -1) -> dict[str, Any]:
+        audit('napcat_set_group_special_title_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), title=preview_text(title, 40), duration_seconds=int(duration_seconds))
+        return self.call_api('set_group_special_title', {'group_id': int(group_id), 'user_id': int(user_id), 'special_title': str(title or ''), 'duration': int(duration_seconds)})
+
     def get_group_member_info(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
         return self.call_api('get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': bool(no_cache)})
 

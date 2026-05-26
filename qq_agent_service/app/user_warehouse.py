@@ -18,7 +18,8 @@ ITEM_CATALOG: dict[str, dict[str, str]] = {
     'niuniu:reflect': {'name': '反弹卡', 'category': '牛牛决斗'},
     'niuniu:lock': {'name': '锁长卡', 'category': '牛牛决斗'},
     'niuniu:steal': {'name': '偷牛卡', 'category': '牛牛决斗'},
-    'arsenal:voucher': {'name': '军火库代金券', 'category': '铁血军火库'},
+    'arsenal:title_card_7d': {'name': '定制头衔卡(7天)', 'category': '铁血军火库'},
+    'arsenal:title_card_30d': {'name': '定制头衔卡(30天)', 'category': '铁血军火库'},
     'qqa:event_signup_ticket': {'name': '活动报名券', 'category': 'Alyx 道具'},
     'qqa:group_card_decoration_ticket': {'name': '群名片装饰券', 'category': 'Alyx 道具'},
 }

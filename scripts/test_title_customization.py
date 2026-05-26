@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from qq_agent_service.app.merit_wallet import grant_merit, get_wallet
+from qq_agent_service.skills import merit_system, title_customization
+
+
+class FakeClient:
+    def __init__(self, ok=True):
+        self.ok = ok
+        self.calls = []
+    def set_group_special_title(self, group_id, user_id, title, duration_seconds):
+        self.calls.append((str(group_id), str(user_id), str(title), int(duration_seconds)))
+        return {'ok': self.ok, 'body': {'retcode': 0 if self.ok else 1}}
+
+
+def test_arsenal_only_lists_custom_title_cards():
+    text = merit_system._fmt_products()
+    assert '定制头衔卡(7天)：15 功勋' in text
+    assert '定制头衔卡(30天)：50 功勋' in text
+    assert 'WOTB' not in text
+    assert '活动报名券' not in text
+
+
+def test_purchase_then_confirm_sets_group_special_title():
+    with tempfile.TemporaryDirectory() as td:
+        original_state = title_customization.STATE_PATH
+        original_lock = title_customization.LOCK_PATH
+        original_client = title_customization.get_napcat_client
+        try:
+            title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
+            title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
+            fake = FakeClient(ok=True)
+            title_customization.get_napcat_client = lambda: fake
+            user_id = f'title-user-{uuid4().hex}'
+            grant_merit(user_id, 20, 'test grant', 'test')
+            reply = merit_system.try_handle('购买 定制头衔卡7天', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
+            assert isinstance(reply, dict) and reply['handled'] is True
+            assert '请输入你想定制的头衔' in reply['reply']
+            assert get_wallet(user_id)['available'] == 5
+            confirm = title_customization.try_handle('本群南梁 确认', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
+            assert isinstance(confirm, dict) and confirm['handled'] is True
+            assert '头衔已设置为“本群南梁”' in confirm['reply']
+            assert fake.calls == [('469117293', user_id, '本群南梁', 7 * 86400)]
+        finally:
+            title_customization.STATE_PATH = original_state
+            title_customization.LOCK_PATH = original_lock
+            title_customization.get_napcat_client = original_client
+
+
+def test_permission_failure_mentions_group_owner():
+    with tempfile.TemporaryDirectory() as td:
+        original_state = title_customization.STATE_PATH
+        original_lock = title_customization.LOCK_PATH
+        original_client = title_customization.get_napcat_client
+        original_owners = title_customization.group_owner_ids
+        original_send = title_customization.send_group_text
+        try:
+            title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
+            title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
+            title_customization.get_napcat_client = lambda: FakeClient(ok=False)
+            title_customization.group_owner_ids = lambda group_id: ['owner-1']
+            sent = []
+            title_customization.send_group_text = lambda group_id, text, **kw: sent.append((str(group_id), text, kw)) or {'success': True}
+            user_id = f'title-user-{uuid4().hex}'
+            grant_merit(user_id, 20, 'test grant', 'test')
+            merit_system.try_handle('购买 定制头衔卡7天', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
+            confirm = title_customization.try_handle('短头衔 确认', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
+            assert isinstance(confirm, dict) and confirm['handled'] is True
+            assert '已提醒群主处理' in confirm['reply']
+            assert sent and sent[0][2].get('mention_user_ids') == ['owner-1']
+            assert f'请帮 {user_id} 设置群头衔“短头衔”' in sent[0][1]
+        finally:
+            title_customization.STATE_PATH = original_state
+            title_customization.LOCK_PATH = original_lock
+            title_customization.get_napcat_client = original_client
+            title_customization.group_owner_ids = original_owners
+            title_customization.send_group_text = original_send
+
+
+def test_confirm_rejects_titles_longer_than_six_chars():
+    with tempfile.TemporaryDirectory() as td:
+        original_state = title_customization.STATE_PATH
+        original_lock = title_customization.LOCK_PATH
+        try:
+            title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
+            title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
+            user_id = f'title-user-{uuid4().hex}'
+            grant_merit(user_id, 60, 'test grant', 'test')
+            merit_system.try_handle('购买 定制头衔卡30天', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
+            confirm = title_customization.try_handle('超过六个字头衔 确认', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
+            assert isinstance(confirm, dict) and confirm['handled'] is True
+            assert '最多 6 字' in confirm['reply']
+        finally:
+            title_customization.STATE_PATH = original_state
+            title_customization.LOCK_PATH = original_lock

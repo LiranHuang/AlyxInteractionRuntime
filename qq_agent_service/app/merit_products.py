@@ -7,17 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.merit_ledger import STATE_DIR
+from qq_agent_service.skills.title_customization import TITLE_CARD_PRODUCTS
 
 PRODUCTS_PATH = STATE_DIR / 'products.json'
 
-DEFAULT_PRODUCTS: list[dict[str, Any]] = [
-    {'product_id': 'arsenal_wotb_pack_001', 'name': 'WOTB 小额礼包', 'aliases': ['WOTB小额礼包', '小额礼包'], 'category': 'arsenal_topup', 'price_merit': 300, 'enabled': True, 'delivery_mode': 'manual', 'requires_operator': True, 'direct_purchase': True, 'description': '铁血军火库代充商品，需执行员人工处理'},
-    {'product_id': 'arsenal_wotb_gold_001', 'name': 'WOTB 金币礼包', 'aliases': ['WOTB金币礼包', '金币礼包'], 'category': 'arsenal_topup', 'price_merit': 600, 'enabled': True, 'delivery_mode': 'manual', 'requires_operator': True, 'direct_purchase': True, 'description': '铁血军火库代充商品，需执行员人工处理'},
-    {'product_id': 'arsenal_wotb_pass_001', 'name': 'WOTB 通行证', 'aliases': ['WOTB通行证', '通行证'], 'category': 'arsenal_topup', 'price_merit': 800, 'enabled': True, 'delivery_mode': 'manual', 'requires_operator': True, 'direct_purchase': True, 'description': '铁血军火库代充商品，需执行员人工处理'},
-    {'product_id': 'arsenal_wotb_special_001', 'name': 'WOTB 特惠礼包', 'aliases': ['WOTB特惠礼包', '特惠礼包'], 'category': 'arsenal_topup', 'price_merit': 1000, 'enabled': True, 'delivery_mode': 'manual', 'requires_operator': True, 'direct_purchase': True, 'description': '铁血军火库代充商品，需执行员人工处理'},
-    {'product_id': 'event_signup_ticket_001', 'name': '活动报名券', 'aliases': ['活动报名券', '报名券'], 'category': 'qqa_item', 'price_merit': 20, 'enabled': True, 'delivery_mode': 'auto', 'description': '自动发放到“我的资产”', 'item_key': 'qqa:event_signup_ticket'},
-    {'product_id': 'group_card_decoration_001', 'name': '群名片装饰券', 'aliases': ['群名片装饰券', '名片装饰券'], 'category': 'qqa_item', 'price_merit': 50, 'enabled': True, 'delivery_mode': 'auto', 'description': '自动发放到“我的资产”', 'item_key': 'qqa:group_card_decoration_ticket'},
-]
+DEFAULT_PRODUCTS: list[dict[str, Any]] = [dict(item) for item in TITLE_CARD_PRODUCTS.values()]
 
 
 def _atomic_write(path: Path, data: dict[str, Any]) -> None:
@@ -49,9 +43,6 @@ def ensure_products() -> dict[str, Any]:
                         changed = True
                         continue
                     pid = str(item.get('product_id') or '')
-                    if pid == 'team_broadcast_ticket_001' or str(item.get('category') or '') == 'llm_quota' or pid.startswith('llm_chat_'):
-                        changed = True
-                        continue
                     if pid in defaults:
                         merged = {**item, **defaults[pid]}
                         cleaned.append(merged)
@@ -59,7 +50,7 @@ def ensure_products() -> dict[str, Any]:
                         if merged != item:
                             changed = True
                     else:
-                        cleaned.append(item)
+                        changed = True
                 for pid, product in defaults.items():
                     if pid not in seen:
                         cleaned.append(product)
