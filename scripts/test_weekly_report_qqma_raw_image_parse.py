@@ -5,6 +5,27 @@ import tempfile
 import qq_agent_service.skills.weekly_legion_report as weekly
 
 
+def test_parse_qqma_parenthesized_object_literal_with_multiline_report_text():
+    reply = """(is_valid: True,
+ screenshot_kind: 'weekly_task_progress',
+ progress: 0,
+ confidence: 0.82,
+ reason: 'weekly collage was vision-checked',
+ visible_evidence: ['军团任务'],
+ participants: ['HHC-A'],
+ report_text: '一、分团进度 🚀
+HHC-A： 8/10
+二、第一贡献')"""
+    parsed = weekly._parse_qqma_weekly_json(reply)
+    assert parsed['is_valid'] is True
+    assert parsed['screenshot_kind'] == 'weekly_task_progress'
+    assert parsed['progress'] == 0
+    assert parsed['visible_evidence'] == ['军团任务']
+    assert parsed['participants'] == ['HHC-A']
+    assert 'HHC-A： 8/10' in parsed['report_text']
+    assert weekly._qqma_weekly_summary_text(reply).startswith('一、分团进度')
+
+
 def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'weekly.jpg'

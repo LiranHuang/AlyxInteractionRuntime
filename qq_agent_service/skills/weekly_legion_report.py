@@ -1471,6 +1471,47 @@ def _extract_top_member_from_username_crops(
     return None, rejected_candidates[:8], 'no_reliable_candidate'
 
 
+def _escape_raw_newlines_inside_quoted_literals(text: str) -> str:
+    out: list[str] = []
+    quote = ''
+    escaped = False
+    for ch in str(text or ''):
+        if quote:
+            if escaped:
+                out.append(ch)
+                escaped = False
+                continue
+            if ch == '\\':
+                out.append(ch)
+                escaped = True
+                continue
+            if ch == quote:
+                out.append(ch)
+                quote = ''
+                continue
+            if ch == '\n':
+                out.append('\\n')
+                continue
+            out.append(ch)
+            continue
+        out.append(ch)
+        if ch in {'"', "'"}:
+            quote = ch
+    return ''.join(out)
+
+
+def _qqma_weekly_object_literal_candidate(text: str) -> str:
+    raw = str(text or '').strip()
+    if not (raw.startswith('(') and raw.endswith(')')):
+        return ''
+    inner = raw[1:-1].strip()
+    if not inner or ':' not in inner:
+        return ''
+    candidate = '{' + inner + '}'
+    candidate = re.sub(r'([\{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r"\1'\2':", candidate)
+    return _escape_raw_newlines_inside_quoted_literals(candidate)
+
+
 def _parse_qqma_weekly_json(reply: str) -> dict[str, Any]:
     text = str(reply or '').strip()
     if not text:
@@ -1483,6 +1524,9 @@ def _parse_qqma_weekly_json(reply: str) -> dict[str, Any]:
     brace_end = text.rfind('}')
     if brace_start >= 0 and brace_end > brace_start:
         candidates.append(text[brace_start:brace_end + 1])
+    object_literal = _qqma_weekly_object_literal_candidate(text)
+    if object_literal:
+        candidates.append(object_literal)
     for candidate in candidates:
         try:
             parsed = json.loads(candidate)
