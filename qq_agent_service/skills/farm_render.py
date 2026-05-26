@@ -78,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v25'
+RENDER_VERSION = 'v26'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -500,17 +500,7 @@ def render_farm_status_image(
     x += bar_w + 18
     _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
 
-    game_info_lines = [str(line).strip() for line in (status_lines or []) if str(line).strip()]
-    if game_info_lines:
-        info_text = '｜'.join(game_info_lines[:2])[:44]
-        info_panel_w = 430
-        info_panel_h = 58
-        info_panel = (18, _H - info_panel_h - 16, 18 + info_panel_w, _H - 16)
-        d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
-        d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-        info_content = (info_panel[0] + 12, info_panel[1] + 10, info_panel[2] - 12, info_panel[3] - 10)
-        d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-        _draw_fit_text(d, (info_content[0] + 10, info_content[1] + 10), info_text, info_content[2] - info_content[0] - 20, 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+    # 左下游戏信息框只接受未来显式传入的专门提示；不要把常规 status_lines 自动塞进去。
 
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
