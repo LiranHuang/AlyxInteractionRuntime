@@ -1656,7 +1656,6 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     ] + [f'田{line}' if line and line[0].isdigit() else line for line in fields_text_lines[:4]]
 
     planted_count = sum(1 for field in _normalize_fields(u) if str(field.get('crop') or '').strip())
-    text = '【快捷】种植 作物｜收获'
 
     media_path = ''
     try:
@@ -1677,7 +1676,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     except Exception:
         media_path = ''
     if media_path:
-        return f'{text}\nMEDIA:{media_path}'
+        return f'MEDIA:{media_path}'
     return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
             f'【天气】{weather}｜{desc}｜节日：{_festival(today)}\n'
             f'{rain_text}'
@@ -1688,8 +1687,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             f'【风险】{disaster["name"]}（随天气：{disaster.get("weather", weather)}）｜{"已投保" if _has_insurance_today(u) else "未投保"}\n'
             f'【防护】{defense_text}\n'
             f'【农田】\n{_field_summary(u)}\n'
-            f'【仓库】种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}\n'
-            '【快捷】种田 作物名｜种植 作物名｜收获')[:1200]
+            f'【仓库】种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}')[:1200]
 
 
 def _event_reward(uid: str, u: dict[str, Any], event: str, kind: str) -> str:
