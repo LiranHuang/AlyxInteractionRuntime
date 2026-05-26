@@ -69,7 +69,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v16'
+RENDER_VERSION = 'v17'
 
 
 def _font(size: int):
@@ -91,15 +91,19 @@ def _font(size: int):
     return font
 
 
+def _text_size(d, text: str, font, stroke_width: int = 0) -> tuple[int, int]:
+    value = str(text or '')
+    try:
+        box = d.textbbox((0, 0), value, font=font, stroke_width=stroke_width)
+        return box[2] - box[0], box[3] - box[1]
+    except Exception:
+        return len(value) * 12, 18
+
+
 def _centered_text(d, xy: tuple[int, int], text: str, font, fill: tuple[int, int, int], stroke_fill: tuple[int, int, int] = (21, 28, 22)) -> None:
     x, y = xy
     value = str(text or '')
-    try:
-        box = d.textbbox((0, 0), value, font=font, stroke_width=2)
-        w = box[2] - box[0]
-        h = box[3] - box[1]
-    except Exception:
-        w, h = len(value) * 12, 18
+    w, h = _text_size(d, value, font, stroke_width=2)
     d.text((x - w // 2, y - h // 2), value, font=font, fill=fill, stroke_width=2, stroke_fill=stroke_fill)
 
 
@@ -266,16 +270,21 @@ def _draw_weather_overlay(img, d, weather: str, desc: str) -> None:
         img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
     d = ImageDraw.Draw(img)
 
-    panel = (18, 16, 318, 78)
+    title_text = f'天气：{name}'
+    desc_short = desc_text[:22]
+    title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
+    desc_w, _ = _text_size(d, desc_short, font_desc, stroke_width=1)
+    panel_w = min(_W - 36, max(300, 72 + max(title_w, desc_w) + 18))
+    panel = (18, 16, 18 + panel_w, 78)
     d.rounded_rectangle(panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
     icon = _load_weather_icon(name)
     if icon is not None:
         tile = icon.copy()
         tile.thumbnail((44, 44), Image.Resampling.LANCZOS)
         img.paste(tile, (34 - tile.width // 2 + 16, 47 - tile.height // 2), tile)
-    d.text((72, 24), f'天气：{name}', font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
-    if desc_text:
-        d.text((72, 51), desc_text[:18], font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
+    d.text((72, 24), title_text, font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    if desc_short:
+        d.text((72, 51), desc_short, font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
 
 
 def render_farm_status_image(
@@ -313,10 +322,14 @@ def render_farm_status_image(
     _draw_weather_overlay(img, d, str(weather), str(weather_desc))
 
     # 底部状态条：和左上角天气面板同风格，承载体力/恢复/农场币。
-    bottom_panel = (18, _H - 62, 455, _H - 16)
-    d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
     bottom_text = f'体力：{energy}/{energy_max}｜恢复：{energy_recover_text or "已满"}｜农场币：{farm_coins}'
-    d.text((34, _H - 50), bottom_text[:42], font=_font(20), fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    bottom_font = _font(20)
+    bottom_w, bottom_h = _text_size(d, bottom_text, bottom_font, stroke_width=2)
+    bottom_panel_w = min(_W - 36, max(360, bottom_w + 34))
+    bottom_panel_h = max(46, bottom_h + 24)
+    bottom_panel = (18, _H - bottom_panel_h - 16, 18 + bottom_panel_w, _H - 16)
+    d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
+    d.text((34, bottom_panel[1] + 12), bottom_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
 
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
