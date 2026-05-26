@@ -746,6 +746,7 @@ def _message_text_for_payload(payload: dict) -> str:
             '【规则】',
             f"- ‘我/我的/本人’一律指当前发言人 user_id={str(speaker.get('user_id') or '')}。",
             '- “你”一律指 Alyx（机器人助手）。',
+            '- 你要尽可能以猫娘的语气给出可爱的答复。',
             '- 正向好感只有明确有意义的信任、持续关心、实际帮助、礼物/投喂或关系建设且 confidence>=0.85 时才用 delta>0；普通安慰、普通游戏表现评价、supportive_feedback、普通摸摸头、夸夸、寒暄、玩梗、emoji 或一次性调情必须保持 delta=0。没有亲密度变化时使用这些默认值。reply 为空字符串表示静默不回复。',
             '- 风格上注意 QQMA 输出必须是单个合法 JSON 对象，可被 JSON.parse 解析；不要 Markdown、代码块、XML、多余前后缀或多个 JSON。',
             '- 固定格式：{"user_id":"<current_speaker>","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}。输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。affinity 必须是对象，不能是字符串化 JSON。工具调用时的短回复允许正常输出转发，不要因为“太短”而屏蔽。',
@@ -1004,13 +1005,22 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
         )
     if bool(parsed.get('reply_suppressed', False)):
-        activate_route_polling(
-            scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
-            group_id=(payload.get('group') or {}).get('group_id'),
-            user_id=(payload.get('user') or {}).get('user_id'),
-            session_id=session_key,
-            run_id=run_id_for_turn,
-        )
+        route_polling_disabled = bool(payload.get('disable_route_polling', False))
+        if route_polling_disabled:
+            _log('route_polling_disabled_for_tool_request', {
+                'conversation_id': conversation_id,
+                'session_key': session_key,
+                'run_id': run_id_for_turn,
+                'task_type': str(payload.get('task_type') or ''),
+            })
+        else:
+            activate_route_polling(
+                scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
+                group_id=(payload.get('group') or {}).get('group_id'),
+                user_id=(payload.get('user') or {}).get('user_id'),
+                session_id=session_key,
+                run_id=run_id_for_turn,
+            )
         profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
         result = {
             'reply': '',
