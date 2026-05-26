@@ -47,7 +47,10 @@ _CROP_COLORS = {
 }
 
 
-def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]]) -> str:
+RENDER_VERSION = 'v2'
+
+
+def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None) -> str:
     rows = []
     for f in fields:
         rows.append({
@@ -55,7 +58,15 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
             'crop': str(f.get('crop') or ''),
             'ready_at': str(f.get('ready_at') or ''),
         })
-    payload = f'{user_id}|{weather}|{energy}|{coins}|{rows}'
+    bg_sig = ''
+    try:
+        if _BG_PATH.exists():
+            st = _BG_PATH.stat()
+            bg_sig = f'{int(st.st_size)}:{int(st.st_mtime)}'
+    except Exception:
+        bg_sig = ''
+    lines_sig = '|'.join((status_lines or [])[:10])
+    payload = f'{RENDER_VERSION}|{bg_sig}|{user_id}|{weather}|{energy}|{coins}|{rows}|{lines_sig}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
@@ -86,7 +97,7 @@ def render_farm_status_image(
     if not uid:
         return ''
 
-    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields)
+    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.png'
     if out.exists():
