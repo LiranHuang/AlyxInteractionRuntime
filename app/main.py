@@ -63,8 +63,7 @@ OBSERVED_IMAGE_HOLD_TTL_SECONDS = 300
 OBSERVED_IMAGE_HOLD_MAX = 200
 OBSERVED_IMAGE_HOLD_LOCK = threading.Lock()
 OBSERVED_IMAGE_HOLD: dict[tuple[str, str], dict[str, Any]] = {}
-OBSERVED_IDLE_FORWARD_SECONDS = 60
-OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS = 150
+OBSERVED_IDLE_FORWARD_SECONDS = 150
 OBSERVED_IDLE_FORWARD_MIN_CHARS = 10
 OBSERVED_IDLE_FORWARD_SCAN_SECONDS = 5
 OBSERVED_IDLE_FORWARD_LOCK = threading.Lock()
@@ -224,16 +223,6 @@ def _observed_idle_forward_loop() -> None:
                         'operator': '>',
                     })
                     continue
-                if age_seconds > OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS:
-                    OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.pop(gid, None)
-                    audit('observed_non_at_idle_forward_skipped_stale', {
-                        'group_id': str(item.get('group_id') or ''),
-                        'user_id': str(item.get('user_id') or ''),
-                        'message_id': message_id,
-                        'age_seconds': int(age_seconds),
-                        'max_age_seconds': OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS,
-                    })
-                    continue
                 if str(item.get('last_forwarded_message_id') or '') == message_id:
                     continue
                 item['last_forwarded_message_id'] = message_id
@@ -249,7 +238,6 @@ def _observed_idle_forward_loop() -> None:
                 'user_id': str(item.get('user_id') or ''),
                 'message_id': str(envelope.get('message_id') or ''),
                 'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS,
-                'max_age_seconds': OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS,
             })
             threading.Thread(
                 target=_process_napcat_message_async,
@@ -300,7 +288,7 @@ async def _startup_weekly_auto_finalize() -> None:
         OBSERVED_IDLE_FORWARD_STOP.clear()
         OBSERVED_IDLE_FORWARD_THREAD = threading.Thread(target=_observed_idle_forward_loop, name='observed-idle-forward', daemon=True)
         OBSERVED_IDLE_FORWARD_THREAD.start()
-        audit('observed_non_at_idle_forward_started', {'enabled': True, 'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS, 'max_age_seconds': OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS})
+        audit('observed_non_at_idle_forward_started', {'enabled': True, 'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS})
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()

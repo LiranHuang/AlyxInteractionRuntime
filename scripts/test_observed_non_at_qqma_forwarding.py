@@ -695,7 +695,7 @@ def test_napcat_non_at_group_path_queues_eleven_chars():
     assert len(started) == 1
 
 
-def test_observed_idle_forward_loop_requires_long_recent_last_message():
+def test_observed_idle_forward_loop_requires_more_than_150_seconds_and_long_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_idle_gate_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -734,11 +734,11 @@ def test_observed_idle_forward_loop_requires_long_recent_last_message():
                 'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
                 'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS - 1, 'last_forwarded_message_id': '',
             },
-            'stale': {
-                'group_id': 'stale', 'user_id': 'u', 'envelope': {'message_id': 'stale-msg'}, 'body': {},
+            'too_fresh': {
+                'group_id': 'too_fresh', 'user_id': 'u', 'envelope': {'message_id': 'too-fresh-msg'}, 'body': {},
                 'raw_text': '一二三四五六七八九十一', 'clean_content': '一二三四五六七八九十一', 'message_segments': [],
                 'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
-                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_MAX_AGE_SECONDS - 1, 'last_forwarded_message_id': '',
+                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS + 1, 'last_forwarded_message_id': '',
             },
             'eligible': {
                 'group_id': 'eligible', 'user_id': 'u', 'envelope': {'message_id': 'eligible-msg'}, 'body': {},
@@ -762,10 +762,10 @@ def test_observed_idle_forward_loop_requires_long_recent_last_message():
     assert started[0]['args'][1]['observed_force_submit'] is True
     assert started[0]['args'][-2:] == (True, True)
     assert any(name == 'observed_non_at_idle_forward_skipped_short' for name, _ in events)
-    assert any(name == 'observed_non_at_idle_forward_skipped_stale' for name, _ in events)
+    assert not any(item['args'][0]['message_id'] == 'too-fresh-msg' for item in started)
     triggered = next(payload for name, payload in events if name == 'observed_non_at_idle_forward_triggered')
     assert triggered['message_id'] == 'eligible-msg'
-    assert triggered['max_age_seconds'] == 150
+    assert triggered['idle_seconds'] == 150
 
 
 
