@@ -48,7 +48,7 @@ _CROP_COLORS = {
 }
 
 
-RENDER_VERSION = 'v5'
+RENDER_VERSION = 'v6'
 
 
 def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None) -> str:
@@ -109,28 +109,8 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-    field_w = int(_W * 0.18)
-    field_h = int(_H * 0.14)
-    crop_w = int(_W * 0.075)
-    crop_h = int(_H * 0.075)
-
-    for slot in range(1, 7):
-        fx, fy = _SLOT_FRAC[slot]
-        cx, cy = int(_W * fx), int(_H * fy)
-        x0, y0, x1, y1 = cx - field_w // 2, cy - field_h // 2, cx + field_w // 2, cy + field_h // 2
-        d.rectangle((x0, y0, x1, y1), fill=(118, 84, 58), outline=(78, 55, 39), width=4)
-
-        f = next((x for x in fields if int(x.get('slot', 0) or 0) == slot), None)
-        crop = str((f or {}).get('crop') or '').strip()
-        if not crop:
-            continue
-        color = _CROP_COLORS.get(crop, (176, 214, 120))
-        d.rectangle((cx - crop_w // 2, cy - crop_h // 2, cx + crop_w // 2, cy + crop_h // 2), fill=color, outline=(34, 53, 28), width=3)
-        ready = _is_ready(str((f or {}).get('ready_at') or ''))
-        if ready:
-            d.rectangle((x0 + 8, y0 + 8, x1 - 8, y1 - 8), outline=(255, 219, 92), width=4)
-
-    # 用户要求：图内不放中文状态框；详细状态由聊天纯文本承载。
+    # 用户要求：删除无明确作用的临时框线/占位框；农田状态全部由聊天纯文本承载。
+    # 后续只在有 GPT Image 2 正式作物贴图时，再绘制有明确语义的作物图层。
 
     quality = 82
     while True:
