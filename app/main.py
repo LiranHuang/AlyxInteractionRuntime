@@ -1622,6 +1622,47 @@ async def napcat_webhook(request: Request):
     allow_debug_skip_rate_limit = staging_outbound_dry_run() and (source_value == 'test' or local_request) and (body_debug_skip_rate_limit or header_skip_rl or header_debug)
     if body_debug_skip_rate_limit or header_skip_rl or header_debug:
         audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
+
+    if scene == 'group' and str(user_id or '') != str(self_id or ''):
+        text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+        media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
+        has_image = _has_observed_image(media, message_segments)
+        image_placeholder_only = has_image and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
+        if has_image and (not text or image_placeholder_only):
+            _hold_observed_image_message(
+                envelope,
+                body,
+                raw_text,
+                clean_content,
+                message_segments,
+                group_id=str(group_id or ''),
+                user_id=str(user_id or ''),
+                display_name=str(display_name or ''),
+                sender_card=str(sender_card or ''),
+                nickname=str(nickname or ''),
+                sender_title=str(sender_title or ''),
+                sender_role=str(sender_role or ''),
+                ingress_started_at=ingress_started_at,
+                group_memory_recorded=group_memory_recorded,
+            )
+            audit('mentioned_image_held_for_text', {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(envelope.get('message_id', '') or ''),
+            })
+            return JSONResponse({'accepted': True, 'queued': True, 'reason': 'mentioned_image_waiting_text'})
+        if text:
+            held = _pop_observed_image_for_text(str(group_id or ''), str(user_id or ''))
+            if held:
+                envelope, body, raw_text, clean_content, message_segments, _paired_memory_recorded = _merge_observed_image_with_text(envelope, body, raw_text, clean_content, message_segments, held)
+                audit('mentioned_image_paired_with_text', {
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                    'image_message_id': str((held.get('envelope') or {}).get('message_id') or ''),
+                    'text_message_id': str(envelope.get('message_id', '') or ''),
+                    'chars': len(re.sub(r'\s+', ' ', str(clean_content or '')).strip()),
+                })
+
     threading.Thread(target=_process_napcat_message_async, args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at), daemon=True).start()
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
 
