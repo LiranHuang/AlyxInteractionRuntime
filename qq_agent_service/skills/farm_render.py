@@ -59,7 +59,7 @@ _SPRITE_CACHE: dict[tuple[str, str], Any] = {}
 _FONT_CACHE: dict[int, Any] = {}
 
 
-RENDER_VERSION = 'v11'
+RENDER_VERSION = 'v12'
 
 
 def _font(size: int):
@@ -119,7 +119,7 @@ def _stage_bg_path(house_level: int) -> Path:
     return path if path.exists() else _FALLBACK_BG_PATH
 
 
-def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1) -> str:
+def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '') -> str:
     rows = []
     for f in fields:
         rows.append({
@@ -138,7 +138,7 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
         bg_sig = ''
     lines_sig = '|'.join((status_lines or [])[:10])
     minute_bucket = int(beijing_now().timestamp() // 300)
-    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{energy}|{coins}|{rows}|{lines_sig}'
+    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{weather_desc}|{energy}|{coins}|{rows}|{lines_sig}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
@@ -178,6 +178,56 @@ def _crop_stage(field: dict[str, Any]) -> str:
     return 'grow'
 
 
+def _draw_weather_overlay(img, d, weather: str, desc: str) -> None:
+    name = str(weather or '').strip()
+    desc_text = str(desc or '').strip()
+    font_title = _font(22)
+    font_desc = _font(15)
+    panel = (18, 16, 318, 78)
+    d.rounded_rectangle(panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
+    icon = '☀'
+    icon_color = (255, 221, 96)
+    if name in {'小雨', '暴雨'}:
+        icon = '☔'
+        icon_color = (136, 190, 255)
+    elif name == '大风' or name == '和风':
+        icon = '〰'
+        icon_color = (207, 236, 216)
+    elif name == '寒潮':
+        icon = '❄'
+        icon_color = (188, 234, 255)
+    elif name == '丰收日':
+        icon = '✦'
+        icon_color = (255, 224, 107)
+    d.text((34, 24), icon, font=_font(28), fill=icon_color)
+    d.text((72, 24), f'天气：{name}', font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    if desc_text:
+        d.text((72, 51), desc_text[:18], font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
+
+    # Lightweight visual effects; deterministic and cheap.
+    if name == '暴雨':
+        overlay = Image.new('RGBA', (_W, _H), (48, 74, 96, 54))
+        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
+        for x in range(0, _W, 38):
+            d.line((x, 0, x - 18, _H), fill=(150, 198, 245), width=1)
+    elif name == '小雨':
+        for x in range(0, _W, 58):
+            d.line((x, 0, x - 12, _H), fill=(160, 205, 245), width=1)
+    elif name in {'大风', '和风'}:
+        for y in (110, 180, 250):
+            d.arc((60, y, 250, y + 42), start=190, end=350, fill=(220, 238, 220), width=2)
+            d.arc((560, y + 20, 760, y + 62), start=190, end=350, fill=(220, 238, 220), width=2)
+    elif name == '寒潮':
+        overlay = Image.new('RGBA', (_W, _H), (165, 215, 255, 42))
+        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
+        for x in range(45, _W, 95):
+            for y in range(90, _H, 120):
+                d.text((x, y), '*', font=_font(18), fill=(230, 250, 255))
+    elif name == '丰收日':
+        for x, y in ((380, 110), (650, 140), (820, 95), (225, 250)):
+            d.text((x, y), '✦', font=_font(22), fill=(255, 230, 116))
+
+
 def render_farm_status_image(
     user_id: str,
     user_name: str,
@@ -188,6 +238,7 @@ def render_farm_status_image(
     fields: list[dict[str, Any]],
     status_lines: list[str] | None = None,
     house_level: int = 1,
+    weather_desc: str = '',
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -195,7 +246,7 @@ def render_farm_status_image(
     if not uid:
         return ''
 
-    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines, house_level)
+    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines, house_level, weather_desc)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
     if out.exists():
@@ -207,6 +258,7 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
+    _draw_weather_overlay(img, d, str(weather), str(weather_desc))
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
     time_font = _font(18)
