@@ -17,6 +17,7 @@ from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fu
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
+from qq_agent_service.skills.farm_render import render_farm_status_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state'
@@ -1552,7 +1553,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     building_text = '｜'.join(f'{k}Lv{v}' for k, v in _normalize_buildings(u).items() if int(v or 0) > 0) or '暂无'
     disaster = _daily_disaster(user_id, today)
     spec_text = _specialization(u) or '未选择'
-    return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
+    text = (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
             f'【天气】{weather}｜{desc}｜节日：{_festival(today)}\n'
             f'{rain_text}'
             f'【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}｜间隔：{_energy_recover_seconds(u)//60}分钟\n'
@@ -1564,6 +1565,19 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             f'【农田】\n{_field_summary(u)}\n'
             f'【仓库】种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}\n'
             '【快捷】种田 作物名｜种植 作物名｜收获')[:1200]
+
+    media_path = render_farm_status_image(
+        user_id=str(user_id or ''),
+        user_name=str(u.get('name') or '农场主'),
+        weather=str(weather),
+        energy=int(u.get('energy', 0) or 0),
+        energy_max=DAILY_ENERGY,
+        farm_coins=_farm_coin_balance(u),
+        fields=_normalize_fields(u),
+    )
+    if media_path:
+        return f'{text}\nMEDIA:{media_path}'
+    return text
 
 
 def _event_reward(uid: str, u: dict[str, Any], event: str, kind: str) -> str:
