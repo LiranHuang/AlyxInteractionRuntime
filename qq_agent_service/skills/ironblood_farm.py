@@ -1564,8 +1564,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     ] + [f'田{line}' if line and line[0].isdigit() else line for line in fields_text_lines[:4]]
 
     planted_count = sum(1 for field in _normalize_fields(u) if str(field.get('crop') or '').strip())
-    text = (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
-            f'【快捷】种田 作物名｜种植 作物名｜收获')[:600]
+    text = '【快捷】种植 作物｜收获'
 
     media_path = ''
     try:
