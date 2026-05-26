@@ -21,6 +21,7 @@ _SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
 _BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
 _CROP_SPRITE_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'crops' / 'sprites'
+_WEATHER_ICON_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'icons'
 _CJK_FONT_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
 _FALLBACK_BG_PATH = _BG_DIR / 'stardew_statuspanel_v1.png'
 _HOUSE_STAGE_BG = {
@@ -57,9 +58,10 @@ _CROP_SLUGS = {
 }
 _SPRITE_CACHE: dict[tuple[str, str], Any] = {}
 _FONT_CACHE: dict[int, Any] = {}
+_WEATHER_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v12'
+RENDER_VERSION = 'v13'
 
 
 def _font(size: int):
@@ -91,6 +93,36 @@ def _centered_text(d, xy: tuple[int, int], text: str, font, fill: tuple[int, int
     except Exception:
         w, h = len(value) * 12, 18
     d.text((x - w // 2, y - h // 2), value, font=font, fill=fill, stroke_width=2, stroke_fill=stroke_fill)
+
+
+def _weather_icon_key(weather: str) -> str:
+    name = str(weather or '').strip()
+    return {
+        '晴天': 'sunny',
+        '小雨': 'light_rain',
+        '暴雨': 'storm',
+        '大风': 'wind',
+        '丰收日': 'harvest',
+        '寒潮': 'cold',
+        '和风': 'breeze',
+    }.get(name, 'sunny')
+
+
+def _load_weather_icon(weather: str):
+    if Image is None:
+        return None
+    key = _weather_icon_key(weather)
+    if key in _WEATHER_ICON_CACHE:
+        return _WEATHER_ICON_CACHE[key]
+    path = _WEATHER_ICON_DIR / f'{key}.png'
+    if not path.exists():
+        return None
+    try:
+        icon = Image.open(path).convert('RGBA')
+    except Exception:
+        return None
+    _WEATHER_ICON_CACHE[key] = icon
+    return icon
 
 
 def _load_crop_sprite(crop_name: str, stage: str):
@@ -183,49 +215,26 @@ def _draw_weather_overlay(img, d, weather: str, desc: str) -> None:
     desc_text = str(desc or '').strip()
     font_title = _font(22)
     font_desc = _font(15)
+
+    # Subtle generated-weather visual mood. Avoid low-quality hand-drawn rain/wind glyphs.
+    if name == '暴雨':
+        overlay = Image.new('RGBA', (_W, _H), (40, 66, 92, 54))
+        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
+    elif name == '寒潮':
+        overlay = Image.new('RGBA', (_W, _H), (165, 215, 255, 38))
+        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
+    d = ImageDraw.Draw(img)
+
     panel = (18, 16, 318, 78)
     d.rounded_rectangle(panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
-    icon = '☀'
-    icon_color = (255, 221, 96)
-    if name in {'小雨', '暴雨'}:
-        icon = '☔'
-        icon_color = (136, 190, 255)
-    elif name == '大风' or name == '和风':
-        icon = '〰'
-        icon_color = (207, 236, 216)
-    elif name == '寒潮':
-        icon = '❄'
-        icon_color = (188, 234, 255)
-    elif name == '丰收日':
-        icon = '✦'
-        icon_color = (255, 224, 107)
-    d.text((34, 24), icon, font=_font(28), fill=icon_color)
+    icon = _load_weather_icon(name)
+    if icon is not None:
+        tile = icon.copy()
+        tile.thumbnail((44, 44), Image.Resampling.LANCZOS)
+        img.paste(tile, (34 - tile.width // 2 + 16, 47 - tile.height // 2), tile)
     d.text((72, 24), f'天气：{name}', font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
     if desc_text:
         d.text((72, 51), desc_text[:18], font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
-
-    # Lightweight visual effects; deterministic and cheap.
-    if name == '暴雨':
-        overlay = Image.new('RGBA', (_W, _H), (48, 74, 96, 54))
-        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
-        for x in range(0, _W, 38):
-            d.line((x, 0, x - 18, _H), fill=(150, 198, 245), width=1)
-    elif name == '小雨':
-        for x in range(0, _W, 58):
-            d.line((x, 0, x - 12, _H), fill=(160, 205, 245), width=1)
-    elif name in {'大风', '和风'}:
-        for y in (110, 180, 250):
-            d.arc((60, y, 250, y + 42), start=190, end=350, fill=(220, 238, 220), width=2)
-            d.arc((560, y + 20, 760, y + 62), start=190, end=350, fill=(220, 238, 220), width=2)
-    elif name == '寒潮':
-        overlay = Image.new('RGBA', (_W, _H), (165, 215, 255, 42))
-        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
-        for x in range(45, _W, 95):
-            for y in range(90, _H, 120):
-                d.text((x, y), '*', font=_font(18), fill=(230, 250, 255))
-    elif name == '丰收日':
-        for x, y in ((380, 110), (650, 140), (820, 95), (225, 250)):
-            d.text((x, y), '✦', font=_font(22), fill=(255, 230, 116))
 
 
 def render_farm_status_image(
