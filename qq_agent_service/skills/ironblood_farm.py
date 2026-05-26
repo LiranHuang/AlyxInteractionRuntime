@@ -189,7 +189,7 @@ SHOP = {
     '高级鱼饵': {'price': 40, 'kind': 'item', 'item': '高级鱼饵', 'desc': '接下来10次钓鱼稀有率提升'},
     '夜光鱼饵': {'price': 70, 'kind': 'item', 'item': '夜光鱼饵', 'desc': '接下来10次深水区鱼王感提升'},
     '军需鱼饵': {'price': 100, 'kind': 'item', 'item': '军需鱼饵', 'desc': '接下来10次废弃码头大鱼/补给感提升'},
-    '丰收肥料': {'price': 18, 'kind': 'item', 'item': '丰收肥料', 'desc': '下次收获产量×2'},
+    '丰收肥料': {'price': 18, 'kind': 'item', 'item': '丰收肥料', 'desc': '下次收获只提升稀有率'},
     '幸运水桶': {'price': 18, 'kind': 'buff', 'buff': 'lucky_bucket', 'desc': '今日钓鱼垃圾率下降'},
     '温室券': {'price': 30, 'kind': 'item', 'item': '温室券', 'desc': '下次播种立即成熟'},
     '自动照料卡': {'price': 24, 'kind': 'item', 'item': '自动照料卡', 'desc': '今日前 3 次种田不消耗行动力'},
@@ -634,7 +634,7 @@ def _farm_tv(days: int = 7) -> str:
         lines.append(f'{day_label}｜{weather}｜{_bonus_text(crop_bonus, fish_bonus)}｜{festival}')
         if offset == 0:
             lines.append(f'  {desc}')
-    lines.append('提示：小雨/暴雨会自动为未成熟农田执行浇水；丰收日/丰收肥料只基于原产量加成，不互相乘算；暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力。')
+    lines.append('提示：小雨/暴雨会自动为未成熟农田执行浇水；丰收日提升作物品质概率；丰收肥料只提升稀有率，不增加产量；暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力。')
     return '\n'.join(lines)[:1200]
 
 
@@ -1759,18 +1759,19 @@ def _plant_rotation_effect(u: dict[str, Any], field: dict[str, Any], crop_name: 
     return note, streak, disease_chance, rotation_bonus, yield_penalty
 
 
-def _crop_mutation_chance(planting_level: int, rotation_bonus: bool = False) -> float:
+def _crop_mutation_chance(planting_level: int, rotation_bonus: bool = False, rare_bonus: int = 0) -> float:
     chance = 0.008 + min(0.025, max(0, int(planting_level or 0)) * 0.003)
     if rotation_bonus:
         chance += 0.007
+    chance += min(0.025, max(0, int(rare_bonus or 0)) * 0.005)
     return chance
 
 
-def _crop_mutation_name(crop_name: str, planting_level: int, rotation_bonus: bool = False) -> str:
+def _crop_mutation_name(crop_name: str, planting_level: int, rotation_bonus: bool = False, rare_bonus: int = 0) -> str:
     spec = CROP_MUTATIONS.get(str(crop_name or ''))
     if not spec:
         return ''
-    if random.SystemRandom().random() < _crop_mutation_chance(planting_level, rotation_bonus=rotation_bonus):
+    if random.SystemRandom().random() < _crop_mutation_chance(planting_level, rotation_bonus=rotation_bonus, rare_bonus=rare_bonus):
         return str(spec.get('name') or '')
     return ''
 
@@ -1992,11 +1993,9 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     return f'【铁血农场｜施肥浇水】{actor_text} 操作完成：\n{changed_text}\n每项操作让对应作物成熟时间缩短 {int(CARE_SPEEDUP_RATE * 100)}%，每个作物每项限一次。{withered_text}'[:1200]
 
 
-def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, qty_multiplier: int = 1, *, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
-    # Balance path: crop weather now only buffs quality chance, not quantity.
-    # Quantity is controlled by base 1 unit + fertilizer bonus only.
-    fertilizer_extra = max(0, max(1, int(qty_multiplier or 1)) - 1)
-    qty = max(1, 1 + fertilizer_extra)
+def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
+    # Balance path: fertilizer only buffs mutation rarity; weather may buff quality. Neither changes quantity.
+    qty = 1
     applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)), max(0, qty - 1))
     qty = max(1, qty - applied_yield_penalty)
     disease_hit = bool(float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
@@ -2006,7 +2005,7 @@ def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, qt
     quality_counts: dict[str, int] = {}
     mutations: list[str] = []
     for _ in range(qty):
-        mutation = _crop_mutation_name(crop_name, planting_level, rotation_bonus=rotation_bonus)
+        mutation = _crop_mutation_name(crop_name, planting_level, rotation_bonus=rotation_bonus, rare_bonus=rare_bonus)
         if mutation:
             item_name = mutation
             mutations.append(mutation)
@@ -2044,11 +2043,11 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
             continue
         use_fertilizer = bool(u.setdefault('buffs', {}).get('fertilizer_ready'))
         planting_level = _skill_level(u, 'planting')
-        qty_multiplier = 2 if use_fertilizer else 1
+        rare_bonus = 4 if use_fertilizer else 0
         quality_bonus = crop_bonus
         rotation_bonus = bool(field.get('rotation_bonus', False))
         continuous_yield_penalty = min(CONTINUOUS_CROP_YIELD_PENALTY_MAX, _safe_positive_int(field.get('continuous_yield_penalty'), 0))
-        adds, quality_counts, disease_hit, mutations, applied_yield_penalty = _crop_harvest_items(crop_name, planting_level, quality_bonus, qty_multiplier, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus, continuous_yield_penalty=continuous_yield_penalty)
+        adds, quality_counts, disease_hit, mutations, applied_yield_penalty = _crop_harvest_items(crop_name, planting_level, quality_bonus, rare_bonus=rare_bonus, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus, continuous_yield_penalty=continuous_yield_penalty)
         for item_id, amount in adds.items():
             total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
         if use_fertilizer:
@@ -2088,6 +2087,8 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
     extra = f'\n首次解锁图鉴：{"、".join(first_unlocks)}。' if first_unlocks else ''
     if crop_bonus > 0 and weather_quality_bonus_active:
         extra += f'\n天气加成：{weather} 仅提升了作物品质概率，不再额外增加产量份数。'
+    if fertilizer_used:
+        extra += '\n丰收肥料：本次仅提升稀有率，没有增加产量份数。'
     withered_text = f'\n枯萎清理：{"、".join(withered)}。' if withered else ''
     return f'【铁血农场｜收获】收获：{"、".join(harvested)}。{extra}{withered_text}\n农田：\n{_field_summary(u)}'[:1000]
 
@@ -2155,7 +2156,7 @@ def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict
     chosen = sorted(candidates, key=lambda item: (-int(item['value']), _safe_positive_int(item['field'].get('slot'), 0)))[0]
     field = chosen['field']
     crop_name = str(chosen['crop'])
-    adds, quality_counts, _disease_hit, _mutations, _applied_yield_penalty = _crop_harvest_items(crop_name, _skill_level(target, 'planting'), crop_bonus, 1)
+    adds, quality_counts, _disease_hit, _mutations, _applied_yield_penalty = _crop_harvest_items(crop_name, _skill_level(target, 'planting'), crop_bonus)
     try:
         warehouse_apply_changes(uid, adds=adds, reason='farm_steal', source='farm_steal')
     except WarehouseError:
@@ -4220,7 +4221,7 @@ FARM_USABLE_ITEMS = {
     '高级鱼饵': ('bait_ready', '接下来 10 次钓鱼稀有率提升'),
     '夜光鱼饵': ('bait_ready', '接下来 10 次钓鱼深水区鱼王感提升'),
     '军需鱼饵': ('bait_ready', '接下来 10 次钓鱼废弃码头大鱼/补给感提升'),
-    '丰收肥料': ('fertilizer_ready', '下次收获产量×2'),
+    '丰收肥料': ('fertilizer_ready', '下次收获只提升稀有率'),
     '温室券': ('greenhouse_ready', '下次播种立即成熟'),
     '自动照料卡': ('auto_care_ready', '今日前 3 次种田不消耗行动力'),
     '活力饮料': ('energy_drink', '恢复 1 点行动力'),

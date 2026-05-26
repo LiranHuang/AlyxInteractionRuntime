@@ -124,9 +124,9 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
     assert '需要种植Lv10解锁' in ironblood_farm._crop_unlock_block_reason(non_specialized, '黄金麦穗')
 
 
-def test_continuous_crop_yield_penalty_is_deterministic() -> None:
-    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, 2, disease_chance=0.0, continuous_yield_penalty=1)
-    assert applied_penalty == 1
+def test_fertilizer_no_longer_increases_crop_quantity() -> None:
+    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, rare_bonus=4, disease_chance=0.0, continuous_yield_penalty=1)
+    assert applied_penalty == 0
     assert disease_hit is False
     assert not mutations
     assert sum(counts.values()) == 1
@@ -150,7 +150,7 @@ def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
 
     try:
         ironblood_farm.random.SystemRandom = lambda: FixedRandom()
-        adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, 2, disease_chance=1.0, rotation_bonus=True)
+        adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, rare_bonus=4, disease_chance=1.0, rotation_bonus=True)
     finally:
         ironblood_farm.random.SystemRandom = original_random
     assert disease_hit is True
@@ -484,7 +484,7 @@ if __name__ == '__main__':
     test_care_speedup_is_five_percent_per_action()
     test_high_value_crop_seed_products_are_registered_and_visible()
     test_level_unlocked_crops_do_not_require_planting_specialization()
-    test_continuous_crop_yield_penalty_is_deterministic()
+    test_fertilizer_no_longer_increases_crop_quantity()
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_rain_weather_auto_waters_planted_fields_once()
     test_manual_watering_after_rain_auto_watering_is_not_needed()
