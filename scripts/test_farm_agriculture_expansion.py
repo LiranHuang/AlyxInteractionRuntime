@@ -60,9 +60,9 @@ def test_military_bean_return_is_not_top_crop_outlier() -> None:
         seed_cost = int(seed['price']) / int(seed['count'])
         return (int(ironblood_farm.CROP_BY_NAME[crop]['value']) - seed_cost) / seed_cost
 
-    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 12
+    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 7
     assert roi('军需豆') < roi('甜菜')
-    assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 42
+    assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 25
 
 
 def test_care_speedup_is_five_percent_per_action() -> None:

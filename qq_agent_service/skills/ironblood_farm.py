@@ -102,13 +102,13 @@ TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(
 DEX_DISPLAY_KINDS = ('作物', '变异作物', '加工品', '鱼类', '杂物')
 
 CROPS = [
-    {'name': '小麦', 'value': 3, 'weight': 24}, {'name': '土豆', 'value': 4, 'weight': 20},
-    {'name': '番茄', 'value': 6, 'weight': 16}, {'name': '玉米', 'value': 8, 'weight': 14},
-    {'name': '南瓜', 'value': 12, 'weight': 8}, {'name': '草莓', 'value': 16, 'weight': 6},
-    {'name': '铁血辣椒', 'value': 24, 'weight': 3}, {'name': '银叶白菜', 'value': 32, 'weight': 2},
-    {'name': '黄金麦穗', 'value': 60, 'weight': 1},
-    {'name': '水稻', 'value': 7, 'weight': 14}, {'name': '胡萝卜', 'value': 9, 'weight': 12},
-    {'name': '甜菜', 'value': 11, 'weight': 9}, {'name': '军需豆', 'value': 12, 'weight': 7},
+    {'name': '小麦', 'value': 2, 'weight': 24}, {'name': '土豆', 'value': 2, 'weight': 20},
+    {'name': '番茄', 'value': 4, 'weight': 16}, {'name': '玉米', 'value': 5, 'weight': 14},
+    {'name': '南瓜', 'value': 7, 'weight': 8}, {'name': '草莓', 'value': 10, 'weight': 6},
+    {'name': '铁血辣椒', 'value': 14, 'weight': 3}, {'name': '银叶白菜', 'value': 19, 'weight': 2},
+    {'name': '黄金麦穗', 'value': 36, 'weight': 1},
+    {'name': '水稻', 'value': 4, 'weight': 14}, {'name': '胡萝卜', 'value': 5, 'weight': 12},
+    {'name': '甜菜', 'value': 7, 'weight': 9}, {'name': '军需豆', 'value': 7, 'weight': 7},
 ]
 CROP_GROW_MINUTES = {
     '小麦': 30, '土豆': 45, '番茄': 60, '玉米': 90, '南瓜': 135,
@@ -274,14 +274,14 @@ PROCESS_RECIPES = {
     '突击口粮': {'level': 3, 'req': {'军需饭团': 1, '铁血豆罐头': 1, '甜菜糖浆': 1}, 'out': {'突击口粮': 1}},
 }
 CROP_MUTATIONS = {
-    '小麦': {'name': '金芒小麦', 'value': 18},
-    '玉米': {'name': '爆裂玉米', 'value': 24},
-    '南瓜': {'name': '巨型南瓜', 'value': 40},
-    '草莓': {'name': '水晶草莓', 'value': 48},
-    '水稻': {'name': '月光稻', 'value': 30},
-    '胡萝卜': {'name': '装甲胡萝卜', 'value': 34},
-    '甜菜': {'name': '赤晶甜菜', 'value': 38},
-    '军需豆': {'name': '铁血军需豆', 'value': 42},
+    '小麦': {'name': '金芒小麦', 'value': 11},
+    '玉米': {'name': '爆裂玉米', 'value': 14},
+    '南瓜': {'name': '巨型南瓜', 'value': 24},
+    '草莓': {'name': '水晶草莓', 'value': 29},
+    '水稻': {'name': '月光稻', 'value': 18},
+    '胡萝卜': {'name': '装甲胡萝卜', 'value': 20},
+    '甜菜': {'name': '赤晶甜菜', 'value': 23},
+    '军需豆': {'name': '铁血军需豆', 'value': 25},
 }
 MUTATION_VALUES = {str(v['name']): int(v['value']) for v in CROP_MUTATIONS.values()}
 CROP_ROTATION_FAMILIES = {
