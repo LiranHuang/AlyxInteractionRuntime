@@ -73,7 +73,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v20'
+RENDER_VERSION = 'v21'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -144,6 +144,32 @@ def _text_size(d, text: str, font, stroke_width: int = 0) -> tuple[int, int]:
         return box[2] - box[0], box[3] - box[1]
     except Exception:
         return len(value) * 12, 18
+
+
+def _draw_fit_text(
+    d,
+    xy: tuple[int, int],
+    text: str,
+    max_width: int,
+    size: int,
+    fill: tuple[int, int, int],
+    stroke_fill: tuple[int, int, int],
+    stroke_width: int = 1,
+    min_size: int = 14,
+) -> None:
+    value = str(text or '')
+    chosen = _font(size)
+    for font_size in range(size, min_size - 1, -1):
+        candidate = _font(font_size)
+        w, _ = _text_size(d, value, candidate, stroke_width=stroke_width)
+        if w <= max_width:
+            chosen = candidate
+            break
+    else:
+        while value and _text_size(d, value + '…', chosen, stroke_width=stroke_width)[0] > max_width:
+            value = value[:-1]
+        value = (value + '…') if value else '…'
+    d.text(xy, value, font=chosen, fill=fill, stroke_width=stroke_width, stroke_fill=stroke_fill)
 
 
 def _centered_text(d, xy: tuple[int, int], text: str, font, fill: tuple[int, int, int], stroke_fill: tuple[int, int, int] = (21, 28, 22)) -> None:
@@ -376,9 +402,9 @@ def render_farm_status_image(
     player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
     coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
     avatar_size = 52
-    player_panel_w = min(350, max(270, max(player_w, coin_w) + avatar_size + 58))
+    player_panel_w = min(390, max(310, max(player_w, coin_w) + avatar_size + 74))
     player_panel_h = 78
-    player_panel = (_W - player_panel_w - 18, _H - player_panel_h - 16, _W - 18, _H - 16)
+    player_panel = (_W - player_panel_w - 18, 16, _W - 18, 16 + player_panel_h)
     # Stardew-like warm pixel HUD frame: thick orange outer frame + pale inset panels.
     d.rectangle(player_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
     d.rectangle((player_panel[0] + 4, player_panel[1] + 4, player_panel[2] - 4, player_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
@@ -399,8 +425,9 @@ def render_farm_status_image(
             d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
     else:
         d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
-    d.text((content[0] + 10, content[1] + 5), player_text[:14], font=player_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
-    d.text((content[0] + 10, split_y + 4), coin_text[:12], font=coin_font, fill=(130, 37, 30), stroke_width=1, stroke_fill=(255, 238, 190))
+    text_max_w = max(80, content[2] - content[0] - 20)
+    _draw_fit_text(d, (content[0] + 10, content[1] + 5), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
+    _draw_fit_text(d, (content[0] + 10, split_y + 4), coin_text, text_max_w, 22, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=15)
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
     energy_label = '体力'
@@ -408,7 +435,7 @@ def render_farm_status_image(
     recover_w, recover_h = _text_size(d, recover_text, bottom_font, stroke_width=2)
     cell_w, cell_h, cell_gap = 16, 18, 3
     bar_w = max(1, int(energy_max or 1)) * cell_w + max(0, int(energy_max or 1) - 1) * cell_gap
-    bottom_panel_w = min(player_panel[0] - 30, max(360, 18 + energy_label_w + 12 + bar_w + 24 + recover_w + 18))
+    bottom_panel_w = min(_W - 36, max(360, 18 + energy_label_w + 12 + bar_w + 24 + recover_w + 18))
     bottom_panel_h = 50
     bottom_panel = (18, _H - bottom_panel_h - 16, 18 + bottom_panel_w, _H - 16)
     d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
