@@ -1565,7 +1565,6 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
 
     planted_count = sum(1 for field in _normalize_fields(u) if str(field.get('crop') or '').strip())
     text = (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
-            f'【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜农场币：{_farm_coin_balance(u)}｜恢复：{_energy_next_recover_text(u)}\n'
             f'【快捷】种田 作物名｜种植 作物名｜收获')[:600]
 
     media_path = ''
@@ -1581,6 +1580,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             status_lines=status_lines,
             house_level=_building_level(u, '农场小屋'),
             weather_desc=str(desc),
+            energy_recover_text=_energy_next_recover_text(u),
         )
     except Exception:
         media_path = ''

@@ -69,7 +69,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v15'
+RENDER_VERSION = 'v16'
 
 
 def _font(size: int):
@@ -289,6 +289,7 @@ def render_farm_status_image(
     status_lines: list[str] | None = None,
     house_level: int = 1,
     weather_desc: str = '',
+    energy_recover_text: str = '',
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -296,7 +297,8 @@ def render_farm_status_image(
     if not uid:
         return ''
 
-    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines, house_level, weather_desc)
+    status_for_hash = list(status_lines or []) + [str(energy_recover_text or '')]
+    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
     if out.exists():
@@ -309,6 +311,13 @@ def render_farm_status_image(
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
     _draw_weather_overlay(img, d, str(weather), str(weather_desc))
+
+    # 底部状态条：和左上角天气面板同风格，承载体力/恢复/农场币。
+    bottom_panel = (18, _H - 62, 455, _H - 16)
+    d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
+    bottom_text = f'体力：{energy}/{energy_max}｜恢复：{energy_recover_text or "已满"}｜农场币：{farm_coins}'
+    d.text((34, _H - 50), bottom_text[:42], font=_font(20), fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
     time_font = _font(18)
