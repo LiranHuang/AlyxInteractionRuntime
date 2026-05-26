@@ -78,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v24'
+RENDER_VERSION = 'v25'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -436,18 +436,18 @@ def render_farm_status_image(
     d = ImageDraw.Draw(img)
     _draw_weather_overlay(img, d, str(weather), str(weather_desc))
 
-    # 右侧统一 HUD：玩家信息 + 竖向体力条；左下释放给游戏信息。
+    # HUD：玩家信息自适应；右下横向体力条合并恢复信息；左下仅在有游戏信息时显示。
     info_font = _font(18)
     player_font = _font(20)
     coin_font = _font(18)
-    player_text = f'玩家：{user_name}'
+    player_text = str(user_name or '农场主')
     coin_text = f'农场币：{farm_coins}'
     player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
     coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
     avatar_size = 50
     right_margin = 18
     hud_right = _W - right_margin
-    player_panel_w = min(430, max(340, max(player_w, coin_w) + avatar_size + 96))
+    player_panel_w = min(430, max(210, max(player_w, coin_w) + avatar_size + 96))
     player_panel_h = 78
     player_panel = (hud_right - player_panel_w, 16, hud_right, 16 + player_panel_h)
     # Stardew-like warm pixel HUD frame: thick orange outer frame + pale inset panels.
@@ -474,37 +474,43 @@ def render_farm_status_image(
     _draw_fit_text(d, (content[0] + 10, content[1] + 5), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
     _draw_fit_text(d, (content[0] + 10, split_y + 6), coin_text, text_max_w, 18, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=13)
 
+    recover_text = f'恢复：{energy_recover_text or "已满"}'
     energy_label = '体力'
-    cell_w, cell_h, cell_gap = 22, 20, 4
+    cell_w, cell_h, cell_gap = 16, 18, 3
     energy_count = max(1, int(energy_max or 1))
-    bar_h = energy_count * cell_h + max(0, energy_count - 1) * cell_gap
-    energy_panel_w = 74
-    energy_panel_h = max(322, bar_h + 78)
-    energy_panel = (hud_right - energy_panel_w, player_panel[3] + 12, hud_right, min(_H - 16, player_panel[3] + 12 + energy_panel_h))
+    bar_w = energy_count * cell_w + max(0, energy_count - 1) * cell_gap
+    label_w, _ = _text_size(d, energy_label, info_font, stroke_width=1)
+    recover_w, _ = _text_size(d, recover_text, info_font, stroke_width=1)
+    energy_panel_w = min(430, max(340, label_w + 12 + bar_w + 18 + recover_w + 34))
+    energy_panel_h = 58
+    energy_panel = (hud_right - energy_panel_w, _H - energy_panel_h - 16, hud_right, _H - 16)
     d.rectangle(energy_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
     d.rectangle((energy_panel[0] + 4, energy_panel[1] + 4, energy_panel[2] - 4, energy_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-    energy_inner = (energy_panel[0] + 13, energy_panel[1] + 12, energy_panel[2] - 13, energy_panel[3] - 12)
+    energy_inner = (energy_panel[0] + 12, energy_panel[1] + 10, energy_panel[2] - 12, energy_panel[3] - 10)
     d.rectangle(energy_inner, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-    label_w, _ = _text_size(d, energy_label, info_font, stroke_width=1)
-    d.text((energy_panel[0] + (energy_panel_w - label_w) // 2, energy_panel[1] + 12), energy_label, font=info_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
-    bar_x = energy_panel[0] + (energy_panel_w - cell_w) // 2
-    bar_bottom = energy_panel[3] - 22
+    x = energy_inner[0] + 10
+    y = energy_inner[1] + 10
+    d.text((x, y), energy_label, font=info_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
+    x += label_w + 12
     filled = max(0, min(energy_count, int(energy or 0)))
     for idx in range(energy_count):
-        y0 = bar_bottom - (idx + 1) * cell_h - idx * cell_gap
+        x0 = x + idx * (cell_w + cell_gap)
         fill = (112, 214, 120) if idx < filled else (120, 104, 70)
-        d.rectangle((bar_x, y0, bar_x + cell_w, y0 + cell_h), fill=fill, outline=(126, 65, 18), width=1)
+        d.rectangle((x0, energy_inner[1] + 10, x0 + cell_w, energy_inner[1] + 10 + cell_h), fill=fill, outline=(126, 65, 18), width=1)
+    x += bar_w + 18
+    _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
 
-    recover_text = f'恢复：{energy_recover_text or "已满"}'
-    info_title = '游戏信息'
-    info_panel_w = 330
-    info_panel_h = 56
-    info_panel = (18, _H - info_panel_h - 16, 18 + info_panel_w, _H - 16)
-    d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
-    d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-    info_content = (info_panel[0] + 12, info_panel[1] + 9, info_panel[2] - 12, info_panel[3] - 9)
-    d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-    _draw_fit_text(d, (info_content[0] + 10, info_content[1] + 8), f'{info_title}｜{recover_text}', info_content[2] - info_content[0] - 20, 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+    game_info_lines = [str(line).strip() for line in (status_lines or []) if str(line).strip()]
+    if game_info_lines:
+        info_text = '｜'.join(game_info_lines[:2])[:44]
+        info_panel_w = 430
+        info_panel_h = 58
+        info_panel = (18, _H - info_panel_h - 16, 18 + info_panel_w, _H - 16)
+        d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+        d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
+        info_content = (info_panel[0] + 12, info_panel[1] + 10, info_panel[2] - 12, info_panel[3] - 10)
+        d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
+        _draw_fit_text(d, (info_content[0] + 10, info_content[1] + 10), info_text, info_content[2] - info_content[0] - 20, 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
 
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
