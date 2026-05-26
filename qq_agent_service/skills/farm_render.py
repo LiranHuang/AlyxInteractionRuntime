@@ -129,13 +129,14 @@ def render_farm_status_image(
         d.rectangle((x1 - 95, y0 + 8, x1 - 8, y0 + 34), fill=badge_color, outline=(36, 50, 30))
         d.text((x1 - 90, y0 + 12), badge, fill=(33, 33, 33))
 
-    panel_x0, panel_y0, panel_x1, panel_y1 = 30, 780, _W - 30, _H - 26
+    panel_h = int(_H * 0.24)
+    panel_x0, panel_y0, panel_x1, panel_y1 = 30, _H - panel_h - 20, _W - 30, _H - 20
     d.rectangle((panel_x0, panel_y0, panel_x1, panel_y1), fill=(24, 36, 30), outline=(150, 124, 84), width=3)
     header = f'铁血农场｜{user_name}｜天气 {weather}｜体力 {energy}/{energy_max}｜农场币 {farm_coins}'
     d.text((panel_x0 + 16, panel_y0 + 12), header[:88], fill=(238, 241, 224))
     lines = list(status_lines or [])
     y = panel_y0 + 44
-    for line in lines[:10]:
+    for line in lines[:7]:
         d.text((panel_x0 + 16, y), str(line)[:96], fill=(220, 230, 212))
         y += 22
 

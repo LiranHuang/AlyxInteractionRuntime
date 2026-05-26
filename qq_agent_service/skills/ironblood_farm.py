@@ -1567,16 +1567,20 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             f'【天气】{weather}｜{desc}\n'
             f'【快捷】种田 作物名｜种植 作物名｜收获')[:400]
 
-    media_path = render_farm_status_image(
-        user_id=str(user_id or ''),
-        user_name=str(u.get('name') or '农场主'),
-        weather=str(weather),
-        energy=int(u.get('energy', 0) or 0),
-        energy_max=DAILY_ENERGY,
-        farm_coins=_farm_coin_balance(u),
-        fields=_normalize_fields(u),
-        status_lines=status_lines,
-    )
+    media_path = ''
+    try:
+        media_path = render_farm_status_image(
+            user_id=str(user_id or ''),
+            user_name=str(u.get('name') or '农场主'),
+            weather=str(weather),
+            energy=int(u.get('energy', 0) or 0),
+            energy_max=DAILY_ENERGY,
+            farm_coins=_farm_coin_balance(u),
+            fields=_normalize_fields(u),
+            status_lines=status_lines,
+        )
+    except Exception:
+        media_path = ''
     if media_path:
         return f'{text}\nMEDIA:{media_path}'
     return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
