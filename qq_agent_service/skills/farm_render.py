@@ -69,7 +69,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v17'
+RENDER_VERSION = 'v18'
 
 
 def _font(size: int):
@@ -321,15 +321,42 @@ def render_farm_status_image(
     d = ImageDraw.Draw(img)
     _draw_weather_overlay(img, d, str(weather), str(weather_desc))
 
-    # 底部状态条：和左上角天气面板同风格，承载体力/恢复/农场币。
-    bottom_text = f'体力：{energy}/{energy_max}｜恢复：{energy_recover_text or "已满"}｜农场币：{farm_coins}'
-    bottom_font = _font(20)
-    bottom_w, bottom_h = _text_size(d, bottom_text, bottom_font, stroke_width=2)
-    bottom_panel_w = min(_W - 36, max(360, bottom_w + 34))
-    bottom_panel_h = max(46, bottom_h + 24)
+    # 底部状态条：和左上角天气面板同风格；体力改为格子条+数字。
+    bottom_font = _font(19)
+    player_font = _font(20)
+    player_text = f'玩家：{user_name}'
+    player_w, player_h = _text_size(d, player_text, player_font, stroke_width=2)
+    player_panel_w = min(260, max(150, player_w + 34))
+    player_panel_h = max(44, player_h + 22)
+    player_panel = (_W - player_panel_w - 18, _H - player_panel_h - 16, _W - 18, _H - 16)
+    d.rounded_rectangle(player_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
+    d.text((player_panel[0] + 16, player_panel[1] + 10), player_text[:14], font=player_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+
+    recover_text = f'恢复：{energy_recover_text or "已满"}'
+    coin_text = f'农场币：{farm_coins}'
+    recover_w, recover_h = _text_size(d, recover_text, bottom_font, stroke_width=2)
+    coin_w, _coin_h = _text_size(d, coin_text, bottom_font, stroke_width=2)
+    cell_w, cell_h, cell_gap = 16, 18, 3
+    bar_w = max(1, int(energy_max or 1)) * cell_w + max(0, int(energy_max or 1) - 1) * cell_gap
+    numeric_text = f'{energy}/{energy_max}'
+    numeric_w, _ = _text_size(d, numeric_text, bottom_font, stroke_width=2)
+    bottom_panel_w = min(player_panel[0] - 30, max(520, 18 + bar_w + 10 + numeric_w + 24 + recover_w + 24 + coin_w + 18))
+    bottom_panel_h = 50
     bottom_panel = (18, _H - bottom_panel_h - 16, 18 + bottom_panel_w, _H - 16)
     d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
-    d.text((34, bottom_panel[1] + 12), bottom_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    x = bottom_panel[0] + 16
+    y = bottom_panel[1] + 15
+    filled = max(0, min(int(energy_max or 1), int(energy or 0)))
+    for idx in range(max(1, int(energy_max or 1))):
+        x0 = x + idx * (cell_w + cell_gap)
+        fill = (112, 214, 120) if idx < filled else (56, 74, 62)
+        d.rectangle((x0, y, x0 + cell_w, y + cell_h), fill=fill, outline=(228, 205, 137), width=1)
+    x += bar_w + 10
+    d.text((x, bottom_panel[1] + 11), numeric_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    x += numeric_w + 24
+    d.text((x, bottom_panel[1] + 11), recover_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    x += recover_w + 24
+    d.text((x, bottom_panel[1] + 11), coin_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
 
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
