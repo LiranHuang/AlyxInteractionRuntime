@@ -16,7 +16,9 @@ except Exception:  # pragma: no cover
 
 _W = 1280
 _H = 720
-_OUT_DIR = Path(__file__).resolve().parents[1] / 'state' / 'farm_renders'
+_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+_OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
+_BG_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'bg' / 'stardew_statuspanel_v1.png'
 
 # 2x3 slots, stardew-like pixel block layout
 _SLOTS = {
@@ -76,6 +78,7 @@ def render_farm_status_image(
     energy_max: int,
     farm_coins: int,
     fields: list[dict[str, Any]],
+    status_lines: list[str] | None = None,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -89,16 +92,11 @@ def render_farm_status_image(
     if out.exists():
         return str(out)
 
-    img = Image.new('RGB', (_W, _H), (95, 170, 110))
+    if _BG_PATH.exists():
+        img = Image.open(_BG_PATH).convert('RGB').resize((_W, _H))
+    else:
+        img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-
-    d.rectangle((0, 0, _W, 180), fill=(129, 196, 255))
-    d.rectangle((0, 180, _W, _H), fill=(102, 174, 96))
-    d.rectangle((0, 620, _W, _H), fill=(90, 145, 76))
-
-    d.rectangle((24, 20, _W - 24, 110), fill=(40, 63, 48))
-    d.text((40, 34), f'铁血农场  {user_name}', fill=(242, 245, 232))
-    d.text((40, 64), f'天气 {weather}   体力 {energy}/{energy_max}   农场币 {farm_coins}', fill=(226, 240, 224))
 
     for slot in range(1, 7):
         cx, cy = _SLOTS[slot]
@@ -120,8 +118,15 @@ def render_farm_status_image(
         d.rectangle((x1 - 95, y0 + 8, x1 - 8, y0 + 34), fill=badge_color, outline=(36, 50, 30))
         d.text((x1 - 90, y0 + 12), badge, fill=(33, 33, 33))
 
-    d.rectangle((24, 652, _W - 24, 700), fill=(40, 63, 48))
-    d.text((40, 666), '提示：种田 作物名｜收获｜农场商店', fill=(224, 238, 220))
+    panel_x0, panel_y0, panel_x1, panel_y1 = 30, 780, _W - 30, _H - 26
+    d.rectangle((panel_x0, panel_y0, panel_x1, panel_y1), fill=(24, 36, 30), outline=(150, 124, 84), width=3)
+    header = f'铁血农场｜{user_name}｜天气 {weather}｜体力 {energy}/{energy_max}｜农场币 {farm_coins}'
+    d.text((panel_x0 + 16, panel_y0 + 12), header[:88], fill=(238, 241, 224))
+    lines = list(status_lines or [])
+    y = panel_y0 + 44
+    for line in lines[:10]:
+        d.text((panel_x0 + 16, y), str(line)[:96], fill=(220, 230, 212))
+        y += 22
 
     img.save(out, format='PNG')
     return str(out)

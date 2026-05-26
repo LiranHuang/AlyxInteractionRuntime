@@ -1553,7 +1553,33 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     building_text = '｜'.join(f'{k}Lv{v}' for k, v in _normalize_buildings(u).items() if int(v or 0) > 0) or '暂无'
     disaster = _daily_disaster(user_id, today)
     spec_text = _specialization(u) or '未选择'
+    fields_text_lines = _field_summary(u).splitlines()
+    status_lines = [
+        f'节日：{_festival(today)}｜恢复：{_energy_next_recover_text(u)}（{_energy_recover_seconds(u)//60}分钟）',
+        f'成长：{_skill_text(u)}｜专精：{spec_text}',
+        f'设施：{building_text}',
+        f'风险：{disaster["name"]}（随天气：{disaster.get("weather", weather)}）｜{"已投保" if _has_insurance_today(u) else "未投保"}',
+        f'防护：{defense_text}',
+        f'仓库：种子{seeds}｜作物{crops}｜鱼获{fish}｜图鉴{dex_count}',
+    ] + [f'田{line}' if line and line[0].isdigit() else line for line in fields_text_lines[:4]]
+
     text = (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
+            f'【天气】{weather}｜{desc}\n'
+            f'【快捷】种田 作物名｜种植 作物名｜收获')[:400]
+
+    media_path = render_farm_status_image(
+        user_id=str(user_id or ''),
+        user_name=str(u.get('name') or '农场主'),
+        weather=str(weather),
+        energy=int(u.get('energy', 0) or 0),
+        energy_max=DAILY_ENERGY,
+        farm_coins=_farm_coin_balance(u),
+        fields=_normalize_fields(u),
+        status_lines=status_lines,
+    )
+    if media_path:
+        return f'{text}\nMEDIA:{media_path}'
+    return (f'【铁血农场】{u.get("name", "农场主")}｜{_title(u)}\n'
             f'【天气】{weather}｜{desc}｜节日：{_festival(today)}\n'
             f'{rain_text}'
             f'【体力】{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}｜间隔：{_energy_recover_seconds(u)//60}分钟\n'
@@ -1565,19 +1591,6 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             f'【农田】\n{_field_summary(u)}\n'
             f'【仓库】种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}\n'
             '【快捷】种田 作物名｜种植 作物名｜收获')[:1200]
-
-    media_path = render_farm_status_image(
-        user_id=str(user_id or ''),
-        user_name=str(u.get('name') or '农场主'),
-        weather=str(weather),
-        energy=int(u.get('energy', 0) or 0),
-        energy_max=DAILY_ENERGY,
-        farm_coins=_farm_coin_balance(u),
-        fields=_normalize_fields(u),
-    )
-    if media_path:
-        return f'{text}\nMEDIA:{media_path}'
-    return text
 
 
 def _event_reward(uid: str, u: dict[str, Any], event: str, kind: str) -> str:
