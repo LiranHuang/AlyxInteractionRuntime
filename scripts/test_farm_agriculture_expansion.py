@@ -129,8 +129,8 @@ def test_continuous_crop_yield_penalty_is_deterministic() -> None:
     assert applied_penalty == 1
     assert disease_hit is False
     assert not mutations
-    assert sum(counts.values()) == 2
-    assert sum(adds.values()) == 2
+    assert sum(counts.values()) == 1
+    assert sum(adds.values()) == 1
 
 
 def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
@@ -157,7 +157,7 @@ def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
     assert applied_penalty == 0
     assert mutations
     assert '金芒小麦' in counts
-    assert adds[ironblood_farm._farm_item_id('金芒小麦')] >= 1
+    assert adds[ironblood_farm._farm_item_id('金芒小麦')] == 1
 
 
 def test_rain_weather_auto_waters_planted_fields_once() -> None:

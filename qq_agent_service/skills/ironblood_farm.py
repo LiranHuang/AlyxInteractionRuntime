@@ -1878,11 +1878,10 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
 
 
 def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, qty_multiplier: int = 1, *, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
-    # Yield bonuses are based on the original 1-unit crop value, not on each other.
-    # 丰收日 alone: 1 + 1 = 2x; 丰收肥料 alone: 1 + 1 = 2x; both: 1 + 1 + 1 = 3x.
-    weather_extra = max(0, int(crop_bonus or 0))
+    # Balance path: crop weather now only buffs quality chance, not quantity.
+    # Quantity is controlled by base 1 unit + fertilizer bonus only.
     fertilizer_extra = max(0, max(1, int(qty_multiplier or 1)) - 1)
-    qty = max(1, 1 + weather_extra + fertilizer_extra)
+    qty = max(1, 1 + fertilizer_extra)
     applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)), max(0, qty - 1))
     qty = max(1, qty - applied_yield_penalty)
     disease_hit = bool(float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
@@ -1920,7 +1919,7 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
     harvested_fields: list[dict[str, Any]] = []
     total_adds: dict[str, int] = {}
     fertilizer_used = False
-    weather_bonus_qty = 0
+    weather_quality_bonus_active = False
     for field in _normalize_fields(u):
         crop_name = str(field.get('crop') or '')
         if not crop_name:
@@ -1939,7 +1938,7 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
             total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
         if use_fertilizer:
             fertilizer_used = True
-        weather_bonus_qty += max(0, int(crop_bonus or 0))
+        weather_quality_bonus_active = weather_quality_bonus_active or (int(crop_bonus or 0) > 0)
         quality_text = _quality_counts_text(quality_counts)
         penalty_text = f'（连作减产-{applied_yield_penalty}份）' if applied_yield_penalty else ''
         disease_text = '（连作病虫害-1份）' if disease_hit else ''
@@ -1972,8 +1971,8 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
     _stat(u, 'harvest_actions')
     _title(u); u['updated_at'] = beijing_iso()
     extra = f'\n首次解锁图鉴：{"、".join(first_unlocks)}。' if first_unlocks else ''
-    if crop_bonus > 0 and weather_bonus_qty > 0:
-        extra += f'\n天气加成：{weather} +{weather_bonus_qty} 份作物已入库。'
+    if crop_bonus > 0 and weather_quality_bonus_active:
+        extra += f'\n天气加成：{weather} 仅提升了作物品质概率，不再额外增加产量份数。'
     withered_text = f'\n枯萎清理：{"、".join(withered)}。' if withered else ''
     return f'【铁血农场｜收获】收获：{"、".join(harvested)}。{extra}{withered_text}\n农田：\n{_field_summary(u)}'[:1000]
 
