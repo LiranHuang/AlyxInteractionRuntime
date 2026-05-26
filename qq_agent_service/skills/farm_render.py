@@ -41,6 +41,11 @@ _RAINY_HOUSE_STAGE_BG = {
     3: _BG_DIR / 'house_stage_3_rainy.jpg',
     4: _BG_DIR / 'house_stage_4_rainy.jpg',
 }
+_ENV_BG_DIRS = {
+    'river': _BG_DIR / 'env_river_v2',
+    'plains': _BG_DIR / 'env_plains_v2',
+}
+_TIME_PERIODS = {'morning', 'noon', 'evening'}
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
 _SLOT_FRAC = {
@@ -73,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v22'
+RENDER_VERSION = 'v23'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -246,9 +251,41 @@ def _load_crop_sprite(crop_name: str, stage: str):
     return sprite
 
 
-def _stage_bg_path(house_level: int, weather: str = '') -> Path:
+def _normalise_terrain(value: str) -> str:
+    text = str(value or '').strip().lower()
+    return text if text in _ENV_BG_DIRS else 'valley'
+
+
+def _current_time_period() -> str:
+    hour = int(beijing_now().hour)
+    if 5 <= hour < 11:
+        return 'morning'
+    if 11 <= hour < 17:
+        return 'noon'
+    return 'evening'
+
+
+def _normalise_time_period(value: str) -> str:
+    text = str(value or '').strip().lower()
+    return text if text in _TIME_PERIODS else _current_time_period()
+
+
+def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley', time_period: str = '') -> Path:
     level = max(1, min(4, int(house_level or 1)))
     rainy = str(weather or '').strip() in {'小雨', '暴雨'}
+    terrain_key = _normalise_terrain(terrain)
+    period = _normalise_time_period(time_period)
+    if terrain_key in _ENV_BG_DIRS:
+        env_dir = _ENV_BG_DIRS[terrain_key]
+        candidates = []
+        if rainy:
+            candidates.append(env_dir / f'house_stage_{level}_rainy.jpg')
+        candidates.append(env_dir / f'house_stage_{level}_{period}.jpg')
+        candidates.append(env_dir / f'house_stage_{level}_noon.jpg')
+        candidates.append(env_dir / f'house_stage_{level}.jpg')
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
     table = _RAINY_HOUSE_STAGE_BG if rainy else _HOUSE_STAGE_BG
     path = table.get(level) or table[1]
     if path.exists():
@@ -257,7 +294,7 @@ def _stage_bg_path(house_level: int, weather: str = '') -> Path:
     return fallback if fallback.exists() else _FALLBACK_BG_PATH
 
 
-def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '') -> str:
+def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '', terrain: str = 'valley', time_period: str = '') -> str:
     rows = []
     for f in fields:
         rows.append({
@@ -268,7 +305,7 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
         })
     bg_sig = ''
     try:
-        bg_path = _stage_bg_path(house_level, weather)
+        bg_path = _stage_bg_path(house_level, weather, terrain, time_period)
         if bg_path.exists():
             st = bg_path.stat()
             bg_sig = f'{int(st.st_size)}:{int(st.st_mtime)}'
@@ -276,7 +313,9 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
         bg_sig = ''
     lines_sig = '|'.join((status_lines or [])[:10])
     minute_bucket = int(beijing_now().timestamp() // 300)
-    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{weather_desc}|{energy}|{coins}|{rows}|{lines_sig}'
+    terrain_key = _normalise_terrain(terrain)
+    period = _normalise_time_period(time_period)
+    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|terrain:{terrain_key}|period:{period}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{weather_desc}|{energy}|{coins}|{rows}|{lines_sig}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
@@ -371,6 +410,8 @@ def render_farm_status_image(
     house_level: int = 1,
     weather_desc: str = '',
     energy_recover_text: str = '',
+    terrain: str = 'valley',
+    time_period: str = '',
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -378,14 +419,16 @@ def render_farm_status_image(
     if not uid:
         return ''
 
+    terrain_key = _normalise_terrain(terrain)
+    period = _normalise_time_period(time_period)
     status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or '')]
-    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc)
+    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
     if out.exists():
         return str(out)
 
-    bg_path = _stage_bg_path(house_level, weather)
+    bg_path = _stage_bg_path(house_level, weather, terrain_key, period)
     if bg_path.exists():
         img = Image.open(bg_path).convert('RGB').resize((_W, _H))
     else:

@@ -99,6 +99,14 @@ RECHARGE_PREFIXES = ('农场币充值', '充值农场币')
 WITHDRAW_PREFIXES = ('农场币提现', '提现农场币')
 DEX_COMMANDS = {'农场图鉴'}
 RANK_COMMANDS = {'农场排行', '农场排行榜'}
+TERRAIN_COMMANDS = {'农场地形', '农场背景', '切换地形', '切换背景'}
+TERRAIN_PREFIXES = ('农场地形', '农场背景', '切换地形', '切换背景')
+TERRAIN_LABELS = {'valley': '山谷', 'river': '河畔', 'plains': '平原'}
+TERRAIN_ALIASES = {
+    '山谷': 'valley', '山谷农场': 'valley', '默认': 'valley', '默认农场': 'valley',
+    '河畔': 'river', '河畔农场': 'river', '河边': 'river', '河岸': 'river',
+    '平原': 'plains', '平原农场': 'plains', '草原': 'plains',
+}
 TV_COMMANDS = {'农场电视', '农场TV', '铁血农场电视', '农场预报', '农场天气', '农场日历'}
 TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(TV_COMMANDS, key=len, reverse=True))})\s*\d{{1,2}}")
 DEX_DISPLAY_KINDS = ('作物', '变异作物', '加工品', '鱼类', '杂物')
@@ -1368,7 +1376,8 @@ def _help() -> str:
         '• 农场灾害 / 购买保险：查看并抵消今日灾害\n'
         '• 农场小屋：展示家具、成就、图鉴；升级增加展示位并提高体力恢复\n'
         '• 农场图鉴 / 农场排行\n'
-        '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n\n'
+        '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n'
+        '• 农场地形 山谷/河畔/平原：切换农场背景地形\n\n'
         '示例\n'
         '• 我的农场\n'
         '• 购买 小麦种子 3\n'
@@ -1381,7 +1390,8 @@ def _help() -> str:
         '• 出售 小麦 1\n'
         '• 升级建筑 加工坊\n'
         '• 加工 军需面包 5\n'
-        '• 选择专精 种植户\n\n'
+        '• 选择专精 种植户\n'
+        '• 农场地形 河畔\n\n'
         '发送“help 铁血农场 展开”查看完整指令列表。'
     )[:1200]
 
@@ -1539,6 +1549,31 @@ def _other_status(data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
     return _status(target_uid, target)
 
 
+def _terrain_key(u: dict[str, Any]) -> str:
+    key = str((u or {}).get('terrain') or 'valley').strip()
+    return key if key in TERRAIN_LABELS else 'valley'
+
+
+def _terrain_label(u: dict[str, Any] | str) -> str:
+    key = _terrain_key(u) if isinstance(u, dict) else str(u or 'valley')
+    return TERRAIN_LABELS.get(key, TERRAIN_LABELS['valley'])
+
+
+def _terrain_reply(u: dict[str, Any], text: str) -> str:
+    raw = str(text or '').strip()
+    for prefix in TERRAIN_PREFIXES:
+        if raw.startswith(prefix):
+            arg = raw[len(prefix):].strip()
+            if not arg:
+                break
+            key = TERRAIN_ALIASES.get(arg)
+            if not key:
+                return '可选农场地形：山谷｜河畔｜平原。例：农场地形 河畔'
+            u['terrain'] = key
+            return f'农场地形已切换为：{TERRAIN_LABELS[key]}。'
+    return f'当前农场地形：{_terrain_label(u)}。可切换：农场地形 山谷｜河畔｜平原。'
+
+
 def _status(user_id: str, u: dict[str, Any]) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
     rain_watered = _apply_weather_auto_watering(u)
@@ -1557,7 +1592,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     status_lines = [
         f'节日：{_festival(today)}｜恢复：{_energy_next_recover_text(u)}（{_energy_recover_seconds(u)//60}分钟）',
         f'成长：{_skill_text(u)}｜专精：{spec_text}',
-        f'设施：{building_text}',
+        f'设施：{building_text}｜地形：{_terrain_label(u)}',
         f'风险：{disaster["name"]}（随天气：{disaster.get("weather", weather)}）｜{"已投保" if _has_insurance_today(u) else "未投保"}',
         f'防护：{defense_text}',
         f'仓库：种子{seeds}｜作物{crops}｜鱼获{fish}｜图鉴{dex_count}',
@@ -1580,6 +1615,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             house_level=_building_level(u, '农场小屋'),
             weather_desc=str(desc),
             energy_recover_text=_energy_next_recover_text(u),
+            terrain=_terrain_key(u),
         )
     except Exception:
         media_path = ''
@@ -4307,7 +4343,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS | TERRAIN_COMMANDS
         or text.startswith(FISH_CHUM_PREFIXES)
         or text.startswith(NPC_ACCEPT_PREFIXES)
         or text.startswith(SELL_PREFIXES)
@@ -4318,6 +4354,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         or text.startswith(LOGISTICS_SUBMIT_PREFIXES)
         or text.startswith(RECHARGE_PREFIXES)
         or text.startswith(WITHDRAW_PREFIXES)
+        or text.startswith(TERRAIN_PREFIXES)
         or re.match(r'^(他的农场|她的农场|ta的农场|TA的农场|对方农场)\s*\S+', text)
         or TV_COMMAND_PATTERN.match(text)
         or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text)
@@ -4343,6 +4380,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
             u = _user(data, uid, name)
             if text in STATUS_COMMANDS:
                 reply = _status(uid, u)
+            elif text in TERRAIN_COMMANDS or text.startswith(TERRAIN_PREFIXES):
+                reply = _terrain_reply(u, text)
             elif text in TV_COMMANDS or TV_COMMAND_PATTERN.match(text):
                 reply = _farm_tv(_farm_tv_days(text))
             elif text in FARM_COMMANDS or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text):
