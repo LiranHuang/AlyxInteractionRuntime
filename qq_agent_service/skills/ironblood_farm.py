@@ -45,6 +45,8 @@ DAILY_WITHDRAW_MERIT_CAP = 5
 RECHARGE_FARM_COIN_PER_MERIT = 50
 WITHDRAW_FARM_COIN_PER_MERIT = 100
 INITIAL_FARM_COINS = 20
+TERRAIN_SWITCH_COST = 999
+NEW_USER_FREE_TERRAIN_CHANGES = 2
 INITIAL_FIELDS = 1
 MAX_FIELDS = 6
 FIELD_BASE_COST = 100
@@ -101,6 +103,7 @@ DEX_COMMANDS = {'农场图鉴'}
 RANK_COMMANDS = {'农场排行', '农场排行榜'}
 TERRAIN_COMMANDS = {'农场地形', '农场背景', '切换地形', '切换背景'}
 TERRAIN_PREFIXES = ('农场地形', '农场背景', '切换地形', '切换背景')
+TERRAIN_BUILDING_PREFIXES = ('农场建筑 地形', '农场建筑 背景', '农场建筑 农场地形')
 TERRAIN_LABELS = {'valley': '山谷', 'river': '河畔', 'plains': '平原'}
 TERRAIN_ALIASES = {
     '山谷': 'valley', '山谷农场': 'valley', '默认': 'valley', '默认农场': 'valley',
@@ -784,6 +787,7 @@ def _new_user(uid: str, name: str) -> dict[str, Any]:
         'user_id': uid, 'name': name, 'farm_coins': INITIAL_FARM_COINS, 'energy_date': '', 'energy': DAILY_ENERGY, 'energy_updated_at': beijing_iso(),
         'inventory_migrated_to_warehouse': True, 'fields': _starter_fields(), 'dex': {}, 'stats': {}, 'buffs': {}, 'permanent': {},
         'buildings': {}, 'house': {}, 'specialization': '', 'npc_commission': {}, 'npc_meta': {}, 'insurance_date': '',
+        'terrain': 'valley', 'terrain_free_changes': NEW_USER_FREE_TERRAIN_CHANGES,
         'title': '新手农夫', 'order': {}, 'withdraw_daily': {}, 'created_at': beijing_iso(), 'updated_at': beijing_iso(),
     }
 
@@ -826,6 +830,10 @@ def _user(data: dict[str, Any], uid: str, name: str) -> dict[str, Any]:
     u['name'] = name or u.get('name') or uid
     if is_new:
         u['starter_seeds_granted'] = False
+        u['terrain_free_changes'] = NEW_USER_FREE_TERRAIN_CHANGES
+    else:
+        u['terrain_free_changes'] = max(0, int(u.get('terrain_free_changes', 0) or 0))
+    u['terrain'] = str(u.get('terrain') or 'valley') if str(u.get('terrain') or 'valley') in TERRAIN_LABELS else 'valley'
     u['farm_coins'] = max(0, int(u.get('farm_coins', 0) or 0))
     _migrate_inventory_to_warehouse(uid, u)
     _normalize_fields(u)
@@ -1377,7 +1385,7 @@ def _help() -> str:
         '• 农场小屋：展示家具、成就、图鉴；升级增加展示位并提高体力恢复\n'
         '• 农场图鉴 / 农场排行\n'
         '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n'
-        '• 农场地形 山谷/河畔/平原：切换农场背景地形\n\n'
+        f'• 农场建筑 地形 山谷/河畔/平原：切换背景地形（{TERRAIN_SWITCH_COST} 农场币；新手2次免费）\n\n'
         '示例\n'
         '• 我的农场\n'
         '• 购买 小麦种子 3\n'
@@ -1391,7 +1399,7 @@ def _help() -> str:
         '• 升级建筑 加工坊\n'
         '• 加工 军需面包 5\n'
         '• 选择专精 种植户\n'
-        '• 农场地形 河畔\n\n'
+        '• 农场建筑 地形 河畔\n\n'
         '发送“help 铁血农场 展开”查看完整指令列表。'
     )[:1200]
 
@@ -1561,17 +1569,41 @@ def _terrain_label(u: dict[str, Any] | str) -> str:
 
 def _terrain_reply(u: dict[str, Any], text: str) -> str:
     raw = str(text or '').strip()
-    for prefix in TERRAIN_PREFIXES:
+    is_building_action = False
+    arg = ''
+    for prefix in TERRAIN_BUILDING_PREFIXES:
         if raw.startswith(prefix):
+            is_building_action = True
             arg = raw[len(prefix):].strip()
-            if not arg:
+            break
+    if not is_building_action:
+        for prefix in TERRAIN_PREFIXES:
+            if raw.startswith(prefix):
+                arg = raw[len(prefix):].strip()
                 break
-            key = TERRAIN_ALIASES.get(arg)
-            if not key:
-                return '可选农场地形：山谷｜河畔｜平原。例：农场地形 河畔'
-            u['terrain'] = key
-            return f'农场地形已切换为：{TERRAIN_LABELS[key]}。'
-    return f'当前农场地形：{_terrain_label(u)}。可切换：农场地形 山谷｜河畔｜平原。'
+    if not arg:
+        free_left = max(0, int(u.get('terrain_free_changes', 0) or 0))
+        free_text = f'｜新手免费次数 {free_left}' if free_left else ''
+        return f'当前农场地形：{_terrain_label(u)}。切换请通过【农场建筑】：农场建筑 地形 山谷/河畔/平原（{TERRAIN_SWITCH_COST} 农场币{free_text}）。'
+    key = TERRAIN_ALIASES.get(arg)
+    if not key:
+        return '可选农场地形：山谷｜河畔｜平原。例：农场建筑 地形 河畔'
+    current = _terrain_key(u)
+    if current == key:
+        return f'当前已经是{TERRAIN_LABELS[key]}农场。'
+    if not is_building_action:
+        return f'地形切换只能通过【农场建筑】执行：农场建筑 地形 {TERRAIN_LABELS[key]}（{TERRAIN_SWITCH_COST} 农场币；新手免费次数除外）。'
+    free_left = max(0, int(u.get('terrain_free_changes', 0) or 0))
+    if free_left > 0:
+        u['terrain_free_changes'] = free_left - 1
+        u['terrain'] = key
+        u['updated_at'] = beijing_iso()
+        return f'农场地形已切换为：{TERRAIN_LABELS[key]}（使用新手免费次数，剩余 {u["terrain_free_changes"]} 次）。'
+    if not _spend_farm_coins(u, TERRAIN_SWITCH_COST):
+        return f'农场币不足喵。通过【农场建筑】切换地形需要 {TERRAIN_SWITCH_COST} 农场币，你现在有 {_farm_coin_balance(u)}。'
+    u['terrain'] = key
+    u['updated_at'] = beijing_iso()
+    return f'农场地形已切换为：{TERRAIN_LABELS[key]}（-{TERRAIN_SWITCH_COST} 农场币，剩余 {_farm_coin_balance(u)}）。'
 
 
 def _status(user_id: str, u: dict[str, Any]) -> str:
@@ -2229,7 +2261,11 @@ def _buildings_reply(u: dict[str, Any]) -> str:
         costs = list(spec.get('costs') or [])
         next_text = '满级' if level >= int(spec.get('max', 0) or 0) else f'升级 {costs[level]} 农场币'
         lines.append(f'• {name} Lv{level}/{spec["max"]}｜{spec["desc"]}｜{next_text}')
+    free_left = max(0, int(u.get('terrain_free_changes', 0) or 0))
+    free_text = f'｜新手免费 {free_left} 次' if free_left else ''
+    lines.append(f'• 地形 当前{_terrain_label(u)}｜山谷/河畔/平原｜切换 {TERRAIN_SWITCH_COST} 农场币{free_text}')
     lines.append('升级：升级建筑 <建筑名>，例如：升级建筑 加工坊')
+    lines.append('地形：农场建筑 地形 <山谷/河畔/平原>')
     return '\n'.join(lines)[:1200]
 
 
@@ -4355,6 +4391,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         or text.startswith(RECHARGE_PREFIXES)
         or text.startswith(WITHDRAW_PREFIXES)
         or text.startswith(TERRAIN_PREFIXES)
+        or text.startswith(TERRAIN_BUILDING_PREFIXES)
         or re.match(r'^(他的农场|她的农场|ta的农场|TA的农场|对方农场)\s*\S+', text)
         or TV_COMMAND_PATTERN.match(text)
         or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text)
@@ -4380,7 +4417,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
             u = _user(data, uid, name)
             if text in STATUS_COMMANDS:
                 reply = _status(uid, u)
-            elif text in TERRAIN_COMMANDS or text.startswith(TERRAIN_PREFIXES):
+            elif text in TERRAIN_COMMANDS or text.startswith(TERRAIN_PREFIXES) or text.startswith(TERRAIN_BUILDING_PREFIXES):
                 reply = _terrain_reply(u, text)
             elif text in TV_COMMANDS or TV_COMMAND_PATTERN.match(text):
                 reply = _farm_tv(_farm_tv_days(text))
