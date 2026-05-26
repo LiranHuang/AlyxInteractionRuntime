@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import re
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +22,7 @@ _H = 540
 _MAX_BYTES = 500 * 1024
 _SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
+_AVATAR_DIR = _SERVICE_ROOT / 'state' / 'farm_avatar_cache'
 _BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
 _CROP_SPRITE_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'crops' / 'sprites'
 _WEATHER_ICON_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'icons'
@@ -69,7 +73,49 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v18'
+RENDER_VERSION = 'v19'
+
+
+def _avatar_cache_path(user_id: str) -> Path:
+    safe = re.sub(r'[^0-9A-Za-z_-]+', '_', str(user_id or '').strip() or 'unknown')
+    return _AVATAR_DIR / f'{safe}.jpg'
+
+
+def _download_avatar(user_id: str) -> Path | None:
+    uid = str(user_id or '').strip()
+    if not uid or not uid.isdigit():
+        return None
+    _AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+    path = _avatar_cache_path(uid)
+    try:
+        if path.exists() and path.stat().st_size > 200:
+            return path
+    except Exception:
+        pass
+    for url in (
+        f'https://q1.qlogo.cn/g?b=qq&nk={uid}&s=640',
+        f'https://q.qlogo.cn/headimg_dl?dst_uin={uid}&spec=640&img_type=jpg',
+    ):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent-FarmRender/1.0'})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                raw = resp.read(1024 * 512)
+            if len(raw) < 200:
+                continue
+            tmp = path.with_suffix('.tmp')
+            tmp.write_bytes(raw)
+            with Image.open(tmp) as im:
+                im.verify()
+            os.replace(tmp, path)
+            return path
+        except Exception:
+            try:
+                tmp = path.with_suffix('.tmp')
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
+    return path if path.exists() else None
 
 
 def _font(size: int):
@@ -306,7 +352,7 @@ def render_farm_status_image(
     if not uid:
         return ''
 
-    status_for_hash = list(status_lines or []) + [str(energy_recover_text or '')]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or '')]
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
@@ -321,39 +367,57 @@ def render_farm_status_image(
     d = ImageDraw.Draw(img)
     _draw_weather_overlay(img, d, str(weather), str(weather_desc))
 
-    # 底部状态条：和左上角天气面板同风格；体力改为格子条+数字。
+    # 底部状态条：和左上角天气面板同风格；体力改为标签+格子条。
     bottom_font = _font(19)
     player_font = _font(20)
     player_text = f'玩家：{user_name}'
     player_w, player_h = _text_size(d, player_text, player_font, stroke_width=2)
-    player_panel_w = min(260, max(150, player_w + 34))
-    player_panel_h = max(44, player_h + 22)
+    player_panel_w = min(310, max(210, player_w + 92))
+    player_panel_h = max(58, player_h + 28)
     player_panel = (_W - player_panel_w - 18, _H - player_panel_h - 16, _W - 18, _H - 16)
-    d.rounded_rectangle(player_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
-    d.text((player_panel[0] + 16, player_panel[1] + 10), player_text[:14], font=player_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    d.rounded_rectangle(player_panel, radius=10, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
+    # small pixel-style decorations
+    d.polygon([(player_panel[0] + 12, player_panel[1] + 10), (player_panel[0] + 20, player_panel[1] + 4), (player_panel[0] + 28, player_panel[1] + 10), (player_panel[0] + 20, player_panel[1] + 16)], fill=(232, 190, 93))
+    d.polygon([(player_panel[2] - 28, player_panel[3] - 10), (player_panel[2] - 20, player_panel[3] - 16), (player_panel[2] - 12, player_panel[3] - 10), (player_panel[2] - 20, player_panel[3] - 4)], fill=(112, 214, 120))
+    avatar_size = 42
+    avatar_x, avatar_y = player_panel[0] + 14, player_panel[1] + (player_panel_h - avatar_size) // 2
+    d.ellipse((avatar_x - 3, avatar_y - 3, avatar_x + avatar_size + 3, avatar_y + avatar_size + 3), fill=(255, 247, 238), outline=(228, 205, 137), width=2)
+    avatar_path = _download_avatar(uid)
+    if avatar_path:
+        try:
+            av = Image.open(avatar_path).convert('RGBA').resize((avatar_size, avatar_size), Image.Resampling.LANCZOS)
+            mask = Image.new('L', (avatar_size, avatar_size), 0)
+            md = ImageDraw.Draw(mask)
+            md.ellipse((0, 0, avatar_size - 1, avatar_size - 1), fill=255)
+            img.paste(av, (avatar_x, avatar_y), mask)
+        except Exception:
+            d.ellipse((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(228, 205, 137), width=1)
+    else:
+        d.ellipse((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(228, 205, 137), width=1)
+    d.text((avatar_x + avatar_size + 12, player_panel[1] + 16), player_text[:14], font=player_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
     coin_text = f'农场币：{farm_coins}'
+    energy_label = '体力'
+    energy_label_w, _ = _text_size(d, energy_label, bottom_font, stroke_width=2)
     recover_w, recover_h = _text_size(d, recover_text, bottom_font, stroke_width=2)
     coin_w, _coin_h = _text_size(d, coin_text, bottom_font, stroke_width=2)
     cell_w, cell_h, cell_gap = 16, 18, 3
     bar_w = max(1, int(energy_max or 1)) * cell_w + max(0, int(energy_max or 1) - 1) * cell_gap
-    numeric_text = f'{energy}/{energy_max}'
-    numeric_w, _ = _text_size(d, numeric_text, bottom_font, stroke_width=2)
-    bottom_panel_w = min(player_panel[0] - 30, max(520, 18 + bar_w + 10 + numeric_w + 24 + recover_w + 24 + coin_w + 18))
+    bottom_panel_w = min(player_panel[0] - 30, max(520, 18 + energy_label_w + 12 + bar_w + 24 + recover_w + 24 + coin_w + 18))
     bottom_panel_h = 50
     bottom_panel = (18, _H - bottom_panel_h - 16, 18 + bottom_panel_w, _H - 16)
     d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
     x = bottom_panel[0] + 16
     y = bottom_panel[1] + 15
+    d.text((x, bottom_panel[1] + 11), energy_label, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    x += energy_label_w + 12
     filled = max(0, min(int(energy_max or 1), int(energy or 0)))
     for idx in range(max(1, int(energy_max or 1))):
         x0 = x + idx * (cell_w + cell_gap)
         fill = (112, 214, 120) if idx < filled else (56, 74, 62)
         d.rectangle((x0, y, x0 + cell_w, y + cell_h), fill=fill, outline=(228, 205, 137), width=1)
-    x += bar_w + 10
-    d.text((x, bottom_panel[1] + 11), numeric_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
-    x += numeric_w + 24
+    x += bar_w + 24
     d.text((x, bottom_panel[1] + 11), recover_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
     x += recover_w + 24
     d.text((x, bottom_panel[1] + 11), coin_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
