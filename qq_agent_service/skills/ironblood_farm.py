@@ -298,12 +298,12 @@ NPCS = [
     {'name': '分团炊事班', 'req': {'战地炖菜': 1}, 'reward': 30, 'line': '炊事班今天缺一锅热乎的。'},
     {'name': '仓库管理员', 'req': {'小麦': 2, '玉米': 1}, 'reward': 20, 'line': '仓库要补一批耐放粮，账本空了一格。'},
     {'name': '前线炊事员', 'req': {'军需饭团': 1}, 'reward': 24, 'line': '前线夜训加餐，最好是拿了就能走的饭团。'},
-    {'name': '修械班长', 'req': {'螺丝': 2, '铁血豆罐头': 1}, 'reward': 34, 'line': '修械班说扳手能借，夜宵得自带。'},
+    {'name': '修械班长', 'req': {'螺丝': 2, '铁血豆罐头': 1}, 'reward': 44, 'line': '修械班说扳手能借，夜宵得自带。'},
     {'name': '巡逻小队', 'req': {'胡萝卜浓汤': 1, '鲫鱼': 1}, 'reward': 32, 'line': '巡逻回来想喝点热的，顺便补一条鱼。'},
     {'name': '港口搬运队', 'req': {'鲈鱼': 1, '土豆': 2}, 'reward': 28, 'line': '港口今天风大，搬运队点名要管饱。'},
-    {'name': '研究员猫猫', 'req': {'甜菜糖浆': 1, '番茄': 1}, 'reward': 33, 'line': '研究员说样本要甜一点，报告会写得快一点。'},
+    {'name': '研究员猫猫', 'req': {'甜菜糖浆': 1, '番茄': 1}, 'reward': 42, 'line': '研究员说样本要甜一点，报告会写得快一点。'},
     {'name': '军需电台', 'req': {'水稻': 2, '鳗鱼': 1}, 'reward': 36, 'line': '电台夜班申请加餐，理由是信号太苦。'},
-    {'name': '后勤医务室', 'req': {'胡萝卜': 2, '甜菜': 1}, 'reward': 26, 'line': '医务室要一批颜色健康的补给，越新鲜越好。'},
+    {'name': '后勤医务室', 'req': {'胡萝卜': 2, '甜菜': 1}, 'reward': 36, 'line': '医务室要一批颜色健康的补给，越新鲜越好。'},
 ]
 ORDER_EVENTS = [
     {'title': '基础口粮补给', 'line': '后勤板上贴着一张规规矩矩的口粮单。'},
@@ -1614,9 +1614,9 @@ def _crop_family(crop_name: str) -> str:
 
 
 def _continuous_crop_yield_penalty(streak: int) -> int:
-    if int(streak or 0) < 3:
+    if int(streak or 0) < 2:
         return 0
-    return min(CONTINUOUS_CROP_YIELD_PENALTY_MAX, 1 + max(0, int(streak or 0) - 3) // 2)
+    return min(CONTINUOUS_CROP_YIELD_PENALTY_MAX, 1 + max(0, int(streak or 0) - 2) // 2)
 
 
 def _plant_rotation_effect(u: dict[str, Any], field: dict[str, Any], crop_name: str) -> tuple[str, int, float, bool, int]:
@@ -1631,8 +1631,8 @@ def _plant_rotation_effect(u: dict[str, Any], field: dict[str, Any], crop_name: 
     rotation_bonus = False
     yield_penalty = 0
     note = ''
-    if streak >= 3:
-        disease_chance = min(CONTINUOUS_CROP_DISEASE_MAX, CONTINUOUS_CROP_DISEASE_RATE * (streak - 2))
+    if streak >= 2:
+        disease_chance = min(CONTINUOUS_CROP_DISEASE_MAX, CONTINUOUS_CROP_DISEASE_RATE * (streak - 1))
         yield_penalty = _continuous_crop_yield_penalty(streak)
         note = f'连作预警：{crop_name} 已连续 {streak} 茬，收获时固定减产最多 {yield_penalty} 份，另有 {int(disease_chance * 100)}% 病虫害减产风险。'
         _stat(u, 'continuous_crops')

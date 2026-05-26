@@ -23,8 +23,8 @@ def test_rotation_and_continuous_crop_state() -> None:
     note4, streak4, risk4, bonus4, penalty4 = ironblood_farm._plant_rotation_effect(user, field, '土豆')
     assert note1 == ''
     assert streak1 == 1 and risk1 == 0 and bonus1 is False and penalty1 == 0
-    assert streak2 == 2 and risk2 == 0 and bonus2 is False and penalty2 == 0
-    assert streak3 == 3 and risk3 == 0.15 and penalty3 == 1 and '固定减产最多 1 份' in note3 and bonus3 is False
+    assert streak2 == 2 and risk2 == 0.15 and bonus2 is False and penalty2 == 1 and '固定减产最多 1 份' in note2
+    assert streak3 == 3 and risk3 == 0.30 and penalty3 == 1 and '固定减产最多 1 份' in note3 and bonus3 is False
     assert streak4 == 1 and risk4 == 0 and '轮作加成' in note4 and bonus4 is True and penalty4 == 0
 
 
