@@ -31,12 +31,12 @@ _HOUSE_STAGE_BG = {
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
 _SLOT_FRAC = {
-    1: (0.25, 0.3056),
-    2: (0.50, 0.3056),
-    3: (0.75, 0.3056),
-    4: (0.25, 0.6528),
-    5: (0.50, 0.6528),
-    6: (0.75, 0.6528),
+    1: (0.28, 0.43),
+    2: (0.50, 0.43),
+    3: (0.72, 0.43),
+    4: (0.28, 0.70),
+    5: (0.50, 0.70),
+    6: (0.72, 0.70),
 }
 
 _CROP_SLUGS = {
@@ -57,7 +57,7 @@ _CROP_SLUGS = {
 _SPRITE_CACHE: dict[tuple[str, str], Any] = {}
 
 
-RENDER_VERSION = 'v9'
+RENDER_VERSION = 'v10'
 
 
 def _load_crop_sprite(crop_name: str, stage: str):
