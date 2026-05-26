@@ -15,8 +15,8 @@ except Exception:  # pragma: no cover
     ImageFont = None
 
 
-_W = 1536
-_H = 1024
+_W = 1280
+_H = 720
 _SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
 _BG_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'bg' / 'stardew_statuspanel_v1.png'
@@ -48,7 +48,7 @@ _CROP_COLORS = {
 }
 
 
-RENDER_VERSION = 'v3'
+RENDER_VERSION = 'v4'
 
 
 def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None) -> str:
@@ -123,16 +123,14 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-    font_slot = _font(28)
-    font_crop = _font(30)
-    font_badge = _font(24)
-    font_header = _font(34)
-    font_body = _font(29)
+    font_slot = _font(20)
+    font_crop = _font(22)
+    font_badge = _font(16)
 
-    field_w = int(_W * 0.23)
-    field_h = int(_H * 0.20)
-    crop_w = int(_W * 0.09)
-    crop_h = int(_H * 0.09)
+    field_w = int(_W * 0.20)
+    field_h = int(_H * 0.16)
+    crop_w = int(_W * 0.07)
+    crop_h = int(_H * 0.07)
 
     for slot in range(1, 7):
         fx, fy = _SLOT_FRAC[slot]
@@ -155,16 +153,7 @@ def render_farm_status_image(
         d.rectangle((x1 - 130, y0 + 10, x1 - 10, y0 + 46), fill=badge_color, outline=(36, 50, 30), width=3)
         d.text((x1 - 122, y0 + 13), badge, fill=(33, 33, 33), font=font_badge)
 
-    panel_h = int(_H * 0.30)
-    panel_x0, panel_y0, panel_x1, panel_y1 = 26, _H - panel_h - 16, _W - 26, _H - 16
-    d.rectangle((panel_x0, panel_y0, panel_x1, panel_y1), fill=(24, 36, 30), outline=(150, 124, 84), width=4)
-    header = f'铁血农场｜{user_name}｜天气 {weather}｜体力 {energy}/{energy_max}｜农场币 {farm_coins}'
-    d.text((panel_x0 + 18, panel_y0 + 14), header[:80], fill=(238, 241, 224), font=font_header)
-    lines = list(status_lines or [])
-    y = panel_y0 + 62
-    for line in lines[:8]:
-        d.text((panel_x0 + 18, y), str(line)[:82], fill=(220, 230, 212), font=font_body)
-        y += 32
+    # 用户要求：取消图内文本框，避免中文字体兼容导致乱码。
 
     img.save(out, format='PNG')
     return str(out)
