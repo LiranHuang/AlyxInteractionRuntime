@@ -31,6 +31,12 @@ _HOUSE_STAGE_BG = {
     3: _BG_DIR / 'house_stage_3.jpg',
     4: _BG_DIR / 'house_stage_4.jpg',
 }
+_RAINY_HOUSE_STAGE_BG = {
+    1: _BG_DIR / 'house_stage_1_rainy.jpg',
+    2: _BG_DIR / 'house_stage_2_rainy.jpg',
+    3: _BG_DIR / 'house_stage_3_rainy.jpg',
+    4: _BG_DIR / 'house_stage_4_rainy.jpg',
+}
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
 _SLOT_FRAC = {
@@ -63,7 +69,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v14'
+RENDER_VERSION = 'v15'
 
 
 def _font(size: int):
@@ -164,10 +170,15 @@ def _load_crop_sprite(crop_name: str, stage: str):
     return sprite
 
 
-def _stage_bg_path(house_level: int) -> Path:
+def _stage_bg_path(house_level: int, weather: str = '') -> Path:
     level = max(1, min(4, int(house_level or 1)))
-    path = _HOUSE_STAGE_BG.get(level) or _HOUSE_STAGE_BG[1]
-    return path if path.exists() else _FALLBACK_BG_PATH
+    rainy = str(weather or '').strip() in {'小雨', '暴雨'}
+    table = _RAINY_HOUSE_STAGE_BG if rainy else _HOUSE_STAGE_BG
+    path = table.get(level) or table[1]
+    if path.exists():
+        return path
+    fallback = _HOUSE_STAGE_BG.get(level) or _HOUSE_STAGE_BG[1]
+    return fallback if fallback.exists() else _FALLBACK_BG_PATH
 
 
 def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '') -> str:
@@ -181,7 +192,7 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
         })
     bg_sig = ''
     try:
-        bg_path = _stage_bg_path(house_level)
+        bg_path = _stage_bg_path(house_level, weather)
         if bg_path.exists():
             st = bg_path.stat()
             bg_sig = f'{int(st.st_size)}:{int(st.st_mtime)}'
@@ -291,7 +302,7 @@ def render_farm_status_image(
     if out.exists():
         return str(out)
 
-    bg_path = _stage_bg_path(house_level)
+    bg_path = _stage_bg_path(house_level, weather)
     if bg_path.exists():
         img = Image.open(bg_path).convert('RGB').resize((_W, _H))
     else:
