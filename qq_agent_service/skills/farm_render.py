@@ -8,15 +8,15 @@ from typing import Any
 from qq_agent_service.app.time_service import beijing_now
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 except Exception:  # pragma: no cover
     Image = None
     ImageDraw = None
-    ImageFont = None
 
 
-_W = 1280
-_H = 720
+_W = 960
+_H = 540
+_MAX_BYTES = 500 * 1024
 _SERVICE_ROOT = Path(__file__).resolve().parents[1]
 _OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
 _BG_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'bg' / 'stardew_statuspanel_v1.png'
@@ -48,7 +48,7 @@ _CROP_COLORS = {
 }
 
 
-RENDER_VERSION = 'v4'
+RENDER_VERSION = 'v5'
 
 
 def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None) -> str:
@@ -82,20 +82,6 @@ def _is_ready(ready_at: str) -> bool:
     return dt <= beijing_now()
 
 
-def _font(size: int):
-    if ImageFont is None:
-        return None
-    for name in ('DejaVuSans.ttf', 'NotoSansCJK-Regular.ttc', 'NotoSansCJK-Regular.otf'):
-        try:
-            return ImageFont.truetype(name, size)
-        except Exception:
-            continue
-    try:
-        return ImageFont.load_default()
-    except Exception:
-        return None
-
-
 def render_farm_status_image(
     user_id: str,
     user_name: str,
@@ -114,7 +100,7 @@ def render_farm_status_image(
 
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_lines)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = _OUT_DIR / f'{uid}_{state_key}.png'
+    out = _OUT_DIR / f'{uid}_{state_key}.jpg'
     if out.exists():
         return str(out)
 
@@ -123,37 +109,36 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-    font_slot = _font(20)
-    font_crop = _font(22)
-    font_badge = _font(16)
-
-    field_w = int(_W * 0.20)
-    field_h = int(_H * 0.16)
-    crop_w = int(_W * 0.07)
-    crop_h = int(_H * 0.07)
+    field_w = int(_W * 0.18)
+    field_h = int(_H * 0.14)
+    crop_w = int(_W * 0.075)
+    crop_h = int(_H * 0.075)
 
     for slot in range(1, 7):
         fx, fy = _SLOT_FRAC[slot]
         cx, cy = int(_W * fx), int(_H * fy)
         x0, y0, x1, y1 = cx - field_w // 2, cy - field_h // 2, cx + field_w // 2, cy + field_h // 2
-        d.rectangle((x0, y0, x1, y1), fill=(118, 84, 58), outline=(78, 55, 39), width=5)
-        d.text((x0 + 10, y0 + 8), f'{slot}号田', fill=(239, 221, 193), font=font_slot)
+        d.rectangle((x0, y0, x1, y1), fill=(118, 84, 58), outline=(78, 55, 39), width=4)
 
         f = next((x for x in fields if int(x.get('slot', 0) or 0) == slot), None)
         crop = str((f or {}).get('crop') or '').strip()
         if not crop:
-            d.text((cx - 28, cy - 8), '空地', fill=(220, 205, 190), font=font_crop)
             continue
         color = _CROP_COLORS.get(crop, (176, 214, 120))
-        d.rectangle((cx - crop_w // 2, cy - crop_h // 2, cx + crop_w // 2, cy + crop_h // 2), fill=color, outline=(34, 53, 28), width=4)
-        d.text((cx - crop_w // 2 - 8, cy + crop_h // 2 + 8), crop[:6], fill=(247, 246, 236), font=font_crop)
+        d.rectangle((cx - crop_w // 2, cy - crop_h // 2, cx + crop_w // 2, cy + crop_h // 2), fill=color, outline=(34, 53, 28), width=3)
         ready = _is_ready(str((f or {}).get('ready_at') or ''))
-        badge = '可收获' if ready else '生长中'
-        badge_color = (249, 208, 85) if ready else (136, 190, 255)
-        d.rectangle((x1 - 130, y0 + 10, x1 - 10, y0 + 46), fill=badge_color, outline=(36, 50, 30), width=3)
-        d.text((x1 - 122, y0 + 13), badge, fill=(33, 33, 33), font=font_badge)
+        if ready:
+            d.rectangle((x0 + 8, y0 + 8, x1 - 8, y1 - 8), outline=(255, 219, 92), width=4)
 
-    # 用户要求：取消图内文本框，避免中文字体兼容导致乱码。
+    # 用户要求：图内不放中文状态框；详细状态由聊天纯文本承载。
 
-    img.save(out, format='PNG')
+    quality = 82
+    while True:
+        img.save(out, format='JPEG', quality=quality, optimize=True)
+        try:
+            if out.stat().st_size <= _MAX_BYTES or quality <= 58:
+                break
+        except Exception:
+            break
+        quality -= 8
     return str(out)
