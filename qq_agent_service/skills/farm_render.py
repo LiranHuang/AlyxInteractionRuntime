@@ -73,7 +73,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v19'
+RENDER_VERSION = 'v20'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -367,44 +367,48 @@ def render_farm_status_image(
     d = ImageDraw.Draw(img)
     _draw_weather_overlay(img, d, str(weather), str(weather_desc))
 
-    # 底部状态条：和左上角天气面板同风格；体力改为标签+格子条。
+    # 底部状态条：体力+恢复；右下玩家栏采用星露谷风格边框并承载农场币。
     bottom_font = _font(19)
     player_font = _font(20)
+    coin_font = _font(22)
     player_text = f'玩家：{user_name}'
-    player_w, player_h = _text_size(d, player_text, player_font, stroke_width=2)
-    player_panel_w = min(310, max(210, player_w + 92))
-    player_panel_h = max(58, player_h + 28)
+    coin_text = f'农场币：{farm_coins}'
+    player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
+    coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
+    avatar_size = 52
+    player_panel_w = min(350, max(270, max(player_w, coin_w) + avatar_size + 58))
+    player_panel_h = 78
     player_panel = (_W - player_panel_w - 18, _H - player_panel_h - 16, _W - 18, _H - 16)
-    d.rounded_rectangle(player_panel, radius=10, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
-    # small pixel-style decorations
-    d.polygon([(player_panel[0] + 12, player_panel[1] + 10), (player_panel[0] + 20, player_panel[1] + 4), (player_panel[0] + 28, player_panel[1] + 10), (player_panel[0] + 20, player_panel[1] + 16)], fill=(232, 190, 93))
-    d.polygon([(player_panel[2] - 28, player_panel[3] - 10), (player_panel[2] - 20, player_panel[3] - 16), (player_panel[2] - 12, player_panel[3] - 10), (player_panel[2] - 20, player_panel[3] - 4)], fill=(112, 214, 120))
-    avatar_size = 42
-    avatar_x, avatar_y = player_panel[0] + 14, player_panel[1] + (player_panel_h - avatar_size) // 2
-    d.ellipse((avatar_x - 3, avatar_y - 3, avatar_x + avatar_size + 3, avatar_y + avatar_size + 3), fill=(255, 247, 238), outline=(228, 205, 137), width=2)
+    # Stardew-like warm pixel HUD frame: thick orange outer frame + pale inset panels.
+    d.rectangle(player_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+    d.rectangle((player_panel[0] + 4, player_panel[1] + 4, player_panel[2] - 4, player_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
+    content = (player_panel[0] + 12, player_panel[1] + 10, player_panel[2] - avatar_size - 20, player_panel[3] - 10)
+    d.rectangle(content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
+    split_y = content[1] + (content[3] - content[1]) // 2
+    d.line((content[0] + 4, split_y, content[2] - 4, split_y), fill=(198, 112, 28), width=2)
+    avatar_x = player_panel[2] - avatar_size - 12
+    avatar_y = player_panel[1] + (player_panel_h - avatar_size) // 2
+    d.rectangle((avatar_x - 4, avatar_y - 4, avatar_x + avatar_size + 4, avatar_y + avatar_size + 4), fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+    d.rectangle((avatar_x - 1, avatar_y - 1, avatar_x + avatar_size + 1, avatar_y + avatar_size + 1), fill=(255, 235, 188), outline=(238, 164, 45), width=1)
     avatar_path = _download_avatar(uid)
     if avatar_path:
         try:
-            av = Image.open(avatar_path).convert('RGBA').resize((avatar_size, avatar_size), Image.Resampling.LANCZOS)
-            mask = Image.new('L', (avatar_size, avatar_size), 0)
-            md = ImageDraw.Draw(mask)
-            md.ellipse((0, 0, avatar_size - 1, avatar_size - 1), fill=255)
-            img.paste(av, (avatar_x, avatar_y), mask)
+            av = Image.open(avatar_path).convert('RGB').resize((avatar_size, avatar_size), Image.Resampling.LANCZOS)
+            img.paste(av, (avatar_x, avatar_y))
         except Exception:
-            d.ellipse((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(228, 205, 137), width=1)
+            d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
     else:
-        d.ellipse((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(228, 205, 137), width=1)
-    d.text((avatar_x + avatar_size + 12, player_panel[1] + 16), player_text[:14], font=player_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+        d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
+    d.text((content[0] + 10, content[1] + 5), player_text[:14], font=player_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
+    d.text((content[0] + 10, split_y + 4), coin_text[:12], font=coin_font, fill=(130, 37, 30), stroke_width=1, stroke_fill=(255, 238, 190))
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
-    coin_text = f'农场币：{farm_coins}'
     energy_label = '体力'
     energy_label_w, _ = _text_size(d, energy_label, bottom_font, stroke_width=2)
     recover_w, recover_h = _text_size(d, recover_text, bottom_font, stroke_width=2)
-    coin_w, _coin_h = _text_size(d, coin_text, bottom_font, stroke_width=2)
     cell_w, cell_h, cell_gap = 16, 18, 3
     bar_w = max(1, int(energy_max or 1)) * cell_w + max(0, int(energy_max or 1) - 1) * cell_gap
-    bottom_panel_w = min(player_panel[0] - 30, max(520, 18 + energy_label_w + 12 + bar_w + 24 + recover_w + 24 + coin_w + 18))
+    bottom_panel_w = min(player_panel[0] - 30, max(360, 18 + energy_label_w + 12 + bar_w + 24 + recover_w + 18))
     bottom_panel_h = 50
     bottom_panel = (18, _H - bottom_panel_h - 16, 18 + bottom_panel_w, _H - 16)
     d.rounded_rectangle(bottom_panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
@@ -419,8 +423,6 @@ def render_farm_status_image(
         d.rectangle((x0, y, x0 + cell_w, y + cell_h), fill=fill, outline=(228, 205, 137), width=1)
     x += bar_w + 24
     d.text((x, bottom_panel[1] + 11), recover_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
-    x += recover_w + 24
-    d.text((x, bottom_panel[1] + 11), coin_text, font=bottom_font, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
 
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
