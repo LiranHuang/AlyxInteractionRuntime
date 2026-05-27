@@ -639,7 +639,7 @@ def _farm_tv(days: int = 7) -> str:
         lines.append(f'{day_label}｜{weather}｜{_bonus_text(crop_bonus, fish_bonus)}｜{festival}')
         if offset == 0:
             lines.append(f'  {desc}')
-    lines.append('提示：小雨/暴雨会自动为未成熟农田执行浇水；丰收日提升作物品质概率；丰收肥料只提升稀有率，不增加产量；暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力。')
+    lines.append('提示：小雨/暴雨会自动为未成熟农田执行浇水；丰收日提升作物品质概率；丰收肥料只提升稀有率；暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力。')
     return '\n'.join(lines)[:1200]
 
 
@@ -3370,7 +3370,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     if not ok:
         return f'【铁血农场｜钓鱼】{reason}\n发送“钓点”查看可用钓点。'
     weather, _, _, fish_bonus = _weather(_today())
-    energy_cost = 2 if weather == '暴雨' and spot_name in {'废弃码头', '深水区'} else 1
+    energy_cost = 1
     if int(u.get('energy', 0) or 0) < energy_cost:
         return f'行动力不足，本次钓鱼需要 {energy_cost} 点，{_energy_next_recover_text(u)}。'
     spot = FISHING_SPOTS.get(spot_name, FISHING_SPOTS['池塘'])

@@ -108,10 +108,39 @@ def test_fishing_events_are_spot_specific() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
 
-def test_farm_tv_explains_rainstorm_deep_spot_energy_cost() -> None:
+def test_farm_tv_explains_rainstorm_deep_spots_have_no_extra_energy_cost() -> None:
     reply = ironblood_farm._farm_tv(1)
     assert '小雨/暴雨会自动为未成熟农田执行浇水' in reply
-    assert '暴雨天在废弃码头/深水区钓鱼会消耗 2 行动力' in reply
+    assert '暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力' in reply
+
+
+def test_rainstorm_deep_spot_fishing_costs_one_energy() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_random = ironblood_farm.random.SystemRandom
+    original_weather = ironblood_farm._weather
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        ironblood_farm._weather = lambda _date: ('暴雨', '鱼更活跃，田里有点泥。', 0, 1)
+        user = {
+            'energy': 1,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'buildings': {'鱼塘': 3},
+            'permanent': {'fishing_rod_level': 2},
+            'skills': {'fishing': 999},
+            'stats': {},
+            'dex': {},
+            'buffs': {},
+        }
+        reply = ironblood_farm._fish('u1', user, '钓鱼 深水区', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm.random.SystemRandom = original_random
+        ironblood_farm._weather = original_weather
+    assert '行动力不足' not in reply
+    assert '消耗 1' in reply
+    assert int(user['energy']) == 0
 
 
 def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
@@ -357,7 +386,8 @@ def test_farm_rank_includes_fishing_boards() -> None:
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_events_are_spot_specific()
-    test_farm_tv_explains_rainstorm_deep_spot_energy_cost()
+    test_farm_tv_explains_rainstorm_deep_spots_have_no_extra_energy_cost()
+    test_rainstorm_deep_spot_fishing_costs_one_energy()
     test_fishing_spot_unlock_and_rod_upgrade_only()
     test_fishing_reply_shows_other_unlocked_spots()
     test_fishing_bait_one_item_covers_ten_attempts()
