@@ -114,6 +114,7 @@ def test_dex_rendered_pages_share_same_resolution() -> None:
         with Image.open(path) as img:
             sizes.append(img.size)
     assert sizes == [(960, ironblood_farm.DEX_IMAGE_CANVAS_HEIGHT), (960, ironblood_farm.DEX_IMAGE_CANVAS_HEIGHT)]
+    assert ironblood_farm.DEX_IMAGE_CANVAS_HEIGHT == 1200
 
 
 def test_house_uses_same_dex_total_as_dex_reply() -> None:
