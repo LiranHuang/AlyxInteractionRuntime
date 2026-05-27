@@ -743,6 +743,7 @@ def render_farm_status_image(
     game_info_lines: list[str] | None = None,
     scarecrow_count: int = 0,
     player_status_text: str = '',
+    achievement_title: str = '',
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -752,7 +753,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
     scarecrows = max(0, min(4, int(scarecrow_count or 0)))
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -806,6 +807,9 @@ def render_farm_status_image(
     player_font = _font(20)
     coin_font = _font(18)
     player_text = str(user_name or '农场主')
+    achievement = str(achievement_title or '').strip()
+    if achievement and achievement not in player_text:
+        player_text = f'{player_text}｜{achievement}'
     coin_text = f'农场币：{farm_coins}'
     status_text = str(player_status_text or '').strip()
     coin_status_text = f'{coin_text}｜{status_text}' if status_text else coin_text

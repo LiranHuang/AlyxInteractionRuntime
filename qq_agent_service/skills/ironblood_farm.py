@@ -1656,6 +1656,7 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
             game_info_lines=info_lines,
             scarecrow_count=_scarecrow_count(u),
             player_status_text=_player_status_text(u),
+            achievement_title=_title(u),
         )
     except Exception:
         media_path = ''
@@ -1756,6 +1757,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             terrain=_terrain_key(u),
             scarecrow_count=_scarecrow_count(u),
             player_status_text=_player_status_text(u),
+            achievement_title=_title(u),
         )
     except Exception:
         media_path = ''
