@@ -456,6 +456,8 @@ FISHING_SPOT_EVENTS = {
 ENERGY_REWARD_EVENTS = {'后勤小队回来蹭饭，顺手帮你干了一点活。', '小型彩虹落在田埂上，今天适合许愿。', '一块石头被你挪开，下面全是好土。'}
 RARE_EVENTS = ['农场流星雨擦过天边，今晚适合收藏。', '隐藏鱼塘短暂开放，只有老农能看见路。', '神秘商人打了个折又消失了。', '黄金麦穗在阳光下闪了一下。', '铁血锦鲤跃出水面，像在点名。']
 
+FARM_EVENT_CHANCE = 0.35
+FARM_RARE_EVENT_CHANCE = 0.05
 FARM_EVENT_COIN_REWARD = 5
 FARM_RARE_EVENT_COIN_REWARD = 3
 LOGISTICS_REWARD_POOL = 1000
@@ -1752,6 +1754,13 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             f'【仓库】种子 {seeds}｜作物 {crops}｜鱼获 {fish}｜图鉴 {dex_count}')[:1200]
 
 
+def _maybe_farm_event() -> str:
+    rng = random.SystemRandom()
+    if rng.random() >= FARM_EVENT_CHANCE:
+        return ''
+    return rng.choice(FARM_EVENTS + (RARE_EVENTS if rng.random() < FARM_RARE_EVENT_CHANCE else []))
+
+
 def _event_reward(uid: str, u: dict[str, Any], event: str, kind: str) -> str:
     rewards: list[str] = []
     adds: dict[str, int] = {}
@@ -1933,57 +1942,19 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': [], 'rotation_streak': rotation_streak, 'rotation_bonus': rotation_bonus, 'disease_chance': disease_chance, 'continuous_yield_penalty': yield_penalty})
         planted.append(f'{field["slot"]}号')
         ready_fields.append(field)
-        event = random.SystemRandom().choice(FARM_EVENTS + (RARE_EVENTS if random.SystemRandom().random() < 0.05 else []))
-        reward_text = _event_reward(uid, u, event, 'plant')
-        if len(event_lines) < 3:
-            event_line = f'{field["slot"]}号：{event}'
-            if rotation_note:
-                event_line += f'｜{rotation_note}'
-            event_lines.append(event_line)
-        if reward_text != '奖励：无' and len(reward_lines) < 3:
-            reward_lines.append(f'{field["slot"]}号{reward_text}')
+        event = _maybe_farm_event()
+        if event:
+            reward_text = _event_reward(uid, u, event, 'plant')
+            if len(event_lines) < 3:
+                event_lines.append(event)
+            if reward_text != '奖励：无' and len(reward_lines) < 3:
+                reward_lines.append(f'{field["slot"]}号{reward_text}')
         _stat(u, 'farm_actions')
     rain_watered = _apply_weather_auto_watering(u, now)
     rain_note = f'\n雨天自动浇水：{rain_watered} 块农田已获得浇水加速。' if rain_watered else ''
     u['fields'] = fields
     u['updated_at'] = beijing_iso()
-    speed_text = f'种植熟练度：Lv{last_level}({last_exp})｜{_growth_speed_text(base_minutes, _growth_minutes_for_user(crop_name, last_level, uid, u), last_level)}'
-    if plant_count == 1:
-        single_ready_at = _parse_beijing_iso(str(empty_fields[0].get("ready_at") or "")) or now
-        ready_text = '现在已成熟，可发送“收获”。' if single_ready_at <= now else f'预计成熟：{_format_beijing_time(single_ready_at)}。'
-        wither_text = f'最晚收获：{_wither_window_text(single_ready_at)}，超时作物会枯萎。'
-        event_text = event_lines[0].split('：', 1)[-1] if event_lines else ''
-        reward_text = reward_lines[0].split('号', 1)[-1] if reward_lines else '奖励：无'
-        info = [
-            f'播种：{empty_fields[0]["slot"]}号 ← {crop_name}',
-            ready_text.replace('。', ''),
-            wither_text.replace('。', ''),
-            speed_text,
-        ]
-        if event_text:
-            info.append(f'事件：{event_text}')
-        if reward_text and reward_text != '奖励：无':
-            info.append(reward_text)
-        if rain_note:
-            info.append(rain_note.strip())
-        return _farm_scene_hud_reply(uid, u, info)
-    event_text = '\n'.join(event_lines) if event_lines else '无'
-    reward_text = '；'.join(reward_lines) if reward_lines else '奖励：无'
-    greenhouse_note = '；温室券已用于第1片。' if any((_parse_beijing_iso(str(field.get('ready_at') or '')) or now) <= now for field in ready_fields) else ''
-    ready_text = '\n'.join(_field_line(field, now) for field in sorted(ready_fields, key=lambda row: _safe_positive_int(row.get('slot'), 0)))
-    info = [
-        f'批量播种：{crop_name}×{plant_count}',
-        f'农田：{"、".join(planted)}号',
-        speed_text,
-    ]
-    if greenhouse_note:
-        info.append(greenhouse_note.strip('；'))
-    if event_text and event_text != '无':
-        info.extend([f'事件：{line}' for line in event_text.splitlines()[:2]])
-    if reward_text and reward_text != '奖励：无':
-        info.append(reward_text)
-    if rain_note:
-        info.append(rain_note.strip())
+    info = [f'事件：{line}' for line in event_lines[:3]]
     return _farm_scene_hud_reply(uid, u, info)
 
 
@@ -2097,12 +2068,10 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
             return f'{prefix}当前作物已经成熟或没有可加速作物喵。'
         return f'{prefix}没有已播种的农田可操作喵。'
     _stat(target_user, 'care_actions', len(changed))
-    actor_text = f'{actor_name} 帮 {target_name}' if helping else target_name
-    info = [f'{actor_text}完成{"/".join(actions)}']
-    info.extend(changed[:6])
-    info.append(f'成熟缩短 {int(CARE_SPEEDUP_RATE * 100)}%')
-    if withered:
-        info.append(f'清理枯萎：{"、".join(withered)}')
+    event = _maybe_farm_event()
+    if event:
+        _event_reward(uid, target_user, event, 'care')
+    info = [f'事件：{event}'] if event else []
     return _farm_scene_hud_reply(target_uid, target_user, info)
 
 
@@ -2202,16 +2171,10 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         extra += f'\n天气加成：{weather} 仅提升了作物品质概率，不再额外增加产量份数。'
     if fertilizer_used:
         extra += '\n丰收肥料：本次仅提升稀有率，没有增加产量份数。'
-    info = ['收获完成']
-    info.extend(harvested[:6])
-    if first_unlocks:
-        info.append(f'图鉴：{"、".join(first_unlocks[:3])}')
-    if crop_bonus > 0 and weather_quality_bonus_active:
-        info.append(f'{weather}：品质概率提升')
-    if fertilizer_used:
-        info.append('丰收肥料：稀有率提升')
-    if withered:
-        info.append(f'清理枯萎：{"、".join(withered)}')
+    event = _maybe_farm_event()
+    if event:
+        _event_reward(uid, u, event, 'harvest')
+    info = [f'事件：{event}'] if event else []
     return _farm_scene_hud_reply(uid, u, info)
 
 

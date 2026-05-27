@@ -258,6 +258,61 @@ def test_manual_watering_after_rain_auto_watering_is_not_needed() -> None:
     assert '可加速的作物都已经用过这次操作了' in reply
     assert user['fields'][0]['care_speedups'] == ['浇水']
 
+
+def test_farm_scene_hud_info_is_event_only() -> None:
+    original_event = ironblood_farm._maybe_farm_event
+    original_available_seeds = ironblood_farm._available_seeds
+    original_warehouse_count = ironblood_farm._warehouse_count
+    original_warehouse_apply_changes = ironblood_farm.warehouse_apply_changes
+    original_hud = ironblood_farm._farm_scene_hud_reply
+    captured: dict[str, list[str]] = {}
+    try:
+        ironblood_farm._maybe_farm_event = lambda: '测试事件发生了'
+        ironblood_farm._available_seeds = lambda _uid: [('小麦种子', 2)]
+        ironblood_farm._warehouse_count = lambda _uid, name: 2 if name == '小麦种子' else 0
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: None
+        def fake_hud(_uid, _u, info_lines):
+            captured['lines'] = list(info_lines)
+            return 'MEDIA:test'
+        ironblood_farm._farm_scene_hud_reply = fake_hud
+        reply = ironblood_farm._farm('u-test', {'fields': [{'slot': 1}, {'slot': 2}], 'energy': 10, 'stats': {}, 'skills': {}}, '种植 小麦 2')
+    finally:
+        ironblood_farm._maybe_farm_event = original_event
+        ironblood_farm._available_seeds = original_available_seeds
+        ironblood_farm._warehouse_count = original_warehouse_count
+        ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
+        ironblood_farm._farm_scene_hud_reply = original_hud
+    assert reply.startswith('MEDIA:')
+    assert captured['lines'] == ['事件：测试事件发生了', '事件：测试事件发生了']
+    assert all('播种' not in line and '熟练度' not in line for line in captured['lines'])
+
+
+def test_farm_scene_hud_can_be_empty_when_event_does_not_trigger() -> None:
+    original_event = ironblood_farm._maybe_farm_event
+    original_available_seeds = ironblood_farm._available_seeds
+    original_warehouse_count = ironblood_farm._warehouse_count
+    original_warehouse_apply_changes = ironblood_farm.warehouse_apply_changes
+    original_hud = ironblood_farm._farm_scene_hud_reply
+    captured: dict[str, list[str]] = {}
+    try:
+        ironblood_farm._maybe_farm_event = lambda: ''
+        ironblood_farm._available_seeds = lambda _uid: [('小麦种子', 1)]
+        ironblood_farm._warehouse_count = lambda _uid, name: 1 if name == '小麦种子' else 0
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: None
+        def fake_hud(_uid, _u, info_lines):
+            captured['lines'] = list(info_lines)
+            return 'MEDIA:test'
+        ironblood_farm._farm_scene_hud_reply = fake_hud
+        reply = ironblood_farm._farm('u-test', {'fields': [{'slot': 1}], 'energy': 10, 'stats': {}, 'skills': {}}, '种植 小麦')
+    finally:
+        ironblood_farm._maybe_farm_event = original_event
+        ironblood_farm._available_seeds = original_available_seeds
+        ironblood_farm._warehouse_count = original_warehouse_count
+        ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
+        ironblood_farm._farm_scene_hud_reply = original_hud
+    assert reply.startswith('MEDIA:')
+    assert captured['lines'] == []
+
 def test_today_order_and_commission_event_pools_are_expanded() -> None:
     assert len(ironblood_farm.ORDER_EVENTS) >= 10
     assert len(ironblood_farm.NPCS) >= 10
@@ -550,6 +605,8 @@ if __name__ == '__main__':
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_rain_weather_auto_waters_planted_fields_once()
     test_manual_watering_after_rain_auto_watering_is_not_needed()
+    test_farm_scene_hud_info_is_event_only()
+    test_farm_scene_hud_can_be_empty_when_event_does_not_trigger()
     test_today_order_and_commission_event_pools_are_expanded()
     test_farm_task_header_avoids_duplicate_default_title()
     test_today_order_event_text_is_displayed()

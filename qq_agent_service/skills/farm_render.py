@@ -78,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v28'
+RENDER_VERSION = 'v29'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -447,26 +447,26 @@ def render_farm_status_image(
 
     # HUD：玩家信息自适应；右下横向体力条合并恢复信息；左下仅在有游戏信息时显示。
     info_font = _font(18)
-    player_font = _font(20)
-    coin_font = _font(18)
+    player_font = _font(17)
+    coin_font = _font(15)
     player_text = str(user_name or '农场主')
     coin_text = f'农场币：{farm_coins}'
     player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
     coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
-    avatar_size = 50
+    avatar_size = 38
     right_margin = 18
     hud_right = _W - right_margin
-    player_panel_w = min(430, max(210, max(player_w, coin_w) + avatar_size + 96))
-    player_panel_h = 78
+    player_panel_w = min(320, max(168, max(player_w, coin_w) + avatar_size + 72))
+    player_panel_h = 60
     player_panel = (hud_right - player_panel_w, 16, hud_right, 16 + player_panel_h)
     # Stardew-like warm pixel HUD frame: thick orange outer frame + pale inset panels.
     d.rectangle(player_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
     d.rectangle((player_panel[0] + 4, player_panel[1] + 4, player_panel[2] - 4, player_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-    content = (player_panel[0] + 12, player_panel[1] + 10, player_panel[2] - avatar_size - 26, player_panel[3] - 10)
+    content = (player_panel[0] + 9, player_panel[1] + 8, player_panel[2] - avatar_size - 21, player_panel[3] - 8)
     d.rectangle(content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
     split_y = content[1] + (content[3] - content[1]) // 2
     d.line((content[0] + 4, split_y, content[2] - 4, split_y), fill=(198, 112, 28), width=2)
-    avatar_x = player_panel[2] - avatar_size - 12
+    avatar_x = player_panel[2] - avatar_size - 10
     avatar_y = player_panel[1] + (player_panel_h - avatar_size) // 2
     d.rectangle((avatar_x - 4, avatar_y - 4, avatar_x + avatar_size + 4, avatar_y + avatar_size + 4), fill=(126, 65, 18), outline=(90, 45, 12), width=2)
     d.rectangle((avatar_x - 1, avatar_y - 1, avatar_x + avatar_size + 1, avatar_y + avatar_size + 1), fill=(255, 235, 188), outline=(238, 164, 45), width=1)
@@ -480,8 +480,8 @@ def render_farm_status_image(
     else:
         d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
     text_max_w = max(80, content[2] - content[0] - 30)
-    _draw_fit_text(d, (content[0] + 10, content[1] + 5), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
-    _draw_fit_text(d, (content[0] + 10, split_y + 6), coin_text, text_max_w, 18, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=13)
+    _draw_fit_text(d, (content[0] + 8, content[1] + 3), player_text, text_max_w, 17, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+    _draw_fit_text(d, (content[0] + 8, split_y + 4), coin_text, text_max_w, 15, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=12)
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
     energy_label = '体力'
@@ -538,25 +538,23 @@ def render_farm_status_image(
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
     if info_lines:
-        panel_w = 210
-        line_font = _font(16)
+        panel_w = 220
+        line_font = _font(17)
         wrapped: list[str] = []
-        max_chars = 10
-        for raw_line in info_lines[:8]:
+        max_chars = 11
+        for raw_line in info_lines[:4]:
             text = str(raw_line).strip()
-            while text and len(wrapped) < 10:
+            while text and len(wrapped) < 8:
                 wrapped.append(text[:max_chars])
                 text = text[max_chars:]
-        line_h = 22
-        panel_h = min(320, max(240, 42 + len(wrapped) * line_h))
+        line_h = 24
+        panel_h = min(250, max(112, 30 + len(wrapped) * line_h))
         info_panel = (18, _H - panel_h - 16, 18 + panel_w, _H - 16)
-        d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
-        d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-        info_content = (info_panel[0] + 12, info_panel[1] + 12, info_panel[2] - 12, info_panel[3] - 12)
-        d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-        y0 = info_content[1] + 10
-        for idx, line in enumerate(wrapped[:10]):
-            d.text((info_content[0] + 10, y0 + idx * line_h), line, font=line_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
+        d.rounded_rectangle(info_panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
+        d.rounded_rectangle((info_panel[0] + 5, info_panel[1] + 5, info_panel[2] - 5, info_panel[3] - 5), radius=13, fill=(39, 51, 47), outline=(98, 125, 100), width=1)
+        y0 = info_panel[1] + 15
+        for idx, line in enumerate(wrapped[:8]):
+            d.text((info_panel[0] + 14, y0 + idx * line_h), line, font=line_font, fill=(244, 235, 199), stroke_width=1, stroke_fill=(21, 28, 22))
 
     quality = 82
     while True:
