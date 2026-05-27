@@ -84,7 +84,7 @@ _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
 RENDER_VERSION = 'v42'
-LIST_TEMPLATE_VERSION = 'v2'
+LIST_TEMPLATE_VERSION = 'v3'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
