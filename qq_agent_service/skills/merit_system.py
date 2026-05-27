@@ -152,7 +152,10 @@ def _merge_farm_assets(item_summary: str, farm_coin_line: str) -> str:
 
 ASSET_ICON_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'farm' / 'asset_items'
 ASSET_ICON_MANIFEST_PATH = ASSET_ICON_DIR / 'manifest.json'
+CAT_STORE_ICON_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'farm' / 'cat_store_items'
+CAT_STORE_ICON_MANIFEST_PATH = CAT_STORE_ICON_DIR / 'manifest.json'
 _ASSET_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
+_CAT_STORE_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
 
 
 def _asset_icon_manifest() -> dict[str, Any]:
@@ -193,6 +196,60 @@ def _asset_icon_path(item_name: str) -> str:
     except Exception:
         return ''
     return ''
+
+
+def _cat_store_icon_manifest() -> dict[str, Any]:
+    global _CAT_STORE_ICON_MANIFEST_CACHE
+    if _CAT_STORE_ICON_MANIFEST_CACHE is not None:
+        return _CAT_STORE_ICON_MANIFEST_CACHE
+    try:
+        raw = json.loads(CAT_STORE_ICON_MANIFEST_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        raw = {}
+    _CAT_STORE_ICON_MANIFEST_CACHE = raw if isinstance(raw, dict) else {}
+    return _CAT_STORE_ICON_MANIFEST_CACHE
+
+
+def _cat_store_icon_path(item_name: str) -> str:
+    row = _cat_store_icon_manifest().get(str(item_name or '').strip())
+    if not isinstance(row, dict):
+        return ''
+    file_name = str(row.get('file') or '').strip()
+    path = CAT_STORE_ICON_DIR / file_name if file_name else None
+    return str(path) if path and path.exists() else ''
+
+
+def _cat_store_template_rows() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    tag_by_section = {'猫猫投喂': '投喂', '冰室饮品': '饮品', '冰室雪糕': '雪糕', '猫猫玩具': '玩具'}
+    for product in cat_feeding.CAT_FEEDING_PRODUCTS:
+        name = str(product.get('name') or '')
+        section = str(product.get('section') or '猫猫投喂')
+        rows.append({
+            'section': section,
+            'name': name,
+            'meta': str(product.get('note') or ''),
+            'price': f"{int(product.get('price', 0) or 0)} 功勋",
+            'desc': str(product.get('affinity_hint') or ''),
+            'tag': tag_by_section.get(section, section),
+            'owned': '',
+            'icon': _cat_store_icon_path(name),
+        })
+    return rows
+
+
+def _render_cat_store() -> str:
+    try:
+        media_path = render_farm_inventory_template(
+            cat_feeding.CAT_STORE_NAME,
+            _cat_store_template_rows(),
+            subtitle='猫娘道具｜功勋购买',
+            footer='购买 <名称> [数量]，例如：购买 小鱼干 3',
+            columns=2,
+        )
+    except Exception:
+        media_path = ''
+    return f'MEDIA:{media_path}' if media_path else cat_feeding.format_shop()
 
 
 def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
@@ -491,7 +548,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'签到', '每日签到'}:
         return {'handled': True, 'reply': _checkin_removed()}
     if text in {'猫猫士多店', '猫娘道具', '猫娘道具商店', '投喂道具商店', '士多店'}:
-        return {'handled': True, 'reply': cat_feeding.format_shop()}
+        return {'handled': True, 'reply': _render_cat_store()}
     if text in {'铁血军火库', '军火库', '查看商品'}:
         return {'handled': True, 'reply': _fmt_products()}
     if text in {'我的订单', '查看我的订单'}:

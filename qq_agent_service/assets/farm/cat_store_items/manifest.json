@@ -1,0 +1,122 @@
+{
+  "三文鱼小方": {
+    "file": "salmon_cube.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_02"
+  },
+  "冻干": {
+    "file": "freeze_dried.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_01"
+  },
+  "冻柠茶": {
+    "file": "lemon_tea_hk.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_03"
+  },
+  "奶油布丁": {
+    "file": "cream_pudding.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_02"
+  },
+  "小鱼干": {
+    "file": "dried_fish.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_01"
+  },
+  "巧克力新地": {
+    "file": "chocolate_sundae.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "drinks_icecream_01"
+  },
+  "毛线球": {
+    "file": "yarn_ball.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_01"
+  },
+  "深海拼盘": {
+    "file": "seafood_platter.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_03"
+  },
+  "港奶茶": {
+    "file": "milk_tea_hk.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_03"
+  },
+  "激光笔": {
+    "file": "laser_pointer.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_01"
+  },
+  "猫条": {
+    "file": "cat_stick.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_01"
+  },
+  "猫罐头": {
+    "file": "cat_can.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_01"
+  },
+  "猫薄荷饼干": {
+    "file": "catnip_cookie.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_02"
+  },
+  "紫色心情": {
+    "file": "purple_mood.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_02"
+  },
+  "红豆冰": {
+    "file": "red_bean_ice.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "drinks_icecream_01"
+  },
+  "纸箱城堡": {
+    "file": "cardboard_castle.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_02"
+  },
+  "羽毛铃铛": {
+    "file": "feather_bell.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_02"
+  },
+  "草莓雪糕": {
+    "file": "strawberry_icecream.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_01"
+  },
+  "豪华猫饭": {
+    "file": "premium_cat_meal.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_03"
+  },
+  "逗猫棒": {
+    "file": "teaser_wand.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_01"
+  },
+  "金枪鱼罐头": {
+    "file": "tuna_can.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "snacks_02"
+  },
+  "铃铛小鼠": {
+    "file": "bell_mouse.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "toys_02"
+  },
+  "香草雪糕": {
+    "file": "vanilla_cone.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "drinks_icecream_01"
+  },
+  "鸳鸯茶": {
+    "file": "yin_yang.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "drinks_icecream_01"
+  }
+}

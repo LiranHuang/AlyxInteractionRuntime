@@ -46,9 +46,35 @@ def main() -> None:
         old = _patch_state(Path(td))
         try:
             asset_service.change_merit('u-cat', available_delta=10, lifetime_earned_delta=10, reason='seed', tx_type='seed')
-            shop = merit_system.try_handle('猫猫士多店', {'user_id': 'u-cat', 'group_id': 'g1'})
+            captured = {}
+            old_render_cat_store = merit_system.render_farm_inventory_template
+            try:
+                def fake_cat_store_render(title, rows, **kwargs):
+                    captured['title'] = title
+                    captured['rows'] = list(rows)
+                    captured['kwargs'] = dict(kwargs)
+                    return '/tmp/cat_store.jpg'
+                merit_system.render_farm_inventory_template = fake_cat_store_render
+                shop = merit_system.try_handle('猫猫士多店', {'user_id': 'u-cat', 'group_id': 'g1'})
+            finally:
+                merit_system.render_farm_inventory_template = old_render_cat_store
             assert isinstance(shop, dict) and shop.get('handled')
-            shop_reply = str(shop.get('reply') or '')
+            assert shop.get('reply') == 'MEDIA:/tmp/cat_store.jpg'
+            assert captured['title'] == '猫猫士多店'
+            assert captured['kwargs']['columns'] == 2
+            assert captured['rows'][0]['section'] == '猫猫投喂'
+            assert captured['rows'][0]['name'] == '小鱼干'
+            assert captured['rows'][0]['icon']
+            assert any(row['section'] == '猫猫玩具' and row['name'] == '紫色心情' and row['icon'] and '震动棒' in row['meta'] for row in captured['rows'])
+
+            old_render_cat_store = merit_system.render_farm_inventory_template
+            try:
+                merit_system.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+                fallback_shop = merit_system.try_handle('猫猫士多店', {'user_id': 'u-cat', 'group_id': 'g1'})
+            finally:
+                merit_system.render_farm_inventory_template = old_render_cat_store
+            assert isinstance(fallback_shop, dict) and fallback_shop.get('handled')
+            shop_reply = str(fallback_shop.get('reply') or '')
             assert '【猫猫投喂】' in shop_reply
             assert '【猫猫玩具】' in shop_reply
             assert shop_reply.index('【猫猫投喂】') < shop_reply.index('【猫猫玩具】')
@@ -57,7 +83,7 @@ def main() -> None:
             assert '深海拼盘：15 功勋｜金枪鱼、虾仁和鱼籽拼盘' in shop_reply
             assert '逗猫棒：2 功勋｜经典高互动玩具' in shop_reply
             assert '纸箱城堡：9 功勋｜可以占领一整晚的纸箱据点' in shop_reply
-            assert '紫色心情：999 功勋｜神秘的紫色麦克风' in shop_reply
+            assert '紫色心情：999 功勋｜神秘的紫色震动棒' in shop_reply
             assert '购买 <名称> [数量]' in shop_reply
             assert '购买道具 <名称>' not in shop_reply
             assert '这里卖的是猫娘道具' not in shop_reply

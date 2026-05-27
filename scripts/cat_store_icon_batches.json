@@ -1,0 +1,12 @@
+{
+  "model": "openai/gpt-image-2",
+  "target_dir": "qq_agent_service/assets/farm/cat_store_items",
+  "batches": [
+    {"id":"snacks_01","items":["小鱼干","猫条","猫罐头","冻干"]},
+    {"id":"snacks_02","items":["金枪鱼罐头","猫薄荷饼干","三文鱼小方","奶油布丁"]},
+    {"id":"snacks_03","items":["豪华猫饭","深海拼盘","港奶茶","冻柠茶"]},
+    {"id":"drinks_icecream_01","items":["鸳鸯茶","红豆冰","香草雪糕","巧克力新地"]},
+    {"id":"toys_01","items":["草莓雪糕","逗猫棒","毛线球","激光笔"]},
+    {"id":"toys_02","items":["铃铛小鼠","羽毛铃铛","纸箱城堡","紫色心情"]}
+  ]
+}
