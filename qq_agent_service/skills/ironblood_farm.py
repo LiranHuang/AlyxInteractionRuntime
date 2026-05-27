@@ -4673,7 +4673,7 @@ def _logistics_submit(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: di
 
 
 DEX_PAGE_SIZE = 30
-DEX_IMAGE_CANVAS_HEIGHT = 1200
+DEX_IMAGE_CANVAS_HEIGHT = 1400
 
 
 def _dex_page_from_text(text: str) -> int:
