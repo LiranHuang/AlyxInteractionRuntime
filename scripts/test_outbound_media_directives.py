@@ -47,7 +47,7 @@ def test_group_media_directives_are_sent_as_image_segments():
         assert result['success'] is True
         assert len(fake.group_calls) == 1
         _gid, segments = fake.group_calls[0]
-        assert segments[0]['type'] == 'at'
+        assert not any(seg.get('type') == 'at' for seg in segments)
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
         assert 'MEDIA:' not in text
         assert '这些猫猫' in text
@@ -89,6 +89,35 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
         assert str(images[0]['data']['file']).startswith('base64://')
 
 
+def test_group_media_caption_does_not_prepend_mention_segments():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        fake = FakeNapcat()
+        image = Path(td) / 'caption.jpg'
+        image.write_bytes(b'fake-jpg')
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            result = outbound.send_group_reply(
+                '123456',
+                f'图来了\nMEDIA:{image}',
+                source='test_media_caption_no_at',
+                context={'display_name': 'M团 LeonYellow', 'nickname': 'LeonYellow'},
+                mention_user_ids=['534612161'],
+                mention_sender=True,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result['success'] is True
+        _gid, segments = fake.group_calls[0]
+        assert not any(seg.get('type') == 'at' for seg in segments)
+        text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
+        assert text == '图来了'
+        assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
+
+
 def test_private_media_directives_are_sent_as_image_segments():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
@@ -116,5 +145,6 @@ def test_private_media_directives_are_sent_as_image_segments():
 if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
+    test_group_media_caption_does_not_prepend_mention_segments()
     test_private_media_directives_are_sent_as_image_segments()
     print('OK: outbound MEDIA directives verified')

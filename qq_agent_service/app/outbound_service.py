@@ -414,7 +414,10 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
         image_segments = [{'type': 'image', 'data': {'file': path}} for path in media_paths]
-        text_segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender, target_id=str(group_id or ''), is_group=True) if text_body else []
+        # Image/media replies should not prepend QQ @ segments. Some callers pass
+        # mention_user_ids/mention_sender for ordinary text replies; carrying those
+        # into mixed MEDIA segments renders as stray @ text above the image.
+        text_segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=None, mention_sender=False, target_id=str(group_id or ''), is_group=True) if text_body else []
         if bool((context or {}).get('media_first')):
             segments = image_segments + text_segments
         else:
