@@ -82,7 +82,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v41'
+RENDER_VERSION = 'v42'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -671,25 +671,33 @@ def render_farm_status_image(
     if info_lines:
         line_font = _font(16)
         raw_info = info_lines[:4]
-        panel_w = 236
         line_h = 22
-        panel_h = 252
-        info_panel = (18, _H - panel_h - 16, 18 + panel_w, _H - 16)
-        d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
-        d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-        info_content = (info_panel[0] + 12, info_panel[1] + 10, info_panel[2] - 12, info_panel[3] - 10)
-        d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-        y0 = info_content[1] + 10
-        line_max_w = info_content[2] - info_content[0] - 20
-        max_lines = max(1, (info_content[3] - y0 - 8) // line_h)
+        min_panel_w = 156
+        max_panel_w = 308
+        horizontal_chrome = 44
+        content_x_pad = 10
+        longest_line_w = max((_text_size(d, line, line_font, stroke_width=1)[0] for line in raw_info), default=0)
+        panel_w = max(min_panel_w, min(max_panel_w, longest_line_w + horizontal_chrome + content_x_pad * 2))
+        line_max_w = panel_w - horizontal_chrome - content_x_pad * 2
+        max_panel_h = _H - 16 - 112
+        max_lines = max(1, (max_panel_h - 42) // line_h)
         wrapped: list[str] = []
         for raw_line in raw_info:
             remaining = max_lines - len(wrapped)
             if remaining <= 0:
                 break
             wrapped.extend(_wrap_text_by_width(d, raw_line, line_font, line_max_w, max_lines=remaining, stroke_width=1))
-        for idx, line in enumerate(wrapped[:max_lines]):
-            _draw_fit_text(d, (info_content[0] + 10, y0 + idx * line_h), line, line_max_w, 16, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=12)
+        if not wrapped:
+            wrapped = ['']
+        panel_h = min(max_panel_h, max(62, 42 + len(wrapped) * line_h))
+        info_panel = (18, _H - panel_h - 16, 18 + panel_w, _H - 16)
+        d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+        d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
+        info_content = (info_panel[0] + 12, info_panel[1] + 10, info_panel[2] - 12, info_panel[3] - 10)
+        d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
+        y0 = info_content[1] + 10
+        for idx, line in enumerate(wrapped):
+            _draw_fit_text(d, (info_content[0] + content_x_pad, y0 + idx * line_h), line, line_max_w, 16, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=12)
 
     quality = 82
     while True:
