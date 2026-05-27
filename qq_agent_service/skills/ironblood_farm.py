@@ -1778,8 +1778,7 @@ def _fishing_scene_hud_reply(user_id: str, u: dict[str, Any], spot_name: str, in
         bg_path = fishing_scene_background_path(scene, str(weather), '')
     except Exception:
         bg_path = None
-    scene_name = str(FISHING_SCENES.get(scene, {}).get('name') or spot_name)
-    weather_desc = f'{desc}｜钓点：{scene_name}' if desc else f'钓点：{scene_name}'
+    weather_desc = str(desc or '')
     try:
         media_path = render_farm_status_image(
             user_id=str(user_id or ''),
