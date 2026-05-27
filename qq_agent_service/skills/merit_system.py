@@ -252,6 +252,18 @@ def _render_cat_store() -> str:
     return f'MEDIA:{media_path}' if media_path else cat_feeding.format_shop()
 
 
+def _asset_display_description(item_id: str, name: str, category: str) -> str:
+    desc = warehouse_item_description(str(item_id or '')).strip()
+    if desc:
+        return desc
+    cat = str(category or '').strip()
+    if cat == '铁血农场':
+        return '铁血农场道具，可在农场系统中使用、出售或提交委托'
+    if cat and cat != '其他':
+        return f'{cat}道具'
+    return str(name or '资产道具')
+
+
 def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
     try:
         row = get_warehouse(user_id)
@@ -273,7 +285,7 @@ def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
             'name': name,
             'meta': f'持有 {count}',
             'price': '',
-            'desc': warehouse_item_description(str(item_id)) or str(item_id),
+            'desc': _asset_display_description(str(item_id), name, category),
             'tag': '资产',
             'owned': f'×{count}',
             'icon': _asset_icon_path(name),

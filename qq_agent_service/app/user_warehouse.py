@@ -47,23 +47,24 @@ for _item_id, _name in CAT_FEEDING_NAMES_BY_ID.items():
     ITEM_CATALOG[_item_id] = {'name': _name, 'category': CAT_FEEDING_CATEGORY}
 
 for _name in ('小麦', '土豆', '番茄', '玉米', '南瓜', '草莓', '铁血辣椒', '银叶白菜', '黄金麦穗', '水稻', '胡萝卜', '甜菜', '军需豆'):
-    ITEM_CATALOG[f'farm:seed:{_name}'] = {'name': f'{_name}种子', 'category': FARM_CATEGORY}
-    ITEM_CATALOG[f'farm:crop:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
+    ITEM_CATALOG[f'farm:seed:{_name}'] = {'name': f'{_name}种子', 'category': FARM_CATEGORY, 'desc': f'可在铁血农场播种，成熟后收获{_name}'}
+    ITEM_CATALOG[f'farm:crop:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': f'铁血农场收成，可出售、加工或提交委托'}
     for _quality in ('优质', '精品', '极品'):
-        ITEM_CATALOG[f'farm:cropq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': FARM_CATEGORY}
+        ITEM_CATALOG[f'farm:cropq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': FARM_CATEGORY, 'desc': f'{_quality}品质农场收成，出售价值更高'}
 FARM_RARE_FISH = {'铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'}
 FARM_MUTATED_CROPS = {'金芒小麦', '爆裂玉米', '巨型南瓜', '水晶草莓', '月光稻', '装甲胡萝卜', '赤晶甜菜', '铁血军需豆'}
 
 for _name in FARM_MUTATED_CROPS:
-    ITEM_CATALOG[f'farm:cropm:{_name}'] = {'name': _name, 'category': SPECIAL_CATEGORY}
+    ITEM_CATALOG[f'farm:cropm:{_name}'] = {'name': _name, 'category': SPECIAL_CATEGORY, 'desc': '稀有变异作物，可收藏、出售或用于高阶委托'}
 
 for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'):
     _category = SPECIAL_CATEGORY if _name in FARM_RARE_FISH else FARM_CATEGORY
-    ITEM_CATALOG[f'farm:fish:{_name}'] = {'name': _name, 'category': _category}
+    _desc = '稀有渔获，可收藏、出售或提交特殊委托' if _name in FARM_RARE_FISH else '农场钓鱼渔获，可出售、加工或提交委托'
+    ITEM_CATALOG[f'farm:fish:{_name}'] = {'name': _name, 'category': _category, 'desc': _desc}
     for _quality in ('优质', '精品', '极品'):
-        ITEM_CATALOG[f'farm:fishq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': _category}
+        ITEM_CATALOG[f'farm:fishq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': _category, 'desc': f'{_quality}品质渔获，出售价值更高'}
 for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
-    ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
+    ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': '钓鱼捞起的杂物，可出售或用于部分委托'}
 for _name in ('高级鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
     ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}
 for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包', '军需饭团', '胡萝卜浓汤', '甜菜糖浆', '铁血豆罐头', '突击口粮'):
