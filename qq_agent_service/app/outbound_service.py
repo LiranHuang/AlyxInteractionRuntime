@@ -188,6 +188,8 @@ def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = N
     if display_names:
         for d in display_names:
             dn = str(d or '').strip()
+            if dn and s == f'@{dn}':
+                return '', True
             if dn and s.startswith(f'@{dn} '):
                 return s[len(dn) + 2:].lstrip(), True
     # strip only leading plain @xxx prefix; keep body @ mentions untouched
@@ -397,7 +399,13 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
         current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
         display_names.extend([current_speaker.get('display_name'), current_speaker.get('card'), current_speaker.get('nickname')])
-        text_body, stripped = strip_leading_plain_at_prefix(text_body, display_names=display_names)
+        stripped = False
+        while text_body:
+            next_text, did_strip = strip_leading_plain_at_prefix(text_body, display_names=display_names)
+            if not did_strip or next_text == text_body:
+                break
+            text_body = next_text
+            stripped = True
         if stripped:
             audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
@@ -407,10 +415,6 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
         image_segments = [{'type': 'image', 'data': {'file': path}} for path in media_paths]
         text_segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender, target_id=str(group_id or ''), is_group=True) if text_body else []
-        if not text_body:
-            for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
-                text_segments.append({'type': 'at', 'data': {'qq': str(uid)}})
-                text_segments.append({'type': 'text', 'data': {'text': ' '}})
         if bool((context or {}).get('media_first')):
             segments = image_segments + text_segments
         else:

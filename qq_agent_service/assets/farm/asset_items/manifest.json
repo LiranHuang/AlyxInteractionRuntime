@@ -1,0 +1,172 @@
+{
+  "偷牛卡": {
+    "file": "niuniu_steal_card.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "junk_01"
+  },
+  "军需豆": {
+    "file": "crop_military_bean.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_03"
+  },
+  "军需面包": {
+    "file": "processed_military_bread.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_01"
+  },
+  "南瓜": {
+    "file": "crop_pumpkin.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_02"
+  },
+  "土豆": {
+    "file": "crop_potato.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_01"
+  },
+  "小麦": {
+    "file": "crop_wheat.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_01"
+  },
+  "战地炖菜": {
+    "file": "processed_battle_stew.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_01"
+  },
+  "护裆": {
+    "file": "niuniu_guard.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "misc_01"
+  },
+  "放大镜": {
+    "file": "niuniu_magnifier.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "misc_01"
+  },
+  "旧战报": {
+    "file": "junk_old_report.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "junk_01"
+  },
+  "旧靴子": {
+    "file": "junk_old_boot.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "junk_01"
+  },
+  "月光稻": {
+    "file": "rare_moon_rice.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rare_01"
+  },
+  "极品军需豆": {
+    "file": "crop_military_bean_legendary.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_03"
+  },
+  "极品鲫鱼": {
+    "file": "fish_crucian_legendary.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_02"
+  },
+  "水晶草莓": {
+    "file": "rare_crystal_strawberry.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rare_01"
+  },
+  "水稻": {
+    "file": "crop_rice.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_02"
+  },
+  "炎夏鱼王": {
+    "file": "rare_summer_fish_king.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rare_01"
+  },
+  "爆裂玉米": {
+    "file": "rare_burst_corn.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rare_01"
+  },
+  "玉米": {
+    "file": "crop_corn.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_01"
+  },
+  "甜菜": {
+    "file": "crop_beet.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_03"
+  },
+  "番茄": {
+    "file": "crop_tomato.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_01"
+  },
+  "胡萝卜": {
+    "file": "crop_carrot.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_02"
+  },
+  "草莓": {
+    "file": "crop_strawberry.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_02"
+  },
+  "螺丝": {
+    "file": "junk_screw.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "junk_01"
+  },
+  "补给箱": {
+    "file": "junk_supply_crate.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_01"
+  },
+  "装甲鲟鱼": {
+    "file": "fish_armored_sturgeon.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_02"
+  },
+  "铁血豆罐头": {
+    "file": "processed_ironblood_beans.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_01"
+  },
+  "铁血辣椒": {
+    "file": "crop_iron_chili.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "crops_03"
+  },
+  "银鳞鱼": {
+    "file": "fish_silver.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_02"
+  },
+  "锦鲤": {
+    "file": "fish_koi.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_02"
+  },
+  "鲈鱼": {
+    "file": "fish_bass.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_01"
+  },
+  "鲤鱼": {
+    "file": "fish_carp.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_01"
+  },
+  "鲫鱼": {
+    "file": "fish_crucian.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_01"
+  },
+  "鳗鱼": {
+    "file": "fish_eel.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_01"
+  }
+}

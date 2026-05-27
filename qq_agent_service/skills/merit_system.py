@@ -150,11 +150,44 @@ def _merge_farm_assets(item_summary: str, farm_coin_line: str) -> str:
     return f'{farm_block}\n{text.replace("【铁血农场】", "【农场仓库】")}'
 
 
+ASSET_ICON_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'farm' / 'asset_items'
+ASSET_ICON_MANIFEST_PATH = ASSET_ICON_DIR / 'manifest.json'
+_ASSET_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
+
+
+def _asset_icon_manifest() -> dict[str, Any]:
+    global _ASSET_ICON_MANIFEST_CACHE
+    if _ASSET_ICON_MANIFEST_CACHE is not None:
+        return _ASSET_ICON_MANIFEST_CACHE
+    try:
+        raw = json.loads(ASSET_ICON_MANIFEST_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        raw = {}
+    _ASSET_ICON_MANIFEST_CACHE = raw if isinstance(raw, dict) else {}
+    return _ASSET_ICON_MANIFEST_CACHE
+
+
+def _asset_base_icon_name(item_name: str) -> str:
+    text = str(item_name or '').strip()
+    for prefix in ('优质', '精品', '极品'):
+        if text.startswith(prefix) and len(text) > len(prefix):
+            return text[len(prefix):]
+    return text
+
+
 def _asset_icon_path(item_name: str) -> str:
+    name = str(item_name or '').strip()
+    for key in (name, _asset_base_icon_name(name)):
+        row = _asset_icon_manifest().get(key)
+        if isinstance(row, dict):
+            file_name = str(row.get('file') or '').strip()
+            path = ASSET_ICON_DIR / file_name if file_name else None
+            if path and path.exists():
+                return str(path)
     try:
         from qq_agent_service.skills import ironblood_farm
         if hasattr(ironblood_farm, '_shop_icon_path'):
-            path = ironblood_farm._shop_icon_path(str(item_name or ''))
+            path = ironblood_farm._shop_icon_path(name)
             if path:
                 return path
     except Exception:

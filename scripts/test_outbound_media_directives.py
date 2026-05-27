@@ -71,6 +71,8 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
                 f'@M团 LeonYellow MEDIA:{image}',
                 source='test_inline_media_after_segment_prefix',
                 context={'display_name': 'M团 LeonYellow'},
+                mention_user_ids=['534612161'],
+                mention_sender=True,
             )
         finally:
             outbound.get_napcat_client = old_client
@@ -78,8 +80,10 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
         assert result['success'] is True
         assert len(fake.group_calls) == 1
         _gid, segments = fake.group_calls[0]
+        assert not any(seg.get('type') == 'at' for seg in segments)
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
         assert 'MEDIA:' not in text
+        assert text == ''
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         assert str(images[0]['data']['file']).startswith('base64://')
