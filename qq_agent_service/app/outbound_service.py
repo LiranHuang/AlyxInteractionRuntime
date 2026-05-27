@@ -21,6 +21,7 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 DEFAULT_TTL_SECONDS = 3
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
+MEDIA_DIRECTIVE_INLINE_RE = re.compile(r'MEDIA\s*:\s*(?:"([^"]+)"|\'([^\']+)\'|(\S+))', re.IGNORECASE)
 AFFINITY_DEFAULT_SCORE = 50
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
@@ -54,12 +55,27 @@ def _split_media_directives(text: str) -> tuple[str, list[str]]:
     media_paths: list[str] = []
     for line in str(text or '').splitlines():
         m = MEDIA_DIRECTIVE_RE.match(line)
-        if not m:
-            kept_lines.append(line)
+        if m:
+            value = str(m.group(1) or '').strip().strip('\"\'')
+            if value:
+                media_paths.append(value)
             continue
-        value = str(m.group(1) or '').strip().strip('\"\'')
-        if value:
-            media_paths.append(value)
+        last = 0
+        parts: list[str] = []
+        for inline in MEDIA_DIRECTIVE_INLINE_RE.finditer(line):
+            value = next((str(group or '').strip() for group in inline.groups() if str(group or '').strip()), '')
+            if not value:
+                continue
+            media_paths.append(value.strip('\"\''))
+            parts.append(line[last:inline.start()])
+            last = inline.end()
+        if last:
+            parts.append(line[last:])
+            cleaned_line = ' '.join(''.join(parts).strip().split())
+            if cleaned_line:
+                kept_lines.append(cleaned_line)
+        else:
+            kept_lines.append(line)
     cleaned = '\n'.join(kept_lines).strip()
     return cleaned, media_paths
 
