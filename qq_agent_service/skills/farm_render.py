@@ -82,7 +82,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v40'
+RENDER_VERSION = 'v41'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -310,6 +310,21 @@ def _draw_scarecrows(img, count: int = 0) -> None:
         tile = sprite.copy()
         tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
         img.paste(tile, (int(x - tile.width / 2), int(y - tile.height)), tile)
+
+
+def _draw_locked_field_signs(img, purchased_slots: set[int]) -> None:
+    sprite = _load_scenery_sprite('locked_field_sign')
+    if sprite is None:
+        return
+    for slot in range(1, 7):
+        if slot in purchased_slots:
+            continue
+        fx, fy = _SLOT_FRAC[slot]
+        cx, cy = int(_W * fx), int(_H * fy)
+        tile = sprite.copy()
+        tile.thumbnail((58, 82), Image.Resampling.LANCZOS)
+        img.paste(tile, (int(cx - tile.width / 2), int(cy - tile.height + 22)), tile)
+
 
 def _normalise_terrain(value: str) -> str:
     text = str(value or '').strip().lower()
@@ -554,8 +569,10 @@ def render_farm_status_image(
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
 
-    # 作物与稻草人先作为场景物件绘制；阴天/雨天滤镜随后覆盖它们，HUD 最后绘制。
+    # 作物、未购买农田标识与稻草人先作为场景物件绘制；阴天/雨天滤镜随后覆盖它们，HUD 最后绘制。
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
+    purchased_slots = {int(x.get('slot', 0) or 0) for x in fields if int(x.get('slot', 0) or 0) > 0}
+    _draw_locked_field_signs(img, purchased_slots)
     crop_font = _font(19)
     time_font = _font(18)
     sprite_size = int(_H * 0.10)
