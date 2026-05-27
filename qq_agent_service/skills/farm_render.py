@@ -804,31 +804,42 @@ def _draw_line_panel(d, box: tuple[int, int, int, int], lines: list[str], *, fon
 def _draw_center_item_panel(img, d, panel: dict[str, Any]) -> None:
     if not isinstance(panel, dict) or not panel:
         return
-    size = 238
-    box = ((_W - size) // 2, 154, (_W + size) // 2, 154 + size)
-    content = _draw_stardew_text_panel(d, box)
     title = str(panel.get('title') or '').strip()
     subtitle = str(panel.get('subtitle') or '').strip()
+    lines = [str(x).strip() for x in (panel.get('lines') or []) if str(x).strip()]
     icon_path = Path(str(panel.get('icon_path') or '')) if str(panel.get('icon_path') or '').strip() else None
     title_font = _font(20)
-    small_font = _font(15)
-    icon_box = (content[0] + 58, content[1] + 18, content[2] - 58, content[1] + 118)
+    sub_font = _font(15)
+    line_font = _font(15)
+    raw_texts = [title, subtitle] + lines[:2]
+    widest = max((_text_size(d, text, title_font if idx == 0 else sub_font, stroke_width=1)[0] for idx, text in enumerate(raw_texts) if text), default=120)
+    panel_w = max(218, min(330, widest + 52))
+    icon_h = 94 if icon_path and icon_path.exists() else 72
+    text_rows = (1 if title else 0) + (1 if subtitle else 0) + min(2, len(lines))
+    panel_h = max(178, min(278, 44 + icon_h + text_rows * 24))
+    box = ((_W - panel_w) // 2, 156, (_W + panel_w) // 2, 156 + panel_h)
+    content = _draw_stardew_text_panel(d, box)
+    icon_box = (content[0] + (content[2] - content[0] - 104) // 2, content[1] + 14, content[0] + (content[2] - content[0] + 104) // 2, content[1] + 14 + icon_h)
     if icon_path and icon_path.exists():
         try:
             icon = Image.open(icon_path).convert('RGBA')
-            icon.thumbnail((96, 96), Image.Resampling.LANCZOS)
+            icon.thumbnail((96, max(70, icon_h - 6)), Image.Resampling.LANCZOS)
             img.paste(icon, (icon_box[0] + (icon_box[2] - icon_box[0] - icon.width) // 2, icon_box[1] + (icon_box[3] - icon_box[1] - icon.height) // 2), icon)
         except Exception:
             d.rounded_rectangle(icon_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
     else:
         d.rounded_rectangle(icon_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
     max_w = max(80, content[2] - content[0] - 20)
-    _draw_fit_text(d, (content[0] + 10, content[1] + 126), title, max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
-    _draw_fit_text(d, (content[0] + 10, content[1] + 153), subtitle, max_w, 15, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=10)
-    lines = [str(x).strip() for x in (panel.get('lines') or []) if str(x).strip()]
-    y0 = content[1] + 178
-    for idx, line in enumerate(lines[:2]):
-        _draw_fit_text(d, (content[0] + 10, y0 + idx * 20), line, max_w, 15, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=10)
+    y = icon_box[3] + 8
+    if title:
+        _draw_fit_text(d, (content[0] + 10, y), title, max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+        y += 26
+    if subtitle:
+        _draw_fit_text(d, (content[0] + 10, y), subtitle, max_w, 15, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=10)
+        y += 22
+    for line in lines[:2]:
+        _draw_fit_text(d, (content[0] + 10, y), line, max_w, 15, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=10)
+        y += 20
 
 def render_farm_status_image(
     user_id: str,
@@ -1001,7 +1012,7 @@ def render_farm_status_image(
 
     equip_lines = [str(line).strip() for line in (right_info_lines or []) if str(line).strip()]
     if equip_lines:
-        _draw_line_panel(d, (_W - 338, 142, _W - 18, 382), equip_lines[:8], font_size=15, max_lines=8)
+        _draw_line_panel(d, (_W - 338, _H - 236, _W - 18, _H - 78), equip_lines[:8], font_size=15, max_lines=8)
     _draw_center_item_panel(img, d, center_item_panel or {})
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]

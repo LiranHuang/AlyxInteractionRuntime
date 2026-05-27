@@ -3751,11 +3751,12 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     bait_line = f'\n{bait_effect}' if bait_effect else ''
     chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
     chum_line = f'\n{chum_effect}' if chum_effect else ''
-    catch_note = f'钓到 {item_name}×{qty}' + ('｜鱼王上钩！' if item_name in FISH_KING_NAMES else '') + ('｜首次解锁图鉴！' if first else '')
+    catch_note = f'钓到 {item_name}' + ('｜鱼王上钩！' if item_name in FISH_KING_NAMES else '') + ('｜首次解锁图鉴！' if first else '')
+    quality_size_text = f'品质：{quality if pool is FISH else "杂物"}' + (f'｜{record_text.strip("｜")}' if record_text else '')
     catch_panel = _fishing_catch_panel(
         catch_note,
-        f'品质：{quality if pool is FISH else "杂物"}',
-        [record_text.strip('｜') if record_text else '', f'数量：{qty}'],
+        quality_size_text,
+        [],
         icon_name=item_name,
     )
     equipment = _fishing_equipment_lines(rod_label, bait_name or '', chum_bait or '', fishing_level, fishing_exp)
