@@ -374,8 +374,8 @@ def test_fishing_chum_specs_change_probabilities_without_new_drop_table() -> Non
     assert int(premium_spec.get('quality_bonus') or 0) == 2
     assert round(ironblood_farm._fish_empty_rate(chum_spec={}), 2) == 0.80
     assert round(ironblood_farm._fish_empty_rate(bait_name='普通鱼饵', chum_spec={}), 2) == 0.20
-    assert round(ironblood_farm._fish_empty_rate(chum_spec=normal_spec), 2) == 0.72
-    assert round(ironblood_farm._fish_empty_rate(bait_name='高级鱼饵', chum_spec=premium_spec), 2) == 0.14
+    assert round(ironblood_farm._fish_empty_rate(chum_spec=normal_spec), 2) == 0.40
+    assert round(ironblood_farm._fish_empty_rate(bait_name='高级鱼饵', chum_spec=premium_spec), 2) == 0.06
 
 
 def test_farm_rank_includes_fishing_boards() -> None:
