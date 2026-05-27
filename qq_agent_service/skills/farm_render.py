@@ -744,6 +744,7 @@ def render_farm_status_image(
     time_period: str = '',
     game_info_lines: list[str] | None = None,
     scarecrow_count: int = 0,
+    player_status_text: str = '',
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -753,7 +754,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
     scarecrows = max(0, min(4, int(scarecrow_count or 0)))
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -808,8 +809,10 @@ def render_farm_status_image(
     coin_font = _font(18)
     player_text = str(user_name or '农场主')
     coin_text = f'农场币：{farm_coins}'
+    status_text = str(player_status_text or '').strip()
+    coin_status_text = f'{coin_text}｜{status_text}' if status_text else coin_text
     player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
-    coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
+    coin_w, _coin_h = _text_size(d, coin_status_text, coin_font, stroke_width=1)
     avatar_size = 50
     right_margin = 18
     hud_right = _W - right_margin
@@ -838,7 +841,7 @@ def render_farm_status_image(
         d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
     text_max_w = max(80, content[2] - content[0] - 30)
     _draw_fit_text(d, (content[0] + 10, content[1] + 5), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
-    _draw_fit_text(d, (content[0] + 10, split_y + 6), coin_text, text_max_w, 18, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=13)
+    _draw_fit_text(d, (content[0] + 10, split_y + 6), coin_status_text, text_max_w, 18, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=12)
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
     energy_label = '体力'

@@ -1629,6 +1629,14 @@ def _scarecrow_count(u: dict[str, Any]) -> int:
     return min(SCARECROW_MAX_STACKS, max(0, int((u or {}).setdefault('permanent', {}).get('稻草人', 0) or 0)))
 
 
+def _player_status_text(u: dict[str, Any]) -> str:
+    spec = _specialization(u) or '未选择'
+    skill = _specialized_skill(u)
+    if skill:
+        return f'{spec}Lv{_skill_level(u, skill)}'
+    return f'{spec}Lv0'
+
+
 def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
     try:
@@ -1647,6 +1655,7 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
             terrain=_terrain_key(u),
             game_info_lines=info_lines,
             scarecrow_count=_scarecrow_count(u),
+            player_status_text=_player_status_text(u),
         )
     except Exception:
         media_path = ''
@@ -1746,6 +1755,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             energy_recover_text=_energy_next_recover_text(u),
             terrain=_terrain_key(u),
             scarecrow_count=_scarecrow_count(u),
+            player_status_text=_player_status_text(u),
         )
     except Exception:
         media_path = ''
