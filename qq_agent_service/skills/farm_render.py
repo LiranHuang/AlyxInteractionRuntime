@@ -83,7 +83,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v48'
+RENDER_VERSION = 'v49'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
