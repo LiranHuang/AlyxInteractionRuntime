@@ -756,6 +756,60 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
         _draw_fit_text(d, (text_x, desc_y + idx * desc_line_h), line, text_max_w, 13, (220, 230, 212), (21, 28, 22), stroke_width=1, min_size=10)
 
 
+
+def _draw_stardew_text_panel(d, box: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    d.rectangle(box, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+    d.rectangle((box[0] + 4, box[1] + 4, box[2] - 4, box[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
+    content = (box[0] + 12, box[1] + 10, box[2] - 12, box[3] - 10)
+    d.rectangle(content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
+    return content
+
+
+def _draw_line_panel(d, box: tuple[int, int, int, int], lines: list[str], *, font_size: int = 16, max_lines: int = 7) -> None:
+    content = _draw_stardew_text_panel(d, box)
+    font = _font(font_size)
+    line_h = font_size + 6
+    max_w = max(40, content[2] - content[0] - 20)
+    wrapped: list[str] = []
+    for raw in [str(x).strip() for x in lines if str(x).strip()]:
+        remaining = max_lines - len(wrapped)
+        if remaining <= 0:
+            break
+        wrapped.extend(_wrap_text_by_width(d, raw, font, max_w, max_lines=remaining, stroke_width=1))
+    y0 = content[1] + 10
+    for idx, line in enumerate(wrapped[:max_lines]):
+        _draw_fit_text(d, (content[0] + 10, y0 + idx * line_h), line, max_w, font_size, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=11)
+
+
+def _draw_center_item_panel(img, d, panel: dict[str, Any]) -> None:
+    if not isinstance(panel, dict) or not panel:
+        return
+    size = 238
+    box = ((_W - size) // 2, 154, (_W + size) // 2, 154 + size)
+    content = _draw_stardew_text_panel(d, box)
+    title = str(panel.get('title') or '').strip()
+    subtitle = str(panel.get('subtitle') or '').strip()
+    icon_path = Path(str(panel.get('icon_path') or '')) if str(panel.get('icon_path') or '').strip() else None
+    title_font = _font(20)
+    small_font = _font(15)
+    icon_box = (content[0] + 58, content[1] + 18, content[2] - 58, content[1] + 118)
+    if icon_path and icon_path.exists():
+        try:
+            icon = Image.open(icon_path).convert('RGBA')
+            icon.thumbnail((96, 96), Image.Resampling.LANCZOS)
+            img.paste(icon, (icon_box[0] + (icon_box[2] - icon_box[0] - icon.width) // 2, icon_box[1] + (icon_box[3] - icon_box[1] - icon.height) // 2), icon)
+        except Exception:
+            d.rounded_rectangle(icon_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
+    else:
+        d.rounded_rectangle(icon_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
+    max_w = max(80, content[2] - content[0] - 20)
+    _draw_fit_text(d, (content[0] + 10, content[1] + 126), title, max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+    _draw_fit_text(d, (content[0] + 10, content[1] + 153), subtitle, max_w, 15, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=10)
+    lines = [str(x).strip() for x in (panel.get('lines') or []) if str(x).strip()]
+    y0 = content[1] + 178
+    for idx, line in enumerate(lines[:2]):
+        _draw_fit_text(d, (content[0] + 10, y0 + idx * 20), line, max_w, 15, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=10)
+
 def render_farm_status_image(
     user_id: str,
     user_name: str,
@@ -777,6 +831,8 @@ def render_farm_status_image(
     background_path: str = '',
     draw_fields: bool = True,
     npc_portrait_path: str = '',
+    right_info_lines: list[str] | None = None,
+    center_item_panel: dict[str, Any] | None = None,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -786,7 +842,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or ''), str(right_info_lines or []), str(center_item_panel or {})] + [str(line or '') for line in (game_info_lines or [])[:8]]
     scarecrows = max(0, min(4, int(scarecrow_count or 0)))
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -922,6 +978,11 @@ def render_farm_status_image(
     x += bar_w + 18
     _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (244, 235, 199), (21, 28, 22), stroke_width=1, min_size=13)
 
+
+    equip_lines = [str(line).strip() for line in (right_info_lines or []) if str(line).strip()]
+    if equip_lines:
+        _draw_line_panel(d, (_W - 338, 142, _W - 18, 382), equip_lines[:8], font_size=15, max_lines=8)
+    _draw_center_item_panel(img, d, center_item_panel or {})
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
     if info_lines:

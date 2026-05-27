@@ -1748,7 +1748,27 @@ def _npc_event_hud_reply(user_id: str, u: dict[str, Any], npc: str, info_lines: 
     return '\n'.join(info_lines)[:1000]
 
 
-def _fishing_scene_hud_reply(user_id: str, u: dict[str, Any], spot_name: str, info_lines: list[str]) -> str:
+def _fishing_equipment_lines(rod_label: str, bait_name: str, chum_bait: str, fishing_level: int, fishing_exp: int) -> list[str]:
+    chum_text = f'{chum_bait} 打窝中' if str(chum_bait or '').strip() else '未打窝'
+    return [
+        '【钓鱼装备】',
+        f'鱼竿：{rod_label or "无竿"}',
+        f'鱼饵：{bait_name or "无饵"}',
+        f'打窝：{chum_text}',
+        f'技能：钓鱼Lv{int(fishing_level or 0)}({int(fishing_exp or 0)})',
+    ]
+
+
+def _fishing_catch_panel(title: str, subtitle: str = '', lines: list[str] | None = None, icon_name: str = '') -> dict[str, Any]:
+    return {
+        'title': str(title or ''),
+        'subtitle': str(subtitle or ''),
+        'lines': [str(x) for x in (lines or []) if str(x).strip()],
+        'icon_path': _asset_icon_path(icon_name) if icon_name else '',
+    }
+
+
+def _fishing_scene_hud_reply(user_id: str, u: dict[str, Any], spot_name: str, info_lines: list[str], *, equipment_lines: list[str] | None = None, catch_panel: dict[str, Any] | None = None) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
     spot = FISHING_SPOTS.get(_normalize_fishing_spot(spot_name), FISHING_SPOTS['池塘'])
     scene = str(spot.get('scene') or 'pond')
@@ -1778,6 +1798,8 @@ def _fishing_scene_hud_reply(user_id: str, u: dict[str, Any], spot_name: str, in
             achievement_title=_title(u),
             background_path=str(bg_path or ''),
             draw_fields=False,
+            right_info_lines=equipment_lines or [],
+            center_item_panel=catch_panel or {},
         )
     except Exception:
         media_path = ''
@@ -3618,19 +3640,16 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
         chum_line = f'\n{chum_effect}' if chum_effect else ''
         lines = [
-            f'【钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}',
-            '鱼线断开，本轮没有收获。',
-            f'熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低',
             f'事件：{event}',
             '奖励：无',
         ]
-        if spot_hint:
-            lines.append(spot_hint)
+        catch_panel = _fishing_catch_panel('鱼线断开', '本轮没有收获', ['断线率随熟练度降低'])
+        equipment = _fishing_equipment_lines(rod_label, bait_name or '', chum_bait or '', fishing_level, fishing_exp)
         if bait_effect:
-            lines.append(bait_effect)
+            equipment.append(bait_effect)
         if chum_effect:
-            lines.append(chum_effect)
-        return _fishing_scene_hud_reply(uid, u, spot_name, lines)
+            equipment.append(chum_effect)
+        return _fishing_scene_hud_reply(uid, u, spot_name, lines, equipment_lines=equipment, catch_panel=catch_panel)
     empty_rate = _fish_empty_rate(bait_name=bait_name if bait_spec else '', chum_spec=chum_spec)
     if random.SystemRandom().random() < empty_rate:
         consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
@@ -3645,18 +3664,15 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
         chum_line = f'\n{chum_effect}' if chum_effect else ''
         lines = [
-            f'【钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}',
-            '一无所获，空军收竿。',
-            f'熟练度：Lv{fishing_level}({fishing_exp})｜空军率：{empty_rate * 100:.1f}%',
             '奖励：无',
         ]
-        if spot_hint:
-            lines.append(spot_hint)
+        catch_panel = _fishing_catch_panel('一无所获', '空军收竿', [f'空军率：{empty_rate * 100:.1f}%'])
+        equipment = _fishing_equipment_lines(rod_label, bait_name or '', chum_bait or '', fishing_level, fishing_exp)
         if bait_effect:
-            lines.append(bait_effect)
+            equipment.append(bait_effect)
         if chum_effect:
-            lines.append(chum_effect)
-        return _fishing_scene_hud_reply(uid, u, spot_name, lines)
+            equipment.append(chum_effect)
+        return _fishing_scene_hud_reply(uid, u, spot_name, lines, equipment_lines=equipment, catch_panel=catch_panel)
     tide = _maybe_start_fishing_tide(data, spot_name)
     tide_target = str(tide.get('fish') or '') if tide and str(tide.get('spot') or '') == spot_name else ''
     king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * float(chum_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
@@ -3737,10 +3753,14 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
     chum_line = f'\n{chum_effect}' if chum_effect else ''
     catch_note = f'钓到 {item_name}×{qty}' + ('｜鱼王上钩！' if item_name in FISH_KING_NAMES else '') + ('｜首次解锁图鉴！' if first else '')
-    lines = [
-        f'【钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}',
+    catch_panel = _fishing_catch_panel(
         catch_note,
-        f'熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}',
+        f'品质：{quality if pool is FISH else "杂物"}',
+        [record_text.strip('｜') if record_text else '', f'数量：{qty}'],
+        icon_name=item_name,
+    )
+    equipment = _fishing_equipment_lines(rod_label, bait_name or '', chum_bait or '', fishing_level, fishing_exp)
+    lines = [
         f'事件：{event}',
     ]
     if tide_target:
@@ -3751,14 +3771,12 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         lines.append(str(reward_text))
     if adventure_text:
         lines.append(str(adventure_text))
-    if spot_hint:
-        lines.append(spot_hint)
     if bait_effect:
-        lines.append(bait_effect)
+        equipment.append(bait_effect)
     if chum_effect:
-        lines.append(chum_effect)
+        equipment.append(chum_effect)
     lines.append(energy_text)
-    return _fishing_scene_hud_reply(uid, u, spot_name, lines)
+    return _fishing_scene_hud_reply(uid, u, spot_name, lines, equipment_lines=equipment, catch_panel=catch_panel)
 
 
 def _scarecrow_price(owned_count: int) -> int:

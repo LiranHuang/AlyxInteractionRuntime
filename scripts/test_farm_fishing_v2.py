@@ -5,8 +5,14 @@ from qq_agent_service.skills import ironblood_farm
 
 _ORIGINAL_FISHING_SCENE_HUD_REPLY = ironblood_farm._fishing_scene_hud_reply
 
-def _text_fishing_scene_hud(_uid, _user, _spot, lines):
-    return '\n'.join(str(x) for x in lines if str(x).strip())
+def _text_fishing_scene_hud(_uid, _user, _spot, lines, *, equipment_lines=None, catch_panel=None):
+    extra = []
+    if isinstance(catch_panel, dict):
+        extra.extend([catch_panel.get('title', ''), catch_panel.get('subtitle', '')])
+        extra.extend(catch_panel.get('lines') or [])
+    extra.extend(equipment_lines or [])
+    extra.extend(lines or [])
+    return '\n'.join(str(x) for x in extra if str(x).strip())
 
 ironblood_farm._fishing_scene_hud_reply = _text_fishing_scene_hud
 
@@ -74,8 +80,8 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm._warehouse_count = original_count
         ironblood_farm.random.SystemRandom = original_random
-    assert '深水区｜夜光鱼饵｜铁制鱼竿' in reply
-    assert '其他钓点：池塘、河湾、废弃码头。发送“钓鱼 钓点名”切换。' in reply
+    assert '鱼竿：铁制鱼竿' in reply
+    assert '鱼饵：夜光鱼饵' in reply
     assert '尺寸：' in reply
     assert calls['removes'] == [{'farm:item:夜光鱼饵': 1}]
     assert '鱼饵效果：夜光鱼饵，剩余 9/10 次。' in reply
@@ -114,7 +120,7 @@ def test_fishing_events_are_spot_specific() -> None:
                 'buffs': {},
             }
             reply = ironblood_farm._fish('u1', user, f'钓鱼 {spot}', {})
-            assert f'【钓鱼】{spot}' in reply
+            assert phrase in reply
             assert phrase in reply
     finally:
         ironblood_farm.warehouse_apply_changes = original_apply
@@ -212,7 +218,7 @@ def test_fishing_reply_shows_other_unlocked_spots() -> None:
     finally:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
-    assert '其他钓点：河湾。发送“钓鱼 钓点名”切换。' in reply
+    assert '其他钓点：河湾。发送“钓鱼 钓点名”切换。' not in reply
 
     beginner = {'skills': {'fishing': 0}, 'buildings': {}, 'stats': {}, 'dex': {}}
     assert ironblood_farm._other_fishing_spots_hint(beginner, '池塘', 0) == '其他钓点：暂无，发送“钓点”查看解锁条件。'
@@ -399,7 +405,8 @@ def test_fishing_empty_catch_is_separate_no_reward_result() -> None:
     finally:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
-    assert '一无所获，空军收竿。' in reply
+    assert '一无所获' in reply
+    assert '空军收竿' in reply
     assert '奖励：无' in reply
     assert calls['adds'] == []
     assert user['stats']['fish_empty_catches'] == 1
