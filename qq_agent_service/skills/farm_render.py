@@ -82,7 +82,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v39'
+RENDER_VERSION = 'v40'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -652,26 +652,27 @@ def render_farm_status_image(
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
     if info_lines:
-        line_font = _font(17)
+        line_font = _font(16)
         raw_info = info_lines[:4]
-        panel_w = 196
-        line_max_w = panel_w - 42
-        wrapped: list[str] = []
-        for raw_line in raw_info:
-            wrapped.extend(_wrap_text_by_width(d, raw_line, line_font, line_max_w, max_lines=3, stroke_width=1))
-            if len(wrapped) >= 9:
-                break
-        wrapped = wrapped[:9]
-        line_h = 24
+        panel_w = 236
+        line_h = 22
         panel_h = 252
         info_panel = (18, _H - panel_h - 16, 18 + panel_w, _H - 16)
         d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
         d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
         info_content = (info_panel[0] + 12, info_panel[1] + 10, info_panel[2] - 12, info_panel[3] - 10)
         d.rectangle(info_content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-        y0 = info_content[1] + 11
-        for idx, line in enumerate(wrapped[:9]):
-            _draw_fit_text(d, (info_content[0] + 10, y0 + idx * line_h), line, info_content[2] - info_content[0] - 20, 17, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=12)
+        y0 = info_content[1] + 10
+        line_max_w = info_content[2] - info_content[0] - 20
+        max_lines = max(1, (info_content[3] - y0 - 8) // line_h)
+        wrapped: list[str] = []
+        for raw_line in raw_info:
+            remaining = max_lines - len(wrapped)
+            if remaining <= 0:
+                break
+            wrapped.extend(_wrap_text_by_width(d, raw_line, line_font, line_max_w, max_lines=remaining, stroke_width=1))
+        for idx, line in enumerate(wrapped[:max_lines]):
+            _draw_fit_text(d, (info_content[0] + 10, y0 + idx * line_h), line, line_max_w, 16, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=12)
 
     quality = 82
     while True:
