@@ -82,7 +82,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v37'
+RENDER_VERSION = 'v38'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -456,17 +456,15 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
     font_desc = _font(13)
     title_text = f'天气：{name}'
     title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
-    min_text_w = max(130, min(260, title_w))
-    candidate_w = min(max(180, min_text_w), 330)
-    desc_lines: list[str] = []
-    if desc_text:
-        for candidate_w in (180, 220, 260, 300, 330):
-            desc_lines = _wrap_text_by_width(d, desc_text, font_desc, candidate_w, max_lines=2, stroke_width=1)
-            if not desc_lines or all(_text_size(d, line, font_desc, stroke_width=1)[0] <= candidate_w for line in desc_lines):
-                break
-    text_w = max(title_w, max((_text_size(d, line, font_desc, stroke_width=1)[0] for line in desc_lines), default=0), min_text_w)
-    text_w = min(330, max(130, text_w))
-    panel_w = min(_W - 36, max(250, 66 + text_w + 36))
+    panel_w = min(_W - 36, max(270, 66 + min(330, max(150, title_w)) + 36))
+    text_max_w = max(120, panel_w - 66 - 36)
+    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=2, stroke_width=1)
+    widest = max(title_w, max((_text_size(d, line, font_desc, stroke_width=1)[0] for line in desc_lines), default=0))
+    required_panel_w = 66 + min(330, widest) + 36
+    if required_panel_w > panel_w:
+        panel_w = min(_W - 36, required_panel_w)
+        text_max_w = max(120, panel_w - 66 - 36)
+        desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=2, stroke_width=1)
     panel_h = 68 + max(0, len(desc_lines) - 1) * 17
     panel = (18, 14, 18 + panel_w, 14 + panel_h)
     d.rounded_rectangle(panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
@@ -625,27 +623,16 @@ def render_farm_status_image(
     if info_lines:
         line_font = _font(17)
         raw_info = info_lines[:4]
-        best_panel_w = 176
-        best_wrapped: list[str] = []
-        for candidate_w in (156, 176, 196, 216):
-            line_max_w = candidate_w - 42
-            candidate_lines: list[str] = []
-            for raw_line in raw_info:
-                candidate_lines.extend(_wrap_text_by_width(d, raw_line, line_font, line_max_w, max_lines=3, stroke_width=1))
-                if len(candidate_lines) >= 9:
-                    break
-            candidate_lines = candidate_lines[:9]
-            candidate_h = max(132, 34 + len(candidate_lines) * 24)
-            if candidate_h > candidate_w:
-                best_panel_w = candidate_w
-                best_wrapped = candidate_lines
+        panel_w = 196
+        line_max_w = panel_w - 42
+        wrapped: list[str] = []
+        for raw_line in raw_info:
+            wrapped.extend(_wrap_text_by_width(d, raw_line, line_font, line_max_w, max_lines=3, stroke_width=1))
+            if len(wrapped) >= 9:
                 break
-            best_panel_w = candidate_w
-            best_wrapped = candidate_lines
-        panel_w = best_panel_w
-        wrapped = best_wrapped
+        wrapped = wrapped[:9]
         line_h = 24
-        panel_h = min(300, max(panel_w + 18, 34 + len(wrapped[:9]) * line_h))
+        panel_h = 252
         info_panel = (18, _H - panel_h - 16, 18 + panel_w, _H - 16)
         d.rectangle(info_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
         d.rectangle((info_panel[0] + 4, info_panel[1] + 4, info_panel[2] - 4, info_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
