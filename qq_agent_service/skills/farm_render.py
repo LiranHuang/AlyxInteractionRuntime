@@ -78,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v29'
+RENDER_VERSION = 'v30'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -493,21 +493,20 @@ def render_farm_status_image(
     energy_panel_w = min(430, max(340, label_w + 12 + bar_w + 18 + recover_w + 34))
     energy_panel_h = 58
     energy_panel = (hud_right - energy_panel_w, _H - energy_panel_h - 16, hud_right, _H - 16)
-    d.rectangle(energy_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
-    d.rectangle((energy_panel[0] + 4, energy_panel[1] + 4, energy_panel[2] - 4, energy_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-    energy_inner = (energy_panel[0] + 12, energy_panel[1] + 10, energy_panel[2] - 12, energy_panel[3] - 10)
-    d.rectangle(energy_inner, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-    x = energy_inner[0] + 10
-    y = energy_inner[1] + 10
-    d.text((x, y), energy_label, font=info_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
+    d.rounded_rectangle(energy_panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
+    energy_inner = (energy_panel[0] + 8, energy_panel[1] + 8, energy_panel[2] - 8, energy_panel[3] - 8)
+    d.rounded_rectangle(energy_inner, radius=13, fill=(39, 51, 47), outline=(98, 125, 100), width=1)
+    x = energy_inner[0] + 12
+    y = energy_inner[1] + 12
+    d.text((x, y), energy_label, font=info_font, fill=(244, 235, 199), stroke_width=1, stroke_fill=(21, 28, 22))
     x += label_w + 12
     filled = max(0, min(energy_count, int(energy or 0)))
     for idx in range(energy_count):
         x0 = x + idx * (cell_w + cell_gap)
-        fill = (112, 214, 120) if idx < filled else (120, 104, 70)
-        d.rectangle((x0, energy_inner[1] + 10, x0 + cell_w, energy_inner[1] + 10 + cell_h), fill=fill, outline=(126, 65, 18), width=1)
+        fill = (112, 214, 120) if idx < filled else (93, 87, 70)
+        d.rectangle((x0, energy_inner[1] + 12, x0 + cell_w, energy_inner[1] + 12 + cell_h), fill=fill, outline=(225, 204, 137), width=1)
     x += bar_w + 18
-    _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+    _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (244, 235, 199), (21, 28, 22), stroke_width=1, min_size=13)
 
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
     crop_font = _font(19)
