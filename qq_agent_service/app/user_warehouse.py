@@ -12,6 +12,26 @@ LOCK_PATH = asset_service.LOCK_PATH
 FARM_CATEGORY = '农场仓库'
 SPECIAL_CATEGORY = '特殊仓库'
 
+FARM_ITEM_DESCRIPTIONS: dict[str, str] = {
+    '高级鱼饵': '接下来10次钓鱼稀有率提升',
+    '丰收肥料': '下次收获只提升稀有率',
+    '幸运水桶': '今日钓鱼垃圾率下降',
+    '温室券': '下次播种立即成熟',
+    '自动照料卡': '今日前 3 次种田不消耗行动力',
+    '活力饮料': '使用后恢复 1 点行动力',
+    '金色鱼竿': '高级鱼竿，永久提升钓鱼品质',
+    '军需面包': '小麦制成的便携军需干粮',
+    '番茄鱼汤': '番茄和鱼熬成的暖胃汤品',
+    '战地炖菜': '土豆与玉米炖成的热乎补给',
+    '锦鲤便当': '锦鲤料理成的高价值便当',
+    '丰收餐包': '军需面包和战地炖菜组合餐包',
+    '军需饭团': '水稻压成的便携饭团',
+    '胡萝卜浓汤': '胡萝卜熬制的香甜浓汤',
+    '甜菜糖浆': '甜菜熬出的浓缩糖浆',
+    '铁血豆罐头': '军需豆加工成的铁血罐头',
+    '突击口粮': '高阶加工补给，适合长线行动',
+}
+
 ITEM_CATALOG: dict[str, dict[str, str]] = {
     'niuniu:magnifier': {'name': '放大镜', 'category': '牛牛决斗'},
     'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗'},
@@ -45,9 +65,9 @@ for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '�
 for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
     ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
 for _name in ('高级鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
-    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
+    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}
 for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包', '军需饭团', '胡萝卜浓汤', '甜菜糖浆', '铁血豆罐头', '突击口粮'):
-    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY}
+    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}
 
 
 class WarehouseError(ValueError):
@@ -73,6 +93,11 @@ def item_label(item_id: str) -> str:
 def item_category(item_id: str) -> str:
     item = ITEM_CATALOG.get(str(item_id or '').strip()) or {}
     return str(item.get('category') or '其他')
+
+
+def item_description(item_id: str) -> str:
+    item = ITEM_CATALOG.get(str(item_id or '').strip()) or {}
+    return str(item.get('desc') or '')
 
 
 def _normalize_item_record(item_id: str, rec: Any) -> dict[str, Any]:

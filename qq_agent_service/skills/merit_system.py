@@ -17,7 +17,7 @@ from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, com
 from qq_agent_service.app.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
 from qq_agent_service.app.time_service import beijing_now, beijing_iso
-from qq_agent_service.app.user_warehouse import WarehouseError, get_warehouse, item_category as warehouse_item_category, summary as warehouse_summary
+from qq_agent_service.app.user_warehouse import WarehouseError, get_warehouse, item_category as warehouse_item_category, item_description as warehouse_item_description, summary as warehouse_summary
 from qq_agent_service.skills import title_customization
 from qq_agent_service.skills.farm_render import render_farm_inventory_template
 
@@ -216,7 +216,7 @@ def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
             'name': name,
             'meta': f'持有 {count}',
             'price': '',
-            'desc': str(item_id),
+            'desc': warehouse_item_description(str(item_id)) or str(item_id),
             'tag': '资产',
             'owned': f'×{count}',
             'icon': _asset_icon_path(name),
