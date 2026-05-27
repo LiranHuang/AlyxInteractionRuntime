@@ -83,6 +83,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 
 
 RENDER_VERSION = 'v42'
+LIST_TEMPLATE_VERSION = 'v2'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -213,6 +214,162 @@ def _centered_text(d, xy: tuple[int, int], text: str, font, fill: tuple[int, int
     value = str(text or '')
     w, h = _text_size(d, value, font, stroke_width=2)
     d.text((x - w // 2, y - h // 2), value, font=font, fill=fill, stroke_width=2, stroke_fill=stroke_fill)
+
+
+def _draw_stardew_frame(d, box: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    d.rectangle(box, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
+    d.rectangle((box[0] + 4, box[1] + 4, box[2] - 4, box[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
+    content = (box[0] + 12, box[1] + 10, box[2] - 12, box[3] - 10)
+    d.rectangle(content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
+    return content
+
+
+def _farm_list_hash(title: str, subtitle: str, items: list[dict[str, Any]], footer: str, columns: int) -> str:
+    compact = []
+    for item in items[:80]:
+        compact.append({
+            'section': str(item.get('section') or ''),
+            'name': str(item.get('name') or ''),
+            'meta': str(item.get('meta') or ''),
+            'price': str(item.get('price') or ''),
+            'desc': str(item.get('desc') or ''),
+            'tag': str(item.get('tag') or ''),
+            'owned': str(item.get('owned') or ''),
+        })
+    payload = f'{LIST_TEMPLATE_VERSION}|{title}|{subtitle}|{footer}|{columns}|{compact}'
+    return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
+
+
+def render_farm_inventory_template(
+    title: str,
+    items: list[dict[str, Any]],
+    *,
+    subtitle: str = '',
+    footer: str = '',
+    columns: int = 2,
+) -> str:
+    """Render a reusable Stardew-style large inventory/list panel for farm list commands.
+
+    Intended future callers: 农场商店、农场作物、农场渔具、农场加工、农场委托.
+    Each item accepts: section, name, meta, price, desc, tag, owned.
+    """
+    if Image is None or ImageDraw is None:
+        return ''
+    clean_items = [item for item in items if isinstance(item, dict)]
+    if not clean_items:
+        return ''
+    col_count = max(1, min(3, int(columns or 2)))
+    title_text = str(title or '铁血农场').strip() or '铁血农场'
+    subtitle_text = str(subtitle or '').strip()
+    footer_text = str(footer or '').strip()
+    state_key = _farm_list_hash(title_text, subtitle_text, clean_items, footer_text, col_count)
+    _OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out = _OUT_DIR / f'farm_list_{state_key}.jpg'
+    if out.exists():
+        return str(out)
+
+    margin = 28
+    panel_w = 904
+    gap = 12
+    content_w = panel_w - 48
+    card_w = (content_w - gap * (col_count - 1)) // col_count
+    title_font = _font(30)
+    sub_font = _font(16)
+    section_font = _font(18)
+    name_font = _font(18)
+    small_font = _font(14)
+    desc_font = _font(13)
+    line_h = 19
+
+    measure_img = Image.new('RGB', (960, 200), (0, 0, 0))
+    measure = ImageDraw.Draw(measure_img)
+    measured: list[dict[str, Any]] = []
+    for raw in clean_items[:60]:
+        desc_lines = _wrap_text_by_width(measure, str(raw.get('desc') or ''), desc_font, card_w - 24, max_lines=2, stroke_width=0)
+        name_lines = _wrap_text_by_width(measure, str(raw.get('name') or ''), name_font, card_w - 96, max_lines=1, stroke_width=0)
+        card_h = max(72, 48 + len(desc_lines) * line_h)
+        measured.append({'item': raw, 'section': str(raw.get('section') or '').strip(), 'desc_lines': desc_lines, 'name_lines': name_lines, 'card_h': card_h})
+
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    for card in measured:
+        section = str(card['section'] or '')
+        if not groups or groups[-1][0] != section:
+            groups.append((section, [card]))
+        else:
+            groups[-1][1].append(card)
+
+    rows_h = 0
+    for section, cards in groups:
+        if section:
+            rows_h += 34
+        for idx in range(0, len(cards), col_count):
+            row_cards = cards[idx:idx + col_count]
+            rows_h += max(int(card['card_h']) for card in row_cards) + gap
+    footer_h = 34 if footer_text else 0
+    header_h = 88 if subtitle_text else 62
+    panel_h = max(220, header_h + rows_h + footer_h + 42)
+    img_h = panel_h + margin * 2
+    img = Image.new('RGB', (960, img_h), (56, 83, 65))
+    d = ImageDraw.Draw(img)
+    for y in range(0, img_h, 32):
+        d.line((0, y, 960, y), fill=(65, 94, 73), width=1)
+
+    panel = (margin, margin, margin + panel_w, margin + panel_h)
+    content = _draw_stardew_frame(d, panel)
+    x0, y0, x1, _ = content
+    d.text((x0 + 18, y0 + 14), title_text, font=title_font, fill=(67, 38, 20), stroke_width=1, stroke_fill=(255, 238, 190))
+    if subtitle_text:
+        d.text((x0 + 20, y0 + 52), subtitle_text, font=sub_font, fill=(130, 72, 38), stroke_width=1, stroke_fill=(255, 238, 190))
+    y = y0 + header_h
+    d.line((x0 + 14, y - 12, x1 - 14, y - 12), fill=(198, 112, 28), width=2)
+
+    for section, cards in groups:
+        if section:
+            d.rounded_rectangle((x0 + 14, y, x0 + 170, y + 24), radius=6, fill=(126, 65, 18), outline=(90, 45, 12), width=1)
+            d.text((x0 + 24, y + 1), section, font=section_font, fill=(255, 221, 159), stroke_width=1, stroke_fill=(67, 38, 20))
+            y += 34
+        for idx in range(0, len(cards), col_count):
+            row_cards = cards[idx:idx + col_count]
+            row_h = max(int(card['card_h']) for card in row_cards)
+            for col, card in enumerate(row_cards):
+                item = card['item']
+                cx = x0 + 18 + col * (card_w + gap)
+                cy = y
+                card_box = (cx, cy, cx + card_w, cy + row_h)
+                d.rounded_rectangle(card_box, radius=10, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
+                tag = str(item.get('tag') or '').strip()
+                if tag:
+                    tag_w = min(72, max(42, _text_size(d, tag, small_font, stroke_width=1)[0] + 16))
+                    d.rounded_rectangle((card_box[2] - tag_w - 8, cy + 8, card_box[2] - 8, cy + 30), radius=6, fill=(210, 122, 23), outline=(126, 65, 18), width=1)
+                    _draw_fit_text(d, (card_box[2] - tag_w, cy + 9), tag, tag_w - 8, 14, (255, 244, 207), (67, 38, 20), stroke_width=1, min_size=11)
+                name = (card['name_lines'] or [str(item.get('name') or '')])[0]
+                _draw_fit_text(d, (cx + 12, cy + 9), name, card_w - 104, 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+                meta = str(item.get('meta') or '').strip()
+                price = str(item.get('price') or '').strip()
+                if meta or price:
+                    d.text((cx + 12, cy + 33), '｜'.join(x for x in (meta, price) if x), font=small_font, fill=(130, 72, 38), stroke_width=1, stroke_fill=(255, 238, 190))
+                owned = str(item.get('owned') or '').strip()
+                if owned:
+                    _draw_fit_text(d, (cx + card_w - 78, cy + 33), owned, 64, 14, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=11)
+                for line_idx, line in enumerate(card['desc_lines']):
+                    d.text((cx + 12, cy + 52 + line_idx * line_h), line, font=desc_font, fill=(86, 63, 45), stroke_width=1, stroke_fill=(255, 238, 190))
+            y += row_h + gap
+
+    if footer_text:
+        footer_y = y + 6
+        d.line((x0 + 14, footer_y, x1 - 14, footer_y), fill=(198, 112, 28), width=2)
+        _draw_fit_text(d, (x0 + 20, footer_y + 10), footer_text, x1 - x0 - 40, 15, (130, 72, 38), (255, 238, 190), stroke_width=1, min_size=12)
+
+    quality = 84
+    while True:
+        img.save(out, format='JPEG', quality=quality, optimize=True)
+        try:
+            if out.stat().st_size <= _MAX_BYTES or quality <= 58:
+                break
+        except Exception:
+            break
+        quality -= 8
+    return str(out)
 
 
 def _weather_icon_key(weather: str) -> str:
