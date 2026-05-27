@@ -275,10 +275,11 @@ def _draw_scarecrows(img) -> None:
     sprite = _load_scenery_sprite('scarecrow_pixel')
     if sprite is None:
         return
-    positions = ((138, 154), (790, 154), (138, 388), (790, 388))
+    # Four inter-plot gaps around the 2x3 field grid; avoid the old scene-corner drift.
+    positions = ((384, 300), (576, 300), (384, 432), (576, 432))
     for x, y in positions:
         tile = sprite.copy()
-        tile.thumbnail((54, 72), Image.Resampling.LANCZOS)
+        tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
         img.paste(tile, (int(x - tile.width / 2), int(y - tile.height)), tile)
 
 def _normalise_terrain(value: str) -> str:
