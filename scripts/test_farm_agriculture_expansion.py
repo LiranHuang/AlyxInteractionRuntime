@@ -259,7 +259,7 @@ def test_manual_watering_after_rain_auto_watering_is_not_needed() -> None:
     assert user['fields'][0]['care_speedups'] == ['浇水']
 
 
-def test_farm_scene_hud_info_is_event_only() -> None:
+def test_farm_scene_hud_info_includes_operation_and_event() -> None:
     original_event = ironblood_farm._maybe_farm_event
     original_available_seeds = ironblood_farm._available_seeds
     original_warehouse_count = ironblood_farm._warehouse_count
@@ -283,11 +283,11 @@ def test_farm_scene_hud_info_is_event_only() -> None:
         ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
         ironblood_farm._farm_scene_hud_reply = original_hud
     assert reply.startswith('MEDIA:')
-    assert captured['lines'] == ['事件：测试事件发生了', '事件：测试事件发生了']
+    assert captured['lines'] == ['种植：小麦×2', '事件：测试事件发生了', '事件：测试事件发生了']
     assert all('播种' not in line and '熟练度' not in line for line in captured['lines'])
 
 
-def test_farm_scene_hud_can_be_empty_when_event_does_not_trigger() -> None:
+def test_farm_scene_hud_still_shows_operation_when_event_does_not_trigger() -> None:
     original_event = ironblood_farm._maybe_farm_event
     original_available_seeds = ironblood_farm._available_seeds
     original_warehouse_count = ironblood_farm._warehouse_count
@@ -311,7 +311,70 @@ def test_farm_scene_hud_can_be_empty_when_event_does_not_trigger() -> None:
         ironblood_farm.warehouse_apply_changes = original_warehouse_apply_changes
         ironblood_farm._farm_scene_hud_reply = original_hud
     assert reply.startswith('MEDIA:')
-    assert captured['lines'] == []
+    assert captured['lines'] == ['种植：小麦']
+
+
+def test_care_hud_lists_success_lines() -> None:
+    original_event = ironblood_farm._maybe_farm_event
+    original_hud = ironblood_farm._farm_scene_hud_reply
+    captured: dict[str, list[str]] = {}
+    now = ironblood_farm.beijing_now()
+    user = {
+        'fields': [{
+            'slot': 1, 'crop': '小麦', 'seed': '小麦种子',
+            'planted_at': now.isoformat(timespec='seconds'),
+            'ready_at': (now + ironblood_farm.timedelta(minutes=100)).isoformat(timespec='seconds'),
+            'base_ready_at': (now + ironblood_farm.timedelta(minutes=100)).isoformat(timespec='seconds'),
+            'care_speedups': [],
+        }],
+        'stats': {},
+    }
+    try:
+        ironblood_farm._maybe_farm_event = lambda: ''
+        def fake_hud(_uid, _u, info_lines):
+            captured['lines'] = list(info_lines)
+            return 'MEDIA:test'
+        ironblood_farm._farm_scene_hud_reply = fake_hud
+        reply = ironblood_farm._care_crop('u1', user, {'users': {'u1': user}}, {'user_id': 'u1', 'display_name': 'A'}, '施肥浇水')
+    finally:
+        ironblood_farm._maybe_farm_event = original_event
+        ironblood_farm._farm_scene_hud_reply = original_hud
+    assert reply.startswith('MEDIA:')
+    assert captured['lines'] == ['施肥成功', '浇水成功']
+
+
+def test_harvest_hud_lists_harvested_items() -> None:
+    original_event = ironblood_farm._maybe_farm_event
+    original_hud = ironblood_farm._farm_scene_hud_reply
+    original_apply = ironblood_farm.warehouse_apply_changes
+    captured: dict[str, list[str]] = {}
+    now = ironblood_farm.beijing_now()
+    user = {
+        'fields': [{
+            'slot': 1, 'crop': '小麦', 'seed': '小麦种子',
+            'planted_at': (now - ironblood_farm.timedelta(minutes=100)).isoformat(timespec='seconds'),
+            'ready_at': (now - ironblood_farm.timedelta(minutes=1)).isoformat(timespec='seconds'),
+            'base_ready_at': (now - ironblood_farm.timedelta(minutes=1)).isoformat(timespec='seconds'),
+            'care_speedups': [],
+        }],
+        'stats': {}, 'skills': {}, 'dex': {},
+    }
+    try:
+        ironblood_farm._maybe_farm_event = lambda: ''
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: None
+        def fake_hud(_uid, _u, info_lines):
+            captured['lines'] = list(info_lines)
+            return 'MEDIA:test'
+        ironblood_farm._farm_scene_hud_reply = fake_hud
+        reply = ironblood_farm._harvest('u1', user)
+    finally:
+        ironblood_farm._maybe_farm_event = original_event
+        ironblood_farm._farm_scene_hud_reply = original_hud
+        ironblood_farm.warehouse_apply_changes = original_apply
+    assert reply.startswith('MEDIA:')
+    assert captured['lines']
+    assert captured['lines'][0].startswith('收获：')
+    assert '小麦' in captured['lines'][0]
 
 def test_today_order_and_commission_event_pools_are_expanded() -> None:
     assert len(ironblood_farm.ORDER_EVENTS) >= 10
@@ -605,8 +668,10 @@ if __name__ == '__main__':
     test_harvest_can_emit_mutation_and_disease_penalty()
     test_rain_weather_auto_waters_planted_fields_once()
     test_manual_watering_after_rain_auto_watering_is_not_needed()
-    test_farm_scene_hud_info_is_event_only()
-    test_farm_scene_hud_can_be_empty_when_event_does_not_trigger()
+    test_farm_scene_hud_info_includes_operation_and_event()
+    test_farm_scene_hud_still_shows_operation_when_event_does_not_trigger()
+    test_care_hud_lists_success_lines()
+    test_harvest_hud_lists_harvested_items()
     test_today_order_and_commission_event_pools_are_expanded()
     test_farm_task_header_avoids_duplicate_default_title()
     test_today_order_event_text_is_displayed()

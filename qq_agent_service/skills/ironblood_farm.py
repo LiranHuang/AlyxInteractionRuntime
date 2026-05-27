@@ -1909,18 +1909,12 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
     except WarehouseError:
         return '资产物品不足，播种失败喵。'
 
-    planted: list[str] = []
     event_lines: list[str] = []
-    reward_lines: list[str] = []
-    ready_fields: list[dict[str, Any]] = []
-    last_exp = 0
-    last_level = _skill_level(u, 'planting')
     now = beijing_now()
     greenhouse_available = bool(buffs.get('greenhouse_ready'))
-    base_minutes = int(CROP_GROW_MINUTES.get(crop_name, 30))
     for idx in range(plant_count):
         field = empty_fields[idx]
-        rotation_note, rotation_streak, disease_chance, rotation_bonus, yield_penalty = _plant_rotation_effect(u, field, crop_name)
+        _rotation_note, rotation_streak, disease_chance, rotation_bonus, yield_penalty = _plant_rotation_effect(u, field, crop_name)
         free = auto_care_uses_left > 0
         use_greenhouse = greenhouse_available and idx == 0
         if free:
@@ -1935,27 +1929,22 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         if use_greenhouse:
             buffs.pop('greenhouse_ready', None)
             greenhouse_available = False
-        planting_exp, planting_level = _gain_skill(u, 'planting')
-        last_exp, last_level = planting_exp, planting_level
+        _planting_exp, planting_level = _gain_skill(u, 'planting')
         minutes = 0 if use_greenhouse else _growth_minutes_for_user(crop_name, planting_level, uid, u)
         ready_at = now + timedelta(minutes=minutes)
         ready_stamp = ready_at.isoformat(timespec='seconds')
         field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': [], 'rotation_streak': rotation_streak, 'rotation_bonus': rotation_bonus, 'disease_chance': disease_chance, 'continuous_yield_penalty': yield_penalty})
-        planted.append(f'{field["slot"]}号')
-        ready_fields.append(field)
         event = _maybe_farm_event()
         if event:
-            reward_text = _event_reward(uid, u, event, 'plant')
+            _event_reward(uid, u, event, 'plant')
             if len(event_lines) < 3:
                 event_lines.append(event)
-            if reward_text != '奖励：无' and len(reward_lines) < 3:
-                reward_lines.append(f'{field["slot"]}号{reward_text}')
         _stat(u, 'farm_actions')
-    rain_watered = _apply_weather_auto_watering(u, now)
-    rain_note = f'\n雨天自动浇水：{rain_watered} 块农田已获得浇水加速。' if rain_watered else ''
+    _apply_weather_auto_watering(u, now)
     u['fields'] = fields
     u['updated_at'] = beijing_iso()
-    info = [f'事件：{line}' for line in event_lines[:3]]
+    count_text = f'×{plant_count}' if plant_count > 1 else ''
+    info = [f'种植：{crop_name}{count_text}'] + [f'事件：{line}' for line in event_lines[:3]]
     return _farm_scene_hud_reply(uid, u, info)
 
 
@@ -2072,7 +2061,9 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     event = _maybe_farm_event()
     if event:
         _event_reward(uid, target_user, event, 'care')
-    info = [f'事件：{event}'] if event else []
+    info = [f'{action}成功' for action in actions]
+    if event:
+        info.append(f'事件：{event}')
     return _farm_scene_hud_reply(target_uid, target_user, info)
 
 
@@ -2175,7 +2166,12 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
     event = _maybe_farm_event()
     if event:
         _event_reward(uid, u, event, 'harvest')
-    info = [f'事件：{event}'] if event else []
+    harvest_text = '、'.join(harvested[:3])
+    if len(harvested) > 3:
+        harvest_text += f'等{len(harvested)}项'
+    info = [f'收获：{harvest_text}']
+    if event:
+        info.append(f'事件：{event}')
     return _farm_scene_hud_reply(uid, u, info)
 
 
