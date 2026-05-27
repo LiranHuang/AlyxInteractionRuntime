@@ -61,7 +61,7 @@ def main() -> None:
             assert isinstance(shop, dict) and shop.get('handled')
             assert shop.get('reply') == 'MEDIA:/tmp/cat_store.jpg'
             assert captured['title'] == '猫猫士多店'
-            assert captured['kwargs']['columns'] == 2
+            assert captured['kwargs']['columns'] == 3
             assert captured['rows'][0]['section'] == '猫猫投喂'
             assert captured['rows'][0]['name'] == '小鱼干'
             assert captured['rows'][0]['icon']

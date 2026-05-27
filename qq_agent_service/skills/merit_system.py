@@ -245,7 +245,7 @@ def _render_cat_store() -> str:
             _cat_store_template_rows(),
             subtitle='猫娘道具｜功勋购买',
             footer='购买 <名称> [数量]，例如：购买 小鱼干 3',
-            columns=2,
+            columns=3,
         )
     except Exception:
         media_path = ''
