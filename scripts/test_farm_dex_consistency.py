@@ -44,27 +44,48 @@ def test_dex_reply_includes_all_counted_categories() -> None:
     assert ironblood_farm._dex_total(user) == 7
 
 
-def test_dex_reply_uses_inventory_template_three_by_ten_pages() -> None:
+def test_dex_reply_sends_all_three_by_ten_pages_by_default() -> None:
     user = _sample_user()
     user['dex'] = {'作物': {f'作物{i:02d}': 1 for i in range(35)}}
-    captured = {}
+    captured = {'calls': []}
     original_render = ironblood_farm.render_farm_inventory_template
     try:
         def fake_render(title, rows, **kwargs):
             captured['title'] = title
             captured['rows'] = list(rows)
             captured['kwargs'] = dict(kwargs)
+            captured['calls'].append({'title': title, 'rows': list(rows), 'kwargs': dict(kwargs)})
             return '/tmp/dex.jpg'
+        ironblood_farm.render_farm_inventory_template = fake_render
+        reply = ironblood_farm._dex_reply(user, '农场图鉴')
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
+    assert reply == 'MEDIA:/tmp/dex.jpg\nMEDIA:/tmp/dex.jpg'
+    assert [len(call['rows']) for call in captured['calls']] == [30, 5]
+    assert all(call['title'] == '农场图鉴' for call in captured['calls'])
+    assert all(call['kwargs']['columns'] == 3 for call in captured['calls'])
+    assert '第 1/2 页' in captured['calls'][0]['kwargs']['subtitle']
+    assert '第 2/2 页' in captured['calls'][1]['kwargs']['subtitle']
+    assert captured['calls'][1]['kwargs']['footer'] == '一次性已发送全部图鉴页'
+
+
+def test_dex_reply_explicit_page_still_sends_one_page() -> None:
+    user = _sample_user()
+    user['dex'] = {'作物': {f'作物{i:02d}': 1 for i in range(35)}}
+    calls = []
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        def fake_render(title, rows, **kwargs):
+            calls.append({'title': title, 'rows': list(rows), 'kwargs': dict(kwargs)})
+            return '/tmp/dex_page.jpg'
         ironblood_farm.render_farm_inventory_template = fake_render
         reply = ironblood_farm._dex_reply(user, '农场图鉴 2页')
     finally:
         ironblood_farm.render_farm_inventory_template = original_render
-    assert reply == 'MEDIA:/tmp/dex.jpg'
-    assert captured['title'] == '农场图鉴'
-    assert captured['kwargs']['columns'] == 3
-    assert len(captured['rows']) == 5
-    assert '第 2/2 页' in captured['kwargs']['subtitle']
-    assert '换页：农场图鉴 1页' in captured['kwargs']['footer']
+    assert reply == 'MEDIA:/tmp/dex_page.jpg'
+    assert len(calls) == 1
+    assert len(calls[0]['rows']) == 5
+    assert '第 2/2 页' in calls[0]['kwargs']['subtitle']
 
 
 def test_house_uses_same_dex_total_as_dex_reply() -> None:
@@ -82,6 +103,7 @@ def test_house_uses_same_dex_total_as_dex_reply() -> None:
 
 if __name__ == '__main__':
     test_dex_reply_includes_all_counted_categories()
-    test_dex_reply_uses_inventory_template_three_by_ten_pages()
+    test_dex_reply_sends_all_three_by_ten_pages_by_default()
+    test_dex_reply_explicit_page_still_sends_one_page()
     test_house_uses_same_dex_total_as_dex_reply()
     print('OK: farm dex display consistency verified')

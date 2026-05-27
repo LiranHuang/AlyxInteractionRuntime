@@ -4702,21 +4702,31 @@ def _dex_reply(u: dict[str, Any], text: str = '') -> str:
     if not all_rows:
         return _dex_text_fallback(u)
     page_count = max(1, (total + DEX_PAGE_SIZE - 1) // DEX_PAGE_SIZE)
-    page = min(_dex_page_from_text(text), page_count)
-    start = (page - 1) * DEX_PAGE_SIZE
-    rows = all_rows[start:start + DEX_PAGE_SIZE]
-    footer = f'换页：农场图鉴 {page + 1}页' if page < page_count else '已到最后一页｜换页：农场图鉴 1页'
+    requested_page = _dex_page_from_text(text)
+    if requested_page > 1:
+        page_numbers = [min(requested_page, page_count)]
+    else:
+        page_numbers = list(range(1, page_count + 1))
+    media_lines: list[str] = []
     try:
-        media_path = render_farm_inventory_template(
-            '农场图鉴',
-            rows,
-            subtitle=f'已解锁 {total} 项｜第 {page}/{page_count} 页｜每页 3×10',
-            footer=footer,
-            columns=3,
-        )
+        for page in page_numbers:
+            start = (page - 1) * DEX_PAGE_SIZE
+            rows = all_rows[start:start + DEX_PAGE_SIZE]
+            footer = '一次性已发送全部图鉴页' if page_count > 1 and requested_page <= 1 else (f'换页：农场图鉴 {page + 1}页' if page < page_count else '已到最后一页｜换页：农场图鉴 1页')
+            media_path = render_farm_inventory_template(
+                '农场图鉴',
+                rows,
+                subtitle=f'已解锁 {total} 项｜第 {page}/{page_count} 页｜每页 3×10',
+                footer=footer,
+                columns=3,
+            )
+            if media_path:
+                media_lines.append(f'MEDIA:{media_path}')
     except Exception:
-        media_path = ''
-    return f'MEDIA:{media_path}' if media_path else _dex_text_fallback(u)
+        media_lines = []
+    if media_lines and len(media_lines) == len(page_numbers):
+        return '\n'.join(media_lines)
+    return _dex_text_fallback(u)
 
 
 def _amount_from_text(text: str, prefixes: tuple[str, ...], default: int = 1) -> int:
