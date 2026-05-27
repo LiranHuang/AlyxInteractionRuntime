@@ -19,12 +19,15 @@ from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fu
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
-from qq_agent_service.skills.farm_render import farm_selection_background_paths, render_farm_status_image
+from qq_agent_service.skills.farm_render import farm_selection_background_paths, render_farm_inventory_template, render_farm_status_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state'
 STATE_PATH = STATE_DIR / 'ironblood_farm.json'
 LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
+SHOP_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'shop_items'
+SHOP_ICON_MANIFEST_PATH = SHOP_ICON_DIR / 'manifest.json'
+_SHOP_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
 DAILY_ENERGY = 10
 ENERGY_RECOVER_SECONDS = 20 * 60
 HOUSE_ENERGY_RECOVER_REDUCTION_RATE = 0.10
@@ -3534,6 +3537,78 @@ def _scarecrow_price(owned_count: int) -> int:
 FISHING_SHOP_ITEM_NAMES = set(FISHING_BAITS) | {str(item['name']) for item in FISHING_RODS}
 
 
+def _shop_icon_manifest() -> dict[str, Any]:
+    global _SHOP_ICON_MANIFEST_CACHE
+    if _SHOP_ICON_MANIFEST_CACHE is not None:
+        return _SHOP_ICON_MANIFEST_CACHE
+    try:
+        raw = json.loads(SHOP_ICON_MANIFEST_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        raw = {}
+    _SHOP_ICON_MANIFEST_CACHE = raw if isinstance(raw, dict) else {}
+    return _SHOP_ICON_MANIFEST_CACHE
+
+
+def _shop_icon_path(name: str) -> str:
+    row = _shop_icon_manifest().get(str(name or ''))
+    if not isinstance(row, dict):
+        return ''
+    file_name = str(row.get('file') or '').strip()
+    if not file_name:
+        return ''
+    path = SHOP_ICON_DIR / file_name
+    return str(path) if path.exists() else ''
+
+
+def _shop_item_template_row(name: str, item: dict[str, Any], u: dict[str, Any] | None = None, *, section: str = '') -> dict[str, Any]:
+    price_text = f'{int(item.get("price", 0) or 0)} 农场币'
+    meta = str(item.get('kind') or '道具')
+    desc = str(item.get('desc') or '')
+    tag = ''
+    owned = ''
+    if item.get('kind') == 'seed':
+        crop_name = _seed_crop_name(str(item.get('seed') or name))
+        unlock_text = _crop_unlock_text(crop_name)
+        locked = bool(u is not None and _crop_unlock_block_reason(u, crop_name))
+        meta = f'成熟{int(CROP_GROW_MINUTES.get(crop_name, 30))}分钟｜{unlock_text}'
+        tag = '未解锁' if locked else '种子'
+    elif item.get('kind') == 'defense':
+        price_text = f'{int(item.get("price", 0) or 0)} 起'
+        meta = f'上限{SCARECROW_MAX_STACKS}个｜每个+{SCARECROW_PRICE_INCREMENT}'
+        tag = '防护'
+    elif item.get('kind') == 'rod_upgrade':
+        spec = FISHING_ROD_BY_NAME.get(name, {})
+        meta = f'钓竿Lv{int(spec.get("level") or 0)}/{MAX_FISHING_ROD_LEVEL}'
+        tag = '升级'
+    elif item.get('kind') == 'buff':
+        tag = '增益'
+    elif item.get('kind') == 'furniture':
+        furniture = FURNITURE.get(name, {})
+        meta = f'{furniture.get("slot", "家具")}｜T{int(furniture.get("tier") or 0)}'
+        tag = '家具'
+    else:
+        tag = '道具'
+    return {
+        'section': section,
+        'name': name,
+        'meta': meta,
+        'price': price_text,
+        'desc': desc,
+        'tag': tag,
+        'owned': owned,
+        'icon': _shop_icon_path(name),
+    }
+
+
+def _render_shop_inventory(title: str, rows: list[dict[str, Any]], *, subtitle: str, footer: str, columns: int = 2) -> str:
+    media_path = ''
+    try:
+        media_path = render_farm_inventory_template(title, rows, subtitle=subtitle, footer=footer, columns=columns)
+    except Exception:
+        media_path = ''
+    return f'MEDIA:{media_path}' if media_path else ''
+
+
 def _shop_item_line(name: str, item: dict[str, Any], u: dict[str, Any] | None = None) -> str:
     extra = ''
     price_text = f'{item["price"]} 农场币'
@@ -3554,6 +3629,22 @@ def _shop_item_line(name: str, item: dict[str, Any], u: dict[str, Any] | None = 
 
 
 def _shop(u: dict[str, Any]) -> str:
+    rows: list[dict[str, Any]] = []
+    for name, item in SHOP.items():
+        if name in FISHING_SHOP_ITEM_NAMES:
+            continue
+        if item.get('kind') in {'seed', 'furniture', 'rod_upgrade'}:
+            continue
+        rows.append(_shop_item_template_row(name, item, u, section='农业道具'))
+    media = _render_shop_inventory(
+        '农场商店｜农业/农场币',
+        rows,
+        subtitle=f'农田扩建：第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}',
+        footer='作物种子：农场作物｜渔业道具：农场渔具｜家具：农场家具｜购买 道具名 [数量]｜使用道具 道具名',
+        columns=2,
+    )
+    if media:
+        return media
     lines = ['【农场商店｜农业/农场币】', '【农业道具】']
     for name, item in SHOP.items():
         if name in FISHING_SHOP_ITEM_NAMES:
@@ -3568,6 +3659,16 @@ def _shop(u: dict[str, Any]) -> str:
 
 
 def _crop_shop(u: dict[str, Any]) -> str:
+    rows = [_shop_item_template_row(name, item, u, section='作物种子') for name, item in SHOP.items() if item.get('kind') == 'seed']
+    media = _render_shop_inventory(
+        '农场作物｜种子/农场币',
+        rows,
+        subtitle='购买作物名/种子名 [数量]，例如：购买 玉米 3',
+        footer='农业道具：农场商店｜渔业道具：农场渔具｜家具：农场家具',
+        columns=2,
+    )
+    if media:
+        return media
     lines = ['【农场作物｜种子/农场币】', '【作物种子】']
     for name, item in SHOP.items():
         if item.get('kind') == 'seed':
@@ -3578,18 +3679,7 @@ def _crop_shop(u: dict[str, Any]) -> str:
 
 
 def _fishing_shop(u: dict[str, Any]) -> str:
-    lines = ['【农场渔具｜渔业/农场币】', '【鱼饵】']
-    for name in FISHING_BAITS:
-        item = SHOP.get(name)
-        if item:
-            lines.append(_shop_item_line(name, item))
-    lines.append('【钓竿升级】')
     next_rod = _next_fishing_rod(u)
-    for name, item in SHOP.items():
-        if item.get('kind') != 'rod_upgrade':
-            continue
-        if next_rod and name == next_rod['name']:
-            lines.append(_shop_item_line(name, item))
     current_rod = _current_fishing_rod(u)
     if current_rod:
         rod_text = f'当前钓竿：Lv{current_rod["level"]}/{MAX_FISHING_ROD_LEVEL}｜{current_rod["name"]}'
@@ -3597,6 +3687,34 @@ def _fishing_shop(u: dict[str, Any]) -> str:
         rod_text = f'当前钓竿：无，下一阶为 {next_rod["name"]}'
     else:
         rod_text = f'当前钓竿：已满级｜{FISHING_ROD_BY_LEVEL[MAX_FISHING_ROD_LEVEL]["name"]}'
+    rows: list[dict[str, Any]] = []
+    for name in FISHING_BAITS:
+        item = SHOP.get(name)
+        if item:
+            rows.append(_shop_item_template_row(name, item, u, section='鱼饵'))
+    for name, item in SHOP.items():
+        if item.get('kind') == 'rod_upgrade' and next_rod and name == next_rod['name']:
+            rows.append(_shop_item_template_row(name, item, u, section='钓竿升级'))
+    media = _render_shop_inventory(
+        '农场渔具｜渔业/农场币',
+        rows,
+        subtitle=rod_text,
+        footer='钓点：发送“钓点”｜钓竿按渔具商店逐级升级｜购买 鱼饵名 [数量] / 购买 鱼竿',
+        columns=2,
+    )
+    if media:
+        return media
+    lines = ['【农场渔具｜渔业/农场币】', '【鱼饵】']
+    for name in FISHING_BAITS:
+        item = SHOP.get(name)
+        if item:
+            lines.append(_shop_item_line(name, item))
+    lines.append('【钓竿升级】')
+    for name, item in SHOP.items():
+        if item.get('kind') != 'rod_upgrade':
+            continue
+        if next_rod and name == next_rod['name']:
+            lines.append(_shop_item_line(name, item))
     lines.append(rod_text)
     lines.append('钓点：发送“钓点”；钓竿按渔具商店逐级升级。')
     lines.append('指令：购买 鱼饵名 [数量] / 购买 鱼竿')

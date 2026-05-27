@@ -80,6 +80,7 @@ _FONT_CACHE: dict[int, Any] = {}
 _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
+_SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
 RENDER_VERSION = 'v42'
@@ -224,6 +225,35 @@ def _draw_stardew_frame(d, box: tuple[int, int, int, int]) -> tuple[int, int, in
     return content
 
 
+def _load_shop_icon(path_text: str):
+    if Image is None:
+        return None
+    path = Path(str(path_text or '').strip())
+    if not path.is_absolute():
+        path = _SERVICE_ROOT / path
+    key = str(path)
+    if key in _SHOP_ICON_CACHE:
+        return _SHOP_ICON_CACHE[key]
+    if not path.exists():
+        return None
+    try:
+        icon = Image.open(path).convert('RGBA')
+    except Exception:
+        return None
+    _SHOP_ICON_CACHE[key] = icon
+    return icon
+
+
+def _draw_shop_icon(img, d, icon_path: str, box: tuple[int, int, int, int]) -> None:
+    icon = _load_shop_icon(icon_path)
+    if icon is None:
+        return
+    tile = icon.copy()
+    tile.thumbnail((box[2] - box[0] - 8, box[3] - box[1] - 8), Image.Resampling.LANCZOS)
+    d.rounded_rectangle(box, radius=8, fill=(255, 221, 159), outline=(198, 112, 28), width=1)
+    img.paste(tile, (box[0] + (box[2] - box[0] - tile.width) // 2, box[1] + (box[3] - box[1] - tile.height) // 2), tile)
+
+
 def _farm_list_hash(title: str, subtitle: str, items: list[dict[str, Any]], footer: str, columns: int) -> str:
     compact = []
     for item in items[:80]:
@@ -235,6 +265,7 @@ def _farm_list_hash(title: str, subtitle: str, items: list[dict[str, Any]], foot
             'desc': str(item.get('desc') or ''),
             'tag': str(item.get('tag') or ''),
             'owned': str(item.get('owned') or ''),
+            'icon': str(item.get('icon') or ''),
         })
     payload = f'{LIST_TEMPLATE_VERSION}|{title}|{subtitle}|{footer}|{columns}|{compact}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
@@ -251,7 +282,7 @@ def render_farm_inventory_template(
     """Render a reusable Stardew-style large inventory/list panel for farm list commands.
 
     Intended future callers: 农场商店、农场作物、农场渔具、农场加工、农场委托.
-    Each item accepts: section, name, meta, price, desc, tag, owned.
+    Each item accepts: section, name, meta, price, desc, tag, owned, icon.
     """
     if Image is None or ImageDraw is None:
         return ''
@@ -285,10 +316,13 @@ def render_farm_inventory_template(
     measure = ImageDraw.Draw(measure_img)
     measured: list[dict[str, Any]] = []
     for raw in clean_items[:60]:
-        desc_lines = _wrap_text_by_width(measure, str(raw.get('desc') or ''), desc_font, card_w - 24, max_lines=2, stroke_width=0)
-        name_lines = _wrap_text_by_width(measure, str(raw.get('name') or ''), name_font, card_w - 96, max_lines=1, stroke_width=0)
-        card_h = max(72, 48 + len(desc_lines) * line_h)
-        measured.append({'item': raw, 'section': str(raw.get('section') or '').strip(), 'desc_lines': desc_lines, 'name_lines': name_lines, 'card_h': card_h})
+        has_icon = bool(str(raw.get('icon') or '').strip())
+        icon_w = 56 if has_icon else 0
+        text_w = card_w - 24 - icon_w
+        desc_lines = _wrap_text_by_width(measure, str(raw.get('desc') or ''), desc_font, text_w, max_lines=2, stroke_width=0)
+        name_lines = _wrap_text_by_width(measure, str(raw.get('name') or ''), name_font, max(80, text_w - 84), max_lines=1, stroke_width=0)
+        card_h = max(82 if has_icon else 72, 48 + len(desc_lines) * line_h)
+        measured.append({'item': raw, 'section': str(raw.get('section') or '').strip(), 'desc_lines': desc_lines, 'name_lines': name_lines, 'card_h': card_h, 'has_icon': has_icon})
 
     groups: list[tuple[str, list[dict[str, Any]]]] = []
     for card in measured:
@@ -337,22 +371,30 @@ def render_farm_inventory_template(
                 cy = y
                 card_box = (cx, cy, cx + card_w, cy + row_h)
                 d.rounded_rectangle(card_box, radius=10, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
+                icon_path = str(item.get('icon') or '').strip()
+                text_x = cx + 12
+                text_w = card_w - 24
+                if icon_path:
+                    icon_box = (cx + 10, cy + 11, cx + 62, cy + 63)
+                    _draw_shop_icon(img, d, icon_path, icon_box)
+                    text_x = cx + 70
+                    text_w = card_w - 82
                 tag = str(item.get('tag') or '').strip()
                 if tag:
                     tag_w = min(72, max(42, _text_size(d, tag, small_font, stroke_width=1)[0] + 16))
                     d.rounded_rectangle((card_box[2] - tag_w - 8, cy + 8, card_box[2] - 8, cy + 30), radius=6, fill=(210, 122, 23), outline=(126, 65, 18), width=1)
                     _draw_fit_text(d, (card_box[2] - tag_w, cy + 9), tag, tag_w - 8, 14, (255, 244, 207), (67, 38, 20), stroke_width=1, min_size=11)
                 name = (card['name_lines'] or [str(item.get('name') or '')])[0]
-                _draw_fit_text(d, (cx + 12, cy + 9), name, card_w - 104, 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
+                _draw_fit_text(d, (text_x, cy + 9), name, max(80, text_w - 80), 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
                 meta = str(item.get('meta') or '').strip()
                 price = str(item.get('price') or '').strip()
                 if meta or price:
-                    d.text((cx + 12, cy + 33), '｜'.join(x for x in (meta, price) if x), font=small_font, fill=(130, 72, 38), stroke_width=1, stroke_fill=(255, 238, 190))
+                    _draw_fit_text(d, (text_x, cy + 33), '｜'.join(x for x in (meta, price) if x), max(80, text_w - 70), 14, (130, 72, 38), (255, 238, 190), stroke_width=1, min_size=11)
                 owned = str(item.get('owned') or '').strip()
                 if owned:
                     _draw_fit_text(d, (cx + card_w - 78, cy + 33), owned, 64, 14, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=11)
                 for line_idx, line in enumerate(card['desc_lines']):
-                    d.text((cx + 12, cy + 52 + line_idx * line_h), line, font=desc_font, fill=(86, 63, 45), stroke_width=1, stroke_fill=(255, 238, 190))
+                    d.text((text_x, cy + 52 + line_idx * line_h), line, font=desc_font, fill=(86, 63, 45), stroke_width=1, stroke_fill=(255, 238, 190))
             y += row_h + gap
 
     if footer_text:

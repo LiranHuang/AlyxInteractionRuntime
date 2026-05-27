@@ -153,7 +153,12 @@ def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
     reply = ironblood_farm._fish('u1', {**user, 'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buffs': {}}, '钓鱼 深水区')
     assert '需要钓鱼Lv6或鱼塘Lv3' in reply
     assert '钓点' in ironblood_farm._fishing_spots_reply(user)
-    shop = ironblood_farm._fishing_shop(user)
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        ironblood_farm.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+        shop = ironblood_farm._fishing_shop(user)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
     assert '竹制鱼竿' in shop
     assert '鱼竿路线' not in shop
 
@@ -242,7 +247,12 @@ def test_use_global_fishing_bait_sets_ten_use_buff() -> None:
 
 def test_fishing_rod_upgrade_cap_extends_to_fish_king_rod() -> None:
     user = {'farm_coins': 2000, 'permanent': {'fishing_rod_level': 4}, 'stats': {}, 'dex': {}}
-    shop = ironblood_farm._fishing_shop(user)
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        ironblood_farm.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+        shop = ironblood_farm._fishing_shop(user)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
     assert '金色鱼竿' in shop
     assert '钓竿Lv5/8' in shop
     reply = ironblood_farm._buy('u1', user, '购买 金色鱼竿')
@@ -251,13 +261,23 @@ def test_fishing_rod_upgrade_cap_extends_to_fish_king_rod() -> None:
 
     maxed = {'farm_coins': 2000, 'permanent': {'fishing_rod_level': 8}, 'stats': {}, 'dex': {}}
     assert ironblood_farm._next_fishing_rod(maxed) is None
-    max_shop = ironblood_farm._fishing_shop(maxed)
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        ironblood_farm.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+        max_shop = ironblood_farm._fishing_shop(maxed)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
     assert '当前钓竿：Lv8/8｜铁血鱼王竿' in max_shop
 
 def test_shop_splits_agriculture_and_fishing_goods() -> None:
     user = {'permanent': {}, 'stats': {}, 'dex': {}}
-    farm_shop = ironblood_farm._shop(user)
-    fishing_shop = ironblood_farm._fishing_shop(user)
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        ironblood_farm.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+        farm_shop = ironblood_farm._shop(user)
+        fishing_shop = ironblood_farm._fishing_shop(user)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
     assert '小麦种子' not in farm_shop
     assert '农场作物' in farm_shop
     assert '丰收肥料' in farm_shop
@@ -271,6 +291,25 @@ def test_shop_splits_agriculture_and_fishing_goods() -> None:
     assert '竹制鱼竿' in fishing_shop
     assert '小麦种子' not in fishing_shop
 
+
+
+def test_farm_shop_uses_inventory_template_with_icons() -> None:
+    captured = {}
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        def fake_render(title, rows, **kwargs):
+            captured['title'] = title
+            captured['rows'] = list(rows)
+            captured['kwargs'] = dict(kwargs)
+            return '/tmp/farm_shop.jpg'
+        ironblood_farm.render_farm_inventory_template = fake_render
+        reply = ironblood_farm._shop({'permanent': {}, 'stats': {}, 'dex': {}})
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
+    assert reply == 'MEDIA:/tmp/farm_shop.jpg'
+    assert captured['title'] == '农场商店｜农业/农场币'
+    assert any(row['name'] == '丰收肥料' and row.get('icon') for row in captured['rows'])
+    assert all(row['name'] not in ironblood_farm.FISHING_SHOP_ITEM_NAMES for row in captured['rows'])
 
 
 def test_no_bait_fishing_has_lower_fish_probability() -> None:
@@ -399,6 +438,7 @@ if __name__ == '__main__':
     test_use_global_fishing_bait_sets_ten_use_buff()
     test_fishing_rod_upgrade_cap_extends_to_fish_king_rod()
     test_shop_splits_agriculture_and_fishing_goods()
+    test_farm_shop_uses_inventory_template_with_icons()
     test_no_bait_fishing_has_lower_fish_probability()
     test_fishing_empty_catch_is_separate_no_reward_result()
     test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff()

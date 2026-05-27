@@ -139,8 +139,13 @@ def test_existing_farm_without_init_flag_is_not_forced_to_reselect(tmp_path) -> 
 
 def test_high_value_crop_seed_products_are_registered_and_visible() -> None:
     user = {'specialization': '', 'skills': {'planting': 0}}
-    crop_shop_text = ironblood_farm._crop_shop(user)
-    main_shop_text = ironblood_farm._shop(user)
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        ironblood_farm.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+        crop_shop_text = ironblood_farm._crop_shop(user)
+        main_shop_text = ironblood_farm._shop(user)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
     assert '农场作物' in main_shop_text and '农场渔具' in main_shop_text
     assert '小麦种子' not in main_shop_text
     for seed_name in ('南瓜种子', '草莓种子', '铁血辣椒种子', '银叶白菜种子', '黄金麦穗种子'):
