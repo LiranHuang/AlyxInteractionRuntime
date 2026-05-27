@@ -521,14 +521,18 @@ def test_farm_rank_uses_template_with_top_five_per_board() -> None:
 
 
 def test_fishing_spots_have_scene_design_and_reused_background_paths() -> None:
-    from qq_agent_service.skills.farm_render import fishing_scene_background_paths
+    from qq_agent_service.skills.farm_render import fishing_scene_background_path, fishing_scene_background_paths
     for name, spec in ironblood_farm.FISHING_SPOTS.items():
         scene = str(spec.get('scene') or '')
         assert scene in ironblood_farm.FISHING_SCENES, name
         paths = fishing_scene_background_paths(scene)
         assert set(paths) == {'morning', 'noon', 'evening', 'rainy'}
-        assert all(path.name for path in paths.values())
-        assert paths['noon'].parent.name == 'fishing_spots'
+        assert paths['morning'].name == f'{scene}_morning.png'
+        assert paths['noon'].name == f'{scene}_noon.png'
+        assert paths['evening'].name == f'{scene}_evening.png'
+        assert paths['rainy'].name == f'{scene}_rainy.png'
+        assert all(path.parent.name == 'fishing_spots' and path.exists() for path in paths.values())
+        assert fishing_scene_background_path(scene, '暴雨', 'evening').name == f'{scene}_rainy.png'
 
 
 if __name__ == '__main__':

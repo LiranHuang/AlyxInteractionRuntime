@@ -1,6 +1,26 @@
 {
-  "pond": {"noon": "pond_noon.png"},
-  "riverbend": {"noon": "riverbend_noon.png"},
-  "dock": {"noon": "dock_noon.png"},
-  "deepwater": {"noon": "deepwater_noon.png"}
+  "deepwater": {
+    "evening": "deepwater_evening.png",
+    "morning": "deepwater_morning.png",
+    "noon": "deepwater_noon.png",
+    "rainy": "deepwater_rainy.png"
+  },
+  "dock": {
+    "evening": "dock_evening.png",
+    "morning": "dock_morning.png",
+    "noon": "dock_noon.png",
+    "rainy": "dock_rainy.png"
+  },
+  "pond": {
+    "evening": "pond_evening.png",
+    "morning": "pond_morning.png",
+    "noon": "pond_noon.png",
+    "rainy": "pond_rainy.png"
+  },
+  "riverbend": {
+    "evening": "riverbend_evening.png",
+    "morning": "riverbend_morning.png",
+    "noon": "riverbend_noon.png",
+    "rainy": "riverbend_rainy.png"
+  }
 }

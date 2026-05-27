@@ -584,10 +584,14 @@ def farm_selection_background_paths() -> dict[str, Path]:
 def fishing_scene_background_path(scene: str, weather: str = '', time_period: str = '') -> Path:
     scene_key = str(scene or '').strip().lower()
     period = _normalise_time_period(time_period)
-    candidates = [
+    rainy = str(weather or '').strip() in {'小雨', '暴雨'}
+    candidates: list[Path] = []
+    if rainy:
+        candidates.append(_FISHING_SPOT_BG_DIR / f'{scene_key}_rainy.png')
+    candidates.extend([
         _FISHING_SPOT_BG_DIR / f'{scene_key}_{period}.png',
         _FISHING_SPOT_BG_DIR / f'{scene_key}_noon.png',
-    ]
+    ])
     for candidate in candidates:
         if candidate.exists():
             return candidate
