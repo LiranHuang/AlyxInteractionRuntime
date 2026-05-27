@@ -1,0 +1,18 @@
+{
+  "model": "openai/gpt-image-2",
+  "target_dir": "qq_agent_service/assets/farm/shop_items",
+  "style": "cozy pixel art game shop item icon, Stardew-Valley-inspired, transparent background, centered, no text, no letters, readable at 64x64, warm wood-and-cream UI palette",
+  "batches": [
+    {"id":"bait_tools_01","items":["普通鱼饵","高级鱼饵","夜光鱼饵","军需鱼饵"],"visuals":["small burlap pouch of plain fish bait with tiny hook","premium fish bait pouch with gold flecks","glowing blue night bait jar with tiny firefly glow","military supply bait tin with olive canvas strap"]},
+    {"id":"utility_01","items":["丰收肥料","幸运水桶","温室券","自动照料卡"],"visuals":["small sack of rich fertilizer with green sprout","lucky metal watering bucket with clover charm","greenhouse ticket card with glasshouse silhouette","farm care card with watering can and clock symbol"]},
+    {"id":"utility_02","items":["活力饮料","稻草人","小麦种子","土豆种子"],"visuals":["red-orange energy drink bottle with lightning cork","friendly straw scarecrow head on small pole","wheat seed packet with wheat kernels visible","potato seed packet with small potato sprouts"]},
+    {"id":"seeds_01","items":["番茄种子","玉米种子","水稻种子","胡萝卜种子"],"visuals":["tomato seed packet with red tomato icon","corn seed packet with yellow corn cob","rice seed packet with pale rice stalks","carrot seed packet with orange carrot"]},
+    {"id":"seeds_02","items":["甜菜种子","军需豆种子","南瓜种子","草莓种子"],"visuals":["beet seed packet with purple beet","military bean seed packet with green beans and tiny supply mark","pumpkin seed packet with orange pumpkin","strawberry seed packet with red strawberry"]},
+    {"id":"seeds_03","items":["铁血辣椒种子","银叶白菜种子","黄金麦穗种子","简易木桌"],"visuals":["iron-blood chili seed packet with red chili pepper","silver leaf cabbage seed packet with pale cabbage","golden wheat seed packet with shining wheat head","simple rustic wooden table"]},
+    {"id":"furniture_01","items":["橡木餐桌","指挥官长桌","草垫小床","木架单人床"],"visuals":["oak dining table with rounded legs","commander long table with map and tiny papers","straw mat bed roll","single wooden frame bed with simple blanket"]},
+    {"id":"furniture_02","items":["铁血软床","旧木柜","玻璃展示柜","军需收藏柜"],"visuals":["soft red military farm bed with pillow","old wooden cabinet with worn handles","glass display cabinet with shine","military supply collection cabinet with drawers"]},
+    {"id":"furniture_03","items":["纸糊灯笼","暖光台灯","战术吊灯","竹制鱼竿"],"visuals":["paper lantern glowing warm yellow","warm desk lamp with soft glow","tactical hanging lamp with metal shade","bamboo fishing rod with simple line"]},
+    {"id":"rods_01","items":["铁制鱼竿","复合鱼竿","碳纤维鱼竿","金色鱼竿"],"visuals":["iron fishing rod with grey metal reel","composite fishing rod with layered grip","carbon fiber fishing rod black sleek","golden fishing rod with bright gold reel"]},
+    {"id":"rods_02","items":["钛合金鱼竿","深海鱼竿","铁血鱼王竿"],"visuals":["titanium alloy fishing rod silver-blue","deep sea fishing rod dark blue heavy reel","legendary iron-blood fish king rod red and gold"]}
+  ]
+}

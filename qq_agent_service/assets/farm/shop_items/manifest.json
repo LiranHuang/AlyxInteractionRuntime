@@ -1,0 +1,217 @@
+{
+  "丰收肥料": {
+    "file": "fertilizer_harvest.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_01"
+  },
+  "军需收藏柜": {
+    "file": "furniture_supply_cabinet.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_02"
+  },
+  "军需豆种子": {
+    "file": "seed_military_bean.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_02"
+  },
+  "军需鱼饵": {
+    "file": "bait_military.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "bait_tools_01"
+  },
+  "南瓜种子": {
+    "file": "seed_pumpkin.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_02"
+  },
+  "土豆种子": {
+    "file": "seed_potato.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_02"
+  },
+  "复合鱼竿": {
+    "file": "rod_composite.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_01"
+  },
+  "夜光鱼饵": {
+    "file": "bait_luminous.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "bait_tools_01"
+  },
+  "小麦种子": {
+    "file": "seed_wheat.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_02"
+  },
+  "幸运水桶": {
+    "file": "lucky_bucket.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_01"
+  },
+  "战术吊灯": {
+    "file": "furniture_tactical_lamp.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_03"
+  },
+  "指挥官长桌": {
+    "file": "furniture_commander_table.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_01"
+  },
+  "旧木柜": {
+    "file": "furniture_old_cabinet.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_02"
+  },
+  "普通鱼饵": {
+    "file": "bait_plain.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "bait_tools_01"
+  },
+  "暖光台灯": {
+    "file": "furniture_warm_lamp.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_03"
+  },
+  "木架单人床": {
+    "file": "furniture_wood_bed.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_01"
+  },
+  "橡木餐桌": {
+    "file": "furniture_oak_table.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_01"
+  },
+  "水稻种子": {
+    "file": "seed_rice.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_01"
+  },
+  "活力饮料": {
+    "file": "energy_drink.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_02"
+  },
+  "深海鱼竿": {
+    "file": "rod_deepsea.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_02"
+  },
+  "温室券": {
+    "file": "greenhouse_ticket.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_01"
+  },
+  "玉米种子": {
+    "file": "seed_corn.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_01"
+  },
+  "玻璃展示柜": {
+    "file": "furniture_glass_cabinet.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_02"
+  },
+  "甜菜种子": {
+    "file": "seed_beet.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_02"
+  },
+  "番茄种子": {
+    "file": "seed_tomato.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_01"
+  },
+  "碳纤维鱼竿": {
+    "file": "rod_carbon.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_01"
+  },
+  "稻草人": {
+    "file": "scarecrow.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_02"
+  },
+  "竹制鱼竿": {
+    "file": "rod_bamboo.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_03"
+  },
+  "简易木桌": {
+    "file": "furniture_simple_table.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_03"
+  },
+  "纸糊灯笼": {
+    "file": "furniture_paper_lantern.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_03"
+  },
+  "胡萝卜种子": {
+    "file": "seed_carrot.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_01"
+  },
+  "自动照料卡": {
+    "file": "auto_care_card.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "utility_01"
+  },
+  "草垫小床": {
+    "file": "furniture_straw_bed.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_01"
+  },
+  "草莓种子": {
+    "file": "seed_strawberry.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_02"
+  },
+  "金色鱼竿": {
+    "file": "rod_gold.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_01"
+  },
+  "钛合金鱼竿": {
+    "file": "rod_titanium.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_02"
+  },
+  "铁制鱼竿": {
+    "file": "rod_iron.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_01"
+  },
+  "铁血软床": {
+    "file": "furniture_ironblood_bed.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "furniture_02"
+  },
+  "铁血辣椒种子": {
+    "file": "seed_iron_chili.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_03"
+  },
+  "铁血鱼王竿": {
+    "file": "rod_ironblood_king.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "rods_02"
+  },
+  "银叶白菜种子": {
+    "file": "seed_silver_cabbage.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_03"
+  },
+  "高级鱼饵": {
+    "file": "bait_premium.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "bait_tools_01"
+  },
+  "黄金麦穗种子": {
+    "file": "seed_golden_wheat.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "seeds_03"
+  }
+}
