@@ -275,8 +275,8 @@ def _draw_scarecrows(img, count: int = 0) -> None:
     sprite = _load_scenery_sprite('scarecrow_pixel')
     if sprite is None:
         return
-    # Four inter-plot gaps around the 2x3 field grid; avoid the old scene-corner drift.
-    positions = ((384, 300), (576, 300), (384, 432), (576, 432))
+    # First two sit in the central field gaps; extra scarecrows occupy the left/right side gaps.
+    positions = ((384, 300), (576, 300), (246, 368), (714, 368))
     for x, y in positions[:max(0, min(4, int(count or 0)))]:
         tile = sprite.copy()
         tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
