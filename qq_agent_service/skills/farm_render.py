@@ -80,7 +80,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v32'
+RENDER_VERSION = 'v33'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -151,6 +151,33 @@ def _text_size(d, text: str, font, stroke_width: int = 0) -> tuple[int, int]:
         return box[2] - box[0], box[3] - box[1]
     except Exception:
         return len(value) * 12, 18
+
+
+def _wrap_text_by_width(d, text: str, font, max_width: int, *, max_lines: int = 2, stroke_width: int = 1) -> list[str]:
+    value = str(text or '').strip()
+    if not value:
+        return []
+    lines: list[str] = []
+    current = ''
+    for ch in value:
+        candidate = current + ch
+        if current and _text_size(d, candidate, font, stroke_width=stroke_width)[0] > max_width:
+            lines.append(current)
+            current = ch
+            if len(lines) >= max_lines:
+                break
+        else:
+            current = candidate
+    if len(lines) < max_lines and current:
+        lines.append(current)
+    if len(lines) == max_lines:
+        source_len = sum(len(line) for line in lines)
+        if source_len < len(value):
+            last = lines[-1]
+            while last and _text_size(d, last + '…', font, stroke_width=stroke_width)[0] > max_width:
+                last = last[:-1]
+            lines[-1] = (last + '…') if last else '…'
+    return lines
 
 
 def _draw_fit_text(
@@ -426,11 +453,13 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
     font_title = _font(22)
     font_desc = _font(15)
     title_text = f'天气：{name}'
-    desc_short = desc_text[:22]
+    max_text_w = 260
+    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, max_text_w, max_lines=2, stroke_width=1)
     title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
-    desc_w, _ = _text_size(d, desc_short, font_desc, stroke_width=1)
-    panel_w = min(_W - 36, max(310, 78 + max(title_w, desc_w) + 22))
-    panel = (18, 14, 18 + panel_w, 82)
+    desc_w = max((_text_size(d, line, font_desc, stroke_width=1)[0] for line in desc_lines), default=0)
+    panel_w = min(_W - 36, max(310, 78 + min(max_text_w, max(title_w, desc_w)) + 22))
+    panel_h = 68 + max(0, len(desc_lines) - 1) * 18
+    panel = (18, 14, 18 + panel_w, 14 + panel_h)
     d.rounded_rectangle(panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
     inner = (panel[0] + 8, panel[1] + 8, panel[2] - 8, panel[3] - 8)
     d.rounded_rectangle(inner, radius=13, fill=(39, 51, 47), outline=(98, 125, 100), width=1)
@@ -441,8 +470,8 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
         img.paste(tile, (inner[0] + 12, inner[1] + (inner[3] - inner[1] - tile.height) // 2), tile)
     text_x = inner[0] + 66
     d.text((text_x, inner[1] + 7), title_text, font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
-    if desc_short:
-        d.text((text_x, inner[1] + 35), desc_short, font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
+    for idx, line in enumerate(desc_lines):
+        d.text((text_x, inner[1] + 35 + idx * 17), line, font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
 
 
 def render_farm_status_image(
