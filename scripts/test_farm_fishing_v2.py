@@ -293,6 +293,25 @@ def test_shop_splits_agriculture_and_fishing_goods() -> None:
 
 
 
+def test_furniture_shop_uses_inventory_template_with_icons() -> None:
+    captured = {}
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        def fake_render(title, rows, **kwargs):
+            captured['title'] = title
+            captured['rows'] = list(rows)
+            captured['kwargs'] = dict(kwargs)
+            return '/tmp/furniture_shop.jpg'
+        ironblood_farm.render_farm_inventory_template = fake_render
+        reply = ironblood_farm._furniture_shop()
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
+    assert reply == 'MEDIA:/tmp/furniture_shop.jpg'
+    assert captured['title'] == '农场家具｜农场币'
+    assert any(row['name'] == '简易木桌' and row.get('icon') for row in captured['rows'])
+    assert any(row['section'] == '床铺' for row in captured['rows'])
+
+
 def test_farm_shop_uses_inventory_template_with_icons() -> None:
     captured = {}
     original_render = ironblood_farm.render_farm_inventory_template
@@ -439,6 +458,7 @@ if __name__ == '__main__':
     test_fishing_rod_upgrade_cap_extends_to_fish_king_rod()
     test_shop_splits_agriculture_and_fishing_goods()
     test_farm_shop_uses_inventory_template_with_icons()
+    test_furniture_shop_uses_inventory_template_with_icons()
     test_no_bait_fishing_has_lower_fish_probability()
     test_fishing_empty_catch_is_separate_no_reward_result()
     test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff()

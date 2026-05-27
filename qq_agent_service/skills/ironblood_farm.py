@@ -3732,10 +3732,23 @@ def _fishing_shop(u: dict[str, Any]) -> str:
 
 
 def _furniture_shop() -> str:
-    lines = ['【农场家具｜农场币】']
+    rows: list[dict[str, Any]] = []
     by_slot: dict[str, list[str]] = {}
     for name, spec in FURNITURE.items():
         by_slot.setdefault(str(spec.get('slot') or '家具'), []).append(name)
+    for slot, names in by_slot.items():
+        for name in sorted(names, key=lambda item_name: int(FURNITURE[item_name].get('tier') or 0)):
+            rows.append(_shop_item_template_row(name, SHOP.get(name, {}), section=slot))
+    media = _render_shop_inventory(
+        '农场家具｜农场币',
+        rows,
+        subtitle='同种类家具只保留最高级；购买更高级会替换旧家具，同级/低级会被拒绝',
+        footer='指令：购买 家具名｜查看已布置家具：农场小屋',
+        columns=2,
+    )
+    if media:
+        return media
+    lines = ['【农场家具｜农场币】']
     for slot, names in by_slot.items():
         lines.append(f'【{slot}】')
         for name in sorted(names, key=lambda item_name: int(FURNITURE[item_name].get('tier') or 0)):
