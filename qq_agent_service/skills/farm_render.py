@@ -83,7 +83,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v42'
+RENDER_VERSION = 'v43'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -519,8 +519,8 @@ def _draw_locked_field_signs(img, purchased_slots: set[int]) -> None:
         fx, fy = _SLOT_FRAC[slot]
         cx, cy = int(_W * fx), int(_H * fy)
         tile = sprite.copy()
-        tile.thumbnail((58, 82), Image.Resampling.LANCZOS)
-        img.paste(tile, (int(cx - tile.width / 2), int(cy - tile.height + 22)), tile)
+        tile.thumbnail((42, 60), Image.Resampling.LANCZOS)
+        img.paste(tile, (int(cx - tile.width / 2), int(cy - tile.height + 16)), tile)
 
 
 def _normalise_terrain(value: str) -> str:
