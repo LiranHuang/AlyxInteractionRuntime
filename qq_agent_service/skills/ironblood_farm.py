@@ -4652,6 +4652,7 @@ def _logistics_submit(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: di
 
 
 DEX_PAGE_SIZE = 30
+DEX_IMAGE_CANVAS_HEIGHT = 1600
 
 
 def _dex_page_from_text(text: str) -> int:
@@ -4719,6 +4720,7 @@ def _dex_reply(u: dict[str, Any], text: str = '') -> str:
                 subtitle=f'已解锁 {total} 项｜第 {page}/{page_count} 页｜每页 3×10',
                 footer=footer,
                 columns=3,
+                min_canvas_height=DEX_IMAGE_CANVAS_HEIGHT,
             )
             if media_path:
                 media_lines.append(f'MEDIA:{media_path}')

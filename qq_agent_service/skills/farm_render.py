@@ -261,7 +261,7 @@ def _draw_shop_icon(img, d, icon_path: str, box: tuple[int, int, int, int]) -> N
     img.paste(tile, (box[0] + (box[2] - box[0] - tile.width) // 2, box[1] + (box[3] - box[1] - tile.height) // 2), tile)
 
 
-def _farm_list_hash(title: str, subtitle: str, items: list[dict[str, Any]], footer: str, columns: int) -> str:
+def _farm_list_hash(title: str, subtitle: str, items: list[dict[str, Any]], footer: str, columns: int, min_canvas_height: int = 0) -> str:
     compact = []
     for item in items[:80]:
         compact.append({
@@ -274,7 +274,7 @@ def _farm_list_hash(title: str, subtitle: str, items: list[dict[str, Any]], foot
             'owned': str(item.get('owned') or ''),
             'icon': str(item.get('icon') or ''),
         })
-    payload = f'{LIST_TEMPLATE_VERSION}|{title}|{subtitle}|{footer}|{columns}|{compact}'
+    payload = f'{LIST_TEMPLATE_VERSION}|{title}|{subtitle}|{footer}|{columns}|{int(min_canvas_height or 0)}|{compact}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
@@ -285,6 +285,7 @@ def render_farm_inventory_template(
     subtitle: str = '',
     footer: str = '',
     columns: int = 2,
+    min_canvas_height: int = 0,
 ) -> str:
     """Render a reusable Stardew-style large inventory/list panel for farm list commands.
 
@@ -300,7 +301,8 @@ def render_farm_inventory_template(
     title_text = str(title or '铁血农场').strip() or '铁血农场'
     subtitle_text = str(subtitle or '').strip()
     footer_text = str(footer or '').strip()
-    state_key = _farm_list_hash(title_text, subtitle_text, clean_items, footer_text, col_count)
+    min_canvas_h = max(0, int(min_canvas_height or 0))
+    state_key = _farm_list_hash(title_text, subtitle_text, clean_items, footer_text, col_count, min_canvas_h)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'farm_list_{state_key}.jpg'
     if out.exists():
@@ -348,7 +350,7 @@ def render_farm_inventory_template(
             rows_h += max(int(card['card_h']) for card in row_cards) + gap
     footer_h = 34 if footer_text else 0
     header_h = 88 if subtitle_text else 62
-    panel_h = max(220, header_h + rows_h + footer_h + 42)
+    panel_h = max(220, header_h + rows_h + footer_h + 42, min_canvas_h - margin * 2)
     img_h = panel_h + margin * 2
     img = Image.new('RGB', (960, img_h), (210, 122, 23))
     d = ImageDraw.Draw(img)
