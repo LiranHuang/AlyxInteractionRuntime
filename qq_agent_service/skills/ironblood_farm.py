@@ -1622,6 +1622,10 @@ def _farm_selection_reply() -> str:
         return '请选择你的初始农场地：山谷｜河畔｜平原。回复：选择农场地 山谷/河畔/平原'
 
 
+def _scarecrow_count(u: dict[str, Any]) -> int:
+    return min(SCARECROW_MAX_STACKS, max(0, int((u or {}).setdefault('permanent', {}).get('稻草人', 0) or 0)))
+
+
 def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
     try:
@@ -1639,6 +1643,7 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
             energy_recover_text=_energy_next_recover_text(u),
             terrain=_terrain_key(u),
             game_info_lines=info_lines,
+            scarecrow_count=_scarecrow_count(u),
         )
     except Exception:
         media_path = ''
@@ -1705,7 +1710,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
     fish = sum(count for name, count in wh.items() if _split_quality_name(name)[1] in {str(x['name']) for x in FISH})
     seeds = sum(int(wh.get(x, 0) or 0) for x in SEED_NAMES)
     dex_count = _dex_total(u)
-    scarecrow_count = min(SCARECROW_MAX_STACKS, max(0, int(u.setdefault('permanent', {}).get('稻草人', 0) or 0)))
+    scarecrow_count = _scarecrow_count(u)
     defense_text = f'稻草人 {scarecrow_count}/{SCARECROW_MAX_STACKS}｜防偷 {int(scarecrow_count * SCARECROW_STEAL_BLOCK_RATE * 100)}%'
     building_text = '｜'.join(f'{k}Lv{v}' for k, v in _normalize_buildings(u).items() if int(v or 0) > 0) or '暂无'
     disaster = _daily_disaster(user_id, today)
@@ -1737,6 +1742,7 @@ def _status(user_id: str, u: dict[str, Any]) -> str:
             weather_desc=str(desc),
             energy_recover_text=_energy_next_recover_text(u),
             terrain=_terrain_key(u),
+            scarecrow_count=_scarecrow_count(u),
         )
     except Exception:
         media_path = ''

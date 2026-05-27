@@ -80,7 +80,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v31'
+RENDER_VERSION = 'v32'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -271,13 +271,13 @@ def _load_scenery_sprite(name: str):
     return sprite
 
 
-def _draw_scarecrows(img) -> None:
+def _draw_scarecrows(img, count: int = 0) -> None:
     sprite = _load_scenery_sprite('scarecrow_pixel')
     if sprite is None:
         return
     # Four inter-plot gaps around the 2x3 field grid; avoid the old scene-corner drift.
     positions = ((384, 300), (576, 300), (384, 432), (576, 432))
-    for x, y in positions:
+    for x, y in positions[:max(0, min(4, int(count or 0)))]:
         tile = sprite.copy()
         tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
         img.paste(tile, (int(x - tile.width / 2), int(y - tile.height)), tile)
@@ -333,7 +333,7 @@ def farm_selection_background_paths() -> dict[str, Path]:
     }
 
 
-def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '', terrain: str = 'valley', time_period: str = '') -> str:
+def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '', terrain: str = 'valley', time_period: str = '', scarecrow_count: int = 0) -> str:
     rows = []
     for f in fields:
         rows.append({
@@ -354,7 +354,7 @@ def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: lis
     minute_bucket = int(beijing_now().timestamp() // 300)
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|terrain:{terrain_key}|period:{period}|house:{house_level}|{bg_sig}|{user_id}|{weather}|{weather_desc}|{energy}|{coins}|{rows}|{lines_sig}'
+    payload = f'{RENDER_VERSION}|bucket:{minute_bucket}|terrain:{terrain_key}|period:{period}|house:{house_level}|scarecrow:{max(0, min(4, int(scarecrow_count or 0)))}|{bg_sig}|{user_id}|{weather}|{weather_desc}|{energy}|{coins}|{rows}|{lines_sig}'
     return hashlib.sha1(payload.encode('utf-8')).hexdigest()[:16]
 
 
@@ -457,6 +457,7 @@ def render_farm_status_image(
     terrain: str = 'valley',
     time_period: str = '',
     game_info_lines: list[str] | None = None,
+    scarecrow_count: int = 0,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -467,7 +468,8 @@ def render_farm_status_image(
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
     status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
-    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period)
+    scarecrows = max(0, min(4, int(scarecrow_count or 0)))
+    state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = _OUT_DIR / f'{uid}_{state_key}.jpg'
     if out.exists():
@@ -508,7 +510,7 @@ def render_farm_status_image(
         if remain:
             _centered_text(d, (cx, ty0 + 36), remain[:8], time_font, (203, 235, 178))
 
-    _draw_scarecrows(img)
+    _draw_scarecrows(img, scarecrows)
     _apply_weather_mood_effects(img, str(weather))
     d = ImageDraw.Draw(img)
     _draw_weather_panel(img, d, str(weather), str(weather_desc))
