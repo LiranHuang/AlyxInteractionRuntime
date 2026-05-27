@@ -408,20 +408,15 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             stripped = True
         if stripped:
             audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
+        # QQ group image replies are intentionally image-only: no caption, no @,
+        # no leftover model text. Keep private media captions unchanged.
+        text_body = ''
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if suppress:
             audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-        image_segments = [{'type': 'image', 'data': {'file': path}} for path in media_paths]
-        # Image/media replies should not prepend QQ @ segments. Some callers pass
-        # mention_user_ids/mention_sender for ordinary text replies; carrying those
-        # into mixed MEDIA segments renders as stray @ text above the image.
-        text_segments = build_reply_segments(text_body, source=source or 'group_media_reply_mixed', context=context, mention_user_ids=None, mention_sender=False, target_id=str(group_id or ''), is_group=True) if text_body else []
-        if bool((context or {}).get('media_first')):
-            segments = image_segments + text_segments
-        else:
-            segments = text_segments + image_segments
+        segments = [{'type': 'image', 'data': {'file': path}} for path in media_paths]
         if not segments:
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))

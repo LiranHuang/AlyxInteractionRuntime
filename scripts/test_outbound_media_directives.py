@@ -49,8 +49,7 @@ def test_group_media_directives_are_sent_as_image_segments():
         _gid, segments = fake.group_calls[0]
         assert not any(seg.get('type') == 'at' for seg in segments)
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
-        assert 'MEDIA:' not in text
-        assert '这些猫猫' in text
+        assert text == ''
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         assert str(images[0]['data']['file']).startswith('base64://')
@@ -89,7 +88,7 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
         assert str(images[0]['data']['file']).startswith('base64://')
 
 
-def test_group_media_caption_does_not_prepend_mention_segments():
+def test_group_media_caption_is_dropped_for_pure_image_format():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
@@ -114,7 +113,7 @@ def test_group_media_caption_does_not_prepend_mention_segments():
         _gid, segments = fake.group_calls[0]
         assert not any(seg.get('type') == 'at' for seg in segments)
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
-        assert text == '图来了'
+        assert text == ''
         assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
 
 
@@ -145,6 +144,6 @@ def test_private_media_directives_are_sent_as_image_segments():
 if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
-    test_group_media_caption_does_not_prepend_mention_segments()
+    test_group_media_caption_is_dropped_for_pure_image_format()
     test_private_media_directives_are_sent_as_image_segments()
     print('OK: outbound MEDIA directives verified')

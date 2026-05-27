@@ -115,7 +115,7 @@ def test_group_master_qqma_reply_does_not_get_affinity_suffix():
     _with_fake(run)
 
 
-def test_qqma_media_reply_text_gets_affinity_before_image():
+def test_qqma_media_reply_sends_image_only_without_affinity_caption():
     def run(fake, td):
         image = td / 'cat.png'
         image.write_bytes(b'fake-png')
@@ -128,7 +128,7 @@ def test_qqma_media_reply_text_gets_affinity_before_image():
         assert res['success'] is True
         assert len(fake.group_segments) == 1
         text = _segment_text(fake.group_segments[0][1])
-        assert text == '图来了\n(好感度: 64 | 熟悉)'
+        assert text == ''
         assert any(seg.get('type') == 'image' for seg in fake.group_segments[0][1])
     _with_fake(run)
 
@@ -221,7 +221,7 @@ if __name__ == '__main__':
     test_group_qqma_reply_gets_one_affinity_suffix()
     test_group_qqa_reply_does_not_get_affinity_suffix()
     test_group_master_qqma_reply_does_not_get_affinity_suffix()
-    test_qqma_media_reply_text_gets_affinity_before_image()
+    test_qqma_media_reply_sends_image_only_without_affinity_caption()
     test_router_qqma_direct_reply_gets_affinity_suffix()
     test_router_qqma_direct_reply_mentions_json_user_and_uses_target_affinity()
     test_group_reply_without_speaker_id_does_not_guess_default_affinity()
