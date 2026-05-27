@@ -90,7 +90,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v44'
+RENDER_VERSION = 'v45'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -586,14 +586,10 @@ def farm_selection_background_paths() -> dict[str, Path]:
 def fishing_scene_background_path(scene: str, weather: str = '', time_period: str = '') -> Path:
     scene_key = str(scene or '').strip().lower()
     period = _normalise_time_period(time_period)
-    rainy = str(weather or '').strip() in {'小雨', '暴雨'}
-    candidates: list[Path] = []
-    if rainy:
-        candidates.append(_FISHING_SPOT_BG_DIR / f'{scene_key}_rainy.png')
-    candidates.extend([
+    candidates: list[Path] = [
         _FISHING_SPOT_BG_DIR / f'{scene_key}_{period}.png',
         _FISHING_SPOT_BG_DIR / f'{scene_key}_noon.png',
-    ])
+    ]
     for candidate in candidates:
         if candidate.exists():
             return candidate

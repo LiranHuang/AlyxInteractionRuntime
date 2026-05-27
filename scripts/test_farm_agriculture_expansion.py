@@ -756,6 +756,31 @@ def test_npc_profiles_and_encounter_scene_design_are_structured() -> None:
 def test_npc_commission_rows_use_portrait_icons() -> None:
     rows = ironblood_farm._commission_template_rows('u1', {}, [{'id': 'c1', 'npc': '老周', 'line': '测试', 'req': {'小麦': 1}, 'farm_coins': 20}], '')
     assert rows[0]['icon'].endswith('laozhou_head.png')
+    themed = ironblood_farm._commission_template_rows('u1', {}, [{'id': 'weekly', 'npc': '老铁（周一调度）', 'line': '测试', 'req': {'小麦': 1}, 'farm_coins': 20}], '')
+    assert themed[0]['icon'].endswith('laotie_head.png')
+
+
+def test_process_and_buildings_use_inventory_templates() -> None:
+    calls = []
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        def fake_render(title, rows, **kwargs):
+            calls.append({'title': title, 'rows': list(rows), 'kwargs': dict(kwargs)})
+            return f'/tmp/{len(calls)}.jpg'
+        ironblood_farm.render_farm_inventory_template = fake_render
+        user = {'stats': {}, 'farm_coins': 300, 'skills': {}, 'dex': {}, 'buildings': {'加工坊': 1}, 'terrain_free_changes': 1}
+        process_reply = ironblood_farm._process_reply('u1', user, '农场加工')
+        building_reply = ironblood_farm._buildings_reply(user)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
+    assert process_reply == 'MEDIA:/tmp/1.jpg'
+    assert building_reply == 'MEDIA:/tmp/2.jpg'
+    assert calls[0]['title'] == '铁血农场｜加工'
+    assert calls[0]['kwargs']['columns'] == 2
+    assert any(row['name'] == '军需面包' and row.get('icon') for row in calls[0]['rows'])
+    assert calls[1]['title'] == '铁血农场｜建筑'
+    assert calls[1]['kwargs']['columns'] == 2
+    assert any(row['name'] == '加工坊' and row.get('icon') for row in calls[1]['rows'])
 
 
 def test_npc_encounter_uses_portrait_hud_media_path() -> None:
@@ -868,6 +893,7 @@ if __name__ == '__main__':
     test_commission_board_uses_inventory_template_with_requirement_icons()
     test_npc_profiles_and_encounter_scene_design_are_structured()
     test_npc_commission_rows_use_portrait_icons()
+    test_process_and_buildings_use_inventory_templates()
     test_npc_encounter_uses_portrait_hud_media_path()
     test_all_dex_item_names_have_asset_icons()
     test_batch_planting_uses_one_growth_time_baseline()

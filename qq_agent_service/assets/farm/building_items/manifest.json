@@ -1,0 +1,62 @@
+{
+  "barn": {
+    "file": "barn.png",
+    "name": "谷仓",
+    "source": "openai/gpt-image-2"
+  },
+  "farm_cottage": {
+    "file": "farm_cottage.png",
+    "name": "农场小屋",
+    "source": "openai/gpt-image-2"
+  },
+  "fish_pond": {
+    "file": "fish_pond.png",
+    "name": "鱼塘",
+    "source": "openai/gpt-image-2"
+  },
+  "greenhouse": {
+    "file": "greenhouse.png",
+    "name": "温室",
+    "source": "openai/gpt-image-2"
+  },
+  "insurance_booth": {
+    "file": "insurance_booth.png",
+    "name": "保险站",
+    "source": "openai/gpt-image-2"
+  },
+  "workshop": {
+    "file": "workshop.png",
+    "name": "加工坊",
+    "source": "openai/gpt-image-2"
+  },
+  "保险站": {
+    "file": "insurance_booth.png",
+    "id": "insurance_booth",
+    "source": "openai/gpt-image-2"
+  },
+  "农场小屋": {
+    "file": "farm_cottage.png",
+    "id": "farm_cottage",
+    "source": "openai/gpt-image-2"
+  },
+  "加工坊": {
+    "file": "workshop.png",
+    "id": "workshop",
+    "source": "openai/gpt-image-2"
+  },
+  "温室": {
+    "file": "greenhouse.png",
+    "id": "greenhouse",
+    "source": "openai/gpt-image-2"
+  },
+  "谷仓": {
+    "file": "barn.png",
+    "id": "barn",
+    "source": "openai/gpt-image-2"
+  },
+  "鱼塘": {
+    "file": "fish_pond.png",
+    "id": "fish_pond",
+    "source": "openai/gpt-image-2"
+  }
+}

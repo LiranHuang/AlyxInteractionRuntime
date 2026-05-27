@@ -30,6 +30,7 @@ SHOP_ICON_MANIFEST_PATH = SHOP_ICON_DIR / 'manifest.json'
 ASSET_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'asset_items'
 ASSET_ICON_MANIFEST_PATH = ASSET_ICON_DIR / 'manifest.json'
 NPC_PORTRAIT_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'npc_portraits'
+BUILDING_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'building_items'
 NPC_PORTRAIT_MANIFEST_PATH = NPC_PORTRAIT_DIR / 'manifest.json'
 _SHOP_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
 _ASSET_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
@@ -1708,6 +1709,13 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
     return '\n'.join(info_lines)[:1000]
 
 
+def _npc_base_name(npc: str) -> str:
+    text = str(npc or '').strip()
+    text = re.sub(r'[（(].*?[）)]', '', text).strip()
+    aliases = {'猫猫军需官': '喵喵', '研究员猫猫': '喵喵', '老渔夫': '老周', '港口搬运队': '老周', '老铁调度': '老铁'}
+    return aliases.get(text, text)
+
+
 def _npc_portrait_manifest() -> dict[str, Any]:
     global _NPC_PORTRAIT_MANIFEST_CACHE
     if _NPC_PORTRAIT_MANIFEST_CACHE is not None:
@@ -2530,6 +2538,9 @@ def _house_reply(u: dict[str, Any]) -> str:
             f'{upgrade_text}')[:1200]
 
 def _buildings_reply(u: dict[str, Any]) -> str:
+    media = _buildings_media(u)
+    if media:
+        return media
     buildings = _normalize_buildings(u)
     lines = ['【铁血农场｜建筑】']
     for name, spec in BUILDINGS.items():
@@ -2603,6 +2614,115 @@ def _choose_specialization(u: dict[str, Any], text: str) -> str:
     return f'专精已设为：{name}（{cost_text}）。{SPECIALIZATIONS[name]}'
 
 
+_BUILDING_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
+_BUILDING_ICON_SLUGS = {
+    '谷仓': 'barn',
+    '温室': 'greenhouse',
+    '鱼塘': 'fish_pond',
+    '加工坊': 'workshop',
+    '保险站': 'insurance_booth',
+    '农场小屋': 'farm_cottage',
+}
+
+
+def _building_icon_manifest() -> dict[str, Any]:
+    global _BUILDING_ICON_MANIFEST_CACHE
+    if _BUILDING_ICON_MANIFEST_CACHE is not None:
+        return _BUILDING_ICON_MANIFEST_CACHE
+    path = BUILDING_ICON_DIR / 'manifest.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        data = {}
+    _BUILDING_ICON_MANIFEST_CACHE = data if isinstance(data, dict) else {}
+    return _BUILDING_ICON_MANIFEST_CACHE
+
+
+def _building_icon_path(name: str) -> str:
+    clean = str(name or '').strip()
+    row = _building_icon_manifest().get(clean) or _building_icon_manifest().get(_BUILDING_ICON_SLUGS.get(clean, clean))
+    filename = ''
+    if isinstance(row, dict):
+        filename = str(row.get('file') or row.get('icon') or '')
+    elif isinstance(row, str):
+        filename = row
+    path = BUILDING_ICON_DIR / filename if filename else BUILDING_ICON_DIR / f'{_BUILDING_ICON_SLUGS.get(clean, clean)}.png'
+    return str(path) if path.exists() else ''
+
+
+def _process_template_rows(u: dict[str, Any]) -> list[dict[str, Any]]:
+    workshop = _building_level(u, '加工坊')
+    rows: list[dict[str, Any]] = []
+    for name, recipe in PROCESS_RECIPES.items():
+        need_level = int(recipe.get('level', 1) or 1)
+        req = ' + '.join(f'{k}×{v}' for k, v in dict(recipe.get('req') or {}).items())
+        out = ' + '.join(f'{k}×{v}' for k, v in dict(recipe.get('out') or {}).items())
+        unlocked = workshop >= need_level
+        rows.append({
+            'section': '加工配方',
+            'name': name,
+            'meta': f'加工坊 Lv{need_level}｜{("可做" if unlocked else "未解锁")}',
+            'price': '行动力 1/份',
+            'desc': f'{req} → {out}',
+            'tag': '可做' if unlocked else '锁定',
+            'owned': '',
+            'icon': _asset_icon_path(name),
+        })
+    return rows
+
+
+def _process_list_media(u: dict[str, Any]) -> str:
+    return _render_shop_inventory(
+        '铁血农场｜加工',
+        _process_template_rows(u),
+        subtitle=f'加工坊 Lv{_building_level(u, "加工坊")}｜每份消耗 1 行动力',
+        footer='指令：加工 <成品名> [数量]',
+        columns=2,
+    )
+
+
+def _building_template_rows(u: dict[str, Any]) -> list[dict[str, Any]]:
+    buildings = _normalize_buildings(u)
+    rows: list[dict[str, Any]] = []
+    for name, spec in BUILDINGS.items():
+        level = int(buildings.get(name, 0) or 0)
+        max_level = int(spec.get('max', 0) or 0)
+        costs = list(spec.get('costs') or [])
+        next_text = '满级' if level >= max_level else f'{int(costs[level])} 农场币'
+        rows.append({
+            'section': '建筑',
+            'name': name,
+            'meta': f'Lv{level}/{max_level}',
+            'price': next_text,
+            'desc': str(spec.get('desc') or ''),
+            'tag': '满级' if level >= max_level else '可升级',
+            'owned': '',
+            'icon': _building_icon_path(name),
+        })
+    free_left = max(0, int(u.get('terrain_free_changes', 0) or 0))
+    rows.append({
+        'section': '地形',
+        'name': f'当前：{_terrain_label(u)}',
+        'meta': '山谷 / 河畔 / 平原',
+        'price': f'{TERRAIN_SWITCH_COST} 农场币' + (f'｜免费{free_left}次' if free_left else ''),
+        'desc': '切换农场背景地形，不影响生产数值。',
+        'tag': '地形',
+        'owned': '',
+        'icon': '',
+    })
+    return rows
+
+
+def _buildings_media(u: dict[str, Any]) -> str:
+    return _render_shop_inventory(
+        '铁血农场｜建筑',
+        _building_template_rows(u),
+        subtitle=f'当前地形：{_terrain_label(u)}｜农场币 {_farm_coin_balance(u)}',
+        footer='升级建筑 <建筑名>｜农场建筑 地形 <山谷/河畔/平原>',
+        columns=2,
+    )
+
+
 def _recipe_text(name: str, recipe: dict[str, Any]) -> str:
     req = ' + '.join(f'{k}×{v}' for k, v in dict(recipe.get('req') or {}).items())
     out = ' + '.join(f'{k}×{v}' for k, v in dict(recipe.get('out') or {}).items())
@@ -2617,6 +2737,9 @@ def _process_reply(uid: str, u: dict[str, Any], text: str) -> str:
             break
     workshop = _building_level(u, '加工坊')
     if not arg:
+        media = _process_list_media(u)
+        if media:
+            return media
         lines = [f'【铁血农场｜加工】加工坊 Lv{workshop}']
         for name, recipe in PROCESS_RECIPES.items():
             mark = '可做' if workshop >= int(recipe.get('level', 1)) else '未解锁'

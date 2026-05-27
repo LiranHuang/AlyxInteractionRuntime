@@ -531,9 +531,9 @@ def test_fishing_spots_have_scene_design_and_reused_background_paths() -> None:
         assert paths['morning'].name == f'{scene}_morning.png'
         assert paths['noon'].name == f'{scene}_noon.png'
         assert paths['evening'].name == f'{scene}_evening.png'
-        assert paths['rainy'].name == f'{scene}_rainy.png'
+        assert paths['rainy'].name == f'{scene}_noon.png'
         assert all(path.parent.name == 'fishing_spots' and path.exists() for path in paths.values())
-        assert fishing_scene_background_path(scene, '暴雨', 'evening').name == f'{scene}_rainy.png'
+        assert fishing_scene_background_path(scene, '暴雨', 'evening').name == f'{scene}_evening.png'
 
 
 if __name__ == '__main__':
