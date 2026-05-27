@@ -1,0 +1,6 @@
+{
+  "pond": {"noon": "pond_noon.png"},
+  "riverbend": {"noon": "riverbend_noon.png"},
+  "dock": {"noon": "dock_noon.png"},
+  "deepwater": {"noon": "deepwater_noon.png"}
+}

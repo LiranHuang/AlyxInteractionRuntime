@@ -3,6 +3,13 @@ from __future__ import annotations
 
 from qq_agent_service.skills import ironblood_farm
 
+_ORIGINAL_FISHING_SCENE_HUD_REPLY = ironblood_farm._fishing_scene_hud_reply
+
+def _text_fishing_scene_hud(_uid, _user, _spot, lines):
+    return '\n'.join(str(x) for x in lines if str(x).strip())
+
+ironblood_farm._fishing_scene_hud_reply = _text_fishing_scene_hud
+
 
 class FixedRandom:
     def random(self):
@@ -107,11 +114,32 @@ def test_fishing_events_are_spot_specific() -> None:
                 'buffs': {},
             }
             reply = ironblood_farm._fish('u1', user, f'钓鱼 {spot}', {})
-            assert f'【铁血农场｜钓鱼】{spot}' in reply
+            assert f'【钓鱼】{spot}' in reply
             assert phrase in reply
     finally:
         ironblood_farm.warehouse_apply_changes = original_apply
         ironblood_farm.random.SystemRandom = original_random
+
+
+def test_fish_reply_uses_scene_hud_media_path() -> None:
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_count = ironblood_farm._warehouse_count
+    original_random = ironblood_farm.random.SystemRandom
+    original_hud = ironblood_farm._fishing_scene_hud_reply
+    try:
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        ironblood_farm._warehouse_count = lambda *_uid, _name: 0
+        ironblood_farm.random.SystemRandom = lambda: NoEmptyRandom()
+        ironblood_farm._fishing_scene_hud_reply = _ORIGINAL_FISHING_SCENE_HUD_REPLY
+        user = {'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buildings': {'鱼塘': 3}, 'permanent': {'fishing_rod_level': 1}, 'skills': {'fishing': 999}, 'stats': {}, 'dex': {}, 'buffs': {}}
+        reply = ironblood_farm._fish('u1', user, '钓鱼 河湾', {})
+    finally:
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm._warehouse_count = original_count
+        ironblood_farm.random.SystemRandom = original_random
+        ironblood_farm._fishing_scene_hud_reply = original_hud
+    assert reply.startswith('MEDIA:')
+    assert '河湾' not in reply.replace('MEDIA:', '')
 
 def test_farm_tv_explains_rainstorm_deep_spots_have_no_extra_energy_cost() -> None:
     reply = ironblood_farm._farm_tv(1)
@@ -486,11 +514,13 @@ def test_fishing_spots_have_scene_design_and_reused_background_paths() -> None:
         paths = fishing_scene_background_paths(scene)
         assert set(paths) == {'morning', 'noon', 'evening', 'rainy'}
         assert all(path.name for path in paths.values())
+        assert paths['noon'].parent.name == 'fishing_spots'
 
 
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_events_are_spot_specific()
+    test_fish_reply_uses_scene_hud_media_path()
     test_farm_tv_explains_rainstorm_deep_spots_have_no_extra_energy_cost()
     test_rainstorm_deep_spot_fishing_costs_one_energy()
     test_fishing_spot_unlock_and_rod_upgrade_only()

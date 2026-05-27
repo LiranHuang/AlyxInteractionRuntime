@@ -19,7 +19,7 @@ from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fu
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
-from qq_agent_service.skills.farm_render import farm_selection_background_paths, render_farm_inventory_template, render_farm_status_image
+from qq_agent_service.skills.farm_render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state'
@@ -29,8 +29,11 @@ SHOP_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'shop_items'
 SHOP_ICON_MANIFEST_PATH = SHOP_ICON_DIR / 'manifest.json'
 ASSET_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'asset_items'
 ASSET_ICON_MANIFEST_PATH = ASSET_ICON_DIR / 'manifest.json'
+NPC_PORTRAIT_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'npc_portraits'
+NPC_PORTRAIT_MANIFEST_PATH = NPC_PORTRAIT_DIR / 'manifest.json'
 _SHOP_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
 _ASSET_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
+_NPC_PORTRAIT_MANIFEST_CACHE: dict[str, Any] | None = None
 DAILY_ENERGY = 10
 ENERGY_RECOVER_SECONDS = 20 * 60
 HOUSE_ENERGY_RECOVER_REDUCTION_RATE = 0.10
@@ -1684,6 +1687,105 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
     return '\n'.join(info_lines)[:1000]
 
 
+def _npc_portrait_manifest() -> dict[str, Any]:
+    global _NPC_PORTRAIT_MANIFEST_CACHE
+    if _NPC_PORTRAIT_MANIFEST_CACHE is not None:
+        return _NPC_PORTRAIT_MANIFEST_CACHE
+    try:
+        raw = json.loads(NPC_PORTRAIT_MANIFEST_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        raw = {}
+    _NPC_PORTRAIT_MANIFEST_CACHE = raw if isinstance(raw, dict) else {}
+    return _NPC_PORTRAIT_MANIFEST_CACHE
+
+
+def _npc_id_by_name(name: str) -> str:
+    text = str(name or '').strip()
+    for key, profile in NPC_PROFILES.items():
+        if text == str(profile.get('name') or '') or text == key:
+            return str(key)
+    mapping = {'老周': 'laozhou', '喵喵': 'miaomiao', '老铁': 'laotie'}
+    return mapping.get(text, text)
+
+
+def _npc_portrait_path(npc: str, *, head: bool = False) -> str:
+    key = _npc_id_by_name(npc)
+    row = _npc_portrait_manifest().get(key) or _npc_portrait_manifest().get(str(npc or '').strip())
+    if not isinstance(row, dict):
+        return ''
+    file_name = str(row.get('head' if head else 'full') or row.get('full') or '').strip()
+    path = NPC_PORTRAIT_DIR / file_name if file_name else None
+    return str(path) if path and path.exists() else ''
+
+
+def _npc_event_hud_reply(user_id: str, u: dict[str, Any], npc: str, info_lines: list[str]) -> str:
+    today = _today(); weather, desc, _, _ = _weather(today)
+    try:
+        media_path = render_farm_status_image(
+            user_id=str(user_id or ''),
+            user_name=str(u.get('name') or '农场主'),
+            weather=str(weather),
+            energy=int(u.get('energy', 0) or 0),
+            energy_max=DAILY_ENERGY,
+            farm_coins=_farm_coin_balance(u),
+            fields=[],
+            status_lines=[],
+            house_level=_building_level(u, '农场小屋'),
+            weather_desc=str(desc),
+            energy_recover_text=_energy_next_recover_text(u),
+            terrain=_terrain_key(u),
+            game_info_lines=info_lines,
+            scarecrow_count=0,
+            player_status_text=_player_status_text(u),
+            achievement_title=_title(u),
+            npc_portrait_path=_npc_portrait_path(npc),
+            draw_fields=False,
+        )
+    except Exception:
+        media_path = ''
+    if media_path:
+        return f'MEDIA:{media_path}'
+    return '\n'.join(info_lines)[:1000]
+
+
+def _fishing_scene_hud_reply(user_id: str, u: dict[str, Any], spot_name: str, info_lines: list[str]) -> str:
+    today = _today(); weather, desc, _, _ = _weather(today)
+    spot = FISHING_SPOTS.get(_normalize_fishing_spot(spot_name), FISHING_SPOTS['池塘'])
+    scene = str(spot.get('scene') or 'pond')
+    try:
+        bg_path = fishing_scene_background_path(scene, str(weather), '')
+    except Exception:
+        bg_path = None
+    scene_name = str(FISHING_SCENES.get(scene, {}).get('name') or spot_name)
+    weather_desc = f'{desc}｜钓点：{scene_name}' if desc else f'钓点：{scene_name}'
+    try:
+        media_path = render_farm_status_image(
+            user_id=str(user_id or ''),
+            user_name=str(u.get('name') or '农场主'),
+            weather=str(weather),
+            energy=int(u.get('energy', 0) or 0),
+            energy_max=DAILY_ENERGY,
+            farm_coins=_farm_coin_balance(u),
+            fields=[],
+            status_lines=[],
+            house_level=_building_level(u, '农场小屋'),
+            weather_desc=weather_desc,
+            energy_recover_text=_energy_next_recover_text(u),
+            terrain=_terrain_key(u),
+            game_info_lines=info_lines,
+            scarecrow_count=0,
+            player_status_text=_player_status_text(u),
+            achievement_title=_title(u),
+            background_path=str(bg_path or ''),
+            draw_fields=False,
+        )
+    except Exception:
+        media_path = ''
+    if media_path:
+        return f'MEDIA:{media_path}'
+    return '\n'.join(info_lines)[:1200]
+
+
 def _terrain_key(u: dict[str, Any]) -> str:
     key = str((u or {}).get('terrain') or 'valley').strip()
     return key if key in TERRAIN_LABELS else 'valley'
@@ -2718,7 +2820,7 @@ def _npc_status(u: dict[str, Any]) -> str:
     return '\n'.join(lines)
 
 
-def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
+def _npc_visit_reply(user_id: str, u: dict[str, Any], text: str) -> str:
     meta = _npc_meta(u)
     visit = meta.get('visit') if isinstance(meta.get('visit'), dict) else {}
     today = _today()
@@ -2729,7 +2831,7 @@ def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
     cmd = str(text or '').strip()
     if cmd == '农场来访':
         if active:
-            return f"【农场来访】{active.get('npc_name', '访客')}：{active.get('line', '')}\n可用：接待来访 / 婉拒来访"
+            return _npc_event_hud_reply(user_id, u, str(active.get('npc_name') or '访客'), ['【农场来访】', f"{active.get('npc_name', '访客')}：{active.get('line', '')}", '可用：接待来访 / 婉拒来访'])
         if int(visit.get('today_count', 0) or 0) >= 3:
             return '【农场来访】今天已经没有新的访客了喵。'
         candidates = [
@@ -2742,14 +2844,14 @@ def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
         visit['today_count'] = int(visit.get('today_count', 0) or 0) + 1
         visit['last_trigger_at'] = beijing_iso()
         u['updated_at'] = beijing_iso()
-        return f"【农场来访】{pick['npc_name']}来访：{pick['line']}\n可用：接待来访 / 婉拒来访"
+        return _npc_event_hud_reply(user_id, u, str(pick.get('npc_name') or '访客'), ['【农场来访】', f"{pick['npc_name']}来访：{pick['line']}", '可用：接待来访 / 婉拒来访'])
     if not active:
         return '当前没有待处理来访，发送「农场来访」看看今天谁会来。'
     if cmd == '婉拒来访':
         who = str(active.get('npc_name') or '访客')
         visit['active'] = None
         u['updated_at'] = beijing_iso()
-        return f'你婉拒了 {who} 的来访，对方点点头离开了。'
+        return _npc_event_hud_reply(user_id, u, who, ['【农场来访】', f'婉拒了 {who} 的来访', '对方点点头离开了。'])
     if cmd == '接待来访':
         who = str(active.get('npc_name') or '访客')
         coin = int(active.get('coin', 12) or 12)
@@ -2770,7 +2872,7 @@ def _npc_visit_reply(u: dict[str, Any], text: str) -> str:
         visit['active'] = None
         _stat(u, 'npc_visits_hosted')
         u['updated_at'] = beijing_iso()
-        return f'你接待了 {who}，获得农场币 {coin}，{who} 好感 +{aff_delta}。'
+        return _npc_event_hud_reply(user_id, u, who, ['【农场来访】', f'接待了 {who}', f'获得农场币 {coin}', f'{who} 好感 +{aff_delta}'])
     return '可用：农场来访 / 接待来访 / 婉拒来访'
 
 
@@ -2894,7 +2996,7 @@ def _commission_template_rows(uid: str, u: dict[str, Any], items: list[dict[str,
             'desc': f'需求：{req_text}' + (f'｜缺：{"、".join(missing)}' if missing else ''),
             'tag': status,
             'owned': str(item.get('line') or ''),
-            'icon': _asset_icon_path(first_req),
+            'icon': _npc_portrait_path(npc_name, head=True) or _asset_icon_path(first_req),
         })
     return rows
 
@@ -3024,7 +3126,7 @@ def _maybe_trigger_npc_encounter(u: dict[str, Any], kind: str) -> str:
     return f"\n【NPC偶遇】{candidate.get('npc','访客')}：{candidate.get('line','')}\n发送「偶遇 1」选择{candidate.get('opt1',{}).get('text','方案1')}，或「偶遇 2」选择{candidate.get('opt2',{}).get('text','方案2')}。"
 
 
-def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
+def _resolve_npc_encounter(user_id: str, u: dict[str, Any], text: str) -> str:
     cmd = str(text or '').strip()
     meta = _npc_meta(u)
     _cleanup_expired_encounter(meta)
@@ -3033,7 +3135,7 @@ def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
     if cmd == '偶遇':
         if not active:
             return '当前没有待选择的偶遇事件。'
-        return f"【NPC偶遇】{active.get('npc','访客')}：{active.get('line','')}\n发送「偶遇 1」或「偶遇 2」进行选择。"
+        return _npc_event_hud_reply(user_id, u, str(active.get('npc') or '访客'), ['【NPC偶遇】', f"{active.get('npc','访客')}：{active.get('line','')}", '发送「偶遇 1」或「偶遇 2」进行选择'])
     m = re.match(r'^偶遇(?:选择)?\s*([12])$', cmd)
     if not m:
         return '用法：偶遇 / 偶遇 1 / 偶遇 2'
@@ -3070,7 +3172,7 @@ def _resolve_npc_encounter(u: dict[str, Any], text: str) -> str:
     enc['active'] = None
     _stat(u, 'npc_encounters_resolved')
     u['updated_at'] = beijing_iso()
-    return f"【NPC偶遇】你选择了{opt.get('text','方案')}，获得农场币 {coin}（关系：{npc_level}），NPC好感 +{aff}。"
+    return _npc_event_hud_reply(user_id, u, npc_name, ['【NPC偶遇】', f"选择：{opt.get('text','方案')}", f'获得农场币 {coin}（关系：{npc_level}）', f'NPC好感 +{aff}'])
 
 
 def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
@@ -3458,11 +3560,11 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     spot_name, bait_name = _parse_fishing_request(text)
     ok, reason = _fish_spot_unlocked(u, spot_name, fishing_level_before)
     if not ok:
-        return f'【铁血农场｜钓鱼】{reason}\n发送“钓点”查看可用钓点。'
+        return _fishing_scene_hud_reply(uid, u, spot_name, ['【铁血农场｜钓鱼】', str(reason), '发送“钓点”查看可用钓点'])
     weather, _, _, fish_bonus = _weather(_today())
     energy_cost = 1
     if int(u.get('energy', 0) or 0) < energy_cost:
-        return f'行动力不足，本次钓鱼需要 {energy_cost} 点，{_energy_next_recover_text(u)}。'
+        return _fishing_scene_hud_reply(uid, u, spot_name, ['【铁血农场｜钓鱼】', f'行动力不足：需要 {energy_cost} 点', f'恢复：{_energy_next_recover_text(u)}'])
     spot = FISHING_SPOTS.get(spot_name, FISHING_SPOTS['池塘'])
     bait_spec: dict[str, Any] = {}
     active_bait, active_bait_uses = _active_fishing_bait(u)
@@ -3470,14 +3572,14 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     if requested_bait:
         bait_spec = FISHING_BAITS.get(requested_bait, {})
         if not bait_spec:
-            return '没有这种鱼饵喵。可用：普通鱼饵、高级鱼饵、夜光鱼饵、军需鱼饵。'
+            return _fishing_scene_hud_reply(uid, u, spot_name, ['【钓鱼】鱼饵无效', '可用：普通鱼饵、高级鱼饵、夜光鱼饵、军需鱼饵'])
         if active_bait and active_bait != requested_bait:
-            return f'{active_bait} 还在生效中，剩余 {active_bait_uses}/{FISHING_BAIT_EFFECT_USES} 次。用完后再切换鱼饵喵。'
+            return _fishing_scene_hud_reply(uid, u, spot_name, ['【钓鱼】鱼饵仍在生效', f'{active_bait} 剩余 {active_bait_uses}/{FISHING_BAIT_EFFECT_USES} 次', '用完后再切换鱼饵喵'])
         if not active_bait:
             try:
                 warehouse_apply_changes(uid, removes={_farm_item_id(requested_bait): 1}, reason='farm_fishing_bait_activate', source='farm_fishing')
             except WarehouseError:
-                return f'资产里没有 {requested_bait} 喵。可发送“购买 {requested_bait}”购买，或直接“钓鱼 {spot_name}”。'
+                return _fishing_scene_hud_reply(uid, u, spot_name, ['【钓鱼】鱼饵不足', f'资产里没有 {requested_bait}', f'可购买 {requested_bait}，或直接钓鱼 {spot_name}'])
             _activate_fishing_bait(u, requested_bait)
             active_bait, active_bait_uses = requested_bait, FISHING_BAIT_EFFECT_USES
         bait_name = active_bait
@@ -3515,7 +3617,20 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         bait_line = f'\n{bait_effect}' if bait_effect else ''
         chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
         chum_line = f'\n{chum_effect}' if chum_effect else ''
-        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n鱼线断开，本轮没有收获。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低。\n事件：{event}\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+        lines = [
+            f'【钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}',
+            '鱼线断开，本轮没有收获。',
+            f'熟练度：Lv{fishing_level}({fishing_exp})｜断线率随熟练度降低',
+            f'事件：{event}',
+            '奖励：无',
+        ]
+        if spot_hint:
+            lines.append(spot_hint)
+        if bait_effect:
+            lines.append(bait_effect)
+        if chum_effect:
+            lines.append(chum_effect)
+        return _fishing_scene_hud_reply(uid, u, spot_name, lines)
     empty_rate = _fish_empty_rate(bait_name=bait_name if bait_spec else '', chum_spec=chum_spec)
     if random.SystemRandom().random() < empty_rate:
         consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
@@ -3529,7 +3644,19 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         bait_line = f'\n{bait_effect}' if bait_effect else ''
         chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
         chum_line = f'\n{chum_effect}' if chum_effect else ''
-        return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}\n一无所获，空军收竿。\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜空军率：{empty_rate * 100:.1f}%\n奖励：无\n{spot_hint}{bait_line}{chum_line}\n行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜恢复：{_energy_next_recover_text(u)}'[:1000]
+        lines = [
+            f'【钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}',
+            '一无所获，空军收竿。',
+            f'熟练度：Lv{fishing_level}({fishing_exp})｜空军率：{empty_rate * 100:.1f}%',
+            '奖励：无',
+        ]
+        if spot_hint:
+            lines.append(spot_hint)
+        if bait_effect:
+            lines.append(bait_effect)
+        if chum_effect:
+            lines.append(chum_effect)
+        return _fishing_scene_hud_reply(uid, u, spot_name, lines)
     tide = _maybe_start_fishing_tide(data, spot_name)
     tide_target = str(tide.get('fish') or '') if tide and str(tide.get('spot') or '') == spot_name else ''
     king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * float(chum_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
@@ -3571,7 +3698,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     try:
         warehouse_apply_changes(uid, adds={_farm_item_id(item_name): qty}, reason='farm_fishing', source='farm_fishing')
     except WarehouseError:
-        return '资产结算失败，钓鱼暂未执行喵。'
+        return _fishing_scene_hud_reply(uid, u, spot_name, ['【钓鱼】资产结算失败', '钓鱼暂未执行喵。'])
     consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
     consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
     _consume_energy(u, energy_cost)
@@ -3609,7 +3736,29 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     bait_line = f'\n{bait_effect}' if bait_effect else ''
     chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
     chum_line = f'\n{chum_effect}' if chum_effect else ''
-    return f'【铁血农场｜钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}\n钓到 {item_name}×{qty}。{"鱼王上钩！" if item_name in FISH_KING_NAMES else ""}{"首次解锁图鉴！" if first else ""}\n钓鱼熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}{tide_text}\n事件：{event}\n{reward_text}{adventure_line}\n{spot_hint}{bait_line}{chum_line}\n{energy_text}｜恢复：{_energy_next_recover_text(u)}'[:1200]
+    catch_note = f'钓到 {item_name}×{qty}' + ('｜鱼王上钩！' if item_name in FISH_KING_NAMES else '') + ('｜首次解锁图鉴！' if first else '')
+    lines = [
+        f'【钓鱼】{spot_name}｜{bait_name or "无饵"}｜{rod_label}',
+        catch_note,
+        f'熟练度：Lv{fishing_level}({fishing_exp})｜品质：{quality if pool is FISH else "杂物"}{record_text}',
+        f'事件：{event}',
+    ]
+    if tide_target:
+        lines.append(f'鱼汛：{tide_target} 正在 {spot_name} 出没')
+    elif tide:
+        lines.append(f'鱼汛：{tide.get("fish")} 在 {tide.get("spot")} 出没')
+    if reward_text:
+        lines.append(str(reward_text))
+    if adventure_text:
+        lines.append(str(adventure_text))
+    if spot_hint:
+        lines.append(spot_hint)
+    if bait_effect:
+        lines.append(bait_effect)
+    if chum_effect:
+        lines.append(chum_effect)
+    lines.append(energy_text)
+    return _fishing_scene_hud_reply(uid, u, spot_name, lines)
 
 
 def _scarecrow_price(owned_count: int) -> int:
@@ -4931,11 +5080,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 elif text in NPC_STATUS_COMMANDS:
                     reply = _npc_status(u)
                 elif text in NPC_VISIT_COMMANDS:
-                    reply = _npc_visit_reply(u, text)
+                    reply = _npc_visit_reply(uid, u, text)
                 elif text in NPC_WEEKLY_COMMANDS:
                     reply = _npc_weekly_story_reply(u)
                 elif text.startswith(NPC_ENCOUNTER_PREFIX):
-                    reply = _resolve_npc_encounter(u, text)
+                    reply = _resolve_npc_encounter(uid, u, text)
                 elif text in NPC_COMMANDS or text in NPC_SUBMIT_COMMANDS or text in NPC_DROP_COMMANDS or text.startswith(NPC_ACCEPT_PREFIXES):
                     reply = _npc_commission(uid, u, source_command=text)
                 elif text in DISASTER_COMMANDS:

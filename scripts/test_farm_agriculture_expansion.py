@@ -3,6 +3,13 @@ from __future__ import annotations
 
 from qq_agent_service.skills import farm_render, ironblood_farm
 
+_ORIGINAL_NPC_EVENT_HUD_REPLY = ironblood_farm._npc_event_hud_reply
+
+def _text_npc_event_hud(_uid, _user, _npc, lines):
+    return '\n'.join(str(x) for x in lines if str(x).strip())
+
+ironblood_farm._npc_event_hud_reply = _text_npc_event_hud
+
 
 def test_farm_house_level_five_uses_stage_five_assets() -> None:
     valley = farm_render._stage_bg_path(5, '', 'valley', 'noon')
@@ -563,7 +570,7 @@ def test_encounter_resolve_adds_next_day_commission_bias() -> None:
         ironblood_farm.random.SystemRandom = lambda: FixedRandom()
         user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'skills': {}, 'npc_meta': {'affinity': {'laotie': 50}}}
         ironblood_farm._maybe_trigger_npc_encounter(user, 'farm')
-        reply = ironblood_farm._resolve_npc_encounter(user, '偶遇 1')
+        reply = ironblood_farm._resolve_npc_encounter('u1', user, '偶遇 1')
     finally:
         ironblood_farm.random.SystemRandom = original_random
     assert '获得农场币' in reply
@@ -583,9 +590,9 @@ def test_npc_encounter_trigger_and_resolve() -> None:
         user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'skills': {}, 'npc_meta': {'affinity': {'laotie': 50}}}
         note = ironblood_farm._maybe_trigger_npc_encounter(user, 'farm')
         assert '【NPC偶遇】' in note
-        peek = ironblood_farm._resolve_npc_encounter(user, '偶遇')
+        peek = ironblood_farm._resolve_npc_encounter('u1', user, '偶遇')
         assert '发送「偶遇 1」或「偶遇 2」' in peek
-        reply = ironblood_farm._resolve_npc_encounter(user, '偶遇 1')
+        reply = ironblood_farm._resolve_npc_encounter('u1', user, '偶遇 1')
         assert '获得农场币' in reply
         assert '关系：朋友' in reply
         assert user['farm_coins'] > 0
@@ -607,7 +614,7 @@ def test_weekly_theme_commission_is_injected_into_board() -> None:
 
 def test_visit_hosting_sets_next_day_commission_bias() -> None:
     user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'npc_meta': {'visit': {'active': {'npc_id': 'laozhou', 'npc_name': '老周', 'coin': 12, 'aff': 2}, 'today': ironblood_farm._today(), 'today_count': 0}}}
-    reply = ironblood_farm._npc_visit_reply(user, '接待来访')
+    reply = ironblood_farm._npc_visit_reply('u1', user, '接待来访')
     assert '老周 好感 +2' in reply
     meta = user['npc_meta']
     assert int((meta.get('commission_bias') or {}).get('laozhou', 0)) >= 3
@@ -673,9 +680,9 @@ def test_npc_status_visit_and_weekly_story_commands() -> None:
     assert '今日偶遇：1/2' in status2
     assert '当前有待处理偶遇' in status2
 
-    visit = ironblood_farm._npc_visit_reply(user, '农场来访')
+    visit = ironblood_farm._npc_visit_reply('u1', user, '农场来访')
     assert '【农场来访】' in visit
-    hosted = ironblood_farm._npc_visit_reply(user, '接待来访')
+    hosted = ironblood_farm._npc_visit_reply('u1', user, '接待来访')
     assert '获得农场币' in hosted
     assert user['farm_coins'] > 0
 
@@ -744,6 +751,22 @@ def test_npc_profiles_and_encounter_scene_design_are_structured() -> None:
     assert ironblood_farm.NPC_PROFILES['miaomiao']['visual']
     assert 'fish' in ironblood_farm.NPC_ENCOUNTER_SCENES
     assert ironblood_farm.NPC_ENCOUNTER_SCENES['farm']['beats']
+
+
+def test_npc_commission_rows_use_portrait_icons() -> None:
+    rows = ironblood_farm._commission_template_rows('u1', {}, [{'id': 'c1', 'npc': '老周', 'line': '测试', 'req': {'小麦': 1}, 'farm_coins': 20}], '')
+    assert rows[0]['icon'].endswith('laozhou_head.png')
+
+
+def test_npc_encounter_uses_portrait_hud_media_path() -> None:
+    original_hud = ironblood_farm._npc_event_hud_reply
+    try:
+        ironblood_farm._npc_event_hud_reply = _ORIGINAL_NPC_EVENT_HUD_REPLY
+        user = {'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'fields': [], 'stats': {}, 'dex': {}, 'npc_meta': {'encounter': {'date': ironblood_farm._today(), 'count': 1, 'active': {'npc_id': 'miaomiao', 'npc': '喵喵', 'line': '测试偶遇', 'opt1': {'text': '稳一点', 'coin': 1, 'aff': 1}, 'opt2': {'text': '赌一下', 'coin': 0, 'aff': 2}}}}}
+        reply = ironblood_farm._resolve_npc_encounter('u1', user, '偶遇')
+    finally:
+        ironblood_farm._npc_event_hud_reply = original_hud
+    assert reply.startswith('MEDIA:')
 
 
 def test_all_dex_item_names_have_asset_icons() -> None:
@@ -844,6 +867,8 @@ if __name__ == '__main__':
     test_specialized_skill_gains_faster_than_non_specialized()
     test_commission_board_uses_inventory_template_with_requirement_icons()
     test_npc_profiles_and_encounter_scene_design_are_structured()
+    test_npc_commission_rows_use_portrait_icons()
+    test_npc_encounter_uses_portrait_hud_media_path()
     test_all_dex_item_names_have_asset_icons()
     test_batch_planting_uses_one_growth_time_baseline()
     print('OK: farm agriculture expansion verified')

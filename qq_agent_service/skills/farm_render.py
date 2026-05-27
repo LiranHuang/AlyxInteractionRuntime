@@ -48,6 +48,7 @@ _ENV_BG_DIRS = {
     'river': _BG_DIR / 'env_river_v2',
     'plains': _BG_DIR / 'env_plains_v2',
 }
+_FISHING_SPOT_BG_DIR = _BG_DIR / 'fishing_spots'
 _FISHING_SCENE_TERRAINS = {
     'pond': 'valley',
     'riverbend': 'river',
@@ -582,6 +583,14 @@ def farm_selection_background_paths() -> dict[str, Path]:
 
 def fishing_scene_background_path(scene: str, weather: str = '', time_period: str = '') -> Path:
     scene_key = str(scene or '').strip().lower()
+    period = _normalise_time_period(time_period)
+    candidates = [
+        _FISHING_SPOT_BG_DIR / f'{scene_key}_{period}.png',
+        _FISHING_SPOT_BG_DIR / f'{scene_key}_noon.png',
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
     terrain = _FISHING_SCENE_TERRAINS.get(scene_key, 'valley')
     return _stage_bg_path(1, weather, terrain, time_period)
 
@@ -765,6 +774,9 @@ def render_farm_status_image(
     scarecrow_count: int = 0,
     player_status_text: str = '',
     achievement_title: str = '',
+    background_path: str = '',
+    draw_fields: bool = True,
+    npc_portrait_path: str = '',
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -774,7 +786,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or '')] + [str(line or '') for line in (game_info_lines or [])[:8]]
     scarecrows = max(0, min(4, int(scarecrow_count or 0)))
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -782,7 +794,8 @@ def render_farm_status_image(
     if out.exists():
         return str(out)
 
-    bg_path = _stage_bg_path(house_level, weather, terrain_key, period)
+    override_bg = Path(str(background_path or '')) if str(background_path or '').strip() else None
+    bg_path = override_bg if override_bg and override_bg.exists() else _stage_bg_path(house_level, weather, terrain_key, period)
     if bg_path.exists():
         img = Image.open(bg_path).convert('RGB').resize((_W, _H))
     else:
@@ -791,12 +804,13 @@ def render_farm_status_image(
 
     # 作物、未购买农田标识与稻草人先作为场景物件绘制；阴天/雨天滤镜随后覆盖它们，HUD 最后绘制。
     # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
-    purchased_slots = {int(x.get('slot', 0) or 0) for x in fields if int(x.get('slot', 0) or 0) > 0}
-    _draw_locked_field_signs(img, purchased_slots)
+    if draw_fields:
+        purchased_slots = {int(x.get('slot', 0) or 0) for x in fields if int(x.get('slot', 0) or 0) > 0}
+        _draw_locked_field_signs(img, purchased_slots)
     crop_font = _font(19)
     time_font = _font(18)
     sprite_size = int(_H * 0.10)
-    for slot in range(1, 7):
+    for slot in (range(1, 7) if draw_fields else []):
         fx, fy = _SLOT_FRAC[slot]
         cx, cy = int(_W * fx), int(_H * fy)
         f = next((x for x in fields if int(x.get('slot', 0) or 0) == slot), None)
@@ -819,9 +833,24 @@ def render_farm_status_image(
         if remain:
             _centered_text(d, (cx, ty0 + 36), remain[:8], time_font, (203, 235, 178))
 
-    _draw_scarecrows(img, scarecrows)
+    if draw_fields:
+        _draw_scarecrows(img, scarecrows)
     _apply_weather_mood_effects(img, str(weather))
     d = ImageDraw.Draw(img)
+    npc_path = Path(str(npc_portrait_path or '')) if str(npc_portrait_path or '').strip() else None
+    if npc_path and npc_path.exists():
+        try:
+            portrait = Image.open(npc_path).convert('RGBA')
+            portrait.thumbnail((176, 220), Image.Resampling.LANCZOS)
+            px = 28
+            py = max(92, _H - portrait.height - 118)
+            shadow = Image.new('RGBA', (portrait.width + 18, portrait.height + 18), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(shadow)
+            sd.ellipse((8, portrait.height - 4, portrait.width + 10, portrait.height + 14), fill=(0, 0, 0, 70))
+            img.paste(shadow, (px - 8, py - 4), shadow)
+            img.paste(portrait, (px, py), portrait)
+        except Exception:
+            pass
     _draw_weather_panel(img, d, str(weather), str(weather_desc))
 
     info_font = _font(18)

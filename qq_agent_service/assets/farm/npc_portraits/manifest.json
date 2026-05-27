@@ -1,0 +1,38 @@
+{
+  "laotie": {
+    "full": "laotie.png",
+    "head": "laotie_head.png",
+    "id": "laotie",
+    "source": "farm_npc_portraits_sheet"
+  },
+  "laozhou": {
+    "full": "laozhou.png",
+    "head": "laozhou_head.png",
+    "id": "laozhou",
+    "source": "farm_npc_portraits_sheet"
+  },
+  "miaomiao": {
+    "full": "miaomiao.png",
+    "head": "miaomiao_head.png",
+    "id": "miaomiao",
+    "source": "farm_npc_portraits_sheet"
+  },
+  "喵喵": {
+    "full": "miaomiao.png",
+    "head": "miaomiao_head.png",
+    "id": "miaomiao",
+    "source": "farm_npc_portraits_sheet"
+  },
+  "老周": {
+    "full": "laozhou.png",
+    "head": "laozhou_head.png",
+    "id": "laozhou",
+    "source": "farm_npc_portraits_sheet"
+  },
+  "老铁": {
+    "full": "laotie.png",
+    "head": "laotie_head.png",
+    "id": "laotie",
+    "source": "farm_npc_portraits_sheet"
+  }
+}
