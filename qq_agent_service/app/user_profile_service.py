@@ -558,7 +558,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'recent_change': relationship['recent_change'],
         'chapter': chapter,
         'chapter_progress': chapter_progress,
-        'visible_status': f"关系：{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(daily_delta)}）",
+        'visible_status': f"(好感度: {score} | {relationship['stage']}) 今日 {_format_signed_delta(daily_delta)}",
         'storyline': storyline,
     }
     return {
@@ -572,7 +572,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'recent_change': relationship['recent_change'],
         'status': status,
         'storyline': storyline,
-        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；当前章节=第{storyline['chapter']}章《{storyline['title']}》；章节动画节点={storyline['animation_node']}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。",
+        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；当前章节=第{storyline['chapter']}章《{storyline['title']}》；章节动画节点={storyline['animation_node']}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时使用 `(好感度: 分数 | 关系阶段)` 格式。",
     }
 
 
@@ -653,7 +653,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> st
     animation_status = '已解锁' if storyline['animation_unlocked'] else '待解锁'
 
     lines = [
-        f"【关系状态】{relationship['stage']}｜好感度 {score}（今日 {_format_signed_delta(today_delta)}）",
+        f"【关系状态】(好感度: {score} | {relationship['stage']})｜今日 {_format_signed_delta(today_delta)}",
         f"【当前】心情：{relationship['mood']}｜路线：{relationship['route']}",
         f"【标签】{'、'.join(relationship['tags'])}",
         f"【最近】{relationship['recent_change']}",

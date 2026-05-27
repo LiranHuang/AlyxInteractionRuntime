@@ -28,10 +28,10 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
         )
         assert ret['updated'] is True
         text = ups.get_affinity_status_text('10001')
-        assert text.startswith('关系：')
-        assert '｜好感度 52（今日 +2）' in text
-        assert '关系标签：投喂常客' in text
-        assert '关键记忆：记得第一次好感提升、记得被投喂过' in text
+        assert text.startswith('【关系状态】(好感度: 52 | 普通)')
+        assert '｜今日 +2' in text
+        assert '【标签】投喂常客' in text
+        assert '【记忆】记得第一次好感提升、记得被投喂过' in text
         admin_text = ups.get_affinity_status_text('10001', include_score=True)
         assert '管理查看：Affinity=52 / 100' in admin_text
     finally:
@@ -205,7 +205,7 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
     assert '紫色心情已留下印象' in ctx['events']
     assert '普通聊天里主动展示' in ctx['summary']
     assert '所有需求' not in ctx['summary']
-    assert ctx['status']['visible_status'].startswith('关系：亲密｜好感度 91')
+    assert ctx['status']['visible_status'].startswith('(好感度: 91 | 亲密)')
     assert ctx['status']['score'] == 91
     assert ctx['status']['events'] == ctx['events']
 

@@ -135,6 +135,7 @@ def _affinity_guidance_summary_for_injection(affinity: dict[str, Any]) -> str:
             break
     raw = re.sub(r'\s*好感分是隐藏内部值，不要主动展示具体数字。?\s*$', '', raw).strip()
     raw = re.sub(r'\s*好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时可按关系状态格式展示。?\s*$', '', raw).strip()
+    raw = re.sub(r'\s*好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时使用 `\(好感度: 分数 \| 关系阶段\)` 格式。?\s*$', '', raw).strip()
     return _clip_complete_text(raw, 220)
 
 
@@ -163,11 +164,16 @@ def _profile_context_lines(profile_ctx: dict[str, Any]) -> list[str]:
     storyline = status.get('storyline') if isinstance(status.get('storyline'), dict) else (affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {})
     if visible_status or mood or route or tags:
         parts = []
-        if visible_status:
-            parts.append(visible_status if visible_status.startswith('关系：') else f'关系：{visible_status}')
-        if str(score).strip() and '好感度' not in visible_status:
-            delta = f'（今日 {daily_delta_text}）' if daily_delta_text else ''
-            parts.append(f'好感度={score}{delta}')
+        if visible_status and '好感度' in visible_status:
+            parts.append(visible_status)
+        elif str(score).strip() and visible_status:
+            delta = f' 今日 {daily_delta_text}' if daily_delta_text else ''
+            parts.append(f'(好感度: {score} | {visible_status}){delta}')
+        elif visible_status:
+            parts.append(f'关系={visible_status}')
+        elif str(score).strip():
+            delta = f' 今日 {daily_delta_text}' if daily_delta_text else ''
+            parts.append(f'(好感度: {score} | 普通){delta}')
         if str(trust_score).strip():
             parts.append(f'信任={trust_score}')
         if mood:
