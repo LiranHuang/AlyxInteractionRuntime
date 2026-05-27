@@ -29,14 +29,14 @@ def main() -> None:
             return '/tmp/assets.jpg'
 
         merit_system.render_farm_inventory_template = fake_render
-        ret = merit_system.try_handle('我的资产', {'user_id': 'u1', 'group_id': 'g1'})
+        ret = merit_system.try_handle('我的资产', {'user_id': 'u1', 'group_id': 'g1', 'display_name': 'Alyx'})
     finally:
         merit_system.get_wallet = old_get_wallet
         merit_system.get_warehouse = old_get_warehouse
         merit_system.render_farm_inventory_template = old_render
     assert isinstance(ret, dict) and ret.get('handled')
     assert ret.get('reply') == 'MEDIA:/tmp/assets.jpg'
-    assert captured['title'] == '我的资产'
+    assert captured['title'] == 'Alyx的资产'
     assert captured['kwargs']['columns'] == 3
     assert any(row['name'] == '玉米种子' and row['owned'] == '×3' and row.get('icon') for row in captured['rows'])
     assert any(row['name'] == '玉米' and row['desc'] == '铁血农场收成，可出售、加工或提交委托' for row in captured['rows'])

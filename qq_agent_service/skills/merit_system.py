@@ -252,6 +252,15 @@ def _render_cat_store() -> str:
     return f'MEDIA:{media_path}' if media_path else cat_feeding.format_shop()
 
 
+def _asset_owner_name(user_id: str, ctx: dict[str, Any] | None = None) -> str:
+    data = ctx if isinstance(ctx, dict) else {}
+    for key in ('sender_card', 'card', 'display_name', 'sender_name', 'nickname', 'name'):
+        value = str(data.get(key) or '').strip()
+        if value:
+            return value[:24]
+    return str(user_id or '我')[:24]
+
+
 def _asset_display_description(item_id: str, name: str, category: str) -> str:
     desc = warehouse_item_description(str(item_id or '')).strip()
     if desc:
@@ -293,7 +302,7 @@ def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _render_assets_inventory(user_id: str, wallet: dict[str, Any]) -> str:
+def _render_assets_inventory(user_id: str, wallet: dict[str, Any], ctx: dict[str, Any] | None = None) -> str:
     rows = _asset_template_rows(user_id)
     if not rows:
         rows = [{'section': '资产', 'name': '暂无道具', 'meta': '空仓库', 'price': '', 'desc': '可以通过商店、农场、活动获得道具。', 'tag': '资产', 'owned': '', 'icon': ''}]
@@ -301,15 +310,15 @@ def _render_assets_inventory(user_id: str, wallet: dict[str, Any]) -> str:
     subtitle = f'功勋 可用 {wallet["available"]}｜冻结 {wallet["frozen"]}｜{farm_coin}' if farm_coin else f'功勋 可用 {wallet["available"]}｜冻结 {wallet["frozen"]}'
     footer = f'累计获得 {wallet["lifetime_earned"]}｜累计消耗 {wallet["lifetime_spent"]}｜资产流水：我的资产流水'
     try:
-        path = render_farm_inventory_template('我的资产', rows, subtitle=subtitle, footer=footer, columns=3)
+        path = render_farm_inventory_template(f'{_asset_owner_name(user_id, ctx)}的资产', rows, subtitle=subtitle, footer=footer, columns=3)
     except Exception:
         path = ''
     return f'MEDIA:{path}' if path else ''
 
 
-def _fmt_assets(user_id: str) -> str:
+def _fmt_assets(user_id: str, ctx: dict[str, Any] | None = None) -> str:
     w = get_wallet(user_id)
-    media = _render_assets_inventory(user_id, w)
+    media = _render_assets_inventory(user_id, w, ctx)
     if media:
         return media
     try:
@@ -318,7 +327,7 @@ def _fmt_assets(user_id: str) -> str:
         item_summary = '暂无道具'
     item_summary = _merge_farm_assets(item_summary, _farm_coin_line(user_id))
     sections = [
-        f'【我的资产】{user_id}',
+        f'【{_asset_owner_name(user_id, ctx)}的资产】{user_id}',
         f'【军团功勋】可用：{w["available"]}｜冻结：{w["frozen"]}｜累计获得：{w["lifetime_earned"]}｜累计消耗：{w["lifetime_spent"]}',
     ]
     sections.append(item_summary)
@@ -552,7 +561,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
             return {'handled': True, 'reply': '只有团长及以上可以查看军团经济账户喵。'}
         return {'handled': True, 'reply': get_economy_summary()}
     if text in {'我的资产', '查看我的资产', '我的仓库', '我的功勋', '查看我的功勋'}:
-        return {'handled': True, 'reply': _fmt_assets(user_id)}
+        return {'handled': True, 'reply': _fmt_assets(user_id, ctx)}
     if text in {'功勋账单', '我的功勋流水'}:
         return {'handled': True, 'reply': _fmt_ledger(user_id)}
     if text in {'我的资产明细', '资产明细', '我的收支明细', '收支明细', '个人资产收支', '资产收支明细', '资产流水', '我的资产流水'}:
