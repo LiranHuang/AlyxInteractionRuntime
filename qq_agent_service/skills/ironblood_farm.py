@@ -11,13 +11,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageDraw, ImageFont
+
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
-from qq_agent_service.skills.farm_render import render_farm_status_image
+from qq_agent_service.skills.farm_render import farm_selection_background_paths, render_farm_status_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state'
@@ -101,6 +103,7 @@ RECHARGE_PREFIXES = ('农场币充值', '充值农场币')
 WITHDRAW_PREFIXES = ('农场币提现', '提现农场币')
 DEX_COMMANDS = {'农场图鉴'}
 RANK_COMMANDS = {'农场排行', '农场排行榜'}
+TERRAIN_SELECTION_COMMANDS = {'农场地选择', '选择农场地'}
 TERRAIN_COMMANDS = {'农场地形', '农场背景', '切换地形', '切换背景'}
 TERRAIN_PREFIXES = ('农场地形', '农场背景', '切换地形', '切换背景')
 TERRAIN_BUILDING_PREFIXES = ('农场建筑 地形', '农场建筑 背景', '农场建筑 农场地形')
@@ -823,7 +826,7 @@ def _normalize_fields(u: dict[str, Any]) -> list[dict[str, Any]]:
     return fields
 
 
-def _user(data: dict[str, Any], uid: str, name: str) -> dict[str, Any]:
+def _user(data: dict[str, Any], uid: str, name: str, *, initialize: bool = True) -> dict[str, Any]:
     users = data.setdefault('users', {})
     is_new = not isinstance(users.get(uid), dict)
     u = users.get(uid) if isinstance(users.get(uid), dict) else _new_user(uid, name)
@@ -831,8 +834,13 @@ def _user(data: dict[str, Any], uid: str, name: str) -> dict[str, Any]:
     if is_new:
         u['starter_seeds_granted'] = False
         u['terrain_free_changes'] = NEW_USER_FREE_TERRAIN_CHANGES
+        u['farm_initialized'] = False
     else:
         u['terrain_free_changes'] = max(0, int(u.get('terrain_free_changes', 0) or 0))
+        if 'farm_initialized' not in u:
+            u['farm_initialized'] = True
+    if initialize:
+        u['farm_initialized'] = True
     u['terrain'] = str(u.get('terrain') or 'valley') if str(u.get('terrain') or 'valley') in TERRAIN_LABELS else 'valley'
     u['farm_coins'] = max(0, int(u.get('farm_coins', 0) or 0))
     _migrate_inventory_to_warehouse(uid, u)
@@ -1555,6 +1563,60 @@ def _other_status(data: dict[str, Any], ctx: dict[str, Any], text: str) -> str:
     _repair_dex_from_warehouse(target_uid, target)
     _refresh_daily_and_recover_energy(target)
     return _status(target_uid, target)
+
+
+def _font(size: int, bold: bool = False):
+    candidates = [
+        SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc',
+        Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
+        Path('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf' if bold else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
+    ]
+    for path in candidates:
+        try:
+            if path.exists():
+                return ImageFont.truetype(str(path), size=size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _render_farm_selection_image() -> Path:
+    IMAGE_DIR = STATE_DIR / 'farm_selection_images'
+    IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    out = IMAGE_DIR / 'farm_terrain_selection_v1.jpg'
+    if out.exists() and out.stat().st_size > 1000:
+        return out
+    paths = farm_selection_background_paths()
+    labels = [('valley', '山谷农场'), ('river', '河畔农场'), ('plains', '平原农场')]
+    thumb_w, thumb_h = 480, 270
+    footer_h = 86
+    canvas = Image.new('RGB', (thumb_w * 3, thumb_h + footer_h), (244, 218, 177))
+    draw = ImageDraw.Draw(canvas)
+    title_font = _font(34, True)
+    hint_font = _font(30)
+    label_font = _font(28, True)
+    for idx, (key, label) in enumerate(labels):
+        x = idx * thumb_w
+        try:
+            im = Image.open(paths[key]).convert('RGB').resize((thumb_w, thumb_h), Image.Resampling.LANCZOS)
+        except Exception:
+            im = Image.new('RGB', (thumb_w, thumb_h), (132, 176, 106))
+        canvas.paste(im, (x, 0))
+        draw.rectangle((x, 0, x + thumb_w - 1, thumb_h - 1), outline=(104, 62, 34), width=5)
+        draw.rounded_rectangle((x + 18, 18, x + 178, 62), radius=14, fill=(255, 238, 196), outline=(120, 76, 40), width=2)
+        draw.text((x + 36, 24), label, font=label_font, fill=(92, 52, 28))
+    draw.rectangle((0, thumb_h, thumb_w * 3, thumb_h + footer_h), fill=(255, 238, 196), outline=(120, 76, 40), width=4)
+    draw.text((30, thumb_h + 12), '请选择你的初始农场地', font=title_font, fill=(92, 52, 28))
+    draw.text((30, thumb_h + 50), '回复：选择农场地 山谷 / 河畔 / 平原', font=hint_font, fill=(120, 72, 40))
+    canvas.save(out, 'JPEG', quality=86, optimize=True, progressive=True)
+    return out
+
+
+def _farm_selection_reply() -> str:
+    try:
+        return f'MEDIA:{_render_farm_selection_image()}'
+    except Exception:
+        return '请选择你的初始农场地：山谷｜河畔｜平原。回复：选择农场地 山谷/河畔/平原'
 
 
 def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]) -> str:
@@ -4440,7 +4502,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS | TERRAIN_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS | TERRAIN_COMMANDS | TERRAIN_SELECTION_COMMANDS
         or text.startswith(FISH_CHUM_PREFIXES)
         or text.startswith(NPC_ACCEPT_PREFIXES)
         or text.startswith(SELL_PREFIXES)
@@ -4453,6 +4515,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         or text.startswith(WITHDRAW_PREFIXES)
         or text.startswith(TERRAIN_PREFIXES)
         or text.startswith(TERRAIN_BUILDING_PREFIXES)
+        or text.startswith(tuple(TERRAIN_SELECTION_COMMANDS))
         or re.match(r'^(他的农场|她的农场|ta的农场|TA的农场|对方农场)\s*\S+', text)
         or TV_COMMAND_PATTERN.match(text)
         or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text)
@@ -4475,86 +4538,108 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         if text in OTHER_STATUS_COMMANDS or re.match(r'^(他的农场|她的农场|ta的农场|TA的农场|对方农场)\s*\S+', text):
             reply = _other_status(data, ctx, text)
         else:
-            u = _user(data, uid, name)
-            if text in STATUS_COMMANDS:
-                reply = _status(uid, u)
-            elif text in TERRAIN_COMMANDS or text.startswith(TERRAIN_PREFIXES) or text.startswith(TERRAIN_BUILDING_PREFIXES):
-                reply = _terrain_reply(u, text)
-            elif text in TV_COMMANDS or TV_COMMAND_PATTERN.match(text):
-                reply = _farm_tv(_farm_tv_days(text))
-            elif text in FARM_COMMANDS or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text):
-                reply = _farm(uid, u, text)
-                reply += _maybe_trigger_npc_encounter(u, 'farm')
-            elif text in HARVEST_COMMANDS:
-                reply = _harvest(uid, u)
-            elif _is_care_command(text):
-                reply = _care_crop(uid, u, data, ctx, text)
-            elif text in STEAL_COMMANDS or re.match(r'^(偷菜|农场偷菜)\s*\S+', text):
-                reply = _steal_crop(uid, u, data, ctx, text)
-            elif text in BUY_FIELD_COMMANDS:
-                reply = _buy_field(uid, u)
-            elif text.startswith(FISH_CHUM_PREFIXES):
-                reply = _chum_fishing(uid, u, text)
-            elif text in FISH_COMMANDS or re.match(r'^(农场钓鱼|钓鱼)\s+\S+', text):
-                reply = _fish(uid, u, text, data)
-                reply += _maybe_trigger_npc_encounter(u, 'fish')
-            elif text in FISHING_SPOT_COMMANDS:
-                reply = _fishing_spots_reply(u)
-            elif text in FISHING_CONTEST_COMMANDS:
-                reply = _fishing_contest(data)
-            elif text in SHOP_COMMANDS:
-                reply = _shop(u)
-            elif text in CROP_SHOP_COMMANDS:
-                reply = _crop_shop(u)
-            elif text in FISHING_SHOP_COMMANDS:
-                reply = _fishing_shop(u)
-            elif text in FURNITURE_COMMANDS:
-                reply = _furniture_shop()
-            elif text in BUILDING_COMMANDS:
-                reply = _buildings_reply(u)
-            elif text.startswith(BUILDING_UPGRADE_PREFIXES):
-                reply = _upgrade_building(u, text)
-            elif text in SPECIALIZATION_COMMANDS:
-                reply = _specialization_reply(u)
-            elif text.startswith(SPECIALIZATION_PREFIXES):
-                reply = _choose_specialization(u, text)
-            elif text in PROCESS_COMMANDS or text.startswith(PROCESS_PREFIXES):
-                reply = _process_reply(uid, u, text)
-            elif text in NPC_STATUS_COMMANDS:
-                reply = _npc_status(u)
-            elif text in NPC_VISIT_COMMANDS:
-                reply = _npc_visit_reply(u, text)
-            elif text in NPC_WEEKLY_COMMANDS:
-                reply = _npc_weekly_story_reply(u)
-            elif text.startswith(NPC_ENCOUNTER_PREFIX):
-                reply = _resolve_npc_encounter(u, text)
-            elif text in NPC_COMMANDS or text in NPC_SUBMIT_COMMANDS or text in NPC_DROP_COMMANDS or text.startswith(NPC_ACCEPT_PREFIXES):
-                reply = _npc_commission(uid, u, source_command=text)
-            elif text in DISASTER_COMMANDS:
-                reply = _disaster_reply(uid, u, text)
-            elif text in HOUSE_COMMANDS:
-                reply = _house_reply(u)
-            elif text.startswith(HOUSE_EXPAND_PREFIXES):
-                reply = _upgrade_building(u, '升级建筑 农场小屋')
-            elif _looks_like_farm_shop_purchase(text):
-                reply = _buy(uid, u, text)
-            elif text in SELL_COMMANDS or text.startswith(SELL_PREFIXES):
-                reply = _sell(uid, u, text)
-            elif text in ORDER_COMMANDS or text.startswith('接订单 ') or text.startswith('接委托 ') or text.startswith('放弃订单') or text.startswith('放弃委托'):
-                reply = _npc_commission(uid, u, source_command=text)
-            elif text in LOGISTICS_COMMANDS:
-                reply = _logistics_status(_logistics_order(data, _logistics_scope(ctx)), _bound_subgroup(uid, ctx))
-            elif text.startswith(LOGISTICS_SUBMIT_PREFIXES):
-                reply = _logistics_submit(uid, u, data, ctx, text)
-            elif text.startswith(RECHARGE_PREFIXES):
-                reply = _recharge(uid, u, text)
-            elif text.startswith(WITHDRAW_PREFIXES):
-                reply = _withdraw(uid, u, text)
-            elif text in DEX_COMMANDS:
-                reply = _dex_reply(u)
-            elif text in RANK_COMMANDS:
-                reply = _rank(data)
+            users = data.setdefault('users', {})
+            existing = users.get(uid) if isinstance(users.get(uid), dict) else None
+            initialized = bool(existing and (existing.get('farm_initialized') or 'farm_initialized' not in existing))
+            if not initialized:
+                selection_arg = ''
+                for prefix in TERRAIN_SELECTION_COMMANDS:
+                    if text.startswith(prefix):
+                        selection_arg = text[len(prefix):].strip()
+                        break
+                selected_key = TERRAIN_ALIASES.get(selection_arg)
+                if selected_key:
+                    u = _user(data, uid, name, initialize=True)
+                    u['terrain'] = selected_key
+                    u['terrain_free_changes'] = NEW_USER_FREE_TERRAIN_CHANGES
+                    u['updated_at'] = beijing_iso()
+                    reply = _status(uid, u)
+                else:
+                    if existing:
+                        existing['name'] = name or existing.get('name') or uid
+                        users[uid] = existing
+                    reply = _farm_selection_reply()
             else:
-                return None
+                u = _user(data, uid, name)
+                if text in STATUS_COMMANDS:
+                    reply = _status(uid, u)
+                elif text in TERRAIN_COMMANDS or text.startswith(TERRAIN_PREFIXES) or text.startswith(TERRAIN_BUILDING_PREFIXES):
+                    reply = _terrain_reply(u, text)
+                elif text in TV_COMMANDS or TV_COMMAND_PATTERN.match(text):
+                    reply = _farm_tv(_farm_tv_days(text))
+                elif text in FARM_COMMANDS or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text):
+                    reply = _farm(uid, u, text)
+                    reply += _maybe_trigger_npc_encounter(u, 'farm')
+                elif text in HARVEST_COMMANDS:
+                    reply = _harvest(uid, u)
+                elif _is_care_command(text):
+                    reply = _care_crop(uid, u, data, ctx, text)
+                elif text in STEAL_COMMANDS or re.match(r'^(偷菜|农场偷菜)\s*\S+', text):
+                    reply = _steal_crop(uid, u, data, ctx, text)
+                elif text in BUY_FIELD_COMMANDS:
+                    reply = _buy_field(uid, u)
+                elif text.startswith(FISH_CHUM_PREFIXES):
+                    reply = _chum_fishing(uid, u, text)
+                elif text in FISH_COMMANDS or re.match(r'^(农场钓鱼|钓鱼)\s+\S+', text):
+                    reply = _fish(uid, u, text, data)
+                    reply += _maybe_trigger_npc_encounter(u, 'fish')
+                elif text in FISHING_SPOT_COMMANDS:
+                    reply = _fishing_spots_reply(u)
+                elif text in FISHING_CONTEST_COMMANDS:
+                    reply = _fishing_contest(data)
+                elif text in SHOP_COMMANDS:
+                    reply = _shop(u)
+                elif text in CROP_SHOP_COMMANDS:
+                    reply = _crop_shop(u)
+                elif text in FISHING_SHOP_COMMANDS:
+                    reply = _fishing_shop(u)
+                elif text in FURNITURE_COMMANDS:
+                    reply = _furniture_shop()
+                elif text in BUILDING_COMMANDS:
+                    reply = _buildings_reply(u)
+                elif text.startswith(BUILDING_UPGRADE_PREFIXES):
+                    reply = _upgrade_building(u, text)
+                elif text in SPECIALIZATION_COMMANDS:
+                    reply = _specialization_reply(u)
+                elif text.startswith(SPECIALIZATION_PREFIXES):
+                    reply = _choose_specialization(u, text)
+                elif text in PROCESS_COMMANDS or text.startswith(PROCESS_PREFIXES):
+                    reply = _process_reply(uid, u, text)
+                elif text in NPC_STATUS_COMMANDS:
+                    reply = _npc_status(u)
+                elif text in NPC_VISIT_COMMANDS:
+                    reply = _npc_visit_reply(u, text)
+                elif text in NPC_WEEKLY_COMMANDS:
+                    reply = _npc_weekly_story_reply(u)
+                elif text.startswith(NPC_ENCOUNTER_PREFIX):
+                    reply = _resolve_npc_encounter(u, text)
+                elif text in NPC_COMMANDS or text in NPC_SUBMIT_COMMANDS or text in NPC_DROP_COMMANDS or text.startswith(NPC_ACCEPT_PREFIXES):
+                    reply = _npc_commission(uid, u, source_command=text)
+                elif text in DISASTER_COMMANDS:
+                    reply = _disaster_reply(uid, u, text)
+                elif text in HOUSE_COMMANDS:
+                    reply = _house_reply(u)
+                elif text.startswith(HOUSE_EXPAND_PREFIXES):
+                    reply = _upgrade_building(u, '升级建筑 农场小屋')
+                elif _looks_like_farm_shop_purchase(text):
+                    reply = _buy(uid, u, text)
+                elif text in SELL_COMMANDS or text.startswith(SELL_PREFIXES):
+                    reply = _sell(uid, u, text)
+                elif text in ORDER_COMMANDS or text.startswith('接订单 ') or text.startswith('接委托 ') or text.startswith('放弃订单') or text.startswith('放弃委托'):
+                    reply = _npc_commission(uid, u, source_command=text)
+                elif text in LOGISTICS_COMMANDS:
+                    reply = _logistics_status(_logistics_order(data, _logistics_scope(ctx)), _bound_subgroup(uid, ctx))
+                elif text.startswith(LOGISTICS_SUBMIT_PREFIXES):
+                    reply = _logistics_submit(uid, u, data, ctx, text)
+                elif text.startswith(RECHARGE_PREFIXES):
+                    reply = _recharge(uid, u, text)
+                elif text.startswith(WITHDRAW_PREFIXES):
+                    reply = _withdraw(uid, u, text)
+                elif text in DEX_COMMANDS:
+                    reply = _dex_reply(u)
+                elif text in RANK_COMMANDS:
+                    reply = _rank(data)
+                else:
+                    return None
         _save(data)
     return {'handled': True, 'reply': reply, 'action': 'ironblood_farm'}

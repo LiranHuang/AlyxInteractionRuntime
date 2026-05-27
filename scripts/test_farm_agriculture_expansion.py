@@ -69,6 +69,46 @@ def test_care_speedup_is_five_percent_per_action() -> None:
     assert ironblood_farm.CARE_SPEEDUP_RATE == 0.05
 
 
+def test_uninitialized_farm_routes_to_terrain_selection(tmp_path) -> None:
+    original_state_path = ironblood_farm.STATE_PATH
+    original_lock_path = ironblood_farm.LOCK_PATH
+    try:
+        ironblood_farm.STATE_PATH = tmp_path / 'ironblood_farm.json'
+        ironblood_farm.LOCK_PATH = tmp_path / 'ironblood_farm.lock'
+        ctx = {'user_id': 'new-user', 'nickname': 'Newbie', 'scene': 'private'}
+        first = ironblood_farm.try_handle('农场', ctx)
+        assert first and first['reply'].startswith('MEDIA:')
+        assert not ironblood_farm.STATE_PATH.exists() or 'new-user' not in ironblood_farm.STATE_PATH.read_text(encoding='utf-8')
+
+        selected = ironblood_farm.try_handle('选择农场地 河畔', ctx)
+        assert selected and selected['reply'].startswith('MEDIA:')
+        data = ironblood_farm._load()
+        user = data['users']['new-user']
+        assert user['farm_initialized'] is True
+        assert user['terrain'] == 'river'
+    finally:
+        ironblood_farm.STATE_PATH = original_state_path
+        ironblood_farm.LOCK_PATH = original_lock_path
+
+
+def test_existing_farm_without_init_flag_is_not_forced_to_reselect(tmp_path) -> None:
+    original_state_path = ironblood_farm.STATE_PATH
+    original_lock_path = ironblood_farm.LOCK_PATH
+    try:
+        ironblood_farm.STATE_PATH = tmp_path / 'ironblood_farm.json'
+        ironblood_farm.LOCK_PATH = tmp_path / 'ironblood_farm.lock'
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        ironblood_farm.STATE_PATH.write_text('{"version":1,"users":{"old-user":{"user_id":"old-user","name":"Old","farm_coins":0,"fields":[{"slot":1}],"terrain":"plains"}},"global":{}}', encoding='utf-8')
+        reply = ironblood_farm.try_handle('农场', {'user_id': 'old-user', 'nickname': 'Old', 'scene': 'private'})
+        assert reply and reply['reply'].startswith('MEDIA:')
+        data = ironblood_farm._load()
+        assert data['users']['old-user']['farm_initialized'] is True
+        assert data['users']['old-user']['terrain'] == 'plains'
+    finally:
+        ironblood_farm.STATE_PATH = original_state_path
+        ironblood_farm.LOCK_PATH = original_lock_path
+
+
 def test_high_value_crop_seed_products_are_registered_and_visible() -> None:
     user = {'specialization': '', 'skills': {'planting': 0}}
     crop_shop_text = ironblood_farm._crop_shop(user)
@@ -491,6 +531,12 @@ def test_specialized_skill_gains_faster_than_non_specialized() -> None:
 
 
 if __name__ == '__main__':
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        test_uninitialized_farm_routes_to_terrain_selection(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_existing_farm_without_init_flag_is_not_forced_to_reselect(Path(d))
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()

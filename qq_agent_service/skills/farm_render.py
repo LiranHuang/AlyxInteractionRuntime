@@ -78,7 +78,7 @@ _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v27'
+RENDER_VERSION = 'v28'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -292,6 +292,14 @@ def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley',
         return path
     fallback = _HOUSE_STAGE_BG.get(level) or _HOUSE_STAGE_BG[1]
     return fallback if fallback.exists() else _FALLBACK_BG_PATH
+
+
+def farm_selection_background_paths() -> dict[str, Path]:
+    return {
+        'valley': _stage_bg_path(1, '', 'valley', 'noon'),
+        'river': _stage_bg_path(1, '', 'river', 'noon'),
+        'plains': _stage_bg_path(1, '', 'plains', 'noon'),
+    }
 
 
 def _state_hash(user_id: str, weather: str, energy: int, coins: int, fields: list[dict[str, Any]], status_lines: list[str] | None = None, house_level: int = 1, weather_desc: str = '', terrain: str = 'valley', time_period: str = '') -> str:
