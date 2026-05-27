@@ -31,11 +31,11 @@ _SCENERY_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'scenery'
 _CJK_FONT_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
 _FALLBACK_BG_PATH = _BG_DIR / 'stardew_statuspanel_v1.png'
 _HOUSE_STAGE_BG = {
-    1: _BG_DIR / 'house_stage_1.jpg',
-    2: _BG_DIR / 'house_stage_2.jpg',
-    3: _BG_DIR / 'house_stage_3.jpg',
-    4: _BG_DIR / 'house_stage_4.jpg',
-    5: _BG_DIR / 'house_stage_5.jpg',
+    1: _BG_DIR / 'house_stage_1_noon.jpg',
+    2: _BG_DIR / 'house_stage_2_noon.jpg',
+    3: _BG_DIR / 'house_stage_3_noon.jpg',
+    4: _BG_DIR / 'house_stage_4_noon.jpg',
+    5: _BG_DIR / 'house_stage_5_noon.jpg',
 }
 _ENV_BG_DIRS = {
     'river': _BG_DIR / 'env_river_v2',
@@ -83,7 +83,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v46'
+RENDER_VERSION = 'v47'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -548,6 +548,17 @@ def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley',
     level = max(1, min(5, int(house_level or 1)))
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
+    weather_name = str(weather or '').strip()
+    if terrain_key == 'valley':
+        valley_period = 'cloudy' if weather_name in {'阴天', '多云', '小雨', '暴雨'} else period
+        candidates = [
+            _BG_DIR / f'house_stage_{level}_{valley_period}.jpg',
+            _BG_DIR / f'house_stage_{level}_noon.jpg',
+            _BG_DIR / f'house_stage_{level}.jpg',
+        ]
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
     if terrain_key in _ENV_BG_DIRS:
         env_dir = _ENV_BG_DIRS[terrain_key]
         candidates = []
