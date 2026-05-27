@@ -766,10 +766,11 @@ def _draw_stardew_text_panel(d, box: tuple[int, int, int, int]) -> tuple[int, in
 
 
 def _draw_line_panel(d, box: tuple[int, int, int, int], lines: list[str], *, font_size: int = 16, max_lines: int = 7) -> None:
-    content = _draw_stardew_text_panel(d, box)
+    # Equipment/status side panels reuse the energy-bar HUD style: dark rounded frame,
+    # compact inner panel, adaptive size from wrapped content.
     font = _font(font_size)
-    line_h = font_size + 6
-    max_w = max(40, content[2] - content[0] - 20)
+    line_h = font_size + 7
+    max_w = max(120, box[2] - box[0] - 48)
     wrapped: list[str] = []
     for raw in [str(x).strip() for x in lines if str(x).strip()]:
         for part in [x.strip() for x in raw.splitlines() if x.strip()]:
@@ -777,9 +778,23 @@ def _draw_line_panel(d, box: tuple[int, int, int, int], lines: list[str], *, fon
             if remaining <= 0:
                 break
             wrapped.extend(_wrap_text_by_width(d, part, font, max_w, max_lines=remaining, stroke_width=1))
-    y0 = content[1] + 10
+    if not wrapped:
+        return
+    widest = max((_text_size(d, line, font, stroke_width=1)[0] for line in wrapped[:max_lines]), default=0)
+    panel_w = min(box[2] - box[0], max(210, widest + 48))
+    panel_h = min(box[3] - box[1], max(62, 28 + min(len(wrapped), max_lines) * line_h))
+    x1 = box[2]
+    y0 = box[1]
+    panel = (x1 - panel_w, y0, x1, y0 + panel_h)
+    d.rounded_rectangle(panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
+    inner = (panel[0] + 8, panel[1] + 8, panel[2] - 8, panel[3] - 8)
+    d.rounded_rectangle(inner, radius=13, fill=(39, 51, 47), outline=(98, 125, 100), width=1)
+    text_x = inner[0] + 12
+    text_y = inner[1] + 9
+    text_w = max(80, inner[2] - text_x - 10)
     for idx, line in enumerate(wrapped[:max_lines]):
-        _draw_fit_text(d, (content[0] + 10, y0 + idx * line_h), line, max_w, font_size, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=11)
+        color = (244, 235, 199) if idx == 0 else (220, 230, 212)
+        _draw_fit_text(d, (text_x, text_y + idx * line_h), line, text_w, font_size, color, (21, 28, 22), stroke_width=1, min_size=11)
 
 
 def _draw_center_item_panel(img, d, panel: dict[str, Any]) -> None:
