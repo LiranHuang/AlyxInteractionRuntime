@@ -476,7 +476,7 @@ def test_today_commission_board_displays_three_selectable_items() -> None:
     try:
         ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
         user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
-        reply = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
+        reply = ironblood_farm._npc_commission_board_text('u1', user, source_command='农场委托')
     finally:
         ironblood_farm._warehouse_count_base = original_count
     assert '【今日委托板】' in reply
@@ -489,7 +489,7 @@ def test_order_alias_is_merged_into_commission_with_note() -> None:
     try:
         ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
         user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
-        reply = ironblood_farm._npc_commission('u1', user, source_command='农场订单')
+        reply = ironblood_farm._npc_commission_board_text('u1', user, source_command='农场订单')
     finally:
         ironblood_farm._warehouse_count_base = original_count
     assert '【今日委托板】' in reply
@@ -513,7 +513,7 @@ def test_commission_accept_submit_and_drop_flow() -> None:
                 {'id': 'c3', 'npc': '测试C', 'line': 'C线', 'req': {'番茄': 1}, 'farm_coins': 24, 'done': False},
             ],
         }}
-        board = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
+        board = ironblood_farm._npc_commission_board_text('u1', user, source_command='农场委托')
         assert '【今日委托板】' in board
         pick = ironblood_farm._npc_commission('u1', user, source_command='接委托 2')
         assert '已接取 2 号委托' in pick
@@ -598,7 +598,7 @@ def test_weekly_theme_commission_is_injected_into_board() -> None:
     try:
         ironblood_farm._weekly_theme_key_for_now = lambda: 'wed'
         user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}}
-        board_text = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
+        board_text = ironblood_farm._npc_commission_board_text('u1', user, source_command='农场委托')
     finally:
         ironblood_farm._weekly_theme_key_for_now = original_weekly_key
     assert '喵喵（周三突发）' in board_text
@@ -708,6 +708,55 @@ def test_specialized_skill_gains_faster_than_non_specialized() -> None:
     assert specialized['skills']['fishing'] > non_specialized['skills']['fishing']
 
 
+
+def test_commission_board_uses_inventory_template_with_requirement_icons() -> None:
+    captured = {}
+    original_render = ironblood_farm.render_farm_inventory_template
+    original_count = ironblood_farm._warehouse_count_base
+    try:
+        ironblood_farm._warehouse_count_base = lambda _uid, _name: 0
+        def fake_render(title, rows, **kwargs):
+            captured['title'] = title
+            captured['rows'] = list(rows)
+            captured['kwargs'] = dict(kwargs)
+            return '/tmp/farm_commission.jpg'
+        ironblood_farm.render_farm_inventory_template = fake_render
+        user = {'stats': {}, 'farm_coins': 0, 'skills': {}, 'dex': {}, 'npc_commission_board': {
+            'date': ironblood_farm._today(),
+            'accepted_id': '',
+            'completed_ids': [],
+            'list': [{'id': 'c1', 'npc': '测试委托人', 'line': '测试剧情', 'req': {'小麦': 1}, 'farm_coins': 20, 'done': False}],
+        }}
+        reply = ironblood_farm._npc_commission('u1', user, source_command='农场委托')
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
+        ironblood_farm._warehouse_count_base = original_count
+    assert reply == 'MEDIA:/tmp/farm_commission.jpg'
+    assert captured['title'] == '今日委托板｜NPC'
+    assert captured['kwargs']['columns'] == 1
+    assert captured['rows'][0]['name'] == '1. 测试委托人'
+    assert captured['rows'][0]['icon']
+    assert '需求：小麦×1' in captured['rows'][0]['desc']
+
+
+def test_npc_profiles_and_encounter_scene_design_are_structured() -> None:
+    assert set(ironblood_farm.NPC_PROFILES) == {'laozhou', 'miaomiao', 'laotie'}
+    assert ironblood_farm.NPC_PROFILES['miaomiao']['visual']
+    assert 'fish' in ironblood_farm.NPC_ENCOUNTER_SCENES
+    assert ironblood_farm.NPC_ENCOUNTER_SCENES['farm']['beats']
+
+
+def test_all_dex_item_names_have_asset_icons() -> None:
+    names = {str(item['name']) for item in ironblood_farm.CROPS + ironblood_farm.FISH + ironblood_farm.JUNK}
+    names |= set(ironblood_farm.FISH_KING_NAMES)
+    for recipe in ironblood_farm.PROCESS_RECIPES.values():
+        names |= {str(k) for k in dict(recipe.get('out') or {})}
+    for spec in ironblood_farm.CROP_MUTATIONS.values():
+        names.add(str(spec.get('name') or ''))
+    missing = sorted(name for name in names if name and not ironblood_farm._asset_icon_path(name))
+    assert missing == []
+
+
 if __name__ == '__main__':
     import tempfile
     from pathlib import Path
@@ -753,4 +802,7 @@ if __name__ == '__main__':
     test_npc_status_visit_and_weekly_story_commands()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     test_specialized_skill_gains_faster_than_non_specialized()
+    test_commission_board_uses_inventory_template_with_requirement_icons()
+    test_npc_profiles_and_encounter_scene_design_are_structured()
+    test_all_dex_item_names_have_asset_icons()
     print('OK: farm agriculture expansion verified')

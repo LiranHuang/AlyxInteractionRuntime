@@ -1,4 +1,9 @@
 {
+  "丰收餐包": {
+    "file": "processed_harvest_bread_pack.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_03"
+  },
   "偷牛卡": {
     "file": "niuniu_steal_card.png",
     "model": "openai/gpt-image-2",
@@ -14,6 +19,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "processed_01"
   },
+  "军需饭团": {
+    "file": "processed_rice_ball.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_02"
+  },
   "南瓜": {
     "file": "crop_pumpkin.png",
     "model": "openai/gpt-image-2",
@@ -24,10 +34,20 @@
     "model": "openai/gpt-image-2",
     "source_batch": "crops_01"
   },
+  "寒渊鱼王": {
+    "file": "fish_king_winter.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_fishking_junk_02"
+  },
   "小麦": {
     "file": "crop_wheat.png",
     "model": "openai/gpt-image-2",
     "source_batch": "crops_01"
+  },
+  "巨型南瓜": {
+    "file": "rare_giant_pumpkin.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_crops_04"
   },
   "战地炖菜": {
     "file": "processed_battle_stew.png",
@@ -53,6 +73,11 @@
     "file": "junk_old_boot.png",
     "model": "openai/gpt-image-2",
     "source_batch": "junk_01"
+  },
+  "春潮鱼王": {
+    "file": "fish_king_spring.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_fishking_junk_02"
   },
   "月光稻": {
     "file": "rare_moon_rice.png",
@@ -99,20 +124,55 @@
     "model": "openai/gpt-image-2",
     "source_batch": "crops_03"
   },
+  "甜菜糖浆": {
+    "file": "processed_beet_syrup.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_03"
+  },
   "番茄": {
     "file": "crop_tomato.png",
     "model": "openai/gpt-image-2",
     "source_batch": "crops_01"
+  },
+  "番茄鱼汤": {
+    "file": "processed_tomato_fish_soup.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_02"
+  },
+  "破履带": {
+    "file": "junk_broken_tread.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_fishking_junk_02"
+  },
+  "秋汛鱼王": {
+    "file": "fish_king_autumn.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_fishking_junk_02"
+  },
+  "突击口粮": {
+    "file": "processed_assault_ration.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_03"
   },
   "胡萝卜": {
     "file": "crop_carrot.png",
     "model": "openai/gpt-image-2",
     "source_batch": "crops_02"
   },
+  "胡萝卜浓汤": {
+    "file": "processed_carrot_soup.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_02"
+  },
   "草莓": {
     "file": "crop_strawberry.png",
     "model": "openai/gpt-image-2",
     "source_batch": "crops_02"
+  },
+  "草莓果酱": {
+    "file": "processed_strawberry_jam.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_03"
   },
   "螺丝": {
     "file": "junk_screw.png",
@@ -124,10 +184,30 @@
     "model": "openai/gpt-image-2",
     "source_batch": "processed_01"
   },
+  "装甲胡萝卜": {
+    "file": "rare_armored_carrot.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_rare_02"
+  },
   "装甲鲟鱼": {
     "file": "fish_armored_sturgeon.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_02"
+  },
+  "赤晶甜菜": {
+    "file": "rare_crystal_beet.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_rare_02"
+  },
+  "金芒小麦": {
+    "file": "rare_golden_wheat.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_crops_04"
+  },
+  "铁血军需豆": {
+    "file": "rare_ironblood_bean.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_rare_02"
   },
   "铁血豆罐头": {
     "file": "processed_ironblood_beans.png",
@@ -139,6 +219,16 @@
     "model": "openai/gpt-image-2",
     "source_batch": "crops_03"
   },
+  "铁血锦鲤": {
+    "file": "fish_ironblood_koi.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_rare_02"
+  },
+  "银叶白菜": {
+    "file": "crop_silver_cabbage.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_crops_04"
+  },
   "银鳞鱼": {
     "file": "fish_silver.png",
     "model": "openai/gpt-image-2",
@@ -148,6 +238,11 @@
     "file": "fish_koi.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_02"
+  },
+  "锦鲤便当": {
+    "file": "processed_koi_bento.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_processed_02"
   },
   "鲈鱼": {
     "file": "fish_bass.png",
@@ -168,5 +263,10 @@
     "file": "fish_eel.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_01"
+  },
+  "黄金麦穗": {
+    "file": "crop_golden_wheat.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "dex_crops_04"
   }
 }

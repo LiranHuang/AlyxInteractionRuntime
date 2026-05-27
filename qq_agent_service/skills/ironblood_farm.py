@@ -27,7 +27,10 @@ STATE_PATH = STATE_DIR / 'ironblood_farm.json'
 LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
 SHOP_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'shop_items'
 SHOP_ICON_MANIFEST_PATH = SHOP_ICON_DIR / 'manifest.json'
+ASSET_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'asset_items'
+ASSET_ICON_MANIFEST_PATH = ASSET_ICON_DIR / 'manifest.json'
 _SHOP_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
+_ASSET_ICON_MANIFEST_CACHE: dict[str, Any] | None = None
 DAILY_ENERGY = 10
 ENERGY_RECOVER_SECONDS = 20 * 60
 HOUSE_ENERGY_RECOVER_REDUCTION_RATE = 0.10
@@ -183,10 +186,16 @@ FISHING_CHUM_EFFECTS = {
 }
 
 FISHING_SPOTS = {
-    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.00, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '锦鲤'}, 'desc': '稳定入门钓点'},
-    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.03, 'size_mult': 1.04, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤'}, 'desc': '鱼种更丰富'},
-    '废弃码头': {'level': 4, 'pond': 2, 'bonus': 2, 'junk_delta': 0.04, 'size_mult': 1.10, 'fish': {'鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '装甲鲟鱼'}, 'desc': '杂物和补给都多，适合军需鱼饵'},
-    '深水区': {'level': 6, 'pond': 3, 'bonus': 3, 'junk_delta': -0.02, 'size_mult': 1.18, 'fish': {'鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'}, 'desc': '高风险高价值，适合夜光鱼饵'},
+    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.00, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '锦鲤'}, 'desc': '稳定入门钓点', 'scene': 'pond'},
+    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.03, 'size_mult': 1.04, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤'}, 'desc': '鱼种更丰富', 'scene': 'riverbend'},
+    '废弃码头': {'level': 4, 'pond': 2, 'bonus': 2, 'junk_delta': 0.04, 'size_mult': 1.10, 'fish': {'鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '装甲鲟鱼'}, 'desc': '杂物和补给都多，适合军需鱼饵', 'scene': 'dock'},
+    '深水区': {'level': 6, 'pond': 3, 'bonus': 3, 'junk_delta': -0.02, 'size_mult': 1.18, 'fish': {'鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'}, 'desc': '高风险高价值，适合夜光鱼饵', 'scene': 'deepwater'},
+}
+FISHING_SCENES = {
+    'pond': {'name': '池塘', 'terrain': 'valley', 'mood': '木栈小池、浅水睡莲、近景芦苇', 'morning': '薄雾和暖金晨光', 'noon': '清亮水面和短影', 'evening': '橙紫晚霞与萤火', 'rainy': '雨圈、水草低垂、木牌湿亮'},
+    'riverbend': {'name': '河湾', 'terrain': 'river', 'mood': '弯曲河岸、卵石滩、远处农田', 'morning': '河雾贴水', 'noon': '高光碎波', 'evening': '芦苇剪影', 'rainy': '水位微涨、雨幕连到远岸'},
+    'dock': {'name': '废弃码头', 'terrain': 'river', 'mood': '旧木桩、铁血补给箱、锈链', 'morning': '冷雾和旧灯', 'noon': '硬光照出斑驳木板', 'evening': '港灯初亮', 'rainy': '暴雨、湿木板、远处补给灯'},
+    'deepwater': {'name': '深水区', 'terrain': 'plains', 'mood': '深蓝水面、浮标、远岸暗礁', 'morning': '蓝灰晨雾', 'noon': '深水反光', 'evening': '暗紫水色和鱼影', 'rainy': '厚云压低、雨点击出大圆纹'},
 }
 FISHING_SPOT_ALIASES = {'鱼塘': '池塘', '池子': '池塘', '河边': '河湾', '码头': '废弃码头', '深水': '深水区'}
 FISH_SIZE_CM = {'鲫鱼': (12, 32), '鲤鱼': (25, 70), '鲈鱼': (22, 62), '鳗鱼': (35, 95), '锦鲤': (28, 88), '银鳞鱼': (45, 120), '铁血锦鲤': (70, 160), '装甲鲟鱼': (90, 220), '春潮鱼王': (180, 320), '炎夏鱼王': (180, 320), '秋汛鱼王': (180, 320), '寒渊鱼王': (180, 320)}
@@ -310,6 +319,16 @@ CROP_ROTATION_FAMILIES = {
     '番茄': '果菜', '南瓜': '果菜', '草莓': '果菜', '铁血辣椒': '果菜', '银叶白菜': '叶菜', '军需豆': '豆类',
 }
 
+
+NPC_PROFILES = {
+    'laozhou': {'name': '老周', 'role': '退役渔夫', 'visual': '旧雨衣、竹篓、总是带着补丁渔帽', 'tone': '慢半拍但很可靠', 'encounter': '在水边修网，问你要不要顺手分拣今日鱼获。'},
+    'miaomiao': {'name': '喵喵', 'role': '黑市猫娘', 'visual': '短斗篷、纸箱、尾巴挂着小价签', 'tone': '嘴上嫌麻烦但会偷偷打折', 'encounter': '抱着临时货箱从仓库后门钻出来，递来一张皱巴巴的小单。'},
+    'laotie': {'name': '老铁', 'role': '后勤调度员', 'visual': '夹板账本、军绿色围裙、袖口沾着面粉', 'tone': '严肃吐槽役', 'encounter': '站在委托板前核对账目，发现少了一个能跑腿的人。'},
+}
+NPC_ENCOUNTER_SCENES = {
+    'farm': {'name': '田埂偶遇', 'beats': ['擦亮田边木牌', '一起清点成熟作物', '把多余补给记进明日委托偏置']},
+    'fish': {'name': '水边偶遇', 'beats': ['检查鱼线', '分拣渔获和杂物', '把好钓点写进小纸条']},
+}
 
 NPCS = [
     {'name': '猫猫军需官', 'req': {'军需面包': 1}, 'reward': 18, 'line': '军需处需要一份能边巡逻边吃的干粮。'},
@@ -2852,6 +2871,54 @@ def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: s
     return '\n'.join([x for x in lines if str(x).strip()])
 
 
+def _commission_template_rows(uid: str, u: dict[str, Any], items: list[dict[str, Any]], accepted_id: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for idx, item in enumerate(items, start=1):
+        req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
+        req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
+        missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
+        base_reward = int(item.get('farm_coins') or 20)
+        npc_name = str(item.get('npc') or '委托人')
+        npc_level, npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
+        reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
+        reward, _ = _apply_farm_coin_settlement_multiplier(reward, _today())
+        status = '已完成' if bool(item.get('done', False)) else ('已接取' if str(item.get('id') or '') == accepted_id else '可接取')
+        first_req = next(iter(req), '')
+        rows.append({
+            'section': '今日委托',
+            'name': f'{idx}. {npc_name}',
+            'meta': f'{status}｜关系 {npc_level}({npc_score})',
+            'price': f'农场币 {reward}',
+            'desc': f'需求：{req_text}' + (f'｜缺：{"、".join(missing)}' if missing else ''),
+            'tag': status,
+            'owned': str(item.get('line') or ''),
+            'icon': _asset_icon_path(first_req),
+        })
+    return rows
+
+
+def _npc_commission_board_media(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
+    today = _today()
+    board = _daily_commission_board(uid, u, today)
+    accepted_id = str(board.get('accepted_id') or '')
+    items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
+    meta = _npc_meta(u)
+    today_bias = _rollover_commission_bias(meta, today)
+    bias_text = ''
+    if today_bias:
+        bias_text = '｜偏置 ' + '、'.join(f"{_npc_name_by_id(k)}+{int(v)}" for k, v in sorted(today_bias.items()))
+    alias = _commission_alias_note(source_command).strip('\n')
+    footer = '接委托 <编号>｜交委托｜放弃委托' + (f'｜{alias}' if alias else '')
+    media = _render_shop_inventory(
+        '今日委托板｜NPC',
+        _commission_template_rows(uid, u, items, accepted_id),
+        subtitle=f'{today}{bias_text}',
+        footer=footer,
+        columns=1,
+    )
+    return media
+
+
 def _npc_accept_commission(uid: str, u: dict[str, Any], text: str) -> str:
     m = re.match(r'^(接委托|接订单)\s*(\d+)?', str(text or '').strip())
     if not m or not m.group(2):
@@ -3012,7 +3079,8 @@ def _npc_commission(uid: str, u: dict[str, Any], *, source_command: str = '') ->
         return _npc_submit_commission(uid, u, source_command=cmd)
     if cmd in NPC_DROP_COMMANDS:
         return _npc_drop_commission(uid, u)
-    return _npc_commission_board_text(uid, u, source_command=cmd)
+    media = _npc_commission_board_media(uid, u, source_command=cmd)
+    return media or _npc_commission_board_text(uid, u, source_command=cmd)
 
 
 def _disaster_reply(uid: str, u: dict[str, Any], text: str) -> str:
@@ -3570,6 +3638,38 @@ def _shop_icon_path(name: str) -> str:
         return ''
     path = SHOP_ICON_DIR / file_name
     return str(path) if path.exists() else ''
+
+
+def _asset_icon_manifest() -> dict[str, Any]:
+    global _ASSET_ICON_MANIFEST_CACHE
+    if _ASSET_ICON_MANIFEST_CACHE is not None:
+        return _ASSET_ICON_MANIFEST_CACHE
+    try:
+        raw = json.loads(ASSET_ICON_MANIFEST_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        raw = {}
+    _ASSET_ICON_MANIFEST_CACHE = raw if isinstance(raw, dict) else {}
+    return _ASSET_ICON_MANIFEST_CACHE
+
+
+def _asset_base_icon_name(item_name: str) -> str:
+    text = str(item_name or '').strip()
+    for prefix in ('优质', '精品', '极品'):
+        if text.startswith(prefix) and len(text) > len(prefix):
+            return text[len(prefix):]
+    return text
+
+
+def _asset_icon_path(item_name: str) -> str:
+    name = str(item_name or '').strip()
+    for key in (name, _asset_base_icon_name(name)):
+        row = _asset_icon_manifest().get(key)
+        if isinstance(row, dict):
+            file_name = str(row.get('file') or '').strip()
+            path = ASSET_ICON_DIR / file_name if file_name else None
+            if path and path.exists():
+                return str(path)
+    return _shop_icon_path(name)
 
 
 def _shop_item_template_row(name: str, item: dict[str, Any], u: dict[str, Any] | None = None, *, section: str = '') -> dict[str, Any]:

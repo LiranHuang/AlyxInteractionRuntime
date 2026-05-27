@@ -48,6 +48,12 @@ _ENV_BG_DIRS = {
     'river': _BG_DIR / 'env_river_v2',
     'plains': _BG_DIR / 'env_plains_v2',
 }
+_FISHING_SCENE_TERRAINS = {
+    'pond': 'valley',
+    'riverbend': 'river',
+    'dock': 'river',
+    'deepwater': 'plains',
+}
 _TIME_PERIODS = {'morning', 'noon', 'evening'}
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
@@ -571,6 +577,21 @@ def farm_selection_background_paths() -> dict[str, Path]:
         'valley': _stage_bg_path(1, '', 'valley', 'noon'),
         'river': _stage_bg_path(1, '', 'river', 'noon'),
         'plains': _stage_bg_path(1, '', 'plains', 'noon'),
+    }
+
+
+def fishing_scene_background_path(scene: str, weather: str = '', time_period: str = '') -> Path:
+    scene_key = str(scene or '').strip().lower()
+    terrain = _FISHING_SCENE_TERRAINS.get(scene_key, 'valley')
+    return _stage_bg_path(1, weather, terrain, time_period)
+
+
+def fishing_scene_background_paths(scene: str) -> dict[str, Path]:
+    return {
+        'morning': fishing_scene_background_path(scene, '', 'morning'),
+        'noon': fishing_scene_background_path(scene, '', 'noon'),
+        'evening': fishing_scene_background_path(scene, '', 'evening'),
+        'rainy': fishing_scene_background_path(scene, '小雨', 'noon'),
     }
 
 

@@ -15,8 +15,13 @@ SLUGS = {
     '小麦':'crop_wheat','土豆':'crop_potato','番茄':'crop_tomato','玉米':'crop_corn','南瓜':'crop_pumpkin','草莓':'crop_strawberry','水稻':'crop_rice','胡萝卜':'crop_carrot','甜菜':'crop_beet','军需豆':'crop_military_bean','铁血辣椒':'crop_iron_chili','极品军需豆':'crop_military_bean_legendary',
     '鲫鱼':'fish_crucian','鲤鱼':'fish_carp','鲈鱼':'fish_bass','鳗鱼':'fish_eel','锦鲤':'fish_koi','银鳞鱼':'fish_silver','装甲鲟鱼':'fish_armored_sturgeon','极品鲫鱼':'fish_crucian_legendary',
     '月光稻':'rare_moon_rice','水晶草莓':'rare_crystal_strawberry','炎夏鱼王':'rare_summer_fish_king','爆裂玉米':'rare_burst_corn',
+    '银叶白菜':'crop_silver_cabbage','黄金麦穗':'crop_golden_wheat','金芒小麦':'rare_golden_wheat','巨型南瓜':'rare_giant_pumpkin',
+    '装甲胡萝卜':'rare_armored_carrot','赤晶甜菜':'rare_crystal_beet','铁血军需豆':'rare_ironblood_bean','铁血锦鲤':'fish_ironblood_koi',
+    '春潮鱼王':'fish_king_spring','秋汛鱼王':'fish_king_autumn','寒渊鱼王':'fish_king_winter',
     '军需面包':'processed_military_bread','战地炖菜':'processed_battle_stew','铁血豆罐头':'processed_ironblood_beans','补给箱':'junk_supply_crate',
-    '旧战报':'junk_old_report','旧靴子':'junk_old_boot','螺丝':'junk_screw','偷牛卡':'niuniu_steal_card','护裆':'niuniu_guard','放大镜':'niuniu_magnifier',
+    '军需饭团':'processed_rice_ball','番茄鱼汤':'processed_tomato_fish_soup','锦鲤便当':'processed_koi_bento','胡萝卜浓汤':'processed_carrot_soup',
+    '甜菜糖浆':'processed_beet_syrup','草莓果酱':'processed_strawberry_jam','丰收餐包':'processed_harvest_bread_pack','突击口粮':'processed_assault_ration',
+    '旧战报':'junk_old_report','旧靴子':'junk_old_boot','螺丝':'junk_screw','破履带':'junk_broken_tread','偷牛卡':'niuniu_steal_card','护裆':'niuniu_guard','放大镜':'niuniu_magnifier',
 }
 ALIASES = {
     '优质': '', '精品': '', '极品': '',

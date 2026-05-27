@@ -446,6 +446,17 @@ def test_farm_rank_includes_fishing_boards() -> None:
     assert '垃圾王' in contest
 
 
+
+def test_fishing_spots_have_scene_design_and_reused_background_paths() -> None:
+    from qq_agent_service.skills.farm_render import fishing_scene_background_paths
+    for name, spec in ironblood_farm.FISHING_SPOTS.items():
+        scene = str(spec.get('scene') or '')
+        assert scene in ironblood_farm.FISHING_SCENES, name
+        paths = fishing_scene_background_paths(scene)
+        assert set(paths) == {'morning', 'noon', 'evening', 'rainy'}
+        assert all(path.name for path in paths.values())
+
+
 if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_events_are_spot_specific()
@@ -464,4 +475,5 @@ if __name__ == '__main__':
     test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff()
     test_fishing_chum_specs_change_probabilities_without_new_drop_table()
     test_farm_rank_includes_fishing_boards()
+    test_fishing_spots_have_scene_design_and_reused_background_paths()
     print('OK: farm fishing v2 verified')

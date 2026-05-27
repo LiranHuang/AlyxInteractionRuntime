@@ -3,14 +3,211 @@
   "target_dir": "qq_agent_service/assets/farm/asset_items",
   "style": "cozy pixel art game inventory item icon on flat pure white background, no text, no letters, centered, readable at 64x64, warm farm RPG palette",
   "batches": [
-    {"id":"crops_01","items":["小麦","土豆","番茄","玉米"],"visuals":["bundle of golden wheat stalks","small brown potatoes with green sprout","red tomato with green leaves","yellow corn cob with husk"]},
-    {"id":"crops_02","items":["南瓜","草莓","水稻","胡萝卜"],"visuals":["round orange pumpkin","bright red strawberry with leaves","pale rice stalk bundle","orange carrot with leafy top"]},
-    {"id":"crops_03","items":["甜菜","军需豆","铁血辣椒","极品军需豆"],"visuals":["purple beet root with leaves","green military supply beans in small pod","red chili pepper with iron-blood glow","premium sparkling green military beans"]},
-    {"id":"fish_01","items":["鲫鱼","鲤鱼","鲈鱼","鳗鱼"],"visuals":["small silver crucian carp fish","orange-brown carp fish","green striped bass fish","long dark eel fish"]},
-    {"id":"fish_02","items":["锦鲤","银鳞鱼","装甲鲟鱼","极品鲫鱼"],"visuals":["white and orange koi fish","shiny silver scale fish","armored sturgeon fish with metal plates","premium sparkling crucian carp"]},
-    {"id":"rare_01","items":["月光稻","水晶草莓","炎夏鱼王","爆裂玉米"],"visuals":["glowing moonlit rice stalk","crystal strawberry gem fruit","fiery summer fish king with warm glow","bursting golden corn with sparks"]},
-    {"id":"processed_01","items":["军需面包","战地炖菜","铁血豆罐头","补给箱"],"visuals":["military ration bread loaf","small battlefield stew pot","red iron-blood bean can","wooden supply crate with metal corners"]},
-    {"id":"junk_01","items":["旧战报","旧靴子","螺丝","偷牛卡"],"visuals":["old folded battle report paper","worn old boot","single metal screw","mischievous cow stealing card icon without text"]},
-    {"id":"misc_01","items":["护裆","放大镜"],"visuals":["comic protective groin guard armor","round magnifying glass with wooden handle"]}
+    {
+      "id": "crops_01",
+      "items": [
+        "小麦",
+        "土豆",
+        "番茄",
+        "玉米"
+      ],
+      "visuals": [
+        "bundle of golden wheat stalks",
+        "small brown potatoes with green sprout",
+        "red tomato with green leaves",
+        "yellow corn cob with husk"
+      ]
+    },
+    {
+      "id": "crops_02",
+      "items": [
+        "南瓜",
+        "草莓",
+        "水稻",
+        "胡萝卜"
+      ],
+      "visuals": [
+        "round orange pumpkin",
+        "bright red strawberry with leaves",
+        "pale rice stalk bundle",
+        "orange carrot with leafy top"
+      ]
+    },
+    {
+      "id": "crops_03",
+      "items": [
+        "甜菜",
+        "军需豆",
+        "铁血辣椒",
+        "极品军需豆"
+      ],
+      "visuals": [
+        "purple beet root with leaves",
+        "green military supply beans in small pod",
+        "red chili pepper with iron-blood glow",
+        "premium sparkling green military beans"
+      ]
+    },
+    {
+      "id": "fish_01",
+      "items": [
+        "鲫鱼",
+        "鲤鱼",
+        "鲈鱼",
+        "鳗鱼"
+      ],
+      "visuals": [
+        "small silver crucian carp fish",
+        "orange-brown carp fish",
+        "green striped bass fish",
+        "long dark eel fish"
+      ]
+    },
+    {
+      "id": "fish_02",
+      "items": [
+        "锦鲤",
+        "银鳞鱼",
+        "装甲鲟鱼",
+        "极品鲫鱼"
+      ],
+      "visuals": [
+        "white and orange koi fish",
+        "shiny silver scale fish",
+        "armored sturgeon fish with metal plates",
+        "premium sparkling crucian carp"
+      ]
+    },
+    {
+      "id": "rare_01",
+      "items": [
+        "月光稻",
+        "水晶草莓",
+        "炎夏鱼王",
+        "爆裂玉米"
+      ],
+      "visuals": [
+        "glowing moonlit rice stalk",
+        "crystal strawberry gem fruit",
+        "fiery summer fish king with warm glow",
+        "bursting golden corn with sparks"
+      ]
+    },
+    {
+      "id": "processed_01",
+      "items": [
+        "军需面包",
+        "战地炖菜",
+        "铁血豆罐头",
+        "补给箱"
+      ],
+      "visuals": [
+        "military ration bread loaf",
+        "small battlefield stew pot",
+        "red iron-blood bean can",
+        "wooden supply crate with metal corners"
+      ]
+    },
+    {
+      "id": "junk_01",
+      "items": [
+        "旧战报",
+        "旧靴子",
+        "螺丝",
+        "偷牛卡"
+      ],
+      "visuals": [
+        "old folded battle report paper",
+        "worn old boot",
+        "single metal screw",
+        "mischievous cow stealing card icon without text"
+      ]
+    },
+    {
+      "id": "misc_01",
+      "items": [
+        "护裆",
+        "放大镜"
+      ],
+      "visuals": [
+        "comic protective groin guard armor",
+        "round magnifying glass with wooden handle"
+      ]
+    },
+    {
+      "id": "dex_crops_04",
+      "items": [
+        "银叶白菜",
+        "黄金麦穗",
+        "金芒小麦",
+        "巨型南瓜"
+      ],
+      "visuals": [
+        "silver-leaf cabbage crop",
+        "golden wheat ear bundle",
+        "radiant golden wheat sheaf",
+        "oversized pumpkin"
+      ]
+    },
+    {
+      "id": "dex_processed_02",
+      "items": [
+        "军需饭团",
+        "番茄鱼汤",
+        "锦鲤便当",
+        "胡萝卜浓汤"
+      ],
+      "visuals": [
+        "military rice ball",
+        "tomato fish soup bowl",
+        "koi bento lunch box",
+        "carrot soup bowl"
+      ]
+    },
+    {
+      "id": "dex_processed_03",
+      "items": [
+        "甜菜糖浆",
+        "草莓果酱",
+        "丰收餐包",
+        "突击口粮"
+      ],
+      "visuals": [
+        "red beet syrup bottle",
+        "strawberry jam jar",
+        "harvest bread meal pack",
+        "compact assault ration pack"
+      ]
+    },
+    {
+      "id": "dex_rare_02",
+      "items": [
+        "装甲胡萝卜",
+        "赤晶甜菜",
+        "铁血军需豆",
+        "铁血锦鲤"
+      ],
+      "visuals": [
+        "armored carrot",
+        "red crystal beet",
+        "ironblood military bean",
+        "red-black ironblood koi"
+      ]
+    },
+    {
+      "id": "dex_fishking_junk_02",
+      "items": [
+        "春潮鱼王",
+        "秋汛鱼王",
+        "寒渊鱼王",
+        "破履带"
+      ],
+      "visuals": [
+        "spring tide legendary fish king",
+        "autumn flood legendary fish king",
+        "winter abyss legendary fish king",
+        "broken tank tread junk"
+      ]
+    }
   ]
 }
