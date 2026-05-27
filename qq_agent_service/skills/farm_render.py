@@ -806,26 +806,30 @@ def render_farm_status_image(
 
     info_font = _font(18)
     player_font = _font(20)
-    coin_font = _font(18)
+    coin_font = _font(17)
+    status_font = _font(16)
     player_text = str(user_name or '农场主')
     coin_text = f'农场币：{farm_coins}'
     status_text = str(player_status_text or '').strip()
-    coin_status_text = f'{coin_text}｜{status_text}' if status_text else coin_text
     player_w, _player_h = _text_size(d, player_text, player_font, stroke_width=1)
-    coin_w, _coin_h = _text_size(d, coin_status_text, coin_font, stroke_width=1)
-    avatar_size = 50
+    coin_w, _coin_h = _text_size(d, coin_text, coin_font, stroke_width=1)
+    status_w, _status_h = _text_size(d, status_text, status_font, stroke_width=1)
+    avatar_size = 64
     right_margin = 18
     hud_right = _W - right_margin
-    player_panel_w = min(430, max(210, max(player_w, coin_w) + avatar_size + 96))
-    player_panel_h = 78
+    player_panel_w = min(460, max(258, max(player_w, coin_w, status_w) + avatar_size + 104))
+    player_panel_h = 104
     player_panel = (hud_right - player_panel_w, 16, hud_right, 16 + player_panel_h)
     # Stardew-like warm pixel HUD frame: thick orange outer frame + pale inset panels.
     d.rectangle(player_panel, fill=(126, 65, 18), outline=(90, 45, 12), width=2)
     d.rectangle((player_panel[0] + 4, player_panel[1] + 4, player_panel[2] - 4, player_panel[3] - 4), fill=(210, 122, 23), outline=(238, 164, 45), width=2)
-    content = (player_panel[0] + 12, player_panel[1] + 10, player_panel[2] - avatar_size - 26, player_panel[3] - 10)
+    content = (player_panel[0] + 12, player_panel[1] + 10, player_panel[2] - avatar_size - 28, player_panel[3] - 10)
     d.rectangle(content, fill=(255, 221, 159), outline=(126, 65, 18), width=2)
-    split_y = content[1] + (content[3] - content[1]) // 2
-    d.line((content[0] + 4, split_y, content[2] - 4, split_y), fill=(198, 112, 28), width=2)
+    row_h = (content[3] - content[1]) // 3
+    split_y1 = content[1] + row_h
+    split_y2 = content[1] + row_h * 2
+    d.line((content[0] + 4, split_y1, content[2] - 4, split_y1), fill=(198, 112, 28), width=2)
+    d.line((content[0] + 4, split_y2, content[2] - 4, split_y2), fill=(198, 112, 28), width=2)
     avatar_x = player_panel[2] - avatar_size - 12
     avatar_y = player_panel[1] + (player_panel_h - avatar_size) // 2
     d.rectangle((avatar_x - 4, avatar_y - 4, avatar_x + avatar_size + 4, avatar_y + avatar_size + 4), fill=(126, 65, 18), outline=(90, 45, 12), width=2)
@@ -840,8 +844,11 @@ def render_farm_status_image(
     else:
         d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
     text_max_w = max(80, content[2] - content[0] - 30)
-    _draw_fit_text(d, (content[0] + 10, content[1] + 5), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
-    _draw_fit_text(d, (content[0] + 10, split_y + 6), coin_status_text, text_max_w, 18, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=12)
+    text_x = content[0] + 10
+    _draw_fit_text(d, (text_x, content[1] + 4), player_text, text_max_w, 20, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=15)
+    _draw_fit_text(d, (text_x, split_y1 + 5), coin_text, text_max_w, 17, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=12)
+    if status_text:
+        _draw_fit_text(d, (text_x, split_y2 + 5), status_text, text_max_w, 16, (87, 73, 125), (255, 238, 190), stroke_width=1, min_size=11)
 
     recover_text = f'恢复：{energy_recover_text or "已满"}'
     energy_label = '体力'
