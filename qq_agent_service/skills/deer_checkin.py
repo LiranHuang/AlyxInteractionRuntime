@@ -19,7 +19,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
+from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_wallet import MeritError
 from qq_agent_service.app.outbound_service import send_group_image
 from qq_agent_service.app.time_service import beijing_now
@@ -51,6 +51,7 @@ LEADERBOARD_LIMIT = 10
 MAX_CANCEL_PER_DAY = 1
 MERIT_BASE_REWARD = 1
 MERIT_STREAK_BONUS_7 = 7
+MAKEUP_MERIT_COST = 5
 ALYX_SIGNED_TIPS = [
     '今天也有好好鹿呢，哼。',
     '明天也要加油鹿哦，臭杂鱼。',
@@ -745,9 +746,11 @@ def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_m
                 if days.get(day, 1) > 1:
                     draw.text((x + 76, y + 42), f'x{days[day]}', fill=(144, 62, 47, 255), font=tiny_font)
 
-    _rounded(draw, (82, 646, 878, 674), 14, (255, 244, 230, 230), None)
+    _rounded(draw, (82, 642, 878, 692), 14, (255, 244, 230, 230), None)
     tip = _stable_tip(ALYX_SIGNED_TIPS if today in days else ALYX_UNSIGNED_TIPS, user_id=user_id, month_key=key, signed_count=month_total)
-    draw.text((110, 649), tip, fill=(132, 82, 56, 255), font=small_font)
+    draw.text((110, 647), tip, fill=(132, 82, 56, 255), font=small_font)
+    makeup_tip = f'【补鹿】消耗{MAKEUP_MERIT_COST}功勋补签一次，如 [补鹿 15]'
+    draw.text((110, 671), makeup_tip, fill=(132, 82, 56, 255), font=small_font)
 
     try:
             draw.text((772, 526), '🌲', font=_emoji_font(160), embedded_color=True)
@@ -880,11 +883,16 @@ def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
         key = str(day)
         if key in days:
             return f'{day} 号已经鹿过了，不用补喵。'
+        try:
+            fund_receive_user(user_id, MAKEUP_MERIT_COST, f'鹿管补签：{month_key}-{day:02d}', operator_user_id=user_id, tx_type='deer_makeup')
+        except EconomyError as exc:
+            audit('deer_makeup_merit_deduct_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), reason=preview_text(str(exc), 120))
+            return f'补鹿需要 {MAKEUP_MERIT_COST} 功勋，余额不足或扣除失败喵。'
         days[key] = {'count': 1, 'by': [user_id], 'updated_at': _iso()}
         _recount_user(user)
         _save_unlocked(data)
-    audit('deer_makeup_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day))
-    return f'补鹿成功：已补 {month_key}-{day:02d} 喵。'
+    audit('deer_makeup_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), merit_cost=MAKEUP_MERIT_COST)
+    return f'补鹿成功：已补 {month_key}-{day:02d}，消耗 {MAKEUP_MERIT_COST} 功勋喵。'
 
 
 def _cancel(group_id: str, user_id: str, name: str, day: int) -> str:

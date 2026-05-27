@@ -25,6 +25,40 @@ def test_seven_day_streak_bonus_is_seven_merit():
     assert amount == 8
 
 
+def test_calendar_renders_makeup_cost_tip(tmp_path):
+    original_image_dir = deer_checkin.IMAGE_DIR
+    try:
+        deer_checkin.IMAGE_DIR = tmp_path
+        user = {'name': 'Alice', 'months': {}, 'total_all_time': 0}
+        path = deer_checkin._render_calendar('g1', 'u1', user)
+    finally:
+        deer_checkin.IMAGE_DIR = original_image_dir
+    assert path.exists()
+    assert path.stat().st_size > 0
+
+
+def test_makeup_deducts_five_merit(tmp_path):
+    original_state_path = deer_checkin.STATE_PATH
+    original_lock_path = deer_checkin.LOCK_PATH
+    original_receive = deer_checkin.fund_receive_user
+    calls = []
+    try:
+        deer_checkin.STATE_PATH = tmp_path / 'deer_checkin.json'
+        deer_checkin.LOCK_PATH = tmp_path / 'deer_checkin.lock'
+        def fake_receive(user_id, amount, reason, operator_user_id, tx_type='fund_receive'):
+            calls.append((user_id, amount, reason, operator_user_id, tx_type))
+            return {'available': 95}, {'tx_id': 'tx1'}
+        deer_checkin.fund_receive_user = fake_receive
+        reply = deer_checkin._makeup('g1', 'u1', 'Alice', max(1, deer_checkin._now().day - 1))
+    finally:
+        deer_checkin.STATE_PATH = original_state_path
+        deer_checkin.LOCK_PATH = original_lock_path
+        deer_checkin.fund_receive_user = original_receive
+    assert '消耗 5 功勋' in reply
+    assert calls and calls[0][1] == deer_checkin.MAKEUP_MERIT_COST
+    assert calls[0][4] == 'deer_makeup'
+
+
 def test_cancel_then_resign_does_not_grant_merit_twice(tmp_path):
     original_state_path = deer_checkin.STATE_PATH
     original_lock_path = deer_checkin.LOCK_PATH
@@ -67,6 +101,10 @@ if __name__ == '__main__':
     test_seven_day_streak_bonus_is_seven_merit()
     import tempfile
     from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        test_calendar_renders_makeup_cost_tip(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_makeup_deducts_five_merit(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_cancel_then_resign_does_not_grant_merit_twice(Path(d))
     print('ok')
