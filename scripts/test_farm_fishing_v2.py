@@ -438,12 +438,43 @@ def test_fishing_chum_specs_change_probabilities_without_new_drop_table() -> Non
 
 def test_farm_rank_includes_fishing_boards() -> None:
     data = {'users': {'u1': {'name': 'A', 'stats': {'max_fish_size_cm': 88, 'fish_kings': 2}, 'dex': {}, 'fishing_daily': {'date': ironblood_farm._today(), 'max_size_cm': 88, 'max_name': '鲤鱼', 'total_size_cm': 120, 'fish_kings': 1, 'junk_count': 2}}}}
-    reply = ironblood_farm._rank(data)
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        ironblood_farm.render_farm_inventory_template = lambda *_args, **_kwargs: ''
+        reply = ironblood_farm._rank(data)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
     contest = ironblood_farm._fishing_contest(data)
     assert '最大单鱼榜(cm)' in reply
     assert '鱼王数量榜' in reply
     assert '今日钓鱼大赛' in contest
     assert '垃圾王' in contest
+
+
+def test_farm_rank_uses_template_with_top_five_per_board() -> None:
+    data = {'users': {f'u{i}': {'name': f'P{i}', 'stats': {'farm_coins_earned': i, 'logistics_contribution_points': i, 'legendary_fish': i, 'max_fish_size_cm': i, 'fish_kings': i}, 'dex': {'作物': {str(n): 1 for n in range(i)}}} for i in range(8)}}
+    captured = {}
+    original_render = ironblood_farm.render_farm_inventory_template
+    try:
+        def fake_render(title, rows, **kwargs):
+            captured['title'] = title
+            captured['rows'] = list(rows)
+            captured['kwargs'] = dict(kwargs)
+            return '/tmp/rank.jpg'
+        ironblood_farm.render_farm_inventory_template = fake_render
+        reply = ironblood_farm._rank(data)
+    finally:
+        ironblood_farm.render_farm_inventory_template = original_render
+    assert reply == 'MEDIA:/tmp/rank.jpg'
+    assert captured['title'] == '农场排行'
+    assert captured['kwargs']['columns'] == 2
+    assert captured['kwargs']['subtitle'] == '每个栏目显示前五玩家'
+    sections = {}
+    for row in captured['rows']:
+        sections.setdefault(row['section'], 0)
+        sections[row['section']] += 1
+    assert sections
+    assert all(count == 5 for count in sections.values())
 
 
 
@@ -475,5 +506,6 @@ if __name__ == '__main__':
     test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff()
     test_fishing_chum_specs_change_probabilities_without_new_drop_table()
     test_farm_rank_includes_fishing_boards()
+    test_farm_rank_uses_template_with_top_five_per_board()
     test_fishing_spots_have_scene_design_and_reused_background_paths()
     print('OK: farm fishing v2 verified')

@@ -4484,7 +4484,37 @@ def _logistics_submit(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: di
     return f'后勤提交成功：{submitted_text}，贡献 {points}。\n' + _logistics_status(order, subgroup)
 
 
-def _dex_reply(u: dict[str, Any]) -> str:
+DEX_PAGE_SIZE = 30
+
+
+def _dex_page_from_text(text: str) -> int:
+    raw = str(text or '').strip()
+    m = re.search(r'(?:第\s*)?(\d{1,3})\s*页?', raw)
+    if not m:
+        return 1
+    return max(1, int(m.group(1)))
+
+
+def _dex_template_rows(u: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for kind, names in _dex_names_by_kind(u).items():
+        if not names:
+            continue
+        for name in names:
+            rows.append({
+                'section': kind,
+                'name': name,
+                'meta': '已解锁',
+                'price': '',
+                'desc': f'{kind}图鉴收藏',
+                'tag': kind,
+                'owned': '',
+                'icon': _asset_icon_path(name),
+            })
+    return rows
+
+
+def _dex_text_fallback(u: dict[str, Any]) -> str:
     lines = ['【农场图鉴】']
     total = 0
     for kind, names in _dex_names_by_kind(u).items():
@@ -4497,6 +4527,29 @@ def _dex_reply(u: dict[str, Any]) -> str:
         lines.append(f'{kind}｜{len(names)}：' + suffix)
     lines.append(f'合计：{total}')
     return '\n'.join(lines)[:1200]
+
+
+def _dex_reply(u: dict[str, Any], text: str = '') -> str:
+    all_rows = _dex_template_rows(u)
+    total = len(all_rows)
+    if not all_rows:
+        return _dex_text_fallback(u)
+    page_count = max(1, (total + DEX_PAGE_SIZE - 1) // DEX_PAGE_SIZE)
+    page = min(_dex_page_from_text(text), page_count)
+    start = (page - 1) * DEX_PAGE_SIZE
+    rows = all_rows[start:start + DEX_PAGE_SIZE]
+    footer = f'换页：农场图鉴 {page + 1}页' if page < page_count else '已到最后一页｜换页：农场图鉴 1页'
+    try:
+        media_path = render_farm_inventory_template(
+            '农场图鉴',
+            rows,
+            subtitle=f'已解锁 {total} 项｜第 {page}/{page_count} 页｜每页 3×10',
+            footer=footer,
+            columns=3,
+        )
+    except Exception:
+        media_path = ''
+    return f'MEDIA:{media_path}' if media_path else _dex_text_fallback(u)
 
 
 def _amount_from_text(text: str, prefixes: tuple[str, ...], default: int = 1) -> int:
@@ -4688,7 +4741,17 @@ def _fishing_contest(data: dict[str, Any]) -> str:
     return '\n'.join(lines)[:1200]
 
 
-def _rank(data: dict[str, Any]) -> str:
+FARM_RANK_COLUMNS = (
+    ('农场币收益榜', 'coins', '农场币'),
+    ('后勤贡献榜', 'logistics', '贡献'),
+    ('图鉴榜', 'dex', '项'),
+    ('传说鱼榜', 'legend', '条'),
+    ('最大单鱼榜(cm)', 'maxfish', 'cm'),
+    ('鱼王数量榜', 'fishkings', '条'),
+)
+
+
+def _rank_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     users = data.get('users', {}) if isinstance(data.get('users'), dict) else {}
     rows = []
     for uid, u in users.items():
@@ -4697,14 +4760,57 @@ def _rank(data: dict[str, Any]) -> str:
         dex_count = _dex_total(u)
         stats = u.get('stats', {}) if isinstance(u.get('stats'), dict) else {}
         rows.append({'name': u.get('name') or uid, 'coins': int(stats.get('farm_coins_earned', 0) or 0), 'dex': dex_count, 'legend': int(stats.get('legendary_fish', 0) or 0), 'logistics': int(stats.get('logistics_contribution_points', 0) or 0), 'maxfish': int(stats.get('max_fish_size_cm', 0) or 0), 'fishkings': int(stats.get('fish_kings', 0) or 0)})
+    return rows
+
+
+def _rank_text_fallback(data: dict[str, Any]) -> str:
+    rows = _rank_rows(data)
     def top_lines(key: str) -> list[str]:
         out = sorted(rows, key=lambda r: r[key], reverse=True)[:5]
         return [f'{i+1}. {r["name"]}（{r[key]}）' for i, r in enumerate(out)] or ['暂无']
     lines = ['【农场排行】']
-    for title, key in (('农场币收益榜', 'coins'), ('后勤贡献榜', 'logistics'), ('图鉴榜', 'dex'), ('传说鱼榜', 'legend'), ('最大单鱼榜(cm)', 'maxfish'), ('鱼王数量榜', 'fishkings')):
+    for title, key, _unit in FARM_RANK_COLUMNS:
         lines.append(f'{title}：')
         lines.extend(top_lines(key))
     return '\n'.join(lines)[:1200]
+
+
+def _rank_template_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    source = _rank_rows(data)
+    rows: list[dict[str, Any]] = []
+    for title, key, unit in FARM_RANK_COLUMNS:
+        top = sorted(source, key=lambda r: r[key], reverse=True)[:5]
+        if not top:
+            rows.append({'section': title, 'name': '暂无', 'meta': '暂无玩家数据', 'price': '', 'desc': '继续种田、钓鱼和提交委托即可上榜', 'tag': '排行', 'owned': '', 'icon': ''})
+            continue
+        for idx, row in enumerate(top, start=1):
+            value = int(row.get(key, 0) or 0)
+            rows.append({
+                'section': title,
+                'name': f'{idx}. {row["name"]}',
+                'meta': f'{value} {unit}',
+                'price': '',
+                'desc': title,
+                'tag': '排行',
+                'owned': '',
+                'icon': '',
+            })
+    return rows
+
+
+def _rank(data: dict[str, Any]) -> str:
+    rows = _rank_template_rows(data)
+    try:
+        media_path = render_farm_inventory_template(
+            '农场排行',
+            rows,
+            subtitle='每个栏目显示前五玩家',
+            footer='排行口径不变：收益 / 后勤 / 图鉴 / 传说鱼 / 最大单鱼 / 鱼王数量',
+            columns=2,
+        )
+    except Exception:
+        media_path = ''
+    return f'MEDIA:{media_path}' if media_path else _rank_text_fallback(data)
 
 
 def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -4727,6 +4833,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         or text.startswith(LOGISTICS_SUBMIT_PREFIXES)
         or text.startswith(RECHARGE_PREFIXES)
         or text.startswith(WITHDRAW_PREFIXES)
+        or text.startswith('农场图鉴')
         or text.startswith(TERRAIN_PREFIXES)
         or text.startswith(TERRAIN_BUILDING_PREFIXES)
         or text.startswith(tuple(TERRAIN_SELECTION_COMMANDS))
@@ -4849,8 +4956,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                     reply = _recharge(uid, u, text)
                 elif text.startswith(WITHDRAW_PREFIXES):
                     reply = _withdraw(uid, u, text)
-                elif text in DEX_COMMANDS:
-                    reply = _dex_reply(u)
+                elif text in DEX_COMMANDS or text.startswith('农场图鉴'):
+                    reply = _dex_reply(u, text)
                 elif text in RANK_COMMANDS:
                     reply = _rank(data)
                 else:
