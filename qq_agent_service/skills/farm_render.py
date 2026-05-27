@@ -80,7 +80,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v33'
+RENDER_VERSION = 'v34'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -451,14 +451,10 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
     name = str(weather or '').strip()
     desc_text = str(desc or '').strip()
     font_title = _font(22)
-    font_desc = _font(15)
+    font_desc = _font(13)
     title_text = f'天气：{name}'
-    max_text_w = 260
-    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, max_text_w, max_lines=2, stroke_width=1)
-    title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
-    desc_w = max((_text_size(d, line, font_desc, stroke_width=1)[0] for line in desc_lines), default=0)
-    panel_w = min(_W - 36, max(310, 78 + min(max_text_w, max(title_w, desc_w)) + 22))
-    panel_h = 68 + max(0, len(desc_lines) - 1) * 18
+    panel_w = 370
+    panel_h = 86
     panel = (18, 14, 18 + panel_w, 14 + panel_h)
     d.rounded_rectangle(panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
     inner = (panel[0] + 8, panel[1] + 8, panel[2] - 8, panel[3] - 8)
@@ -469,9 +465,11 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
         tile.thumbnail((42, 42), Image.Resampling.LANCZOS)
         img.paste(tile, (inner[0] + 12, inner[1] + (inner[3] - inner[1] - tile.height) // 2), tile)
     text_x = inner[0] + 66
-    d.text((text_x, inner[1] + 7), title_text, font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+    text_max_w = max(120, inner[2] - text_x - 12)
+    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=2, stroke_width=1)
+    _draw_fit_text(d, (text_x, inner[1] + 7), title_text, text_max_w, 22, (244, 235, 199), (21, 28, 22), stroke_width=2, min_size=16)
     for idx, line in enumerate(desc_lines):
-        d.text((text_x, inner[1] + 35 + idx * 17), line, font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
+        _draw_fit_text(d, (text_x, inner[1] + 38 + idx * 16), line, text_max_w, 13, (220, 230, 212), (21, 28, 22), stroke_width=1, min_size=10)
 
 
 def render_farm_status_image(
