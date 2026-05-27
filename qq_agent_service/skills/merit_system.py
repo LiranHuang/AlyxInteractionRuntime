@@ -301,7 +301,7 @@ def _render_assets_inventory(user_id: str, wallet: dict[str, Any]) -> str:
     subtitle = f'功勋 可用 {wallet["available"]}｜冻结 {wallet["frozen"]}｜{farm_coin}' if farm_coin else f'功勋 可用 {wallet["available"]}｜冻结 {wallet["frozen"]}'
     footer = f'累计获得 {wallet["lifetime_earned"]}｜累计消耗 {wallet["lifetime_spent"]}｜资产流水：我的资产流水'
     try:
-        path = render_farm_inventory_template('我的资产', rows, subtitle=subtitle, footer=footer, columns=2)
+        path = render_farm_inventory_template('我的资产', rows, subtitle=subtitle, footer=footer, columns=3)
     except Exception:
         path = ''
     return f'MEDIA:{path}' if path else ''

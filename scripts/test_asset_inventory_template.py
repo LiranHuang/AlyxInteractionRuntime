@@ -37,6 +37,7 @@ def main() -> None:
     assert isinstance(ret, dict) and ret.get('handled')
     assert ret.get('reply') == 'MEDIA:/tmp/assets.jpg'
     assert captured['title'] == '我的资产'
+    assert captured['kwargs']['columns'] == 3
     assert any(row['name'] == '玉米种子' and row['owned'] == '×3' and row.get('icon') for row in captured['rows'])
     assert any(row['name'] == '玉米' and row['desc'] == '铁血农场收成，可出售、加工或提交委托' for row in captured['rows'])
     assert any(row['name'] == '优质鲫鱼' and row['desc'] == '优质品质渔获，出售价值更高' for row in captured['rows'])
