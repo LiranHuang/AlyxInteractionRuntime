@@ -35,12 +35,14 @@ _HOUSE_STAGE_BG = {
     2: _BG_DIR / 'house_stage_2.jpg',
     3: _BG_DIR / 'house_stage_3.jpg',
     4: _BG_DIR / 'house_stage_4.jpg',
+    5: _BG_DIR / 'house_stage_5.jpg',
 }
 _RAINY_HOUSE_STAGE_BG = {
     1: _BG_DIR / 'house_stage_1_rainy.jpg',
     2: _BG_DIR / 'house_stage_2_rainy.jpg',
     3: _BG_DIR / 'house_stage_3_rainy.jpg',
     4: _BG_DIR / 'house_stage_4_rainy.jpg',
+    5: _BG_DIR / 'house_stage_5_rainy.jpg',
 }
 _ENV_BG_DIRS = {
     'river': _BG_DIR / 'env_river_v2',
@@ -80,7 +82,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v35'
+RENDER_VERSION = 'v36'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -329,7 +331,7 @@ def _normalise_time_period(value: str) -> str:
 
 
 def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley', time_period: str = '') -> Path:
-    level = max(1, min(4, int(house_level or 1)))
+    level = max(1, min(5, int(house_level or 1)))
     rainy = str(weather or '').strip() in {'小雨', '暴雨'}
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)

@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import ironblood_farm
+from qq_agent_service.skills import farm_render, ironblood_farm
+
+
+def test_farm_house_level_five_uses_stage_five_assets() -> None:
+    valley = farm_render._stage_bg_path(5, '', 'valley', 'noon')
+    rainy = farm_render._stage_bg_path(5, '暴雨', 'valley', 'noon')
+    river = farm_render._stage_bg_path(5, '', 'river', 'noon')
+    plains = farm_render._stage_bg_path(5, '', 'plains', 'evening')
+    assert valley.name == 'house_stage_5.jpg' and valley.exists()
+    assert rainy.name == 'house_stage_5_rainy.jpg' and rainy.exists()
+    assert river.name == 'house_stage_5_noon.jpg' and river.exists()
+    assert plains.name == 'house_stage_5_evening.jpg' and plains.exists()
 
 
 def test_new_crops_and_processing_chains_are_registered() -> None:
@@ -655,6 +666,7 @@ if __name__ == '__main__':
         test_uninitialized_farm_routes_to_terrain_selection(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_existing_farm_without_init_flag_is_not_forced_to_reselect(Path(d))
+    test_farm_house_level_five_uses_stage_five_assets()
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()
