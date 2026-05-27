@@ -90,7 +90,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v43'
+RENDER_VERSION = 'v44'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -1012,7 +1012,7 @@ def render_farm_status_image(
 
     equip_lines = [str(line).strip() for line in (right_info_lines or []) if str(line).strip()]
     if equip_lines:
-        _draw_line_panel(d, (_W - 338, _H - 236, _W - 18, _H - 78), equip_lines[:8], font_size=15, max_lines=8)
+        _draw_line_panel(d, (_W - 338, (_H - 240) // 2, _W - 18, (_H + 240) // 2), equip_lines[:8], font_size=15, max_lines=8)
     _draw_center_item_panel(img, d, center_item_panel or {})
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
