@@ -772,10 +772,11 @@ def _draw_line_panel(d, box: tuple[int, int, int, int], lines: list[str], *, fon
     max_w = max(40, content[2] - content[0] - 20)
     wrapped: list[str] = []
     for raw in [str(x).strip() for x in lines if str(x).strip()]:
-        remaining = max_lines - len(wrapped)
-        if remaining <= 0:
-            break
-        wrapped.extend(_wrap_text_by_width(d, raw, font, max_w, max_lines=remaining, stroke_width=1))
+        for part in [x.strip() for x in raw.splitlines() if x.strip()]:
+            remaining = max_lines - len(wrapped)
+            if remaining <= 0:
+                break
+            wrapped.extend(_wrap_text_by_width(d, part, font, max_w, max_lines=remaining, stroke_width=1))
     y0 = content[1] + 10
     for idx, line in enumerate(wrapped[:max_lines]):
         _draw_fit_text(d, (content[0] + 10, y0 + idx * line_h), line, max_w, font_size, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=11)

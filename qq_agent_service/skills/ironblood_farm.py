@@ -1749,14 +1749,16 @@ def _npc_event_hud_reply(user_id: str, u: dict[str, Any], npc: str, info_lines: 
 
 
 def _fishing_equipment_lines(rod_label: str, bait_name: str, chum_bait: str, fishing_level: int, fishing_exp: int) -> list[str]:
-    chum_text = f'{chum_bait} 打窝中' if str(chum_bait or '').strip() else '未打窝'
-    return [
+    lines = [
         '【钓鱼装备】',
         f'鱼竿：{rod_label or "无竿"}',
-        f'鱼饵：{bait_name or "无饵"}',
-        f'打窝：{chum_text}',
-        f'技能：钓鱼Lv{int(fishing_level or 0)}({int(fishing_exp or 0)})',
     ]
+    if not str(bait_name or '').strip():
+        lines.append('鱼饵：无饵')
+    if not str(chum_bait or '').strip():
+        lines.append('打窝：未打窝')
+    lines.append(f'技能：钓鱼Lv{int(fishing_level or 0)}({int(fishing_exp or 0)})')
+    return lines
 
 
 def _fishing_catch_panel(title: str, subtitle: str = '', lines: list[str] | None = None, icon_name: str = '') -> dict[str, Any]:
@@ -3489,7 +3491,7 @@ def _consume_active_fishing_bait_use(u: dict[str, Any]) -> tuple[str, int]:
 def _bait_effect_text(bait_name: str, uses_left: int) -> str:
     if not bait_name:
         return ''
-    return f'鱼饵效果：{bait_name}，剩余 {max(0, int(uses_left or 0))}/{FISHING_BAIT_EFFECT_USES} 次。'
+    return f'鱼饵：{bait_name}\n剩余 {max(0, int(uses_left or 0))}/{FISHING_BAIT_EFFECT_USES} 次'
 
 
 def _active_fishing_chum(u: dict[str, Any]) -> tuple[str, int]:
@@ -3543,9 +3545,7 @@ def _fishing_chum_spec(bait_name: str, spot_name: str = '') -> dict[str, Any]:
 def _chum_effect_text(bait_name: str, uses_left: int) -> str:
     if not bait_name:
         return ''
-    spec = _fishing_chum_spec(bait_name)
-    desc = str(spec.get('desc') or '提高上钩率') if spec else '提高上钩率'
-    return f'打窝效果：{bait_name}（{desc}），剩余 {max(0, int(uses_left or 0))}/{FISH_CHUM_USES} 次。'
+    return f'打窝：{bait_name}\n剩余 {max(0, int(uses_left or 0))}/{FISH_CHUM_USES} 次'
 
 
 def _fish_empty_rate(*, bait_name: str = '', chum_spec: dict[str, Any] | None = None) -> float:

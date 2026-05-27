@@ -84,7 +84,9 @@ def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     assert '鱼饵：夜光鱼饵' in reply
     assert '尺寸：' in reply
     assert calls['removes'] == [{'farm:item:夜光鱼饵': 1}]
-    assert '鱼饵效果：夜光鱼饵，剩余 9/10 次。' in reply
+    assert '夜光鱼饵' in reply
+    assert '剩余 9/10 次' in reply
+    assert '鱼饵效果：' not in reply
     assert user['buffs']['bait_ready'] == '夜光鱼饵'
     assert user['buffs']['bait_uses_left'] == 9
     assert calls['adds'], 'fish/junk catch should be added to warehouse'
@@ -261,9 +263,9 @@ def test_fishing_bait_one_item_covers_ten_attempts() -> None:
         ironblood_farm._warehouse_count = original_count
         ironblood_farm.random.SystemRandom = original_random
     assert calls['removes'] == [{'farm:item:高级鱼饵': 1}]
-    assert '鱼饵效果：高级鱼饵，剩余 9/10 次。' in first
-    assert '鱼饵效果：高级鱼饵，剩余 8/10 次。' in second
-    assert '鱼饵效果：高级鱼饵，剩余 0/10 次。' in last
+    assert '高级鱼饵' in first and '剩余 9/10 次' in first and '鱼饵效果：' not in first
+    assert '高级鱼饵' in second and '剩余 8/10 次' in second and '鱼饵效果：' not in second
+    assert '高级鱼饵' in last and '剩余 0/10 次' in last and '鱼饵效果：' not in last
     assert 'bait_ready' not in user['buffs']
     assert 'bait_uses_left' not in user['buffs']
 
@@ -444,8 +446,13 @@ def test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff() -> None:
     assert '消耗 高级鱼饵×1' in chum_reply
     assert '精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率' in chum_reply
     assert calls['removes'] == [{'farm:item:高级鱼饵': 1}]
-    assert '鱼饵效果：普通鱼饵，剩余 9/10 次。' in fish_reply
-    assert '打窝效果：高级鱼饵（精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率），剩余 4/5 次。' in fish_reply
+    assert '普通鱼饵' in fish_reply
+    assert '剩余 9/10 次' in fish_reply
+    assert '鱼饵效果：' not in fish_reply
+    assert '高级鱼饵' in fish_reply
+    assert '剩余 4/5 次' in fish_reply
+    assert '精窝：' not in fish_reply
+    assert '打窝效果：' not in fish_reply
     assert user['buffs']['bait_ready'] == '普通鱼饵'
     assert user['buffs']['bait_uses_left'] == 9
     assert user['buffs']['chum_bait'] == '高级鱼饵'
