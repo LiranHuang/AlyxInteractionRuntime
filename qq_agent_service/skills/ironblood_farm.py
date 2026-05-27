@@ -1951,6 +1951,8 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
 
     event_lines: list[str] = []
     now = beijing_now()
+    batch_planting_level = _effective_skill_level(u, 'planting')
+    batch_growth_minutes = _growth_minutes_for_user(crop_name, batch_planting_level, uid, u)
     greenhouse_available = bool(buffs.get('greenhouse_ready'))
     for idx in range(plant_count):
         field = empty_fields[idx]
@@ -1969,8 +1971,8 @@ def _farm(uid: str, u: dict[str, Any], text: str = '') -> str:
         if use_greenhouse:
             buffs.pop('greenhouse_ready', None)
             greenhouse_available = False
-        _planting_exp, planting_level = _gain_skill(u, 'planting')
-        minutes = 0 if use_greenhouse else _growth_minutes_for_user(crop_name, planting_level, uid, u)
+        _gain_skill(u, 'planting')
+        minutes = 0 if use_greenhouse else batch_growth_minutes
         ready_at = now + timedelta(minutes=minutes)
         ready_stamp = ready_at.isoformat(timespec='seconds')
         field.update({'crop': crop_name, 'seed': seed_name, 'planted_at': now.isoformat(timespec='seconds'), 'ready_at': ready_stamp, 'base_ready_at': ready_stamp, 'care_speedups': [], 'rotation_streak': rotation_streak, 'rotation_bonus': rotation_bonus, 'disease_chance': disease_chance, 'continuous_yield_penalty': yield_penalty})

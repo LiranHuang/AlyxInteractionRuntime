@@ -757,6 +757,46 @@ def test_all_dex_item_names_have_asset_icons() -> None:
     assert missing == []
 
 
+def test_batch_planting_uses_one_growth_time_baseline() -> None:
+    original_count = ironblood_farm._warehouse_count
+    original_apply = ironblood_farm.warehouse_apply_changes
+    original_growth = ironblood_farm._growth_minutes_for_user
+    original_event = ironblood_farm._maybe_farm_event
+    original_hud = ironblood_farm._farm_scene_hud_reply
+    try:
+        ironblood_farm._warehouse_count = lambda _uid, name: 3 if name == '小麦种子' else 0
+        ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
+        calls = []
+        def fake_growth(_crop, planting_level, _uid, user):
+            calls.append((int(planting_level), int(user.get('energy', 0) or 0)))
+            return 30 + int(planting_level) + int(user.get('energy', 0) or 0)
+        ironblood_farm._growth_minutes_for_user = fake_growth
+        ironblood_farm._maybe_farm_event = lambda: ''
+        ironblood_farm._farm_scene_hud_reply = lambda *_args, **_kwargs: 'HUD'
+        user = {
+            'energy': 10,
+            'energy_date': ironblood_farm._today(),
+            'energy_updated_at': ironblood_farm.beijing_iso(),
+            'fields': [{'slot': i, 'crop': ''} for i in range(1, 4)],
+            'stats': {},
+            'skills': {'planting': 19},
+            'dex': {},
+            'buffs': {},
+        }
+        reply = ironblood_farm._farm('u1', user, '种植 小麦 3')
+    finally:
+        ironblood_farm._warehouse_count = original_count
+        ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm._growth_minutes_for_user = original_growth
+        ironblood_farm._maybe_farm_event = original_event
+        ironblood_farm._farm_scene_hud_reply = original_hud
+    assert reply == 'HUD'
+    ready_times = {field['ready_at'] for field in user['fields'][:3]}
+    assert len(ready_times) == 1
+    assert calls == [(0, 10)]
+
+
+
 if __name__ == '__main__':
     import tempfile
     from pathlib import Path
@@ -805,4 +845,5 @@ if __name__ == '__main__':
     test_commission_board_uses_inventory_template_with_requirement_icons()
     test_npc_profiles_and_encounter_scene_design_are_structured()
     test_all_dex_item_names_have_asset_icons()
+    test_batch_planting_uses_one_growth_time_baseline()
     print('OK: farm agriculture expansion verified')
