@@ -48,7 +48,7 @@ _FISHING_SCENE_TERRAINS = {
     'dock': 'river',
     'deepwater': 'plains',
 }
-_TIME_PERIODS = {'morning', 'noon', 'evening'}
+_TIME_PERIODS = {'morning', 'noon', 'evening', 'night'}
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
 _SLOT_FRAC = {
@@ -83,7 +83,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v47'
+RENDER_VERSION = 'v48'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -536,7 +536,9 @@ def _current_time_period() -> str:
         return 'morning'
     if 11 <= hour < 17:
         return 'noon'
-    return 'evening'
+    if 17 <= hour < 20:
+        return 'evening'
+    return 'night'
 
 
 def _normalise_time_period(value: str) -> str:
