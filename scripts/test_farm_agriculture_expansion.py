@@ -371,6 +371,33 @@ def test_care_hud_lists_success_lines() -> None:
     assert captured['lines'] == ['施肥成功', '浇水成功']
 
 
+def test_harvest_without_ready_crops_uses_hud() -> None:
+    original_hud = ironblood_farm._farm_scene_hud_reply
+    captured: dict[str, list[str]] = {}
+    now = ironblood_farm.beijing_now()
+    user = {
+        'fields': [{
+            'slot': 1, 'crop': '小麦', 'seed': '小麦种子',
+            'planted_at': now.isoformat(timespec='seconds'),
+            'ready_at': (now + ironblood_farm.timedelta(minutes=30)).isoformat(timespec='seconds'),
+            'base_ready_at': (now + ironblood_farm.timedelta(minutes=30)).isoformat(timespec='seconds'),
+            'care_speedups': [],
+        }],
+        'stats': {}, 'skills': {}, 'dex': {},
+    }
+    try:
+        def fake_hud(_uid, _u, info_lines):
+            captured['lines'] = list(info_lines)
+            return 'MEDIA:test'
+        ironblood_farm._farm_scene_hud_reply = fake_hud
+        reply = ironblood_farm._harvest('u1', user)
+    finally:
+        ironblood_farm._farm_scene_hud_reply = original_hud
+    assert reply.startswith('MEDIA:')
+    assert captured['lines'][0] == '还没有成熟作物'
+    assert any('小麦' in line for line in captured['lines'])
+
+
 def test_harvest_hud_lists_harvested_items() -> None:
     original_event = ironblood_farm._maybe_farm_event
     original_hud = ironblood_farm._farm_scene_hud_reply

@@ -2152,8 +2152,13 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         if _dex(u, '作物', crop_name):
             first_unlocks.append(crop_name)
     if not harvested:
-        prefix = f'枯萎清理：{"、".join(withered)}。\n' if withered else ''
-        return f'{prefix}还没有可收获作物喵。\n农田：\n{_field_summary(u)}'
+        info = []
+        if withered:
+            info.append(f'枯萎清理：{"、".join(withered)}')
+        info.append('还没有成熟作物')
+        field_lines = [line for line in _field_summary(u).splitlines() if line.strip()]
+        info.extend([f'田{line}' if line and line[0].isdigit() else line for line in field_lines[:3]])
+        return _farm_scene_hud_reply(uid, u, info)
     try:
         warehouse_apply_changes(uid, adds=total_adds, reason='farm_harvest', source='farm_harvest')
     except WarehouseError:
