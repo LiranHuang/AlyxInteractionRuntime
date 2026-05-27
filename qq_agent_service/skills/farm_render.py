@@ -82,7 +82,7 @@ _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
 _SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v38'
+RENDER_VERSION = 'v39'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -449,24 +449,53 @@ def _apply_weather_mood_effects(img, weather: str) -> None:
         img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
 
 
-def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
+def _weather_panel_layout(d, weather: str, desc: str) -> dict[str, Any]:
     name = str(weather or '').strip()
     desc_text = str(desc or '').strip()
     font_title = _font(22)
     font_desc = _font(13)
     title_text = f'天气：{name}'
-    title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
-    panel_w = min(_W - 36, max(270, 66 + min(330, max(150, title_w)) + 36))
-    text_max_w = max(120, panel_w - 66 - 36)
-    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=2, stroke_width=1)
-    widest = max(title_w, max((_text_size(d, line, font_desc, stroke_width=1)[0] for line in desc_lines), default=0))
-    required_panel_w = 66 + min(330, widest) + 36
-    if required_panel_w > panel_w:
-        panel_w = min(_W - 36, required_panel_w)
-        text_max_w = max(120, panel_w - 66 - 36)
-        desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=2, stroke_width=1)
-    panel_h = 68 + max(0, len(desc_lines) - 1) * 17
+    title_w, title_h = _text_size(d, title_text, font_title, stroke_width=2)
+    max_text_w = 360
+    min_text_w = max(150, min(max_text_w, title_w))
+    text_w = min_text_w
+    desc_lines: list[str] = []
+    for candidate_w in (min_text_w, 220, 280, 320, max_text_w):
+        candidate_w = max(min_text_w, min(max_text_w, int(candidate_w)))
+        desc_lines = _wrap_text_by_width(d, desc_text, font_desc, candidate_w, max_lines=3, stroke_width=1)
+        widest_desc = max((_text_size(d, line, font_desc, stroke_width=1)[0] for line in desc_lines), default=0)
+        text_w = max(title_w, widest_desc, candidate_w if desc_text else min_text_w)
+        if widest_desc <= candidate_w:
+            break
+    text_w = min(max_text_w, max(min_text_w, text_w))
+    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_w, max_lines=3, stroke_width=1)
+    desc_h = 16
+    panel_w = min(_W - 36, max(270, 66 + text_w + 36))
+    panel_h = max(68, 8 + 7 + title_h + (8 if desc_lines else 0) + len(desc_lines) * desc_h + 8 + 8)
     panel = (18, 14, 18 + panel_w, 14 + panel_h)
+    inner = (panel[0] + 8, panel[1] + 8, panel[2] - 8, panel[3] - 8)
+    text_x = inner[0] + 66
+    text_max_w = max(120, inner[2] - text_x - 12)
+    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=3, stroke_width=1)
+    return {
+        'name': name,
+        'title': title_text,
+        'panel': panel,
+        'inner': inner,
+        'text_x': text_x,
+        'text_max_w': text_max_w,
+        'desc_lines': desc_lines,
+        'title_font': font_title,
+        'desc_font': font_desc,
+        'desc_line_h': desc_h,
+    }
+
+
+def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
+    layout = _weather_panel_layout(d, weather, desc)
+    name = layout['name']
+    panel = layout['panel']
+    inner = layout['inner']
     d.rounded_rectangle(panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
     inner = (panel[0] + 8, panel[1] + 8, panel[2] - 8, panel[3] - 8)
     d.rounded_rectangle(inner, radius=13, fill=(39, 51, 47), outline=(98, 125, 100), width=1)
@@ -475,12 +504,14 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
         tile = icon.copy()
         tile.thumbnail((42, 42), Image.Resampling.LANCZOS)
         img.paste(tile, (inner[0] + 12, inner[1] + (inner[3] - inner[1] - tile.height) // 2), tile)
-    text_x = inner[0] + 66
-    text_max_w = max(120, inner[2] - text_x - 12)
-    desc_lines = _wrap_text_by_width(d, desc_text, font_desc, text_max_w, max_lines=2, stroke_width=1)
-    _draw_fit_text(d, (text_x, inner[1] + 7), title_text, text_max_w, 22, (244, 235, 199), (21, 28, 22), stroke_width=2, min_size=16)
+    text_x = int(layout['text_x'])
+    text_max_w = int(layout['text_max_w'])
+    desc_lines = list(layout['desc_lines'])
+    _draw_fit_text(d, (text_x, inner[1] + 7), str(layout['title']), text_max_w, 22, (244, 235, 199), (21, 28, 22), stroke_width=2, min_size=16)
+    desc_y = inner[1] + 40
+    desc_line_h = int(layout['desc_line_h'])
     for idx, line in enumerate(desc_lines):
-        _draw_fit_text(d, (text_x, inner[1] + 38 + idx * 16), line, text_max_w, 13, (220, 230, 212), (21, 28, 22), stroke_width=1, min_size=10)
+        _draw_fit_text(d, (text_x, desc_y + idx * desc_line_h), line, text_max_w, 13, (220, 230, 212), (21, 28, 22), stroke_width=1, min_size=10)
 
 
 def render_farm_status_image(

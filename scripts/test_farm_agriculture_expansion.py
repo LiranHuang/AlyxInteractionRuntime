@@ -15,6 +15,23 @@ def test_farm_house_level_five_uses_stage_five_assets() -> None:
     assert plains.name == 'house_stage_5_evening.jpg' and plains.exists()
 
 
+
+def test_weather_panel_layout_keeps_long_description_inside_box() -> None:
+    from PIL import Image, ImageDraw
+    img = Image.new('RGB', (960, 540), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    desc = '鱼皇活跃，田里有点泥，调皮文本需要自动换行留在框内，不允许再次越过天气文本框边界。'
+    layout = farm_render._weather_panel_layout(d, '暴雨', desc)
+    inner = layout['inner']
+    text_x = layout['text_x']
+    text_max_w = layout['text_max_w']
+    assert text_x + text_max_w <= inner[2] - 12
+    for line in layout['desc_lines']:
+        width, _ = farm_render._text_size(d, line, layout['desc_font'], stroke_width=1)
+        assert width <= text_max_w
+    desc_bottom = inner[1] + 40 + max(0, len(layout['desc_lines']) - 1) * layout['desc_line_h'] + 15
+    assert desc_bottom <= inner[3]
+
 def test_new_crops_and_processing_chains_are_registered() -> None:
     for crop in ('水稻', '胡萝卜', '甜菜', '军需豆'):
         assert crop in ironblood_farm.CROP_BY_NAME
@@ -667,6 +684,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as d:
         test_existing_farm_without_init_flag_is_not_forced_to_reselect(Path(d))
     test_farm_house_level_five_uses_stage_five_assets()
+    test_weather_panel_layout_keeps_long_description_inside_box()
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()
