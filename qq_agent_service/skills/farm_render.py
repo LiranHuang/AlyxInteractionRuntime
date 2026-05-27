@@ -275,8 +275,8 @@ def _draw_scarecrows(img, count: int = 0) -> None:
     sprite = _load_scenery_sprite('scarecrow_pixel')
     if sprite is None:
         return
-    # Four perimeter empty-ground spots around the field grid; avoid crops, labels, house, and HUD panels.
-    positions = ((190, 292), (770, 292), (300, 470), (660, 470))
+    # Four perimeter empty-ground spots around the field grid; bottom pair moves to lower side gaps.
+    positions = ((190, 292), (770, 292), (130, 456), (830, 456))
     for x, y in positions[:max(0, min(4, int(count or 0)))]:
         tile = sprite.copy()
         tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
@@ -429,17 +429,20 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
     desc_short = desc_text[:22]
     title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
     desc_w, _ = _text_size(d, desc_short, font_desc, stroke_width=1)
-    panel_w = min(_W - 36, max(300, 72 + max(title_w, desc_w) + 18))
-    panel = (18, 16, 18 + panel_w, 78)
-    d.rounded_rectangle(panel, radius=8, fill=(24, 36, 44), outline=(228, 205, 137), width=2)
+    panel_w = min(_W - 36, max(310, 78 + max(title_w, desc_w) + 22))
+    panel = (18, 14, 18 + panel_w, 82)
+    d.rounded_rectangle(panel, radius=18, fill=(25, 34, 35), outline=(225, 204, 137), width=2)
+    inner = (panel[0] + 8, panel[1] + 8, panel[2] - 8, panel[3] - 8)
+    d.rounded_rectangle(inner, radius=13, fill=(39, 51, 47), outline=(98, 125, 100), width=1)
     icon = _load_weather_icon(name)
     if icon is not None:
         tile = icon.copy()
-        tile.thumbnail((44, 44), Image.Resampling.LANCZOS)
-        img.paste(tile, (34 - tile.width // 2 + 16, 47 - tile.height // 2), tile)
-    d.text((72, 24), title_text, font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
+        tile.thumbnail((42, 42), Image.Resampling.LANCZOS)
+        img.paste(tile, (inner[0] + 12, inner[1] + (inner[3] - inner[1] - tile.height) // 2), tile)
+    text_x = inner[0] + 66
+    d.text((text_x, inner[1] + 7), title_text, font=font_title, fill=(244, 235, 199), stroke_width=2, stroke_fill=(21, 28, 22))
     if desc_short:
-        d.text((72, 51), desc_short, font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
+        d.text((text_x, inner[1] + 35), desc_short, font=font_desc, fill=(220, 230, 212), stroke_width=1, stroke_fill=(21, 28, 22))
 
 
 def render_farm_status_image(
