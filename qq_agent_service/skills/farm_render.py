@@ -276,7 +276,7 @@ def _draw_scarecrows(img, count: int = 0) -> None:
     if sprite is None:
         return
     # First two sit in the central field gaps; extra scarecrows occupy the left/right side gaps.
-    positions = ((384, 300), (576, 300), (246, 368), (714, 368))
+    positions = ((384, 300), (576, 300), (188, 382), (772, 382))
     for x, y in positions[:max(0, min(4, int(count or 0)))]:
         tile = sprite.copy()
         tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
