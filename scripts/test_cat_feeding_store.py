@@ -98,7 +98,12 @@ def main() -> None:
                 },
             }]
 
-            assets = merit_system.try_handle('我的资产', {'user_id': 'u-cat', 'group_id': 'g1'})
+            old_render_assets = merit_system._render_assets_inventory
+            try:
+                merit_system._render_assets_inventory = lambda *_args, **_kwargs: ''
+                assets = merit_system.try_handle('我的资产', {'user_id': 'u-cat', 'group_id': 'g1'})
+            finally:
+                merit_system._render_assets_inventory = old_render_assets
             assert isinstance(assets, dict) and assets.get('handled')
             assert '【猫娘道具】小鱼干×2' in str(assets.get('reply') or '')
 

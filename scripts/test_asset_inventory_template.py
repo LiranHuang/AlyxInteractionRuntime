@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from qq_agent_service.skills import merit_system
+
+
+def main() -> None:
+    old_get_wallet = merit_system.get_wallet
+    old_get_warehouse = merit_system.get_warehouse
+    old_render = merit_system.render_farm_inventory_template
+    try:
+        merit_system.get_wallet = lambda uid: {'available': 7, 'frozen': 1, 'lifetime_earned': 12, 'lifetime_spent': 5}
+        merit_system.get_warehouse = lambda uid: {
+            'items': {
+                'farm:seed:玉米': {'name': '玉米种子', 'count': 3, 'category': '农场仓库'},
+                'cat_feed:dried_fish': {'name': '小鱼干', 'count': 2, 'category': '猫娘道具'},
+            }
+        }
+        captured = {}
+
+        def fake_render(title, rows, **kwargs):
+            captured['title'] = title
+            captured['rows'] = list(rows)
+            captured['kwargs'] = dict(kwargs)
+            return '/tmp/assets.jpg'
+
+        merit_system.render_farm_inventory_template = fake_render
+        ret = merit_system.try_handle('我的资产', {'user_id': 'u1', 'group_id': 'g1'})
+    finally:
+        merit_system.get_wallet = old_get_wallet
+        merit_system.get_warehouse = old_get_warehouse
+        merit_system.render_farm_inventory_template = old_render
+    assert isinstance(ret, dict) and ret.get('handled')
+    assert ret.get('reply') == 'MEDIA:/tmp/assets.jpg'
+    assert captured['title'] == '我的资产'
+    assert any(row['name'] == '玉米种子' and row['owned'] == '×3' and row.get('icon') for row in captured['rows'])
+    assert any(row['name'] == '小鱼干' and row['section'] == '猫娘道具' for row in captured['rows'])
+    print('OK: asset inventory template verified')
+
+
+if __name__ == '__main__':
+    main()

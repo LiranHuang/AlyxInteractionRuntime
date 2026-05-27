@@ -299,8 +299,8 @@ def render_farm_inventory_template(
     if out.exists():
         return str(out)
 
-    margin = 28
-    panel_w = 904
+    margin = 6
+    panel_w = 948
     gap = 12
     content_w = panel_w - 48
     card_w = (content_w - gap * (col_count - 1)) // col_count
@@ -343,10 +343,8 @@ def render_farm_inventory_template(
     header_h = 88 if subtitle_text else 62
     panel_h = max(220, header_h + rows_h + footer_h + 42)
     img_h = panel_h + margin * 2
-    img = Image.new('RGB', (960, img_h), (56, 83, 65))
+    img = Image.new('RGB', (960, img_h), (210, 122, 23))
     d = ImageDraw.Draw(img)
-    for y in range(0, img_h, 32):
-        d.line((0, y, 960, y), fill=(65, 94, 73), width=1)
 
     panel = (margin, margin, margin + panel_w, margin + panel_h)
     content = _draw_stardew_frame(d, panel)

@@ -17,8 +17,9 @@ from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, com
 from qq_agent_service.app.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
 from qq_agent_service.app.time_service import beijing_now, beijing_iso
-from qq_agent_service.app.user_warehouse import WarehouseError, summary as warehouse_summary
+from qq_agent_service.app.user_warehouse import WarehouseError, get_warehouse, item_category as warehouse_item_category, summary as warehouse_summary
 from qq_agent_service.skills import title_customization
+from qq_agent_service.skills.farm_render import render_farm_inventory_template
 
 WEEKLY_SALARY_PATH = STATE_DIR / 'weekly_salary.json'
 MISC_LOCK_PATH = STATE_DIR / 'merit_misc.lock'
@@ -149,8 +150,66 @@ def _merge_farm_assets(item_summary: str, farm_coin_line: str) -> str:
     return f'{farm_block}\n{text.replace("【铁血农场】", "【农场仓库】")}'
 
 
+def _asset_icon_path(item_name: str) -> str:
+    try:
+        from qq_agent_service.skills import ironblood_farm
+        if hasattr(ironblood_farm, '_shop_icon_path'):
+            path = ironblood_farm._shop_icon_path(str(item_name or ''))
+            if path:
+                return path
+    except Exception:
+        return ''
+    return ''
+
+
+def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
+    try:
+        row = get_warehouse(user_id)
+    except WarehouseError:
+        return []
+    items = row.get('items') if isinstance(row.get('items'), dict) else {}
+    order = ['农场仓库', '特殊仓库', '牛牛决斗', '铁血军火库', 'Alyx 道具', '猫娘投喂', '其他']
+    rows: list[dict[str, Any]] = []
+    for item_id, rec in sorted(items.items(), key=lambda kv: (order.index(warehouse_item_category(str(kv[0]))) if warehouse_item_category(str(kv[0])) in order else 99, str((kv[1] or {}).get('name') or kv[0]))):
+        if not isinstance(rec, dict):
+            continue
+        count = int(rec.get('count', 0) or 0)
+        if count <= 0:
+            continue
+        name = str(rec.get('name') or item_id)
+        category = warehouse_item_category(str(item_id))
+        rows.append({
+            'section': '农场仓库' if category == '铁血农场' else category,
+            'name': name,
+            'meta': f'持有 {count}',
+            'price': '',
+            'desc': str(item_id),
+            'tag': '资产',
+            'owned': f'×{count}',
+            'icon': _asset_icon_path(name),
+        })
+    return rows
+
+
+def _render_assets_inventory(user_id: str, wallet: dict[str, Any]) -> str:
+    rows = _asset_template_rows(user_id)
+    if not rows:
+        rows = [{'section': '资产', 'name': '暂无道具', 'meta': '空仓库', 'price': '', 'desc': '可以通过商店、农场、活动获得道具。', 'tag': '资产', 'owned': '', 'icon': ''}]
+    farm_coin = _farm_coin_line(user_id)
+    subtitle = f'功勋 可用 {wallet["available"]}｜冻结 {wallet["frozen"]}｜{farm_coin}' if farm_coin else f'功勋 可用 {wallet["available"]}｜冻结 {wallet["frozen"]}'
+    footer = f'累计获得 {wallet["lifetime_earned"]}｜累计消耗 {wallet["lifetime_spent"]}｜资产流水：我的资产流水'
+    try:
+        path = render_farm_inventory_template('我的资产', rows, subtitle=subtitle, footer=footer, columns=2)
+    except Exception:
+        path = ''
+    return f'MEDIA:{path}' if path else ''
+
+
 def _fmt_assets(user_id: str) -> str:
     w = get_wallet(user_id)
+    media = _render_assets_inventory(user_id, w)
+    if media:
+        return media
     try:
         item_summary = warehouse_summary(user_id)
     except WarehouseError:
