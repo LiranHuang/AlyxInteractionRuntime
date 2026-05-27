@@ -180,7 +180,8 @@ def test_rainstorm_deep_spot_fishing_costs_one_energy() -> None:
         ironblood_farm.random.SystemRandom = original_random
         ironblood_farm._weather = original_weather
     assert '行动力不足' not in reply
-    assert '消耗 1' in reply
+    assert '消耗 1' not in reply
+    assert '行动力：' not in reply
     assert int(user['energy']) == 0
 
 

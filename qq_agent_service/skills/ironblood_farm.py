@@ -3745,7 +3745,6 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     _title(u); u['updated_at'] = beijing_iso()
     tide_text = f'\n鱼汛：{tide_target} 正在 {spot_name} 出没（30分钟内概率提升）。' if tide_target else (f'\n鱼汛：{tide.get("fish")} 在 {tide.get("spot")} 出没。' if tide else '')
     adventure_line = f'\n{adventure_text}' if adventure_text else ''
-    energy_text = f'行动力：{int(u.get("energy", 0))}/{DAILY_ENERGY}｜消耗 {energy_cost}'
     spot_hint = _other_fishing_spots_hint(u, spot_name, fishing_level)
     bait_effect = _bait_effect_text(consumed_bait, bait_uses_left)
     bait_line = f'\n{bait_effect}' if bait_effect else ''
@@ -3775,7 +3774,6 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         equipment.append(bait_effect)
     if chum_effect:
         equipment.append(chum_effect)
-    lines.append(energy_text)
     return _fishing_scene_hud_reply(uid, u, spot_name, lines, equipment_lines=equipment, catch_panel=catch_panel)
 
 
