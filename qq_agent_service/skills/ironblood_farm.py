@@ -158,6 +158,7 @@ SEASONAL_FISH_KINGS = {
 }
 FISH_KING_NAMES = {str(item['name']) for item in SEASONAL_FISH_KINGS.values()}
 FISH_KING_VALUES = {str(item['name']): int(item['value']) for item in SEASONAL_FISH_KINGS.values()}
+FISH_KING_ORDER = {str(item['name']): idx for idx, item in enumerate(SEASONAL_FISH_KINGS.values())}
 JUNK = [
     {'name': '破履带', 'value': 2, 'weight': 6}, {'name': '旧靴子', 'value': 1, 'weight': 8},
     {'name': '螺丝', 'value': 1, 'weight': 10}, {'name': '旧战报', 'value': 1, 'weight': 4},
@@ -1237,16 +1238,36 @@ def _dex(u: dict[str, Any], kind: str, name: str) -> bool:
     return first
 
 
+def _dex_name_sort_key(kind: str, name: str) -> tuple[int, int, int, str]:
+    text = str(name or '').strip()
+    quality, base = _split_quality_name(text)
+    quality_rank = {'普通': 0, '优质': 1, '精品': 2, '极品': 3}.get(quality, 9)
+    crop_order = {str(item['name']): idx for idx, item in enumerate(CROPS)}
+    fish_order = {str(item['name']): idx for idx, item in enumerate(FISH)}
+    junk_order = {str(item['name']): idx for idx, item in enumerate(JUNK)}
+    if kind == '作物' and base in crop_order:
+        return (0, crop_order[base], quality_rank, text)
+    if kind == '鱼类':
+        if base in fish_order:
+            return (0, fish_order[base], quality_rank, text)
+        if text in FISH_KING_ORDER:
+            return (1, FISH_KING_ORDER[text], 0, text)
+    if kind == '杂物' and base in junk_order:
+        return (0, junk_order[base], quality_rank, text)
+    return (9, 9999, quality_rank, text)
+
+
 def _dex_names_by_kind(u: dict[str, Any]) -> dict[str, list[str]]:
     dex = u.get('dex', {}) if isinstance(u.get('dex'), dict) else {}
     rows: dict[str, list[str]] = {}
     for kind in DEX_DISPLAY_KINDS:
         bucket = dex.get(kind) if isinstance(dex.get(kind), dict) else {}
-        rows[kind] = sorted(str(name) for name in bucket.keys())
+        rows[kind] = sorted((str(name) for name in bucket.keys()), key=lambda name: _dex_name_sort_key(kind, name))
     for kind, bucket in sorted(dex.items()):
         if kind in rows or not isinstance(bucket, dict):
             continue
-        rows[str(kind)] = sorted(str(name) for name in bucket.keys())
+        kind_text = str(kind)
+        rows[kind_text] = sorted((str(name) for name in bucket.keys()), key=lambda name: _dex_name_sort_key(kind_text, name))
     return rows
 
 

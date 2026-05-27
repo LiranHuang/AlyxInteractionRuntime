@@ -44,6 +44,17 @@ def test_dex_reply_includes_all_counted_categories() -> None:
     assert ironblood_farm._dex_total(user) == 7
 
 
+def test_dex_orders_crops_and_fish_by_base_then_quality() -> None:
+    user = _sample_user()
+    user['dex'] = {
+        '作物': {'精品玉米': 1, '优质小麦': 1, '玉米': 1, '极品小麦': 1, '小麦': 1, '土豆': 1},
+        '鱼类': {'精品鲤鱼': 1, '极品鲫鱼': 1, '鲤鱼': 1, '优质鲫鱼': 1, '鲫鱼': 1, '春潮鱼王': 1},
+    }
+    rows = ironblood_farm._dex_names_by_kind(user)
+    assert rows['作物'] == ['小麦', '优质小麦', '极品小麦', '土豆', '玉米', '精品玉米']
+    assert rows['鱼类'] == ['鲫鱼', '优质鲫鱼', '极品鲫鱼', '鲤鱼', '精品鲤鱼', '春潮鱼王']
+
+
 def test_dex_reply_sends_all_three_by_ten_pages_by_default() -> None:
     user = _sample_user()
     user['dex'] = {'作物': {f'作物{i:02d}': 1 for i in range(35)}}
@@ -120,6 +131,7 @@ def test_house_uses_same_dex_total_as_dex_reply() -> None:
 
 if __name__ == '__main__':
     test_dex_reply_includes_all_counted_categories()
+    test_dex_orders_crops_and_fish_by_base_then_quality()
     test_dex_reply_sends_all_three_by_ten_pages_by_default()
     test_dex_reply_explicit_page_still_sends_one_page()
     test_dex_rendered_pages_share_same_resolution()
