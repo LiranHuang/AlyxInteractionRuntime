@@ -1585,31 +1585,32 @@ def _font(size: int, bold: bool = False):
 def _render_farm_selection_image() -> Path:
     IMAGE_DIR = STATE_DIR / 'farm_selection_images'
     IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-    out = IMAGE_DIR / 'farm_terrain_selection_v1.jpg'
+    out = IMAGE_DIR / 'farm_terrain_selection_v2_vertical.jpg'
     if out.exists() and out.stat().st_size > 1000:
         return out
     paths = farm_selection_background_paths()
     labels = [('valley', '山谷农场'), ('river', '河畔农场'), ('plains', '平原农场')]
-    thumb_w, thumb_h = 480, 270
-    footer_h = 86
-    canvas = Image.new('RGB', (thumb_w * 3, thumb_h + footer_h), (244, 218, 177))
+    thumb_w, thumb_h = 720, 405
+    footer_h = 104
+    canvas = Image.new('RGB', (thumb_w, thumb_h * 3 + footer_h), (244, 218, 177))
     draw = ImageDraw.Draw(canvas)
     title_font = _font(34, True)
-    hint_font = _font(30)
-    label_font = _font(28, True)
+    hint_font = _font(28)
+    label_font = _font(30, True)
     for idx, (key, label) in enumerate(labels):
-        x = idx * thumb_w
+        y = idx * thumb_h
         try:
             im = Image.open(paths[key]).convert('RGB').resize((thumb_w, thumb_h), Image.Resampling.LANCZOS)
         except Exception:
             im = Image.new('RGB', (thumb_w, thumb_h), (132, 176, 106))
-        canvas.paste(im, (x, 0))
-        draw.rectangle((x, 0, x + thumb_w - 1, thumb_h - 1), outline=(104, 62, 34), width=5)
-        draw.rounded_rectangle((x + 18, 18, x + 178, 62), radius=14, fill=(255, 238, 196), outline=(120, 76, 40), width=2)
-        draw.text((x + 36, 24), label, font=label_font, fill=(92, 52, 28))
-    draw.rectangle((0, thumb_h, thumb_w * 3, thumb_h + footer_h), fill=(255, 238, 196), outline=(120, 76, 40), width=4)
-    draw.text((30, thumb_h + 12), '请选择你的初始农场地', font=title_font, fill=(92, 52, 28))
-    draw.text((30, thumb_h + 50), '回复：选择农场地 山谷 / 河畔 / 平原', font=hint_font, fill=(120, 72, 40))
+        canvas.paste(im, (0, y))
+        draw.rectangle((0, y, thumb_w - 1, y + thumb_h - 1), outline=(104, 62, 34), width=5)
+        draw.rounded_rectangle((24, y + 24, 210, y + 74), radius=15, fill=(255, 238, 196), outline=(120, 76, 40), width=2)
+        draw.text((50, y + 31), label, font=label_font, fill=(92, 52, 28))
+    footer_y = thumb_h * 3
+    draw.rectangle((0, footer_y, thumb_w, footer_y + footer_h), fill=(255, 238, 196), outline=(120, 76, 40), width=4)
+    draw.text((28, footer_y + 16), '请选择你的初始农场地', font=title_font, fill=(92, 52, 28))
+    draw.text((28, footer_y + 58), '回复：选择农场地 山谷 / 河畔 / 平原', font=hint_font, fill=(120, 72, 40))
     canvas.save(out, 'JPEG', quality=86, optimize=True, progressive=True)
     return out
 
