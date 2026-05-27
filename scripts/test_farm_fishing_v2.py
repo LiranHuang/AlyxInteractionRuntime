@@ -31,6 +31,11 @@ class SequenceRandom(FixedRandom):
         return 0.5
 
 
+class NoEmptyRandom(FixedRandom):
+    def random(self):
+        return 0.95
+
+
 def test_fishing_v2_uses_spot_bait_and_records_size() -> None:
     original_apply = ironblood_farm.warehouse_apply_changes
     original_count = ironblood_farm._warehouse_count
@@ -82,7 +87,7 @@ def test_fishing_events_are_spot_specific() -> None:
     original_random = ironblood_farm.random.SystemRandom
     try:
         ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
-        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        ironblood_farm.random.SystemRandom = lambda: NoEmptyRandom()
         expected = {
             '池塘': '池塘边的浮萍轻轻分开',
             '河湾': '河湾回流轻轻打转',
@@ -120,7 +125,7 @@ def test_rainstorm_deep_spot_fishing_costs_one_energy() -> None:
     original_weather = ironblood_farm._weather
     try:
         ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: {}
-        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        ironblood_farm.random.SystemRandom = lambda: NoEmptyRandom()
         ironblood_farm._weather = lambda _date: ('暴雨', '鱼更活跃，田里有点泥。', 0, 1)
         user = {
             'energy': 1,
@@ -367,10 +372,10 @@ def test_fishing_chum_specs_change_probabilities_without_new_drop_table() -> Non
     assert round(premium_chummed_junk, 2) == 0.32
     assert int(premium_spec.get('rare_bonus') or 0) == 3
     assert int(premium_spec.get('quality_bonus') or 0) == 2
-    assert round(ironblood_farm._fish_empty_rate(chum_spec={}), 2) == 0.50
-    assert round(ironblood_farm._fish_empty_rate(bait_name='普通鱼饵', chum_spec={}), 2) == 0.28
-    assert round(ironblood_farm._fish_empty_rate(chum_spec=normal_spec), 2) == 0.45
-    assert round(ironblood_farm._fish_empty_rate(bait_name='高级鱼饵', chum_spec=premium_spec), 2) == 0.19
+    assert round(ironblood_farm._fish_empty_rate(chum_spec={}), 2) == 0.80
+    assert round(ironblood_farm._fish_empty_rate(bait_name='普通鱼饵', chum_spec={}), 2) == 0.20
+    assert round(ironblood_farm._fish_empty_rate(chum_spec=normal_spec), 2) == 0.72
+    assert round(ironblood_farm._fish_empty_rate(bait_name='高级鱼饵', chum_spec=premium_spec), 2) == 0.14
 
 
 def test_farm_rank_includes_fishing_boards() -> None:

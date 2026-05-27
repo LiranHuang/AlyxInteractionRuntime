@@ -163,12 +163,12 @@ FISHING_BAITS = {
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
 NO_BAIT_JUNK_RATE_PENALTY = 0.12
-FISH_EMPTY_RATE_BASE = 0.50
+FISH_EMPTY_RATE_BASE = 0.80
 FISHING_EMPTY_RATE_BAIT_MULTIPLIERS = {
-    '普通鱼饵': 0.55,
-    '高级鱼饵': 0.45,
-    '夜光鱼饵': 0.38,
-    '军需鱼饵': 0.32,
+    '普通鱼饵': 0.25,
+    '高级鱼饵': 0.20,
+    '夜光鱼饵': 0.15,
+    '军需鱼饵': 0.10,
 }
 FISH_CHUM_BAIT_COST = 1
 FISH_CHUM_USES = 5
