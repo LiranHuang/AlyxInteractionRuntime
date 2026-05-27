@@ -37,13 +37,6 @@ _HOUSE_STAGE_BG = {
     4: _BG_DIR / 'house_stage_4.jpg',
     5: _BG_DIR / 'house_stage_5.jpg',
 }
-_RAINY_HOUSE_STAGE_BG = {
-    1: _BG_DIR / 'house_stage_1_rainy.jpg',
-    2: _BG_DIR / 'house_stage_2_rainy.jpg',
-    3: _BG_DIR / 'house_stage_3_rainy.jpg',
-    4: _BG_DIR / 'house_stage_4_rainy.jpg',
-    5: _BG_DIR / 'house_stage_5_rainy.jpg',
-}
 _ENV_BG_DIRS = {
     'river': _BG_DIR / 'env_river_v2',
     'plains': _BG_DIR / 'env_plains_v2',
@@ -90,7 +83,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v45'
+RENDER_VERSION = 'v46'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -553,21 +546,18 @@ def _normalise_time_period(value: str) -> str:
 
 def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley', time_period: str = '') -> Path:
     level = max(1, min(5, int(house_level or 1)))
-    rainy = str(weather or '').strip() in {'小雨', '暴雨'}
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
     if terrain_key in _ENV_BG_DIRS:
         env_dir = _ENV_BG_DIRS[terrain_key]
         candidates = []
-        if rainy:
-            candidates.append(env_dir / f'house_stage_{level}_rainy.jpg')
         candidates.append(env_dir / f'house_stage_{level}_{period}.jpg')
         candidates.append(env_dir / f'house_stage_{level}_noon.jpg')
         candidates.append(env_dir / f'house_stage_{level}.jpg')
         for candidate in candidates:
             if candidate.exists():
                 return candidate
-    table = _RAINY_HOUSE_STAGE_BG if rainy else _HOUSE_STAGE_BG
+    table = _HOUSE_STAGE_BG
     path = table.get(level) or table[1]
     if path.exists():
         return path

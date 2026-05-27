@@ -17,10 +17,30 @@ def test_farm_house_level_five_uses_stage_five_assets() -> None:
     river = farm_render._stage_bg_path(5, '', 'river', 'noon')
     plains = farm_render._stage_bg_path(5, '', 'plains', 'evening')
     assert valley.name == 'house_stage_5.jpg' and valley.exists()
-    assert rainy.name == 'house_stage_5_rainy.jpg' and rainy.exists()
+    assert rainy.name == 'house_stage_5.jpg' and rainy.exists()
     assert river.name == 'house_stage_5_noon.jpg' and river.exists()
     assert plains.name == 'house_stage_5_evening.jpg' and plains.exists()
 
+
+
+def test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment() -> None:
+    from PIL import Image
+    samples = [
+        farm_render._stage_bg_path(1, '', 'valley', 'noon'),
+        farm_render._stage_bg_path(5, '暴雨', 'valley', 'noon'),
+        farm_render._stage_bg_path(3, '', 'river', 'noon'),
+        farm_render._stage_bg_path(3, '小雨', 'plains', 'evening'),
+    ]
+    for path in samples:
+        img = Image.open(path).convert('RGB').resize((farm_render._W, farm_render._H))
+        for slot, (fx, fy) in farm_render._SLOT_FRAC.items():
+            cx, cy = int(farm_render._W * fx), int(farm_render._H * fy)
+            pixels = [img.getpixel((x, y)) for y in range(cy - 3, cy + 4) for x in range(cx - 3, cx + 4)]
+            r = sum(p[0] for p in pixels) // len(pixels)
+            g = sum(p[1] for p in pixels) // len(pixels)
+            b = sum(p[2] for p in pixels) // len(pixels)
+            assert r > g > b, (path.name, slot, (r, g, b))
+            assert g < 95 and b < 65, (path.name, slot, (r, g, b))
 
 
 def test_weather_panel_layout_keeps_long_description_inside_box() -> None:
@@ -853,6 +873,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as d:
         test_existing_farm_without_init_flag_is_not_forced_to_reselect(Path(d))
     test_farm_house_level_five_uses_stage_five_assets()
+    test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment()
     test_weather_panel_layout_keeps_long_description_inside_box()
     test_new_crops_and_processing_chains_are_registered()
     test_rotation_and_continuous_crop_state()
