@@ -27,6 +27,7 @@ _BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
 _CROP_SPRITE_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'crops' / 'sprites'
 _WEATHER_ICON_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'icons'
 _WEATHER_EFFECT_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'effects'
+_SCENERY_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'scenery'
 _CJK_FONT_PATH = _SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
 _FALLBACK_BG_PATH = _BG_DIR / 'stardew_statuspanel_v1.png'
 _HOUSE_STAGE_BG = {
@@ -76,9 +77,10 @@ _SPRITE_CACHE: dict[tuple[str, str], Any] = {}
 _FONT_CACHE: dict[int, Any] = {}
 _WEATHER_ICON_CACHE: dict[str, Any] = {}
 _WEATHER_EFFECT_CACHE: dict[str, Any] = {}
+_SCENERY_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v30'
+RENDER_VERSION = 'v31'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -251,6 +253,34 @@ def _load_crop_sprite(crop_name: str, stage: str):
     return sprite
 
 
+
+def _load_scenery_sprite(name: str):
+    if Image is None:
+        return None
+    key = str(name or '').strip()
+    if key in _SCENERY_CACHE:
+        return _SCENERY_CACHE[key]
+    path = _SCENERY_DIR / f'{key}.png'
+    if not path.exists():
+        return None
+    try:
+        sprite = Image.open(path).convert('RGBA')
+    except Exception:
+        return None
+    _SCENERY_CACHE[key] = sprite
+    return sprite
+
+
+def _draw_scarecrows(img) -> None:
+    sprite = _load_scenery_sprite('scarecrow_pixel')
+    if sprite is None:
+        return
+    positions = ((138, 154), (790, 154), (138, 388), (790, 388))
+    for x, y in positions:
+        tile = sprite.copy()
+        tile.thumbnail((54, 72), Image.Resampling.LANCZOS)
+        img.paste(tile, (int(x - tile.width / 2), int(y - tile.height)), tile)
+
 def _normalise_terrain(value: str) -> str:
     text = str(value or '').strip().lower()
     return text if text in _ENV_BG_DIRS else 'valley'
@@ -363,13 +393,8 @@ def _crop_stage(field: dict[str, Any]) -> str:
     return 'grow'
 
 
-def _draw_weather_overlay(img, d, weather: str, desc: str) -> None:
+def _apply_weather_mood_effects(img, weather: str) -> None:
     name = str(weather or '').strip()
-    desc_text = str(desc or '').strip()
-    font_title = _font(22)
-    font_desc = _font(15)
-
-    # Subtle generated-weather visual mood. Avoid low-quality hand-drawn rain/wind glyphs.
     if name == '暴雨':
         overlay = Image.new('RGBA', (_W, _H), (32, 55, 86, 72))
         img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
@@ -378,17 +403,27 @@ def _draw_weather_overlay(img, d, weather: str, desc: str) -> None:
             composed = Image.alpha_composite(img.convert('RGBA'), rain)
             img.paste(composed.convert('RGB'))
     elif name == '小雨':
+        overlay = Image.new('RGBA', (_W, _H), (50, 68, 86, 34))
+        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
         rain = _load_weather_effect('storm_rain_overlay')
         if rain is not None:
             light = rain.copy()
             alpha = light.getchannel('A').point(lambda value: int(value * 0.35))
             light.putalpha(alpha)
             img.paste(Image.alpha_composite(img.convert('RGBA'), light).convert('RGB'))
+    elif name in {'阴天', '多云'}:
+        overlay = Image.new('RGBA', (_W, _H), (66, 74, 84, 48))
+        img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
     elif name == '寒潮':
         overlay = Image.new('RGBA', (_W, _H), (165, 215, 255, 38))
         img.paste(Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB'))
-    d = ImageDraw.Draw(img)
 
+
+def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
+    name = str(weather or '').strip()
+    desc_text = str(desc or '').strip()
+    font_title = _font(22)
+    font_desc = _font(15)
     title_text = f'天气：{name}'
     desc_short = desc_text[:22]
     title_w, _ = _text_size(d, title_text, font_title, stroke_width=2)
@@ -443,9 +478,40 @@ def render_farm_status_image(
     else:
         img = Image.new('RGB', (_W, _H), (95, 170, 110))
     d = ImageDraw.Draw(img)
-    _draw_weather_overlay(img, d, str(weather), str(weather_desc))
 
-    # HUD：玩家信息自适应；右下横向体力条合并恢复信息；左下仅在有游戏信息时显示。
+    # 作物与稻草人先作为场景物件绘制；阴天/雨天滤镜随后覆盖它们，HUD 最后绘制。
+    # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
+    crop_font = _font(19)
+    time_font = _font(18)
+    sprite_size = int(_H * 0.10)
+    for slot in range(1, 7):
+        fx, fy = _SLOT_FRAC[slot]
+        cx, cy = int(_W * fx), int(_H * fy)
+        f = next((x for x in fields if int(x.get('slot', 0) or 0) == slot), None)
+        crop = str((f or {}).get('crop') or '').strip()
+        if not crop:
+            continue
+        stage = _crop_stage(f or {})
+        sprite = _load_crop_sprite(crop, stage)
+        if sprite is not None:
+            tile = sprite.copy()
+            tile.thumbnail((sprite_size, sprite_size), Image.Resampling.LANCZOS)
+            img.paste(tile, (cx - tile.width // 2, cy - tile.height // 2), tile)
+        remain = _remaining_text(str((f or {}).get('ready_at') or ''))
+        label_y = cy + sprite_size // 2 + 14
+        label_w = 96
+        label_h = 48
+        tx0, ty0, tx1, ty1 = cx - label_w // 2, label_y, cx + label_w // 2, label_y + label_h
+        d.rounded_rectangle((tx0, ty0, tx1, ty1), radius=4, fill=(28, 35, 30), outline=(225, 204, 137), width=2)
+        _centered_text(d, (cx, ty0 + 15), crop[:5], crop_font, (244, 235, 199))
+        if remain:
+            _centered_text(d, (cx, ty0 + 36), remain[:8], time_font, (203, 235, 178))
+
+    _draw_scarecrows(img)
+    _apply_weather_mood_effects(img, str(weather))
+    d = ImageDraw.Draw(img)
+    _draw_weather_panel(img, d, str(weather), str(weather_desc))
+
     info_font = _font(18)
     player_font = _font(20)
     coin_font = _font(18)
@@ -508,32 +574,6 @@ def render_farm_status_image(
     x += bar_w + 18
     _draw_fit_text(d, (x, y), recover_text, max(70, energy_inner[2] - x - 8), 18, (244, 235, 199), (21, 28, 22), stroke_width=1, min_size=13)
 
-    # 作物状态图层：种子/成长期/成熟期；作物名与剩余时间全部进入图中。
-    crop_font = _font(19)
-    time_font = _font(18)
-    sprite_size = int(_H * 0.10)
-    for slot in range(1, 7):
-        fx, fy = _SLOT_FRAC[slot]
-        cx, cy = int(_W * fx), int(_H * fy)
-        f = next((x for x in fields if int(x.get('slot', 0) or 0) == slot), None)
-        crop = str((f or {}).get('crop') or '').strip()
-        if not crop:
-            continue
-        stage = _crop_stage(f or {})
-        sprite = _load_crop_sprite(crop, stage)
-        if sprite is not None:
-            tile = sprite.copy()
-            tile.thumbnail((sprite_size, sprite_size), Image.Resampling.LANCZOS)
-            img.paste(tile, (cx - tile.width // 2, cy - tile.height // 2), tile)
-        remain = _remaining_text(str((f or {}).get('ready_at') or ''))
-        label_y = cy + sprite_size // 2 + 14
-        label_w = 96
-        label_h = 48
-        tx0, ty0, tx1, ty1 = cx - label_w // 2, label_y, cx + label_w // 2, label_y + label_h
-        d.rounded_rectangle((tx0, ty0, tx1, ty1), radius=4, fill=(28, 35, 30), outline=(225, 204, 137), width=2)
-        _centered_text(d, (cx, ty0 + 15), crop[:5], crop_font, (244, 235, 199))
-        if remain:
-            _centered_text(d, (cx, ty0 + 36), remain[:8], time_font, (203, 235, 178))
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
     if info_lines:
