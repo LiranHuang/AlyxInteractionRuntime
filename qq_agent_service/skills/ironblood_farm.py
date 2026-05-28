@@ -692,16 +692,6 @@ def _farm_tv_rows() -> list[dict[str, str]]:
     return rows
 
 
-def _farm_tv_text(rows: list[dict[str, str]]) -> str:
-    lines = ['【铁血农场电视】后勤频道正在播报喵']
-    for row in rows:
-        lines.append(f"{row.get('label','')}｜{row.get('weather','')}｜{row.get('bonus','')}｜{row.get('festival','')}")
-        if row.get('label') == '今天' and row.get('desc'):
-            lines.append(f"  {row.get('desc')}")
-    lines.append(f'提示：{FARM_TV_TIP}')
-    return '\n'.join(lines)[:1200]
-
-
 def _farm_tv() -> str:
     rows = _farm_tv_rows()
     today = rows[0] if rows else {}
@@ -716,7 +706,7 @@ def _farm_tv() -> str:
         media_path = ''
     if media_path:
         return f'MEDIA:{media_path}'
-    return _farm_tv_text(rows)
+    return '农场电视暂时无信号，请稍后再试。'
 
 
 def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:

@@ -490,19 +490,12 @@ def _farm_tv_bg_signature() -> str:
 
 
 def _load_farm_tv_background():
-    if Image is None:
+    if Image is None or not _FARM_TV_BG_PATH.exists():
         return None
-    if _FARM_TV_BG_PATH.exists():
-        try:
-            return Image.open(_FARM_TV_BG_PATH).convert('RGB').resize((_W, _H), Image.Resampling.NEAREST)
-        except Exception:
-            pass
-    img = Image.new('RGB', (_W, _H), (82, 45, 24))
-    d = ImageDraw.Draw(img)
-    d.rectangle((0, 0, _W - 1, _H - 1), fill=(95, 52, 28), outline=(34, 22, 16), width=8)
-    d.rectangle((54, 38, 906, 458), fill=(38, 28, 24), outline=(232, 166, 72), width=6)
-    d.rectangle(_FARM_TV_SCREEN_BOX, fill=(32, 63, 72), outline=(101, 154, 146), width=4)
-    return img
+    try:
+        return Image.open(_FARM_TV_BG_PATH).convert('RGB').resize((_W, _H), Image.Resampling.NEAREST)
+    except Exception:
+        return None
 
 
 def _draw_tv_line_panel(d, box: tuple[int, int, int, int], *, fill: tuple[int, int, int], outline: tuple[int, int, int]) -> None:
