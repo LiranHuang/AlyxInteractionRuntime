@@ -3809,7 +3809,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         lines = [
             '奖励：无',
         ]
-        catch_panel = _fishing_catch_panel('一无所获', '空军收竿', [f'空军率：{empty_rate * 100:.1f}%'])
+        catch_panel = _fishing_catch_panel('一无所获', f'空军收竿｜空军率：{empty_rate * 100:.1f}%')
         equipment = _fishing_equipment_lines(rod_label, bait_name or '', chum_bait or '', fishing_level, fishing_exp)
         if bait_effect:
             equipment.append(bait_effect)
