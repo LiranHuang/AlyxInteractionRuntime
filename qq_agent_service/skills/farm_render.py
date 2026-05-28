@@ -42,13 +42,23 @@ _ENV_BG_DIRS = {
     'river': _BG_DIR / 'env_river_v2',
     'plains': _BG_DIR / 'env_plains_v2',
 }
-_VALLEY_V3_PERIOD_LABELS = {
+_TERRAIN_V3_BG_DIRS = {
+    'valley': _BG_DIR / 'env_valley_v3',
+    'river': _BG_DIR / 'env_lakeside_v3',
+    'plains': _BG_DIR / 'env_plains_v3',
+}
+_TERRAIN_V3_LABELS = {
+    'valley': '山谷',
+    'river': '湖畔',
+    'plains': '平原',
+}
+_TERRAIN_V3_PERIOD_LABELS = {
     'morning': '早晨',
     'noon': '中午',
     'evening': '黄昏',
     'night': '夜晚',
 }
-_VALLEY_V3_CLOUDY_WEATHERS = {'小雨', '暴雨', '大风', '寒潮'}
+_TERRAIN_V3_CLOUDY_WEATHERS = {'小雨', '暴雨', '大风', '寒潮'}
 _FISHING_SPOT_BG_DIR = _BG_DIR / 'fishing_spots'
 _FISHING_SCENE_TERRAINS = {
     'pond': 'valley',
@@ -554,14 +564,21 @@ def _normalise_time_period(value: str) -> str:
     return text if text in _TIME_PERIODS else _current_time_period()
 
 
-def _valley_v3_bg_candidates(level: int, weather: str, period: str) -> list[Path]:
-    label = '阴天' if str(weather or '').strip() in _VALLEY_V3_CLOUDY_WEATHERS else _VALLEY_V3_PERIOD_LABELS.get(period, '中午')
-    env_dir = _ENV_BG_DIRS['valley']
-    return [
-        env_dir / f'lv{level}山谷农场{label}.png',
-        env_dir / f'lv{level}山谷农场中午.png',
-        env_dir / 'lv1山谷农场中午.png',
+def _terrain_v3_bg_candidates(terrain_key: str, level: int, weather: str, period: str) -> list[Path]:
+    if terrain_key in {'river', 'plains'} and int(level or 1) != 1:
+        return []
+    env_dir = _TERRAIN_V3_BG_DIRS.get(terrain_key)
+    terrain_label = _TERRAIN_V3_LABELS.get(terrain_key, '')
+    if not env_dir or not terrain_label:
+        return []
+    label = '阴天' if str(weather or '').strip() in _TERRAIN_V3_CLOUDY_WEATHERS else _TERRAIN_V3_PERIOD_LABELS.get(period, '中午')
+    candidates = [
+        env_dir / f'lv{level}{terrain_label}农场{label}.png',
+        env_dir / f'lv{level}{terrain_label}农场中午.png',
     ]
+    if terrain_key == 'valley':
+        candidates.append(env_dir / 'lv1山谷农场中午.png')
+    return candidates
 
 
 def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley', time_period: str = '') -> Path:
@@ -570,7 +587,8 @@ def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley',
     period = _normalise_time_period(time_period)
     if terrain_key in _ENV_BG_DIRS:
         env_dir = _ENV_BG_DIRS[terrain_key]
-        candidates = _valley_v3_bg_candidates(level, weather, period) if terrain_key == 'valley' else [
+        candidates = [
+            *_terrain_v3_bg_candidates(terrain_key, level, weather, period),
             env_dir / f'house_stage_{level}_{period}.jpg',
             env_dir / f'house_stage_{level}_noon.jpg',
             env_dir / f'house_stage_{level}.jpg',
