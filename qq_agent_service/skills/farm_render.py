@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v49'
+RENDER_VERSION = 'v50'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -498,13 +498,6 @@ def _load_farm_tv_background():
         return None
 
 
-def _draw_tv_line_panel(d, box: tuple[int, int, int, int], *, fill: tuple[int, int, int], outline: tuple[int, int, int]) -> None:
-    x0, y0, x1, y1 = box
-    d.rectangle(box, fill=outline)
-    d.rectangle((x0 + 3, y0 + 3, x1 - 3, y1 - 3), fill=fill)
-    d.line((x0 + 3, y0 + 3, x1 - 3, y0 + 3), fill=(137, 210, 193), width=1)
-
-
 def _draw_weather_icon_on_tv(img, weather: str, box: tuple[int, int, int, int]) -> None:
     icon = _load_weather_icon(weather)
     if icon is None:
@@ -514,58 +507,12 @@ def _draw_weather_icon_on_tv(img, weather: str, box: tuple[int, int, int, int]) 
     img.paste(tile, (box[0] + (box[2] - box[0] - tile.width) // 2, box[1] + (box[3] - box[1] - tile.height) // 2), tile)
 
 
-def _draw_pixel_tv_host(img, box: tuple[int, int, int, int]) -> None:
-    if Image is None or ImageDraw is None:
-        return
-    x0, y0, x1, y1 = box
-    low = Image.new('RGBA', (108, 148), (0, 0, 0, 0))
-    d = ImageDraw.Draw(low)
-    # studio glow
-    d.rectangle((0, 0, 107, 147), fill=(38, 65, 92, 255))
-    d.rectangle((0, 92, 107, 147), fill=(54, 38, 54, 255))
-    d.rectangle((8, 8, 100, 30), fill=(71, 103, 132, 255))
-    d.rectangle((12, 12, 96, 14), fill=(124, 177, 179, 255))
-    # hair silhouette
-    d.rectangle((34, 20, 78, 72), fill=(75, 39, 28, 255))
-    d.rectangle((27, 34, 85, 88), fill=(75, 39, 28, 255))
-    d.rectangle((24, 52, 35, 98), fill=(63, 31, 24, 255))
-    d.rectangle((76, 50, 88, 98), fill=(63, 31, 24, 255))
-    d.rectangle((39, 15, 73, 28), fill=(110, 58, 33, 255))
-    d.rectangle((32, 28, 80, 37), fill=(112, 60, 35, 255))
-    # face/neck
-    skin = (238, 177, 128, 255)
-    shade = (204, 128, 91, 255)
-    d.rectangle((38, 30, 74, 68), fill=skin)
-    d.rectangle((44, 68, 68, 80), fill=skin)
-    d.rectangle((38, 62, 74, 68), fill=shade)
-    # bangs
-    d.rectangle((34, 28, 50, 39), fill=(89, 43, 28, 255))
-    d.rectangle((60, 27, 77, 38), fill=(89, 43, 28, 255))
-    d.rectangle((48, 23, 63, 34), fill=(122, 66, 38, 255))
-    # eyes, blush, smile
-    d.rectangle((45, 47, 49, 51), fill=(36, 38, 48, 255))
-    d.rectangle((63, 47, 67, 51), fill=(36, 38, 48, 255))
-    d.rectangle((39, 55, 46, 58), fill=(232, 128, 128, 180))
-    d.rectangle((66, 55, 73, 58), fill=(232, 128, 128, 180))
-    d.rectangle((53, 59, 60, 61), fill=(142, 62, 64, 255))
-    # earrings
-    d.rectangle((34, 53, 37, 58), fill=(242, 204, 82, 255))
-    d.rectangle((75, 53, 78, 58), fill=(242, 204, 82, 255))
-    # outfit and arms
-    d.rectangle((30, 80, 82, 126), fill=(56, 127, 150, 255))
-    d.rectangle((40, 80, 72, 93), fill=(238, 222, 175, 255))
-    d.rectangle((48, 82, 64, 97), fill=(207, 74, 83, 255))
-    d.rectangle((19, 87, 31, 122), fill=skin)
-    d.rectangle((82, 87, 94, 122), fill=skin)
-    # desk/microphone
-    d.rectangle((10, 118, 98, 147), fill=(131, 75, 38, 255))
-    d.rectangle((10, 118, 98, 122), fill=(232, 156, 69, 255))
-    d.rectangle((53, 101, 57, 121), fill=(24, 30, 34, 255))
-    d.rectangle((49, 96, 61, 104), fill=(44, 52, 58, 255))
-    d.rectangle((52, 98, 58, 102), fill=(118, 196, 193, 255))
-    scale = max(1, min((x1 - x0) // low.width, (y1 - y0) // low.height))
-    sprite = low.resize((low.width * scale, low.height * scale), Image.Resampling.NEAREST)
-    img.paste(sprite, (x0 + (x1 - x0 - sprite.width) // 2, y0 + (y1 - y0 - sprite.height) // 2), sprite)
+def _farm_tv_row_boxes() -> list[tuple[int, int, int, int]]:
+    return [(96, 78, 414, 168), (96, 185, 414, 274), (96, 291, 414, 380)]
+
+
+def _farm_tv_caption_box() -> tuple[int, int, int, int]:
+    return (94, 404, 760, 448)
 
 
 def _farm_tv_hash(weather_rows: list[dict[str, str]], headline: str, host_lines: list[str], footer: str) -> str:
@@ -591,72 +538,43 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
     if img is None:
         return ''
     d = ImageDraw.Draw(img)
-    sx0, sy0, sx1, sy1 = _FARM_TV_SCREEN_BOX
-    content = (sx0 + 22, sy0 + 16, sx1 - 22, sy1 - 18)
-    # glass tint and inner broadcast title bar
-    d.rectangle(content, fill=(23, 49, 58))
-    for y in range(content[1] + 4, content[3], 8):
-        d.line((content[0] + 2, y, content[2] - 2, y), fill=(19, 43, 52), width=1)
-    title_font = _font(25)
-    sub_font = _font(14)
-    d.rectangle((content[0], content[1], content[2], content[1] + 42), fill=(31, 70, 79), outline=(103, 170, 157), width=2)
-    d.text((content[0] + 18, content[1] + 7), title_text, font=title_font, fill=(255, 230, 150), stroke_width=2, stroke_fill=(14, 29, 36))
-    d.text((content[2] - 188, content[1] + 14), 'LIVE  后勤频道', font=sub_font, fill=(176, 235, 217), stroke_width=1, stroke_fill=(14, 29, 36))
 
-    left = (content[0] + 14, content[1] + 72, content[0] + 430, content[3] - 38)
-    right = (content[0] + 452, content[1] + 72, content[2] - 14, content[3] - 38)
-    d.text((left[0], left[1] - 25), '三日天气预报', font=_font(18), fill=(196, 238, 207), stroke_width=1, stroke_fill=(11, 27, 34))
-    card_h = (left[3] - left[1] - 16) // 3
+    # The image-generated asset owns the TV frame, screen, weather cards, studio, and host art.
+    # The renderer only fills dynamic broadcast text/icons into the blank screen regions.
+    title_font = _font(21)
+    d.text((86, 46), title_text, font=title_font, fill=(255, 236, 172), stroke_width=2, stroke_fill=(60, 35, 18))
+
     for idx, row in enumerate(clean_rows[:3]):
-        y = left[1] + idx * (card_h + 8)
-        box = (left[0], y, left[2], y + card_h)
-        fill = (255, 238, 190) if idx == 0 else (229, 218, 174)
-        _draw_tv_line_panel(d, box, fill=fill, outline=(116, 178, 154))
+        box = _farm_tv_row_boxes()[idx]
         label = str(row.get('label') or '')
         date = str(row.get('date') or '')
         weather = str(row.get('weather') or '')
         desc = str(row.get('desc') or '')
         bonus = str(row.get('bonus') or '')
         festival = str(row.get('festival') or '')
-        icon_box = (box[0] + 12, box[1] + 15, box[0] + 62, box[1] + 65)
+        icon_box = (box[0] + 12, box[1] + 14, box[0] + 74, box[1] + 76)
         _draw_weather_icon_on_tv(img, weather, icon_box)
-        d.text((box[0] + 74, box[1] + 10), f'{label} {date}', font=_font(18), fill=(54, 42, 34), stroke_width=1, stroke_fill=(255, 248, 212))
-        d.text((box[0] + 74, box[1] + 35), f'{weather}｜{bonus}', font=_font(16), fill=(91, 55, 35), stroke_width=1, stroke_fill=(255, 248, 212))
-        small = _font(13)
+        text_x = box[0] + 92
+        d.text((text_x, box[1] + 10), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
+        d.text((text_x, box[1] + 34), f'{weather}｜{bonus}', font=_font(15), fill=(108, 61, 32), stroke_width=1, stroke_fill=(255, 239, 197))
         desc_line = '｜'.join(x for x in (desc, festival) if x)
-        for line_idx, line in enumerate(_wrap_text_by_width(d, desc_line, small, box[2] - box[0] - 86, max_lines=2, stroke_width=0)):
-            d.text((box[0] + 74, box[1] + 58 + line_idx * 16), line, font=small, fill=(67, 67, 53))
+        for line_idx, line in enumerate(_wrap_text_by_width(d, desc_line, _font(12), box[2] - text_x - 12, max_lines=2, stroke_width=0)):
+            d.text((text_x, box[1] + 57 + line_idx * 15), line, font=_font(12), fill=(75, 65, 46))
 
-    _draw_tv_line_panel(d, right, fill=(27, 48, 71), outline=(116, 178, 154))
-    d.text((right[0] + 14, right[1] + 10), '主持人播报', font=_font(18), fill=(255, 230, 150), stroke_width=2, stroke_fill=(13, 24, 35))
-    studio = (right[0] + 18, right[1] + 38, right[2] - 18, right[1] + 198)
-    d.rectangle(studio, fill=(41, 75, 105), outline=(116, 178, 154), width=2)
-    d.rectangle((studio[0] + 8, studio[1] + 10, studio[2] - 8, studio[1] + 28), fill=(70, 108, 139))
-    d.line((studio[0] + 8, studio[1] + 18, studio[2] - 8, studio[1] + 18), fill=(138, 212, 196), width=2)
-    _draw_pixel_tv_host(img, (studio[0] + 78, studio[1] + 12, studio[2] - 76, studio[3] - 4))
-
-    caption = (right[0] + 18, right[1] + 210, right[2] - 18, right[3] - 18)
-    d.rectangle(caption, fill=(242, 223, 177), outline=(141, 92, 52), width=2)
-    y = caption[1] + 10
-    for line in host_text[:4]:
-        for wrapped in _wrap_text_by_width(d, line, _font(15), caption[2] - caption[0] - 20, max_lines=2, stroke_width=0):
-            d.text((caption[0] + 10, y), wrapped, font=_font(15), fill=(54, 42, 34), stroke_width=1, stroke_fill=(255, 247, 210))
-            y += 19
-            if y > caption[3] - 20:
+    caption_box = _farm_tv_caption_box()
+    caption_lines = host_text[:2]
+    if footer_text:
+        caption_lines.append(footer_text)
+    y = caption_box[1] + 8
+    for line in caption_lines:
+        for wrapped in _wrap_text_by_width(d, line, _font(14), caption_box[2] - caption_box[0] - 22, max_lines=2, stroke_width=0):
+            d.text((caption_box[0] + 12, y), wrapped, font=_font(14), fill=(78, 47, 27), stroke_width=1, stroke_fill=(255, 237, 187))
+            y += 18
+            if y > caption_box[3] - 14:
                 break
-        if y > caption[3] - 20:
+        if y > caption_box[3] - 14:
             break
 
-    if footer_text:
-        foot_box = (content[0] + 14, content[3] - 30, content[2] - 14, content[3] - 6)
-        d.rectangle(foot_box, fill=(14, 30, 37), outline=(69, 122, 118), width=1)
-        _draw_fit_text(d, (foot_box[0] + 10, foot_box[1] + 4), footer_text, foot_box[2] - foot_box[0] - 20, 14, (176, 235, 217), (8, 20, 25), stroke_width=1, min_size=11)
-
-    # Subtle glass shine over dynamic content.
-    overlay = Image.new('RGBA', (_W, _H), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    od.polygon([(sx0 + 18, sy0 + 8), (sx0 + 250, sy0 + 8), (sx0 + 92, sy1 - 20), (sx0 + 20, sy1 - 20)], fill=(255, 255, 255, 20))
-    img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
     quality = 88
     while True:
         img.save(out, format='JPEG', quality=quality, optimize=True)
@@ -667,7 +585,6 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
             break
         quality -= 8
     return str(out)
-
 
 def _load_crop_sprite(crop_name: str, stage: str):
     if Image is None:

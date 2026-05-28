@@ -13,9 +13,11 @@ def test_farm_tv_background_asset_fills_canvas() -> None:
     assert bg.exists(), bg
     img = Image.open(bg).convert('RGB')
     assert img.size == (farm_render._W, farm_render._H)
-    # The TV cabinet/frame owns the full image; no transparent/blank border.
-    for xy in ((0, 0), (farm_render._W - 1, 0), (0, farm_render._H - 1), (farm_render._W - 1, farm_render._H - 1)):
-        assert sum(img.getpixel(xy)) > 0, xy
+    # The TV cabinet/frame owns the full image; edges are filled with generated frame/shadow pixels.
+    edge = Image.new('RGB', (farm_render._W, 8))
+    edge.paste(img.crop((0, 0, farm_render._W, 4)), (0, 0))
+    edge.paste(img.crop((0, farm_render._H - 4, farm_render._W, farm_render._H)), (0, 4))
+    assert len(edge.getcolors(maxcolors=200000) or []) > 10
 
 
 def test_farm_tv_render_puts_three_day_weather_and_host_on_screen() -> None:
