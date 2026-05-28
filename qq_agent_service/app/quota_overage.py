@@ -9,6 +9,7 @@ from typing import Any
 
 from qq_agent_service.app import asset_service
 from qq_agent_service.app.group_level_quota import current_quota_day
+from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, append_audit
 from qq_agent_service.app.time_service import beijing_iso
@@ -153,6 +154,7 @@ def get_daily_qqma_access_context(user_id: str, group_id: str | None = None, *, 
         'group_id': gid,
         'date': day,
         'required_merit': QQMA_DAILY_ACCESS_COST,
+        'deer_checkin_enabled': is_feature_enabled(gid, 'deer_checkin') if gid else False,
         'wallet_available': wallet_available,
         'lifetime_spent': lifetime_spent,
         'has_checkin_today': has_checkin_today,
@@ -247,4 +249,8 @@ def daily_access_insufficient_text(access_context: dict[str, Any] | None = None)
     ctx = access_context if isinstance(access_context, dict) else {}
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
-    return f'功勋余额不足喵，解锁今日对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。'
+    if bool(ctx.get('deer_checkin_enabled')):
+        action_text = '发送“鹿/🦌/鹿管”可获得今日功勋。'
+    else:
+        action_text = '本群未开启鹿管签到，不能在这里用“鹿/签到”领取功勋。请去已开启鹿管的群签到。'
+    return f'功勋余额不足喵，解锁今日对话需要1功勋。{balance_text}{action_text}'
