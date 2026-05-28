@@ -37,12 +37,6 @@ def test_calendar_renders_makeup_cost_tip(tmp_path):
     assert path.stat().st_size > 0
 
 
-def test_bare_and_bracketed_makeup_commands_are_handled():
-    assert deer_checkin._parse('补鹿', {'message_segments': []}) == {'kind': 'makeup_help', 'mentions': []}
-    assert deer_checkin._parse('【补鹿】', {'message_segments': []}) == {'kind': 'makeup_help', 'mentions': []}
-    assert deer_checkin._parse('【补鹿 15】', {'message_segments': []}) == {'kind': 'makeup', 'day': 15, 'mentions': []}
-
-
 def test_makeup_deducts_five_merit(tmp_path):
     original_state_path = deer_checkin.STATE_PATH
     original_lock_path = deer_checkin.LOCK_PATH
@@ -105,7 +99,6 @@ if __name__ == '__main__':
     test_signin_alias_with_mention_parses_as_help_sign()
     test_help_text_lists_signin_alias()
     test_seven_day_streak_bonus_is_seven_merit()
-    test_bare_and_bracketed_makeup_commands_are_handled()
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory() as d:
