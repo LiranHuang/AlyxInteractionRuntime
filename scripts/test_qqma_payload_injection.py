@@ -268,9 +268,9 @@ def main() -> None:
 
     assert QQMA_JSON_REPLY_SYSTEM_PROMPT in group_system, 'strict JSON schema contract missing'
     assert 'Required top-level fields: user_id' in group_system, 'QQMA JSON user_id contract missing'
-    assert 'Positive affinity is intentionally hard to earn' in group_system, 'positive affinity threshold guidance missing'
-    assert 'Ordinary supportive feedback, routine comfort, game-performance evaluation' in group_system, 'ordinary support zero-delta guidance missing'
-    assert 'casual gestures/banter/flattery such as 摸摸头' in group_system, 'casual gesture zero-delta guidance missing'
+    assert 'Positive affinity can grow from clear or warm relationship-building moments' in group_system, 'lowered positive affinity guidance missing'
+    assert 'confidence>=0.70' in group_system, 'lowered positive affinity confidence threshold missing'
+    assert 'gentle friendly gestures such as 摸摸头' in group_system, 'warm gesture positive-affinity guidance missing'
     assert 'current_speaker user_id' in group_system, 'QQMA user_id source instruction missing'
     assert 'before calling image_generate' in group_system, 'image generation affinity gate missing from system prompt'
     assert 'affinity_level best_friend or soulmate' in group_system, 'image generation best_friend gate missing from system prompt'

@@ -13,17 +13,14 @@ PROFILE_ROOT = MEMORY_ROOT / 'user_profiles'
 ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profiles'
 LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
-AFFINITY_POSITIVE_MIN_CONFIDENCE = 0.85
-AFFINITY_POSITIVE_STORY_EARLY_MIN_CONFIDENCE = 0.80
+AFFINITY_POSITIVE_MIN_CONFIDENCE = 0.70
+AFFINITY_POSITIVE_STORY_EARLY_MIN_CONFIDENCE = 0.65
 AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
 AFFINITY_POSITIVE_BLOCKED_REASON_TAGS = {
-    'supportive_feedback',
-    'friendly_gesture',
-    'compliment',
-    'praise',
-    'playful_banter',
-    'humor',
+    'emoji_only',
     'image_reply',
+    'one_off_flirt',
+    'spam',
 }
 
 # Galgame affinity feedback protocol:
@@ -35,6 +32,11 @@ AFFINITY_POSITIVE_EVENT_TAGS = {
     'gift_feed',
     'promise_kept',
     'quality_companionship',
+    'supportive_feedback',
+    'friendly_gesture',
+    'compliment',
+    'praise',
+    'playful_banter',
 }
 AFFINITY_NEGATIVE_EVENT_TAGS = {
     'hurtful_words',

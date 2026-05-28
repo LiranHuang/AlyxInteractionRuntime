@@ -40,26 +40,15 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
         tmp.cleanup()
 
 
-def test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict():
+def test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
-        ordinary_supportive = ups.apply_affinity_delta(
-            user_id='10002',
-            delta=1,
-            confidence=0.99,
-            reason_tag='supportive_feedback',
-            reason='普通安慰和游戏表现评价',
-            group_id='g1',
-            message_id='m-supportive-feedback',
-        )
-        assert ordinary_supportive == {'updated': False, 'reason': 'ordinary_positive_tag'}
-
         low_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.79,
-            reason_tag='trust_build',
-            reason='低于前期放宽阈值的正向互动',
+            confidence=0.69,
+            reason_tag='helpful_action',
+            reason='低于下调后通用阈值的正向互动',
             group_id='g1',
             message_id='m-low-positive',
             event_type='relationship_positive',
@@ -68,30 +57,43 @@ def test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_p
         profile = ups.load_user_profile('10002')
         assert profile['affinity']['score'] == 50
 
-        relaxed_positive = ups.apply_affinity_delta(
+        supportive_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.80,
-            reason_tag='trust_build',
-            reason='前期剧情关键互动，达到放宽阈值',
+            confidence=0.70,
+            reason_tag='supportive_feedback',
+            reason='带上下文的真诚安慰和支持',
             group_id='g1',
-            message_id='m-relaxed-positive',
+            message_id='m-supportive-feedback',
             event_type='relationship_positive',
         )
-        assert relaxed_positive['updated'] is True
-        assert relaxed_positive['new_score'] == 51
+        assert supportive_positive['updated'] is True
+        assert supportive_positive['new_score'] == 51
 
-        strict_positive = ups.apply_affinity_delta(
+        warm_gesture_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.84,
-            reason_tag='helpful_action',
-            reason='不在放宽白名单，仍按原阈值处理',
+            confidence=0.70,
+            reason_tag='friendly_gesture',
+            reason='自然友好的摸摸头互动',
             group_id='g1',
-            message_id='m-strict-positive',
+            message_id='m-friendly-gesture',
             event_type='relationship_positive',
         )
-        assert strict_positive == {'updated': False, 'reason': 'zero_delta'}
+        assert warm_gesture_positive['updated'] is True
+        assert warm_gesture_positive['new_score'] == 52
+
+        image_only = ups.apply_affinity_delta(
+            user_id='10002',
+            delta=1,
+            confidence=0.99,
+            reason_tag='image_reply',
+            reason='图片-only 反应不应刷好感',
+            group_id='g1',
+            message_id='m-image-only',
+            event_type='relationship_positive',
+        )
+        assert image_only == {'updated': False, 'reason': 'ordinary_positive_tag'}
 
         negative = ups.apply_affinity_delta(
             user_id='10002',
@@ -104,7 +106,7 @@ def test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_p
             event_type='relationship_negative',
         )
         assert negative['updated'] is True
-        assert negative['new_score'] == 50
+        assert negative['new_score'] == 51
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -290,7 +292,7 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
 
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
-    test_positive_affinity_uses_story_early_relaxed_confidence_but_keeps_other_paths_strict()
+    test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
