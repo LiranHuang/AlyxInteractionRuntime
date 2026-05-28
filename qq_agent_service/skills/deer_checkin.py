@@ -389,21 +389,37 @@ def _strip_at_text(text: str, ctx: dict[str, Any]) -> str:
     return re.sub(r'\s+', ' ', result).strip()
 
 
+def _strip_command_brackets(text: str) -> str:
+    clean = str(text or '').strip()
+    pairs = (('【', '】'), ('[', ']'), ('［', '］'))
+    changed = True
+    while changed and clean:
+        changed = False
+        for left, right in pairs:
+            if clean.startswith(left) and clean.endswith(right):
+                clean = clean[len(left):-len(right)].strip()
+                changed = True
+    return clean
+
+
 def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
     clean = _strip_at_text(text, ctx)
+    command_clean = _strip_command_brackets(clean)
     mentions = _extract_mentions(ctx)
-    if clean in SIGN_COMMANDS:
+    if command_clean in SIGN_COMMANDS:
         return {'kind': 'help_sign' if mentions else 'sign', 'mentions': mentions}
-    if clean in HELP_SIGN_COMMANDS:
+    if command_clean in HELP_SIGN_COMMANDS:
         return {'kind': 'help_sign', 'mentions': mentions}
-    if clean in CALENDAR_COMMANDS:
+    if command_clean in CALENDAR_COMMANDS:
         return {'kind': 'calendar', 'mentions': mentions}
-    if clean in RANK_COMMANDS:
+    if command_clean in RANK_COMMANDS:
         return {'kind': 'rank', 'mentions': mentions}
-    m = re.match(r'^(补🦌|补鹿)\s*([0-9]{1,2})$', clean)
+    if command_clean in MAKEUP_COMMANDS:
+        return {'kind': 'makeup_help', 'mentions': mentions}
+    m = re.match(r'^[【\[［]?\s*(补🦌|补鹿)\s*([0-9]{1,2})\s*[】\]］]?$', clean)
     if m:
         return {'kind': 'makeup', 'day': int(m.group(2)), 'mentions': mentions}
-    m = re.match(r'^(戒🦌|戒鹿|寸止)(?:\s*([0-9]{1,2}))?$', clean)
+    m = re.match(r'^(戒🦌|戒鹿|寸止)(?:\s*([0-9]{1,2}))?$', command_clean)
     if m:
         return {'kind': 'cancel', 'day': int(m.group(2) or _now().day), 'mentions': mentions}
     if clean in LOCK_COMMANDS:
@@ -1055,6 +1071,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return _calendar(group_id, target_id, target_name, dry_run=dry_run)
     if kind == 'rank':
         return {'handled': True, 'reply': _rank(group_id)}
+    if kind == 'makeup_help':
+        return {'handled': True, 'reply': f'补鹿要指定本月日期喵，例如：补鹿 {max(1, _now().day - 1)}'}
     if kind == 'makeup':
         gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
         if gate:
