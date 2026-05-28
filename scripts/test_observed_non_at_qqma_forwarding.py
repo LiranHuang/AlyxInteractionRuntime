@@ -225,6 +225,25 @@ def test_group_non_at_idle_force_submit_keeps_short_gate():
     assert skip['payload']['operator'] == '>'
 
 
+def test_group_non_at_idle_force_submit_audits_source_idle_seconds():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '一二三四五六七八九十一',
+            message_id='observed-idle-force-audit', display_name='Leon', raw_text='一二三四五六七八九十一',
+            observed_non_at=True,
+            observed_force_submit=True,
+            observed_force_submit_idle_seconds=180,
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    evt = next(e for e in events if e.get('event_type') == 'observed_non_at_idle_force_submit')
+    assert evt['payload']['idle_seconds'] == 180
+
+
 def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
@@ -695,7 +714,7 @@ def test_napcat_non_at_group_path_queues_eleven_chars():
     assert len(started) == 1
 
 
-def test_observed_idle_forward_loop_requires_more_than_150_seconds_and_long_text():
+def test_observed_idle_forward_loop_requires_more_than_180_seconds_and_long_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_idle_gate_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -760,12 +779,13 @@ def test_observed_idle_forward_loop_requires_more_than_150_seconds_and_long_text
     assert len(started) == 1
     assert started[0]['args'][0]['message_id'] == 'eligible-msg'
     assert started[0]['args'][1]['observed_force_submit'] is True
+    assert started[0]['args'][1]['observed_force_submit_idle_seconds'] == 180
     assert started[0]['args'][-2:] == (True, True)
     assert any(name == 'observed_non_at_idle_forward_skipped_short' for name, _ in events)
     assert not any(item['args'][0]['message_id'] == 'too-fresh-msg' for item in started)
     triggered = next(payload for name, payload in events if name == 'observed_non_at_idle_forward_triggered')
     assert triggered['message_id'] == 'eligible-msg'
-    assert triggered['idle_seconds'] == 150
+    assert triggered['idle_seconds'] == 180
 
 
 
@@ -944,6 +964,7 @@ if __name__ == '__main__':
     test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_ten_chars_is_not_submitted_to_qqma()
     test_group_non_at_forward_card_short_text_is_submitted_to_qqma()
+    test_group_non_at_idle_force_submit_audits_source_idle_seconds()
     test_group_non_at_pure_image_waits_for_same_user_text()
     test_observed_non_at_current_image_uses_image_tool_injection()
     test_observed_non_at_quoted_image_uses_reference_image_injection()

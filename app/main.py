@@ -47,6 +47,7 @@ from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
+from qq_agent_service.app.observed_forward_policy import OBSERVED_IDLE_FORWARD_MIN_CHARS, OBSERVED_IDLE_FORWARD_SECONDS  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -63,8 +64,6 @@ OBSERVED_IMAGE_HOLD_TTL_SECONDS = 300
 OBSERVED_IMAGE_HOLD_MAX = 200
 OBSERVED_IMAGE_HOLD_LOCK = threading.Lock()
 OBSERVED_IMAGE_HOLD: dict[tuple[str, str], dict[str, Any]] = {}
-OBSERVED_IDLE_FORWARD_SECONDS = 150
-OBSERVED_IDLE_FORWARD_MIN_CHARS = 10
 OBSERVED_IDLE_FORWARD_SCAN_SECONDS = 5
 OBSERVED_IDLE_FORWARD_LOCK = threading.Lock()
 OBSERVED_IDLE_FORWARD_LAST_BY_GROUP: dict[str, dict[str, Any]] = {}
@@ -233,6 +232,7 @@ def _observed_idle_forward_loop() -> None:
             body = item.get('body') if isinstance(item.get('body'), dict) else {}
             force_body = dict(body)
             force_body['observed_force_submit'] = True
+            force_body['observed_force_submit_idle_seconds'] = OBSERVED_IDLE_FORWARD_SECONDS
             audit('observed_non_at_idle_forward_triggered', {
                 'group_id': str(item.get('group_id') or ''),
                 'user_id': str(item.get('user_id') or ''),
@@ -1103,6 +1103,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         dry_run=staging_outbound_dry_run(),
         observed_non_at=observed_non_at,
         observed_force_submit=observed_force_submit or bool((body or {}).get('observed_force_submit', False)),
+        observed_force_submit_idle_seconds=int((body or {}).get('observed_force_submit_idle_seconds') or 0),
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:

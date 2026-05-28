@@ -28,6 +28,7 @@ from qq_agent_service.app.manager_core import build_memory_context, classify_tas
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
+from qq_agent_service.app.observed_forward_policy import OBSERVED_IDLE_FORWARD_SECONDS
 from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -1005,7 +1006,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=3)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, observed_force_submit: bool = False) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, observed_force_submit: bool = False, observed_force_submit_idle_seconds: int = 0) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
@@ -1227,7 +1228,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         else:
             audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 100 if has_forward_card else 10, 'forward_card': bool(has_forward_card)}})
         if observed_force_submit:
-            audit_events.append({'event_type': 'observed_non_at_idle_force_submit', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'idle_seconds': 60}})
+            idle_seconds = int(observed_force_submit_idle_seconds or OBSERVED_IDLE_FORWARD_SECONDS)
+            audit_events.append({'event_type': 'observed_non_at_idle_force_submit', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'idle_seconds': idle_seconds}})
         audit_events.extend(_submit_observed_non_at_to_qqma(
             content=cleaned,
             cleaned=cleaned,
