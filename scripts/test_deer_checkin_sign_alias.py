@@ -25,7 +25,7 @@ def test_seven_day_streak_bonus_is_seven_merit():
     assert amount == 8
 
 
-def test_calendar_renders_makeup_cost_tip(tmp_path):
+def test_calendar_renders_image(tmp_path):
     original_image_dir = deer_checkin.IMAGE_DIR
     try:
         deer_checkin.IMAGE_DIR = tmp_path
@@ -35,6 +35,16 @@ def test_calendar_renders_makeup_cost_tip(tmp_path):
         deer_checkin.IMAGE_DIR = original_image_dir
     assert path.exists()
     assert path.stat().st_size > 0
+
+
+def test_calendar_message_sends_makeup_hint_after_image():
+    segments = deer_checkin._calendar_message_segments('10001', 'Alice', '/tmp/calendar.png')
+    assert [seg['type'] for seg in segments] == ['at', 'text', 'image', 'text']
+    assert segments[0]['data']['qq'] == '10001'
+    assert 'Alice 的鹿管日历' in segments[1]['data']['text']
+    assert segments[2]['data']['file'] == '/tmp/calendar.png'
+    assert segments[3]['data']['text'].startswith('\n【补鹿】')
+    assert '补鹿 15' in segments[3]['data']['text']
 
 
 def test_makeup_deducts_five_merit(tmp_path):
@@ -99,10 +109,11 @@ if __name__ == '__main__':
     test_signin_alias_with_mention_parses_as_help_sign()
     test_help_text_lists_signin_alias()
     test_seven_day_streak_bonus_is_seven_merit()
+    test_calendar_message_sends_makeup_hint_after_image()
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory() as d:
-        test_calendar_renders_makeup_cost_tip(Path(d))
+        test_calendar_renders_image(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_makeup_deducts_five_merit(Path(d))
     with tempfile.TemporaryDirectory() as d:

@@ -21,7 +21,7 @@ from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_wallet import MeritError
-from qq_agent_service.app.outbound_service import send_group_image
+from qq_agent_service.app.outbound_service import send_group_segments
 from qq_agent_service.app.time_service import beijing_now
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -746,11 +746,9 @@ def _render_calendar(group_id: str, user_id: str, user: dict[str, Any], target_m
                 if days.get(day, 1) > 1:
                     draw.text((x + 76, y + 42), f'x{days[day]}', fill=(144, 62, 47, 255), font=tiny_font)
 
-    _rounded(draw, (82, 642, 878, 692), 14, (255, 244, 230, 230), None)
+    _rounded(draw, (82, 642, 878, 672), 14, (255, 244, 230, 230), None)
     tip = _stable_tip(ALYX_SIGNED_TIPS if today in days else ALYX_UNSIGNED_TIPS, user_id=user_id, month_key=key, signed_count=month_total)
     draw.text((110, 647), tip, fill=(132, 82, 56, 255), font=small_font)
-    makeup_tip = f'【补鹿】消耗{MAKEUP_MERIT_COST}功勋补签一次，如 [补鹿 15]'
-    draw.text((110, 671), makeup_tip, fill=(132, 82, 56, 255), font=small_font)
 
     try:
             draw.text((772, 526), '🌲', font=_emoji_font(160), embedded_color=True)
@@ -982,6 +980,20 @@ def _rank(group_id: str) -> str:
     return '\n'.join(lines)
 
 
+def _calendar_makeup_hint() -> str:
+    return f'【补鹿】消耗{MAKEUP_MERIT_COST}功勋补签一次，如 [补鹿 15]'
+
+
+def _calendar_message_segments(target_id: str, target_name: str, image_path: str) -> list[dict[str, Any]]:
+    name = str(target_name or target_id or '').strip() or str(target_id or '')
+    return [
+        {'type': 'at', 'data': {'qq': str(target_id or '')}},
+        {'type': 'text', 'data': {'text': f' {name} 的鹿管日历喵：\n'}},
+        {'type': 'image', 'data': {'file': str(image_path or '')}},
+        {'type': 'text', 'data': {'text': f'\n{_calendar_makeup_hint()}'}},
+    ]
+
+
 def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool) -> dict[str, Any]:
     with _StateLock():
         data = _load_unlocked()
@@ -992,10 +1004,10 @@ def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool)
         user_copy = json.loads(json.dumps(user, ensure_ascii=False))
     audit('deer_calendar_render_started', group_id=safe_group_id(group_id), user_id=safe_user_id(target_id))
     path = _render_calendar(group_id, target_id, user_copy)
-    caption = f'{user_copy.get("name") or target_id} 的鹿管日历喵：'
     if dry_run:
-        return {'handled': True, 'reply': f'[dry_run] 已生成鹿管日历：{path}'}
-    res = send_group_image(group_id, str(path), text=caption, source='deer_checkin')
+        return {'handled': True, 'reply': f'[dry_run] 已生成鹿管日历：{path}\n{_calendar_makeup_hint()}'}
+    segments = _calendar_message_segments(target_id, str(user_copy.get('name') or target_name or target_id), str(path))
+    res = send_group_segments(group_id, segments, source='deer_checkin')
     audit('deer_calendar_send_result', group_id=safe_group_id(group_id), user_id=safe_user_id(target_id), success=bool(res.get('success')), result=preview_text(str(res), 300))
     if not res.get('success'):
         return {'handled': True, 'reply': '日历图生成好了，但发送图片失败了喵。'}
