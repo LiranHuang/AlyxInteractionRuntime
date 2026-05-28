@@ -87,6 +87,11 @@ class NapCatClientService:
         audit('napcat_set_group_special_title_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), title=preview_text(title, 40), duration_seconds=int(duration_seconds))
         return self.call_api('set_group_special_title', {'group_id': int(group_id), 'user_id': int(user_id), 'special_title': str(title or ''), 'duration': int(duration_seconds)})
 
+    def set_group_ban(self, group_id: str | int, user_id: str | int, duration_seconds: int) -> dict[str, Any]:
+        duration = max(0, int(duration_seconds or 0))
+        audit('napcat_set_group_ban_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), duration_seconds=duration)
+        return self.call_api('set_group_ban', {'group_id': int(group_id), 'user_id': int(user_id), 'duration': duration})
+
     def get_group_member_info(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
         return self.call_api('get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': bool(no_cache)})
 

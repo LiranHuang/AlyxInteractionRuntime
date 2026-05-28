@@ -48,6 +48,7 @@ from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app.observed_forward_policy import OBSERVED_IDLE_FORWARD_MIN_CHARS, OBSERVED_IDLE_FORWARD_SECONDS  # type: ignore
+from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -1533,6 +1534,20 @@ async def napcat_webhook(request: Request):
     nickname = str(metadata.get('sender_nickname', '') or metadata.get('nickname', '') or '').strip()
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
     sender_role = str(metadata.get('sender_role', '') or metadata.get('role', '') or '').strip()
+    if scene == 'group':
+        spam_guard_result = check_and_apply_group_spam_guard(
+            group_id=str(group_id or ''),
+            user_id=str(user_id or ''),
+            text=str(clean_content or raw_text or ''),
+            message_id=str(envelope.get('message_id', '') or ''),
+            message_segments=message_segments,
+            sender_role=sender_role,
+            self_id=self_id,
+            dry_run=staging_outbound_dry_run(),
+        )
+        if bool(spam_guard_result.get('handled')):
+            audit('inbound_group_spam_guard_handled', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'action': str(spam_guard_result.get('action') or ''), 'reason': str(spam_guard_result.get('reason') or '')})
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'spam_guard', 'spam_guard': {'action': spam_guard_result.get('action'), 'reason': spam_guard_result.get('reason')}})
     group_memory_recorded = False
     if scene == 'group':
         try:
