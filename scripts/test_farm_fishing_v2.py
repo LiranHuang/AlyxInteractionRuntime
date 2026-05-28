@@ -389,11 +389,11 @@ def _fishing_fixture_sell_value(name: str) -> int:
     return max(1, int(round(base_values[base] * ironblood_farm.QUALITY_MULTIPLIER.get(quality, 1.0))))
 
 
-def test_recent_fishing_flow_matches_planting_energy_baseline() -> None:
+def test_recent_fishing_flow_matches_five_coin_energy_target() -> None:
     # Regression fixture from the 2026-05-27/29 balance audit: 129 effective
     # fishing actions, 80 coins of bait/chum cost, and the observed catch mix.
-    # Keep the balanced main table near the planting flow instead of adding
-    # per-command bonus side paths.
+    # Keep the balanced main table near the requested 5-coin/action net target
+    # instead of adding per-command bonus or penalty side paths.
     observed_catches = {
         '优质装甲鲟鱼': 1,
         '优质铁血锦鲤': 3,
@@ -426,7 +426,7 @@ def test_recent_fishing_flow_matches_planting_energy_baseline() -> None:
     energy_cost = int(ironblood_farm.SHOP['活力饮料']['price'])
     gross = sum(_fishing_fixture_sell_value(name) * count for name, count in observed_catches.items())
     net_per_action = (gross - consumable_cost - action_count * energy_cost) / action_count
-    assert 9.0 <= net_per_action <= 12.0
+    assert 4.75 <= net_per_action <= 5.25
 
 
 def test_fishing_empty_catch_is_separate_no_reward_result() -> None:
@@ -624,6 +624,7 @@ if __name__ == '__main__':
     test_farm_shop_uses_inventory_template_with_icons()
     test_furniture_shop_uses_inventory_template_with_icons()
     test_no_bait_fishing_has_lower_fish_probability()
+    test_recent_fishing_flow_matches_five_coin_energy_target()
     test_fishing_empty_catch_is_separate_no_reward_result()
     test_fishing_chum_consumes_one_bait_and_stacks_with_bait_buff()
     test_fishing_chum_specs_change_probabilities_without_new_drop_table()

@@ -152,17 +152,17 @@ CROP_BY_NAME = {str(item['name']): item for item in CROPS}
 SEED_NAMES = {f'{name}种子' for name in CROP_BY_NAME}
 STARTER_SEEDS = {'小麦种子': 3, '土豆种子': 2}
 FISH = [
-    {'name': '鲫鱼', 'value': 10, 'weight': 26}, {'name': '鲤鱼', 'value': 12, 'weight': 22},
-    {'name': '鲈鱼', 'value': 14, 'weight': 16}, {'name': '鳗鱼', 'value': 18, 'weight': 8},
-    {'name': '锦鲤', 'value': 22, 'weight': 4}, {'name': '银鳞鱼', 'value': 27, 'weight': 3},
-    {'name': '铁血锦鲤', 'value': 45, 'weight': 1}, {'name': '装甲鲟鱼', 'value': 51, 'weight': 1},
+    {'name': '鲫鱼', 'value': 7, 'weight': 26}, {'name': '鲤鱼', 'value': 9, 'weight': 22},
+    {'name': '鲈鱼', 'value': 11, 'weight': 16}, {'name': '鳗鱼', 'value': 14, 'weight': 8},
+    {'name': '锦鲤', 'value': 16, 'weight': 4}, {'name': '银鳞鱼', 'value': 20, 'weight': 3},
+    {'name': '铁血锦鲤', 'value': 34, 'weight': 1}, {'name': '装甲鲟鱼', 'value': 38, 'weight': 1},
 ]
 FISH_KING_CHANCE = 0.01
 SEASONAL_FISH_KINGS = {
-    'spring': {'name': '春潮鱼王', 'value': 110, 'season': '春季'},
-    'summer': {'name': '炎夏鱼王', 'value': 110, 'season': '夏季'},
-    'autumn': {'name': '秋汛鱼王', 'value': 110, 'season': '秋季'},
-    'winter': {'name': '寒渊鱼王', 'value': 110, 'season': '冬季'},
+    'spring': {'name': '春潮鱼王', 'value': 90, 'season': '春季'},
+    'summer': {'name': '炎夏鱼王', 'value': 90, 'season': '夏季'},
+    'autumn': {'name': '秋汛鱼王', 'value': 90, 'season': '秋季'},
+    'winter': {'name': '寒渊鱼王', 'value': 90, 'season': '冬季'},
 }
 FISH_KING_NAMES = {str(item['name']) for item in SEASONAL_FISH_KINGS.values()}
 FISH_KING_VALUES = {str(item['name']): int(item['value']) for item in SEASONAL_FISH_KINGS.values()}
@@ -300,7 +300,7 @@ CROP_PLANTING_LEVEL_UNLOCKS = {
     '银叶白菜': 8,
     '黄金麦穗': 10,
 }
-PROCESSED_PRODUCTS = {'军需面包': 40, '番茄鱼汤': 40, '战地炖菜': 47, '锦鲤便当': 58, '丰收餐包': 109, '军需饭团': 44, '胡萝卜浓汤': 64, '甜菜糖浆': 56, '铁血豆罐头': 84, '草莓果酱': 86, '突击口粮': 206}
+PROCESSED_PRODUCTS = {'军需面包': 40, '番茄鱼汤': 35, '战地炖菜': 47, '锦鲤便当': 50, '丰收餐包': 109, '军需饭团': 44, '胡萝卜浓汤': 64, '甜菜糖浆': 56, '铁血豆罐头': 84, '草莓果酱': 86, '突击口粮': 206}
 PROCESS_RECIPES = {
     '军需面包': {'level': 1, 'req': {'小麦': 2}, 'out': {'军需面包': 1}},
     '番茄鱼汤': {'level': 1, 'req': {'番茄': 1, '鲫鱼': 1}, 'out': {'番茄鱼汤': 1}},
