@@ -67,6 +67,17 @@ def test_new_crops_and_processing_chains_are_registered() -> None:
         assert product in ironblood_farm.PROCESSED_PRODUCTS
 
 
+def test_crops_sell_above_seed_plus_energy_cost() -> None:
+    energy_cost = int(ironblood_farm.SHOP['活力饮料']['price'])
+    for crop in ironblood_farm.CROPS:
+        name = str(crop['name'])
+        seed = ironblood_farm.SHOP[f'{name}种子']
+        seed_unit_cost = int(seed['price']) / int(seed['count'])
+        assert int(crop['value']) > seed_unit_cost + energy_cost, name
+    for crop_name, mutation in ironblood_farm.CROP_MUTATIONS.items():
+        assert int(mutation['value']) > int(ironblood_farm.CROP_BY_NAME[crop_name]['value']), crop_name
+
+
 def test_processed_products_sell_above_materials_plus_energy_cost() -> None:
     base_values = {str(item['name']): int(item['value']) for item in ironblood_farm.CROPS}
     base_values.update({str(item['name']): int(item['value']) for item in ironblood_farm.FISH})
@@ -143,9 +154,9 @@ def test_military_bean_return_is_not_top_crop_outlier() -> None:
         seed_cost = int(seed['price']) / int(seed['count'])
         return (int(ironblood_farm.CROP_BY_NAME[crop]['value']) - seed_cost) / seed_cost
 
-    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 7
+    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 23
     assert roi('军需豆') < roi('甜菜')
-    assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 25
+    assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 35
 
 
 def test_care_speedup_is_five_percent_per_action() -> None:
@@ -904,6 +915,7 @@ if __name__ == '__main__':
     test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment()
     test_weather_panel_layout_keeps_long_description_inside_box()
     test_new_crops_and_processing_chains_are_registered()
+    test_crops_sell_above_seed_plus_energy_cost()
     test_processed_products_sell_above_materials_plus_energy_cost()
     test_processing_profit_floor_increases_by_recipe_level()
     test_rotation_and_continuous_crop_state()

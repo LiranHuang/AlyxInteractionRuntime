@@ -128,13 +128,13 @@ TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(
 DEX_DISPLAY_KINDS = ('作物', '变异作物', '加工品', '鱼类', '杂物')
 
 CROPS = [
-    {'name': '小麦', 'value': 2, 'weight': 24}, {'name': '土豆', 'value': 2, 'weight': 20},
-    {'name': '番茄', 'value': 4, 'weight': 16}, {'name': '玉米', 'value': 5, 'weight': 14},
-    {'name': '南瓜', 'value': 7, 'weight': 8}, {'name': '草莓', 'value': 10, 'weight': 6},
-    {'name': '铁血辣椒', 'value': 14, 'weight': 3}, {'name': '银叶白菜', 'value': 19, 'weight': 2},
-    {'name': '黄金麦穗', 'value': 36, 'weight': 1},
-    {'name': '水稻', 'value': 4, 'weight': 14}, {'name': '胡萝卜', 'value': 5, 'weight': 12},
-    {'name': '甜菜', 'value': 7, 'weight': 9}, {'name': '军需豆', 'value': 7, 'weight': 7},
+    {'name': '小麦', 'value': 14, 'weight': 24}, {'name': '土豆', 'value': 14, 'weight': 20},
+    {'name': '番茄', 'value': 16, 'weight': 16}, {'name': '玉米', 'value': 17, 'weight': 14},
+    {'name': '南瓜', 'value': 22, 'weight': 8}, {'name': '草莓', 'value': 25, 'weight': 6},
+    {'name': '铁血辣椒', 'value': 34, 'weight': 3}, {'name': '银叶白菜', 'value': 42, 'weight': 2},
+    {'name': '黄金麦穗', 'value': 65, 'weight': 1},
+    {'name': '水稻', 'value': 16, 'weight': 14}, {'name': '胡萝卜', 'value': 17, 'weight': 12},
+    {'name': '甜菜', 'value': 20, 'weight': 9}, {'name': '军需豆', 'value': 23, 'weight': 7},
 ]
 CROP_GROW_MINUTES = {
     '小麦': 30, '土豆': 45, '番茄': 60, '玉米': 90, '南瓜': 135,
@@ -293,7 +293,7 @@ CROP_PLANTING_LEVEL_UNLOCKS = {
     '银叶白菜': 8,
     '黄金麦穗': 10,
 }
-PROCESSED_PRODUCTS = {'军需面包': 16, '番茄鱼汤': 17, '战地炖菜': 23, '锦鲤便当': 24, '丰收餐包': 61, '军需饭团': 20, '胡萝卜浓汤': 28, '甜菜糖浆': 30, '铁血豆罐头': 40, '草莓果酱': 43, '突击口粮': 112}
+PROCESSED_PRODUCTS = {'军需面包': 40, '番茄鱼汤': 29, '战地炖菜': 47, '锦鲤便当': 36, '丰收餐包': 109, '军需饭团': 44, '胡萝卜浓汤': 64, '甜菜糖浆': 56, '铁血豆罐头': 84, '草莓果酱': 86, '突击口粮': 206}
 PROCESS_RECIPES = {
     '军需面包': {'level': 1, 'req': {'小麦': 2}, 'out': {'军需面包': 1}},
     '番茄鱼汤': {'level': 1, 'req': {'番茄': 1, '鲫鱼': 1}, 'out': {'番茄鱼汤': 1}},
@@ -308,14 +308,14 @@ PROCESS_RECIPES = {
     '突击口粮': {'level': 3, 'req': {'军需饭团': 1, '铁血豆罐头': 1, '甜菜糖浆': 1}, 'out': {'突击口粮': 1}},
 }
 CROP_MUTATIONS = {
-    '小麦': {'name': '金芒小麦', 'value': 11},
-    '玉米': {'name': '爆裂玉米', 'value': 14},
-    '南瓜': {'name': '巨型南瓜', 'value': 24},
-    '草莓': {'name': '水晶草莓', 'value': 29},
-    '水稻': {'name': '月光稻', 'value': 18},
-    '胡萝卜': {'name': '装甲胡萝卜', 'value': 20},
-    '甜菜': {'name': '赤晶甜菜', 'value': 23},
-    '军需豆': {'name': '铁血军需豆', 'value': 25},
+    '小麦': {'name': '金芒小麦', 'value': 22},
+    '玉米': {'name': '爆裂玉米', 'value': 26},
+    '南瓜': {'name': '巨型南瓜', 'value': 34},
+    '草莓': {'name': '水晶草莓', 'value': 38},
+    '水稻': {'name': '月光稻', 'value': 24},
+    '胡萝卜': {'name': '装甲胡萝卜', 'value': 26},
+    '甜菜': {'name': '赤晶甜菜', 'value': 30},
+    '军需豆': {'name': '铁血军需豆', 'value': 35},
 }
 MUTATION_VALUES = {str(v['name']): int(v['value']) for v in CROP_MUTATIONS.values()}
 CROP_ROTATION_FAMILIES = {
