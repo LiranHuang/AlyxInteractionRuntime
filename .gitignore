@@ -6,3 +6,4 @@ state/
 **/logs/
 **/state/
 *.pyc
+*:Zone.Identifier

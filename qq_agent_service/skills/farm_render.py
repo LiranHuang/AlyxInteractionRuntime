@@ -38,10 +38,17 @@ _HOUSE_STAGE_BG = {
     5: _BG_DIR / 'house_stage_5.jpg',
 }
 _ENV_BG_DIRS = {
-    'valley': _BG_DIR / 'env_valley_v2',
+    'valley': _BG_DIR / 'env_valley_v3',
     'river': _BG_DIR / 'env_river_v2',
     'plains': _BG_DIR / 'env_plains_v2',
 }
+_VALLEY_V3_PERIOD_LABELS = {
+    'morning': '早晨',
+    'noon': '中午',
+    'evening': '黄昏',
+    'night': '夜晚',
+}
+_VALLEY_V3_CLOUDY_WEATHERS = {'小雨', '暴雨', '大风', '寒潮'}
 _FISHING_SPOT_BG_DIR = _BG_DIR / 'fishing_spots'
 _FISHING_SCENE_TERRAINS = {
     'pond': 'valley',
@@ -84,7 +91,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v46'
+RENDER_VERSION = 'v47'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -547,16 +554,27 @@ def _normalise_time_period(value: str) -> str:
     return text if text in _TIME_PERIODS else _current_time_period()
 
 
+def _valley_v3_bg_candidates(level: int, weather: str, period: str) -> list[Path]:
+    label = '阴天' if str(weather or '').strip() in _VALLEY_V3_CLOUDY_WEATHERS else _VALLEY_V3_PERIOD_LABELS.get(period, '中午')
+    env_dir = _ENV_BG_DIRS['valley']
+    return [
+        env_dir / f'lv{level}山谷农场{label}.png',
+        env_dir / f'lv{level}山谷农场中午.png',
+        env_dir / 'lv1山谷农场中午.png',
+    ]
+
+
 def _stage_bg_path(house_level: int, weather: str = '', terrain: str = 'valley', time_period: str = '') -> Path:
     level = max(1, min(5, int(house_level or 1)))
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
     if terrain_key in _ENV_BG_DIRS:
         env_dir = _ENV_BG_DIRS[terrain_key]
-        candidates = []
-        candidates.append(env_dir / f'house_stage_{level}_{period}.jpg')
-        candidates.append(env_dir / f'house_stage_{level}_noon.jpg')
-        candidates.append(env_dir / f'house_stage_{level}.jpg')
+        candidates = _valley_v3_bg_candidates(level, weather, period) if terrain_key == 'valley' else [
+            env_dir / f'house_stage_{level}_{period}.jpg',
+            env_dir / f'house_stage_{level}_noon.jpg',
+            env_dir / f'house_stage_{level}.jpg',
+        ]
         for candidate in candidates:
             if candidate.exists():
                 return candidate
