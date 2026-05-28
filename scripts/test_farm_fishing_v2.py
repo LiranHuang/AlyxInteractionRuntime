@@ -381,6 +381,54 @@ def test_no_bait_fishing_has_lower_fish_probability() -> None:
     assert round(1 - bait_junk, 3) == 0.825
 
 
+def _fishing_fixture_sell_value(name: str) -> int:
+    base_values = {str(item['name']): int(item['value']) for item in ironblood_farm.FISH + ironblood_farm.JUNK}
+    base_values.update(ironblood_farm.FISH_KING_VALUES)
+    quality, base = ironblood_farm._split_quality_name(name)
+    assert base in base_values, name
+    return max(1, int(round(base_values[base] * ironblood_farm.QUALITY_MULTIPLIER.get(quality, 1.0))))
+
+
+def test_recent_fishing_flow_matches_planting_energy_baseline() -> None:
+    # Regression fixture from the 2026-05-27/29 balance audit: 129 effective
+    # fishing actions, 80 coins of bait/chum cost, and the observed catch mix.
+    # Keep the balanced main table near the planting flow instead of adding
+    # per-command bonus side paths.
+    observed_catches = {
+        '优质装甲鲟鱼': 1,
+        '优质铁血锦鲤': 3,
+        '优质银鳞鱼': 1,
+        '优质锦鲤': 4,
+        '优质鲈鱼': 3,
+        '优质鲤鱼': 2,
+        '优质鲫鱼': 1,
+        '优质鳗鱼': 2,
+        '旧战报': 1,
+        '旧靴子': 10,
+        '极品鲫鱼': 1,
+        '炎夏鱼王': 2,
+        '精品铁血锦鲤': 3,
+        '精品锦鲤': 1,
+        '精品鲫鱼': 1,
+        '螺丝': 13,
+        '补给箱': 8,
+        '装甲鲟鱼': 6,
+        '铁血锦鲤': 3,
+        '银鳞鱼': 6,
+        '锦鲤': 15,
+        '鲈鱼': 9,
+        '鲤鱼': 12,
+        '鲫鱼': 15,
+        '鳗鱼': 1,
+    }
+    action_count = 129
+    consumable_cost = 80
+    energy_cost = int(ironblood_farm.SHOP['活力饮料']['price'])
+    gross = sum(_fishing_fixture_sell_value(name) * count for name, count in observed_catches.items())
+    net_per_action = (gross - consumable_cost - action_count * energy_cost) / action_count
+    assert 9.0 <= net_per_action <= 12.0
+
+
 def test_fishing_empty_catch_is_separate_no_reward_result() -> None:
     original_apply = ironblood_farm.warehouse_apply_changes
     original_random = ironblood_farm.random.SystemRandom
