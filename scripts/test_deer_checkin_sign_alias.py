@@ -43,8 +43,7 @@ def test_calendar_message_sends_makeup_hint_after_image():
     assert segments[0]['data']['qq'] == '10001'
     assert 'Alice 的鹿管日历' in segments[1]['data']['text']
     assert segments[2]['data']['file'] == '/tmp/calendar.png'
-    assert segments[3]['data']['text'].startswith('\n【补鹿】')
-    assert '补鹿 15' in segments[3]['data']['text']
+    assert segments[3]['data']['text'] == '\n【补鹿】消耗5功勋补签，指令[补鹿 15]'
 
 
 def test_makeup_deducts_five_merit(tmp_path):

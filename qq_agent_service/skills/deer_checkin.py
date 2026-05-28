@@ -981,7 +981,7 @@ def _rank(group_id: str) -> str:
 
 
 def _calendar_makeup_hint() -> str:
-    return f'【补鹿】消耗{MAKEUP_MERIT_COST}功勋补签一次，如 [补鹿 15]'
+    return f'【补鹿】消耗{MAKEUP_MERIT_COST}功勋补签，指令[补鹿 15]'
 
 
 def _calendar_message_segments(target_id: str, target_name: str, image_path: str) -> list[dict[str, Any]]:
