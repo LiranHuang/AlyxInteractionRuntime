@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v50'
+RENDER_VERSION = 'v52'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -508,11 +508,11 @@ def _draw_weather_icon_on_tv(img, weather: str, box: tuple[int, int, int, int]) 
 
 
 def _farm_tv_row_boxes() -> list[tuple[int, int, int, int]]:
-    return [(96, 78, 414, 168), (96, 185, 414, 274), (96, 291, 414, 380)]
+    return [(96, 36, 440, 146), (96, 158, 440, 268), (96, 281, 440, 390)]
 
 
 def _farm_tv_caption_box() -> tuple[int, int, int, int]:
-    return (94, 404, 760, 448)
+    return (94, 410, 805, 475)
 
 
 def _farm_tv_hash(weather_rows: list[dict[str, str]], headline: str, host_lines: list[str], footer: str) -> str:
@@ -541,8 +541,8 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
 
     # The image-generated asset owns the TV frame, screen, weather cards, studio, and host art.
     # The renderer only fills dynamic broadcast text/icons into the blank screen regions.
-    title_font = _font(21)
-    d.text((86, 46), title_text, font=title_font, fill=(255, 236, 172), stroke_width=2, stroke_fill=(60, 35, 18))
+    title_font = _font(17)
+    d.text((486, 26), title_text, font=title_font, fill=(255, 236, 172), stroke_width=2, stroke_fill=(60, 35, 18))
 
     for idx, row in enumerate(clean_rows[:3]):
         box = _farm_tv_row_boxes()[idx]
@@ -555,11 +555,11 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
         icon_box = (box[0] + 12, box[1] + 14, box[0] + 74, box[1] + 76)
         _draw_weather_icon_on_tv(img, weather, icon_box)
         text_x = box[0] + 92
-        d.text((text_x, box[1] + 10), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
-        d.text((text_x, box[1] + 34), f'{weather}｜{bonus}', font=_font(15), fill=(108, 61, 32), stroke_width=1, stroke_fill=(255, 239, 197))
+        d.text((text_x, box[1] + 14), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
+        d.text((text_x, box[1] + 42), f'{weather}｜{bonus}', font=_font(15), fill=(108, 61, 32), stroke_width=1, stroke_fill=(255, 239, 197))
         desc_line = '｜'.join(x for x in (desc, festival) if x)
         for line_idx, line in enumerate(_wrap_text_by_width(d, desc_line, _font(12), box[2] - text_x - 12, max_lines=2, stroke_width=0)):
-            d.text((text_x, box[1] + 57 + line_idx * 15), line, font=_font(12), fill=(75, 65, 46))
+            d.text((text_x, box[1] + 67 + line_idx * 15), line, font=_font(12), fill=(75, 65, 46))
 
     caption_box = _farm_tv_caption_box()
     caption_lines = host_text[:2]
