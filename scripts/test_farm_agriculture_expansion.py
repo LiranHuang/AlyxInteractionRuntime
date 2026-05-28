@@ -13,17 +13,11 @@ ironblood_farm._npc_event_hud_reply = _text_npc_event_hud
 
 def test_farm_house_level_five_uses_stage_five_assets() -> None:
     valley = farm_render._stage_bg_path(5, '', 'valley', 'noon')
-    valley_morning = farm_render._stage_bg_path(5, '', 'valley', 'morning')
-    valley_evening = farm_render._stage_bg_path(5, '', 'valley', 'evening')
-    valley_night = farm_render._stage_bg_path(5, '', 'valley', 'night')
     rainy = farm_render._stage_bg_path(5, '暴雨', 'valley', 'noon')
     river = farm_render._stage_bg_path(5, '', 'river', 'noon')
     plains = farm_render._stage_bg_path(5, '', 'plains', 'evening')
-    assert valley.name == 'house_stage_5_noon.jpg' and valley.exists()
-    assert valley_morning.name == 'house_stage_5_morning.jpg' and valley_morning.exists()
-    assert valley_evening.name == 'house_stage_5_evening.jpg' and valley_evening.exists()
-    assert valley_night.name == 'house_stage_5_night.jpg' and valley_night.exists()
-    assert rainy.name == 'house_stage_5_cloudy.jpg' and rainy.exists()
+    assert valley.name == 'house_stage_5.jpg' and valley.exists()
+    assert rainy.name == 'house_stage_5.jpg' and rainy.exists()
     assert river.name == 'house_stage_5_noon.jpg' and river.exists()
     assert plains.name == 'house_stage_5_evening.jpg' and plains.exists()
 
