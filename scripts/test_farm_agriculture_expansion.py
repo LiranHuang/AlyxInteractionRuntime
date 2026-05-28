@@ -185,6 +185,35 @@ def test_uninitialized_farm_routes_to_terrain_selection(tmp_path) -> None:
         ironblood_farm.LOCK_PATH = original_lock_path
 
 
+
+def test_new_farm_selection_passes_center_newbie_guide(tmp_path) -> None:
+    original_state_path = ironblood_farm.STATE_PATH
+    original_lock_path = ironblood_farm.LOCK_PATH
+    original_render = ironblood_farm.render_farm_status_image
+    captured: dict = {}
+    try:
+        ironblood_farm.STATE_PATH = tmp_path / 'ironblood_farm.json'
+        ironblood_farm.LOCK_PATH = tmp_path / 'ironblood_farm.lock'
+
+        def fake_render(**kwargs):
+            captured.update(kwargs)
+            return '/tmp/farm-newbie-guide.jpg'
+
+        ironblood_farm.render_farm_status_image = fake_render
+        ctx = {'user_id': 'new-guide-user', 'nickname': 'GuideNewbie', 'scene': 'private'}
+        selected = ironblood_farm.try_handle('选择农场地 河畔', ctx)
+    finally:
+        ironblood_farm.STATE_PATH = original_state_path
+        ironblood_farm.LOCK_PATH = original_lock_path
+        ironblood_farm.render_farm_status_image = original_render
+
+    assert selected and selected['reply'] == 'MEDIA:/tmp/farm-newbie-guide.jpg'
+    assert captured['terrain'] == 'river'
+    assert captured['game_info_lines'] == ['已选择：河畔']
+    assert captured['center_text_lines'][0] == '新手指引'
+    assert any('种田 小麦' in line for line in captured['center_text_lines'])
+
+
 def test_existing_farm_without_init_flag_is_not_forced_to_reselect(tmp_path) -> None:
     original_state_path = ironblood_farm.STATE_PATH
     original_lock_path = ironblood_farm.LOCK_PATH
@@ -909,6 +938,8 @@ if __name__ == '__main__':
     from pathlib import Path
     with tempfile.TemporaryDirectory() as d:
         test_uninitialized_farm_routes_to_terrain_selection(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_new_farm_selection_passes_center_newbie_guide(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_existing_farm_without_init_flag_is_not_forced_to_reselect(Path(d))
     test_farm_house_level_five_uses_stage_five_assets()

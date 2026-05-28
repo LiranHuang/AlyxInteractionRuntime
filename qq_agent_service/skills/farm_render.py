@@ -810,6 +810,40 @@ def _draw_line_panel(d, box: tuple[int, int, int, int], lines: list[str], *, fon
         _draw_fit_text(d, (text_x, text_y + idx * line_h), line, text_w, font_size, color, (21, 28, 22), stroke_width=1, min_size=11)
 
 
+def _draw_center_text_panel(d, lines: list[str]) -> None:
+    raw_lines = [str(x).strip() for x in (lines or []) if str(x).strip()]
+    if not raw_lines:
+        return
+    title_font = _font(22)
+    body_font = _font(17)
+    max_text_w = 390
+    wrapped: list[tuple[str, bool]] = []
+    for idx, raw in enumerate(raw_lines[:6]):
+        font = title_font if idx == 0 else body_font
+        max_lines = 1 if idx == 0 else max(1, 6 - len(wrapped))
+        for line in _wrap_text_by_width(d, raw, font, max_text_w, max_lines=max_lines, stroke_width=1):
+            wrapped.append((line, idx == 0))
+        if len(wrapped) >= 6:
+            break
+    if not wrapped:
+        return
+    widest = max((_text_size(d, line, title_font if is_title else body_font, stroke_width=1)[0] for line, is_title in wrapped), default=0)
+    panel_w = max(330, min(470, widest + 76))
+    line_h = 28
+    panel_h = max(96, 38 + len(wrapped) * line_h)
+    x0 = (_W - panel_w) // 2
+    y0 = (_H - panel_h) // 2 - 4
+    content = _draw_stardew_text_panel(d, (x0, y0, x0 + panel_w, y0 + panel_h))
+    text_x = content[0] + 18
+    text_w = max(120, content[2] - text_x - 18)
+    y = content[1] + 14
+    for line, is_title in wrapped:
+        font_size = 21 if is_title else 17
+        fill = (67, 38, 20) if is_title else (92, 52, 28)
+        _draw_fit_text(d, (text_x, y), line, text_w, font_size, fill, (255, 238, 190), stroke_width=1, min_size=12)
+        y += line_h
+
+
 def _draw_center_item_panel(img, d, panel: dict[str, Any]) -> None:
     if not isinstance(panel, dict) or not panel:
         return
@@ -873,6 +907,7 @@ def render_farm_status_image(
     npc_portrait_path: str = '',
     right_info_lines: list[str] | None = None,
     center_item_panel: dict[str, Any] | None = None,
+    center_text_lines: list[str] | None = None,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -882,7 +917,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or ''), str(right_info_lines or []), str(center_item_panel or {})] + [str(line or '') for line in (game_info_lines or [])[:8]]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or ''), str(right_info_lines or []), str(center_item_panel or {}), str(center_text_lines or [])] + [str(line or '') for line in (game_info_lines or [])[:8]]
     scarecrows = max(0, min(4, int(scarecrow_count or 0)))
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1023,6 +1058,8 @@ def render_farm_status_image(
     if equip_lines:
         _draw_line_panel(d, (_W - 338, (_H - 240) // 2, _W - 18, (_H + 240) // 2), equip_lines[:8], font_size=15, max_lines=8)
     _draw_center_item_panel(img, d, center_item_panel or {})
+    if not center_item_panel:
+        _draw_center_text_panel(d, list(center_text_lines or []))
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]
     if info_lines:

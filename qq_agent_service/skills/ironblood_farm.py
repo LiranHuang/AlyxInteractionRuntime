@@ -59,6 +59,13 @@ WITHDRAW_FARM_COIN_PER_MERIT = 100
 INITIAL_FARM_COINS = 20
 TERRAIN_SWITCH_COST = 999
 NEW_USER_FREE_TERRAIN_CHANGES = 2
+NEWBIE_FARM_GUIDE_LINES = [
+    '新手指引',
+    '农场商店：先买种子',
+    '种田 小麦：播种第一块田',
+    '收获：成熟后拿作物',
+    '钓鱼｜农场仓库｜农场帮助',
+]
 INITIAL_FIELDS = 1
 MAX_FIELDS = 6
 FIELD_BASE_COST = 100
@@ -1690,7 +1697,7 @@ def _player_status_text(u: dict[str, Any]) -> str:
     return f'{spec}Lv0'
 
 
-def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]) -> str:
+def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str], *, center_text_lines: list[str] | None = None) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
     try:
         media_path = render_farm_status_image(
@@ -1707,6 +1714,7 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
             energy_recover_text=_energy_next_recover_text(u),
             terrain=_terrain_key(u),
             game_info_lines=info_lines,
+            center_text_lines=list(center_text_lines or []),
             scarecrow_count=_scarecrow_count(u),
             player_status_text=_player_status_text(u),
             achievement_title=_title(u),
@@ -5225,7 +5233,12 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                     u['terrain'] = selected_key
                     u['terrain_free_changes'] = NEW_USER_FREE_TERRAIN_CHANGES
                     u['updated_at'] = beijing_iso()
-                    reply = _status(uid, u)
+                    reply = _farm_scene_hud_reply(
+                        uid,
+                        u,
+                        [f'已选择：{TERRAIN_LABELS[selected_key]}'],
+                        center_text_lines=NEWBIE_FARM_GUIDE_LINES,
+                    )
                 else:
                     if existing:
                         existing['name'] = name or existing.get('name') or uid
