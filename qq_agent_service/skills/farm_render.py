@@ -101,7 +101,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v47'
+RENDER_VERSION = 'v48'
 LIST_TEMPLATE_VERSION = 'v3'
 
 

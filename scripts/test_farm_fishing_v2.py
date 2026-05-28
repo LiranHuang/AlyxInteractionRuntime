@@ -568,6 +568,31 @@ def test_farm_rank_uses_template_with_top_five_per_board() -> None:
     assert all(count == 5 for count in sections.values())
 
 
+def test_fishing_scene_hud_forwards_cold_wave_to_global_render() -> None:
+    original_weather = ironblood_farm._weather
+    original_render = ironblood_farm.render_farm_status_image
+    captured = {}
+    try:
+        ironblood_farm._weather = lambda _date: ('寒潮', '稀有鱼出没，作物无额外加成。', 0, 2)
+        def fake_render(**kwargs):
+            captured.update(kwargs)
+            return '/tmp/fishing-cold-wave.jpg'
+        ironblood_farm.render_farm_status_image = fake_render
+        reply = _ORIGINAL_FISHING_SCENE_HUD_REPLY(
+            'u1',
+            {'name': 'Tester', 'energy': 5, 'buildings': {'农场小屋': 1}, 'farm_coins': 0, 'permanent': {}, 'skills': {}, 'stats': {}},
+            '池塘',
+            ['钓点：池塘'],
+        )
+    finally:
+        ironblood_farm._weather = original_weather
+        ironblood_farm.render_farm_status_image = original_render
+    assert reply == 'MEDIA:/tmp/fishing-cold-wave.jpg'
+    assert captured['weather'] == '寒潮'
+    assert captured['weather_desc'] == '稀有鱼出没，作物无额外加成。'
+    assert captured['draw_fields'] is False
+    assert 'fishing_spots' in captured['background_path']
+
 
 def test_fishing_spots_have_scene_design_and_reused_background_paths() -> None:
     from qq_agent_service.skills.farm_render import fishing_scene_background_path, fishing_scene_background_paths
@@ -604,5 +629,6 @@ if __name__ == '__main__':
     test_fishing_chum_specs_change_probabilities_without_new_drop_table()
     test_farm_rank_includes_fishing_boards()
     test_farm_rank_uses_template_with_top_five_per_board()
+    test_fishing_scene_hud_forwards_cold_wave_to_global_render()
     test_fishing_spots_have_scene_design_and_reused_background_paths()
     print('OK: farm fishing v2 verified')
