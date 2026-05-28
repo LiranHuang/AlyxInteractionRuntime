@@ -1,15 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
-import yaml
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 ACL_PATH = SERVICE_ROOT / 'state/acl.json'
-CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
 DEFAULT_MASTER = '534612161'
 ROLE_SYSTEM_MASTER = 'system_master'
 ROLE_LEADER = 'leader'
@@ -211,119 +208,28 @@ def extract_acl_target_from_segments(message_segments: list[dict] | None, self_i
     return None
 
 
-def parse_acl_command(content: str) -> tuple[str | None, str | None, str | None]:
+def parse_acl_command(content: str) -> tuple[str | None, str | None]:
     text = (content or '').strip()
     parts = text.split()
     if parts and parts[0] in {'干部列表', '干部天团'}:
-        return 'list', (parts[1] if len(parts) > 1 else None), None
+        return 'list', (parts[1] if len(parts) > 1 else None)
     if text == '授权团长':
-        return 'grant_leader', None, None
+        return 'grant_leader', None
     if text.startswith('授权团长 '):
-        return 'grant_leader', _extract_acl_target(text, '授权团长 '), None
+        return 'grant_leader', _extract_acl_target(text, '授权团长 ')
     if text == '授权副团长':
-        return 'grant_deputy', None, None
+        return 'grant_deputy', None
     if text.startswith('授权副团长 '):
-        return 'grant_deputy', _extract_acl_target(text, '授权副团长 '), None
+        return 'grant_deputy', _extract_acl_target(text, '授权副团长 ')
     if text == '撤销团长':
-        return 'revoke_leader', None, None
+        return 'revoke_leader', None
     if text.startswith('撤销团长 '):
-        return 'revoke_leader', _extract_acl_target(text, '撤销团长 '), None
+        return 'revoke_leader', _extract_acl_target(text, '撤销团长 ')
     if text == '撤销副团长':
-        return 'revoke_deputy', None, None
+        return 'revoke_deputy', None
     if text.startswith('撤销副团长 '):
-        return 'revoke_deputy', _extract_acl_target(text, '撤销副团长 '), None
-    if text == '授权admin':
-        return 'grant_leader', None, None
-    if text.startswith('授权admin '):
-        return 'grant_leader', _extract_acl_target(text, '授权admin '), None
-    if text == '授权':
-        return 'grant', None, None
-    if text.startswith('授权 '):
-        return 'grant', _extract_acl_target(text, '授权 '), None
-    if text == '撤销':
-        return 'revoke', None, None
-    if text.startswith('撤销 '):
-        return 'revoke', _extract_acl_target(text, '撤销 '), None
-    return None, None, None
-
-
-def validate_command_permission(user_id: str | None, action: str, code: str | None) -> bool:
-    ok, _ = validate_command_permission_detail(user_id, action, code)
-    return ok
-
-
-def _load_roles_cfg() -> dict[str, Any]:
-    try:
-        data = yaml.safe_load(CONFIG_PATH.read_text(encoding='utf-8')) or {}
-        roles = data.get('roles') if isinstance(data, dict) else {}
-        return roles if isinstance(roles, dict) else {}
-    except Exception:
-        return {}
-
-
-def _invite_codes() -> tuple[str, str]:
-    roles = _load_roles_cfg()
-    leader = str(os.getenv('QQAGENT_LEADER_INVITE_CODE') or roles.get('leader_invite_code') or '').strip()
-    deputy = str(os.getenv('QQAGENT_DEPUTY_INVITE_CODE') or roles.get('deputy_invite_code') or '').strip()
-    return leader, deputy
-
-
-def validate_command_permission_detail(user_id: str | None, action: str, code: str | None) -> tuple[bool, str]:
-    if is_system_master(user_id):
-        return True, 'system_master'
-
-    leader_code, deputy_code = _invite_codes()
-    action_key = str(action or '').strip().lower()
-    provided = str(code or '').strip()
-
-    leader_ops = {'grant_leader', 'revoke_leader'}
-    deputy_ops = {'grant_deputy', 'revoke_deputy'}
-    if action_key not in leader_ops and action_key not in deputy_ops:
-        return False, 'permission_denied'
-
-    if action_key in leader_ops:
-        return False, 'system_master_required'
-
-    if not provided:
-        return False, 'code_missing'
-
-    # deputy ops: deputy_code OR leader_code
-    candidates = [x for x in (deputy_code, leader_code) if x]
-    if not candidates:
-        return False, 'code_not_configured'
-    return (provided in candidates, 'ok' if provided in candidates else 'code_invalid')
-
-
-def extract_acl_code(content: str, action: str, target: str | None) -> str | None:
-    text = str(content or '').strip()
-    if not text:
-        return None
-    prefixes = {
-        'grant_leader': '授权团长',
-        'grant_deputy': '授权副团长',
-        'revoke_leader': '撤销团长',
-        'revoke_deputy': '撤销副团长',
-        'grant': '授权',
-        'revoke': '撤销',
-    }
-    prefix = prefixes.get(str(action or '').strip().lower())
-    if not prefix or not text.startswith(prefix):
-        return None
-    remainder = text[len(prefix):].strip()
-    if not remainder:
-        return None
-    parts = remainder.split()
-    if not parts:
-        return None
-    # Remove first token if it looks like target id / @id
-    first = parts[0].strip()
-    if target and (target == first or first == f'@{target}'):
-        parts = parts[1:]
-    elif re.fullmatch(r'@?\d{5,}', first):
-        parts = parts[1:]
-    if not parts:
-        return None
-    return parts[-1].strip() or None
+        return 'revoke_deputy', _extract_acl_target(text, '撤销副团长 ')
+    return None, None
 
 
 def role_members(role: str) -> list[str]:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -36,15 +35,7 @@ def get_feature_config(feature_name: str) -> dict[str, Any]:
 
 
 def get_roles_config() -> dict[str, Any]:
-    roles = get_feature_config('roles')
-    # env overrides for secret-like values
-    leader = str(os.getenv('QQAGENT_LEADER_INVITE_CODE') or '').strip()
-    deputy = str(os.getenv('QQAGENT_DEPUTY_INVITE_CODE') or '').strip()
-    if leader:
-        roles['leader_invite_code'] = leader
-    if deputy:
-        roles['deputy_invite_code'] = deputy
-    return roles
+    return get_feature_config('roles')
 
 
 def get_persistent_backend_config() -> dict[str, Any]:

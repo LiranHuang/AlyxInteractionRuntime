@@ -7,7 +7,7 @@ from typing import Any
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 AUDIT_PATH = SERVICE_ROOT.parent / 'logs' / 'audit.jsonl'
-SENSITIVE_KEYS = {'token', 'auth', 'authorization', 'auth_profile', 'auth-profile', 'invite_code', 'leader_invite_code', 'deputy_invite_code', 'cookie'}
+SENSITIVE_KEYS = {'token', 'auth', 'authorization', 'auth_profile', 'auth-profile', 'cookie'}
 
 
 def preview_text(text: Any, max_len: int = 120) -> str:

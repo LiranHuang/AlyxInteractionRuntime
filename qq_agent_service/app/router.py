@@ -17,7 +17,7 @@ import subprocess
 import yaml
 from typing import Any
 
-from qq_agent_service.app.acl import acl_summary, extract_acl_code, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke, revoke_role, role_members, validate_command_permission_detail
+from qq_agent_service.app.acl import acl_summary, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke_role, role_members
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app import napcat_forward_records
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
@@ -1035,54 +1035,35 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     audit_events.append({'event_type': 'router_entry', 'payload': {'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'message_id': str(message_id or '')}})
 
-    action, target, code = parse_acl_command(content)
+    action, target = parse_acl_command(content)
     if action and not target:
         target = extract_acl_target_from_segments(message_segments, self_id=bot_self_id)
     if action:
-        code = code or extract_acl_code(content, action, target)
-        role = 'leader' if action in {'grant_leader', 'revoke_leader'} else ('deputy' if action in {'grant_deputy', 'revoke_deputy'} else 'elevated')
+        if action == 'list':
+            return acl_summary(target), audit_events
+        role = 'leader' if action in {'grant_leader', 'revoke_leader'} else 'deputy'
         auth_action = 'grant' if action.startswith('grant') else ('revoke' if action.startswith('revoke') else action)
         audit_events.append({'event_type': 'role_auth_command_received', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'actor_is_system_master': bool(is_system_master(user_id))}})
 
         if action in {'grant_leader', 'grant_deputy', 'revoke_leader', 'revoke_deputy'} and not target:
-            audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': '', 'role': role, 'action': auth_action, 'code_valid': False, 'actor_is_system_master': bool(is_system_master(user_id)), 'reason': 'target_missing'}})
+            audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': '', 'role': role, 'action': auth_action, 'actor_is_system_master': bool(is_system_master(user_id)), 'reason': 'target_missing'}})
             return '请指定要授权的用户喵。', audit_events
 
-        if action in {'grant_leader', 'grant_deputy', 'revoke_leader', 'revoke_deputy'} and (not is_system_master(user_id)) and not str(code or '').strip():
-            audit_events.append({'event_type': 'role_auth_code_missing', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'code_valid': False, 'actor_is_system_master': False}})
-            return '请附带授权口令喵。', audit_events
+        if not is_system_master(user_id):
+            audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'actor_is_system_master': False, 'reason': 'system_master_required'}})
+            return '授权/撤销角色只能由系统维护者执行喵。', audit_events
 
-        ok, reason = validate_command_permission_detail(user_id, action, code)
-        if action in {'grant_leader', 'grant_deputy', 'revoke_leader', 'revoke_deputy'}:
-            evt = 'role_auth_code_valid' if ok else ('role_auth_code_not_configured' if reason == 'code_not_configured' else ('role_auth_code_missing' if reason == 'code_missing' else 'role_auth_code_invalid'))
-            audit_events.append({'event_type': evt, 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'code_valid': bool(ok), 'actor_is_system_master': bool(is_system_master(user_id))}})
-        if not ok:
-            audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'code_valid': False, 'actor_is_system_master': bool(is_system_master(user_id)), 'reason': reason}})
-            if reason == 'system_master_required':
-                return '授权/撤销团长只能由系统维护者执行喵。', audit_events
-            if reason == 'code_not_configured':
-                return '该授权口令尚未配置喵。', audit_events
-            if reason in {'code_missing'}:
-                return '请附带授权口令喵。', audit_events
-            return '授权口令不正确喵。', audit_events
-
-        if action == 'grant':
-            audit_events.append({"event_type": "acl_legacy_grant_rejected", "payload": {"operator": user_id, "target": str(target or ''), "reason": "user_role_removed"}})
-            return '权限列表已干净化：请使用「授权副团长 QQ号」或「授权团长 QQ号」，不再支持普通群员授权喵。', audit_events
-        if action == 'revoke' and not target:
-            audit_events.append({"event_type": "acl_target_missing", "payload": {"user_id": user_id, "action": action, "content": str(content or '')[:160]}})
-            return '我识别到了 ACL 指令，但没提取到 user_id 喵。请用 `123456` 或 `@名片(123456)` / `@名片（123456）` 这种格式。', audit_events
         if action == 'grant_leader' and target:
             if target in role_members('leader'):
                 return '该用户已经是团长喵。', audit_events
             grant(target, role='leader')
-            audit_events.append({'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'leader', 'action': 'grant', 'code_valid': True, 'actor_is_system_master': bool(is_system_master(user_id))}})
+            audit_events.append({'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'leader', 'action': 'grant', 'actor_is_system_master': bool(is_system_master(user_id))}})
             return '授权团长成功喵。', audit_events
         if action == 'grant_deputy' and target:
             if target in role_members('deputy'):
                 return '该用户已经是副团长喵。', audit_events
             grant(target, role='deputy')
-            audit_events.append({'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'deputy', 'action': 'grant', 'code_valid': True, 'actor_is_system_master': bool(is_system_master(user_id))}})
+            audit_events.append({'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'deputy', 'action': 'grant', 'actor_is_system_master': bool(is_system_master(user_id))}})
             return '授权副团长成功喵。', audit_events
         if action == 'revoke_leader' and target:
             if is_system_master(target):
@@ -1090,7 +1071,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if target not in role_members('leader'):
                 return '该用户不是团长喵。', audit_events
             revoke_role(target, 'leader')
-            audit_events.append({'event_type': 'role_auth_target_removed', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'leader', 'action': 'revoke', 'code_valid': True, 'actor_is_system_master': bool(is_system_master(user_id))}})
+            audit_events.append({'event_type': 'role_auth_target_removed', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'leader', 'action': 'revoke', 'actor_is_system_master': bool(is_system_master(user_id))}})
             return '已撤销该用户的团长权限喵。', audit_events
         if action == 'revoke_deputy' and target:
             if is_system_master(target):
@@ -1098,14 +1079,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if target not in role_members('deputy'):
                 return '该用户不是副团长喵。', audit_events
             revoke_role(target, 'deputy')
-            audit_events.append({'event_type': 'role_auth_target_removed', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'deputy', 'action': 'revoke', 'code_valid': True, 'actor_is_system_master': bool(is_system_master(user_id))}})
+            audit_events.append({'event_type': 'role_auth_target_removed', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'deputy', 'action': 'revoke', 'actor_is_system_master': bool(is_system_master(user_id))}})
             return '已撤销该用户的副团长权限喵。', audit_events
-        if action == 'revoke' and target:
-            revoke(target)
-            audit_events.append({"event_type": "acl_revoke", "payload": {"operator": user_id, "target": target}})
-            return f'已撤销 {target}', audit_events
-        if action == 'list':
-            return acl_summary(target), audit_events
 
     cfg = load_config()
     _forward_image_segments: list[dict] = []

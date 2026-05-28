@@ -212,8 +212,6 @@ roles:
   deputies: []
   system_masters:
   - '534612161'
-  leader_invite_code: ''
-  deputy_invite_code: ''
   labels:
     leader: 团长
     deputy: 副团长

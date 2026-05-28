@@ -11,7 +11,7 @@ Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
 
 
 def _acl_list_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    action, target, _ = parse_acl_command(str(content or '').strip())
+    action, target = parse_acl_command(str(content or '').strip())
     if action != 'list':
         return None
     return {'handled': True, 'reply': acl_summary(target), 'action': 'acl_list'}
