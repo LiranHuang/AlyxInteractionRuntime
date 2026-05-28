@@ -12,7 +12,6 @@ from typing import Any
 
 import yaml
 from qq_agent_service.app import cat_feeding
-from qq_agent_service.app.quota_overage import qqma_access_reason_facts, qqma_access_rule_facts
 
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.sticker_service import sticker_prompt_catalog
@@ -662,37 +661,6 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
     return ' '.join(prompts).strip()
 
 
-def _qqma_access_context_lines(payload: dict) -> list[str]:
-    ctx = payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {}
-    if not ctx:
-        return []
-    lines = ['【Alyx对话功勋准入】']
-    date = str(ctx.get('date') or '')
-    if date:
-        lines.append(f'日期: {date}')
-    required = ctx.get('required_merit')
-    available = ctx.get('wallet_available')
-    if required is not None:
-        lines.append(f'本次需要: {required} 功勋')
-    if available is not None:
-        lines.append(f'当前可用功勋: {available}')
-    lines.append(f'今日是否已鹿管签到: {"是" if bool(ctx.get("has_checkin_today")) else "否"}')
-    if ctx.get('today_checkin_earned'):
-        lines.append(f'今日签到获得: {int(ctx.get("today_checkin_earned") or 0)} 功勋')
-    if str(ctx.get('last_checkin_date') or '').strip():
-        lines.append(f'上次鹿管签到日期: {str(ctx.get("last_checkin_date") or "")}')
-    if str(ctx.get('last_chat_charge_date') or '').strip():
-        lines.append(f'最近一次 Alyx 对话扣费日期: {str(ctx.get("last_chat_charge_date") or "")}')
-    explanation = qqma_access_reason_facts(ctx)
-    if explanation:
-        lines.append(f'原因解释事实: {explanation}')
-    rule = qqma_access_rule_facts()
-    if rule:
-        lines.append(f'规则: {rule}')
-    lines.append('若用户问“为什么不能对话/是不是坏了”，按以上事实解释；不要猜成未 @ 或系统故障。')
-    return lines
-
-
 def _message_text_for_payload(payload: dict) -> str:
     current = str(payload.get('current_user_message', '') or '').strip()
     if current:
@@ -728,7 +696,6 @@ def _message_text_for_payload(payload: dict) -> str:
         if isinstance(profile_ctx, dict):
             ctx_lines.extend(_profile_context_lines(profile_ctx))
         ctx_lines.extend(_group_memory_lines(payload))
-        ctx_lines.extend(_qqma_access_context_lines(payload))
         ctx_lines.extend(cat_feeding.injection_lines(payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}))
         if persona_context:
             ctx_lines.extend([
