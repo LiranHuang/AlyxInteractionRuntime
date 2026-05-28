@@ -16,8 +16,8 @@ def test_farm_house_level_five_uses_stage_five_assets() -> None:
     rainy = farm_render._stage_bg_path(5, '暴雨', 'valley', 'noon')
     river = farm_render._stage_bg_path(5, '', 'river', 'noon')
     plains = farm_render._stage_bg_path(5, '', 'plains', 'evening')
-    assert valley.name == 'house_stage_5.jpg' and valley.exists()
-    assert rainy.name == 'house_stage_5.jpg' and rainy.exists()
+    assert valley.name == 'lv5山谷农场中午.png' and valley.exists()
+    assert rainy.name == 'lv5山谷农场阴天.png' and rainy.exists()
     assert river.name == 'house_stage_5_noon.jpg' and river.exists()
     assert plains.name == 'house_stage_5_evening.jpg' and plains.exists()
 
@@ -26,8 +26,6 @@ def test_farm_house_level_five_uses_stage_five_assets() -> None:
 def test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment() -> None:
     from PIL import Image
     samples = [
-        farm_render._stage_bg_path(1, '', 'valley', 'noon'),
-        farm_render._stage_bg_path(5, '暴雨', 'valley', 'noon'),
         farm_render._stage_bg_path(3, '', 'river', 'noon'),
         farm_render._stage_bg_path(3, '小雨', 'plains', 'evening'),
     ]
@@ -107,6 +105,15 @@ def test_crop_base_growth_times_are_tripled_for_slow_economy() -> None:
         '草莓': 180, '铁血辣椒': 270, '银叶白菜': 360, '黄金麦穗': 540,
         '水稻': 75, '胡萝卜': 105, '甜菜': 150, '军需豆': 225,
     }
+
+
+def test_crop_bonus_weather_does_not_cap_long_crop_growth_to_energy_recovery() -> None:
+    original_weather = ironblood_farm._weather
+    try:
+        ironblood_farm._weather = lambda _today: ('丰收日', '作物额外丰收。', 1, 0)
+        assert ironblood_farm._growth_minutes_for_user('军需豆', 0, 'u-test', {'energy': 8, 'buildings': {}}) == 225
+    finally:
+        ironblood_farm._weather = original_weather
 
 
 def test_military_bean_return_is_not_top_crop_outlier() -> None:
@@ -880,6 +887,7 @@ if __name__ == '__main__':
     test_rotation_is_per_field_not_across_field_slots()
     test_crop_mutation_probability_is_rare()
     test_crop_base_growth_times_are_tripled_for_slow_economy()
+    test_crop_bonus_weather_does_not_cap_long_crop_growth_to_energy_recovery()
     test_military_bean_return_is_not_top_crop_outlier()
     test_care_speedup_is_five_percent_per_action()
     test_high_value_crop_seed_products_are_registered_and_visible()

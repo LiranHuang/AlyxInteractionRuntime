@@ -1191,15 +1191,6 @@ def _growth_minutes_for_user(crop_name: str, planting_level: int, uid: str, u: d
     if growth_slow:
         rate += 0.10
     minutes = max(1, int(minutes * max(0.40, rate)))
-    # 关联成熟时间与体力恢复：在作物增益天气下，尽量让“恢复满体力”与“成熟”时间窗口接近。
-    weather_name, _desc, crop_bonus, _fish_bonus = _weather(_today())
-    if int(crop_bonus or 0) > 0 and not growth_slow:
-        current_energy = max(0, min(DAILY_ENERGY, int(u.get('energy', DAILY_ENERGY) or 0)))
-        deficit = max(0, DAILY_ENERGY - current_energy)
-        if deficit > 0:
-            recover_minutes = max(1, int((_energy_recover_seconds(u) * deficit + 59) // 60))
-            target_ceiling = max(15, recover_minutes + 15)
-            minutes = min(minutes, target_ceiling)
     return max(1, minutes)
 
 
