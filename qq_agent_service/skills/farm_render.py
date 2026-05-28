@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v52'
+RENDER_VERSION = 'v54'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -508,11 +508,11 @@ def _draw_weather_icon_on_tv(img, weather: str, box: tuple[int, int, int, int]) 
 
 
 def _farm_tv_row_boxes() -> list[tuple[int, int, int, int]]:
-    return [(96, 36, 440, 146), (96, 158, 440, 268), (96, 281, 440, 390)]
+    return [(96, 40, 446, 146), (96, 172, 446, 278), (96, 305, 446, 411)]
 
 
 def _farm_tv_caption_box() -> tuple[int, int, int, int]:
-    return (94, 410, 805, 475)
+    return (94, 451, 850, 526)
 
 
 def _farm_tv_hash(weather_rows: list[dict[str, str]], headline: str, host_lines: list[str], footer: str) -> str:

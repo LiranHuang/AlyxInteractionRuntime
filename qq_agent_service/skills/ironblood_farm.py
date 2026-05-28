@@ -671,7 +671,7 @@ def _bonus_text(crop_bonus: int, fish_bonus: int) -> str:
     return '｜'.join(parts) if parts else '无加成'
 
 
-FARM_TV_TIP = '小雨/暴雨会自动为未成熟农田执行浇水；丰收日提升作物品质概率；丰收肥料只提升稀有率；暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力。'
+FARM_TV_TIP = '提示：小雨/暴雨自动浇水；周末钓鱼稀有感略升。'
 
 
 def _farm_tv_rows() -> list[dict[str, str]]:
