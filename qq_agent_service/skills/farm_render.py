@@ -58,7 +58,7 @@ _TERRAIN_V3_PERIOD_LABELS = {
     'evening': '黄昏',
     'night': '夜晚',
 }
-_TERRAIN_V3_CLOUDY_WEATHERS = {'小雨', '暴雨', '大风', '寒潮'}
+_TERRAIN_V3_CLOUDY_WEATHERS = {'小雨', '暴雨', '大风'}
 _FISHING_SPOT_BG_DIR = _BG_DIR / 'fishing_spots'
 _FISHING_SCENE_TERRAINS = {
     'pond': 'valley',

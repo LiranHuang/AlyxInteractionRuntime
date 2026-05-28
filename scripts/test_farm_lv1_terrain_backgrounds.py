@@ -20,11 +20,13 @@ def main() -> None:
     _assert_name(farm_render._stage_bg_path(1, '', 'plains', 'evening'), 'lv1平原农场黄昏.png')
     _assert_name(farm_render._stage_bg_path(1, '', 'plains', 'night'), 'lv1平原农场夜晚.png')
     _assert_name(farm_render._stage_bg_path(1, '小雨', 'plains', 'noon'), 'lv1平原农场阴天.png')
+    _assert_name(farm_render._stage_bg_path(1, '寒潮', 'plains', 'noon'), 'lv1平原农场中午.png')
 
     _assert_name(farm_render._stage_bg_path(1, '', 'river', 'morning'), 'lv1湖畔农场早晨.png')
     _assert_name(farm_render._stage_bg_path(1, '', 'river', 'evening'), 'lv1湖畔农场黄昏.png')
     _assert_name(farm_render._stage_bg_path(1, '', 'river', 'night'), 'lv1湖畔农场夜晚.png')
     _assert_name(farm_render._stage_bg_path(1, '暴雨', 'river', 'noon'), 'lv1湖畔农场阴天.png')
+    _assert_name(farm_render._stage_bg_path(1, '寒潮', 'river', 'evening'), 'lv1湖畔农场黄昏.png')
 
     plains_lv2 = farm_render._stage_bg_path(2, '', 'plains', 'noon')
     river_lv2 = farm_render._stage_bg_path(2, '', 'river', 'noon')
