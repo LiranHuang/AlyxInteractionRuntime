@@ -74,10 +74,18 @@ def test_processed_products_sell_above_materials_plus_energy_cost() -> None:
     base_values.update(ironblood_farm.FISH_KING_VALUES)
     base_values.update(ironblood_farm.PROCESSED_PRODUCTS)
     energy_cost = int(ironblood_farm.SHOP['活力饮料']['price'])
+    minimum_profit_by_level = {1: 2, 2: 6, 3: 12}
     for name, recipe in ironblood_farm.PROCESS_RECIPES.items():
         material_cost = sum(base_values[item] * int(count) for item, count in recipe.get('req', {}).items())
         output_value = sum(ironblood_farm.PROCESSED_PRODUCTS[item] * int(count) for item, count in recipe.get('out', {}).items())
+        net_profit = output_value - material_cost - energy_cost
         assert output_value > material_cost + energy_cost, name
+        assert net_profit >= minimum_profit_by_level[int(recipe.get('level', 1))], name
+
+
+def test_processing_profit_floor_increases_by_recipe_level() -> None:
+    minimum_profit_by_level = {1: 2, 2: 6, 3: 12}
+    assert minimum_profit_by_level[1] < minimum_profit_by_level[2] < minimum_profit_by_level[3]
 
 
 def test_rotation_and_continuous_crop_state() -> None:
@@ -897,6 +905,7 @@ if __name__ == '__main__':
     test_weather_panel_layout_keeps_long_description_inside_box()
     test_new_crops_and_processing_chains_are_registered()
     test_processed_products_sell_above_materials_plus_energy_cost()
+    test_processing_profit_floor_increases_by_recipe_level()
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()
     test_crop_mutation_probability_is_rare()
