@@ -19,7 +19,7 @@ from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fu
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
-from qq_agent_service.skills.farm_render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image
+from qq_agent_service.skills.farm_render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state'
@@ -671,26 +671,52 @@ def _bonus_text(crop_bonus: int, fish_bonus: int) -> str:
     return '｜'.join(parts) if parts else '无加成'
 
 
-def _farm_tv(days: int = 7) -> str:
-    count = min(14, max(1, int(days or 7)))
+FARM_TV_TIP = '小雨/暴雨会自动为未成熟农田执行浇水；丰收日提升作物品质概率；丰收肥料只提升稀有率；暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力。'
+
+
+def _farm_tv_rows() -> list[dict[str, str]]:
     start = beijing_now()
-    lines = ['【铁血农场电视】后勤频道正在播报喵']
-    for offset in range(count):
+    rows: list[dict[str, str]] = []
+    for offset in range(3):
         day = start + timedelta(days=offset)
         date_key = day.date().isoformat()
         weather, desc, crop_bonus, fish_bonus = _weather(date_key)
-        festival = _festival_for_date(day)
-        day_label = '今天' if offset == 0 else '明天' if offset == 1 else day.strftime('%m-%d')
-        lines.append(f'{day_label}｜{weather}｜{_bonus_text(crop_bonus, fish_bonus)}｜{festival}')
-        if offset == 0:
-            lines.append(f'  {desc}')
-    lines.append('提示：小雨/暴雨会自动为未成熟农田执行浇水；丰收日提升作物品质概率；丰收肥料只提升稀有率；暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力。')
+        rows.append({
+            'label': '今天' if offset == 0 else '明天' if offset == 1 else '后天',
+            'date': day.strftime('%m-%d'),
+            'weather': str(weather),
+            'desc': str(desc),
+            'bonus': _bonus_text(crop_bonus, fish_bonus),
+            'festival': _festival_for_date(day),
+        })
+    return rows
+
+
+def _farm_tv_text(rows: list[dict[str, str]]) -> str:
+    lines = ['【铁血农场电视】后勤频道正在播报喵']
+    for row in rows:
+        lines.append(f"{row.get('label','')}｜{row.get('weather','')}｜{row.get('bonus','')}｜{row.get('festival','')}")
+        if row.get('label') == '今天' and row.get('desc'):
+            lines.append(f"  {row.get('desc')}")
+    lines.append(f'提示：{FARM_TV_TIP}')
     return '\n'.join(lines)[:1200]
 
 
-def _farm_tv_days(text: str) -> int:
-    m = re.search(r'(\d{1,2})', str(text or ''))
-    return int(m.group(1)) if m else 7
+def _farm_tv() -> str:
+    rows = _farm_tv_rows()
+    today = rows[0] if rows else {}
+    host_lines = [
+        '各位农场主早上好，后勤频道开始播报。',
+        f"今天{today.get('weather', '')}：{today.get('desc', '')}",
+        f"今日重点：{today.get('bonus', '无加成')}。{today.get('festival', '')}",
+    ]
+    try:
+        media_path = render_farm_tv_image(rows, headline='铁血农场电视｜后勤频道', host_lines=host_lines, footer=FARM_TV_TIP)
+    except Exception:
+        media_path = ''
+    if media_path:
+        return f'MEDIA:{media_path}'
+    return _farm_tv_text(rows)
 
 
 def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
@@ -1457,7 +1483,7 @@ def _help() -> str:
         '• 农场灾害 / 购买保险：查看并抵消今日灾害\n'
         '• 农场小屋：展示家具、成就、图鉴；升级增加展示位并提高体力恢复\n'
         '• 农场图鉴 / 农场排行\n'
-        '• 农场电视 / 农场TV [天数]：查看天气预报和节日日历\n'
+        '• 农场电视 / 农场TV：打开像素电视播报三日天气和节日日历\n'
         f'• 农场建筑 地形 山谷/河畔/平原：切换背景地形（{TERRAIN_SWITCH_COST} 农场币；新手2次免费）\n\n'
         '示例\n'
         '• 我的农场\n'
@@ -5251,7 +5277,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 elif text in TERRAIN_COMMANDS or text.startswith(TERRAIN_PREFIXES) or text.startswith(TERRAIN_BUILDING_PREFIXES):
                     reply = _terrain_reply(u, text)
                 elif text in TV_COMMANDS or TV_COMMAND_PATTERN.match(text):
-                    reply = _farm_tv(_farm_tv_days(text))
+                    reply = _farm_tv()
                 elif text in FARM_COMMANDS or re.match(r'^(农场种田|农场种植|种田|种植)\s*\S+', text):
                     reply = _farm(uid, u, text)
                     reply += _maybe_trigger_npc_encounter(u, 'farm')

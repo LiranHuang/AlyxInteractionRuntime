@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from pathlib import Path
+
 from qq_agent_service.skills import ironblood_farm
 
 _ORIGINAL_FISHING_SCENE_HUD_REPLY = ironblood_farm._fishing_scene_hud_reply
@@ -149,10 +151,20 @@ def test_fish_reply_uses_scene_hud_media_path() -> None:
     assert reply.startswith('MEDIA:')
     assert '河湾' not in reply.replace('MEDIA:', '')
 
-def test_farm_tv_explains_rainstorm_deep_spots_have_no_extra_energy_cost() -> None:
-    reply = ironblood_farm._farm_tv(1)
-    assert '小雨/暴雨会自动为未成熟农田执行浇水' in reply
-    assert '暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力' in reply
+def test_farm_tv_renders_weather_broadcast_media_and_keeps_text_fallback_tip() -> None:
+    reply = ironblood_farm._farm_tv()
+    assert reply.startswith('MEDIA:')
+    assert Path(reply.replace('MEDIA:', '')).exists()
+
+    original_render = ironblood_farm.render_farm_tv_image
+    try:
+        ironblood_farm.render_farm_tv_image = lambda *_args, **_kwargs: ''
+        fallback = ironblood_farm._farm_tv()
+    finally:
+        ironblood_farm.render_farm_tv_image = original_render
+    assert '今天' in fallback and '明天' in fallback and '后天' in fallback
+    assert '小雨/暴雨会自动为未成熟农田执行浇水' in fallback
+    assert '暴雨天在废弃码头/深水区钓鱼不再额外消耗行动力' in fallback
 
 
 def test_rainstorm_deep_spot_fishing_costs_one_energy() -> None:
@@ -613,7 +625,7 @@ if __name__ == '__main__':
     test_fishing_v2_uses_spot_bait_and_records_size()
     test_fishing_events_are_spot_specific()
     test_fish_reply_uses_scene_hud_media_path()
-    test_farm_tv_explains_rainstorm_deep_spots_have_no_extra_energy_cost()
+    test_farm_tv_renders_weather_broadcast_media_and_keeps_text_fallback_tip()
     test_rainstorm_deep_spot_fishing_costs_one_energy()
     test_fishing_spot_unlock_and_rod_upgrade_only()
     test_fishing_reply_shows_other_unlocked_spots()
