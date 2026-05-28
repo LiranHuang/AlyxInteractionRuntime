@@ -38,6 +38,7 @@ _HOUSE_STAGE_BG = {
     5: _BG_DIR / 'house_stage_5.jpg',
 }
 _ENV_BG_DIRS = {
+    'valley': _BG_DIR / 'env_valley_v2',
     'river': _BG_DIR / 'env_river_v2',
     'plains': _BG_DIR / 'env_plains_v2',
 }
@@ -48,7 +49,7 @@ _FISHING_SCENE_TERRAINS = {
     'dock': 'river',
     'deepwater': 'plains',
 }
-_TIME_PERIODS = {'morning', 'noon', 'evening'}
+_TIME_PERIODS = {'morning', 'noon', 'evening', 'night'}
 
 # 2x3 slots, stardew-like pixel block layout (relative anchors)
 _SLOT_FRAC = {
@@ -536,7 +537,9 @@ def _current_time_period() -> str:
         return 'morning'
     if 11 <= hour < 17:
         return 'noon'
-    return 'evening'
+    if 17 <= hour < 21:
+        return 'evening'
+    return 'night'
 
 
 def _normalise_time_period(value: str) -> str:
