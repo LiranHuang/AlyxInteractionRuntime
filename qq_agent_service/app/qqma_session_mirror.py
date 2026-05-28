@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import concurrent.futures
 import json
 import threading
@@ -19,6 +20,7 @@ STOP = threading.Event()
 THREAD: threading.Thread | None = None
 
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
+JOIN_REQUEST_REVIEW_DECISIONS = {'approve', 'manual_review', 'reject'}
 INTERNAL_DELIVERY_STATUS_PREFIXES = (
     'no further action needed',
     'already delivered',
@@ -74,6 +76,36 @@ def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if text in SILENCE_TOKENS or _is_internal_delivery_status(text):
         return '', metadata
     return text, metadata
+
+
+def _jsonish_object(text: str) -> dict[str, Any] | None:
+    value = str(text or '').strip()
+    if not (value.startswith('{') and value.endswith('}')):
+        return None
+    try:
+        parsed = json.loads(value)
+    except Exception:
+        try:
+            parsed = ast.literal_eval(value)
+        except Exception:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _looks_like_join_request_review_machine_output(text: str) -> bool:
+    payload = _jsonish_object(text)
+    if not isinstance(payload, dict):
+        return False
+    if any(key in payload for key in ('reply', 'user_id', 'safety', 'affinity', 'item_changes')):
+        return False
+    decision = str(payload.get('suggested_decision') or '').strip().lower()
+    if decision not in JOIN_REQUEST_REVIEW_DECISIONS:
+        return False
+    if not isinstance(payload.get('parsed'), dict):
+        return False
+    if 'confidence' not in payload:
+        return False
+    return any(key in payload for key in ('risk_flags', 'recommended_card', 'reason'))
 
 
 def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], output: dict[str, Any], speaker_user_id: str) -> dict[str, Any]:
@@ -199,7 +231,24 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
             audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, observe_extend_ms=300000)
             continue
+        turn_context = _turn_context_for_output(output, session_id)
+        task_type = str((turn_context or {}).get('task_type') or '').strip()
+        raw_text = str(output.get('text') or output.get('reply') or '').strip()
+        if task_type == 'join_request_review':
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                complete_route_runs(route_key, [terminal_run_id])
+            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='turn_task_type', reply_preview=preview_text(raw_text, 120))
+            continue
         text, metadata = _normalized_output(output)
+        if _looks_like_join_request_review_machine_output(text):
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                complete_route_runs(route_key, [terminal_run_id])
+            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='join_review_schema', reply_preview=preview_text(text, 120))
+            continue
         if not text:
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
             if terminal_run_id:
@@ -212,7 +261,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             sent = {'success': True, 'dry_run': True}
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
-            turn_context = _turn_context_for_output(output, session_id)
             text = _append_billing_note(text, turn_context)
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context)
             mention_ids = _mention_user_ids(output, route, metadata, turn_context)
@@ -235,7 +283,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     'output_id': output_id,
                     'speaker_user_id': speaker_user_id,
                     'qqma_reply': True,
-                    'task_type': 'observed_group_chat' if observed_non_at else str((turn_context or {}).get('task_type') or ''),
+                    'task_type': 'observed_group_chat' if observed_non_at else task_type,
                     'lane': 'observed' if observed_non_at else str((turn_context or {}).get('lane') or ''),
                     'inbound_message_id': str((turn_context or {}).get('inbound_message_id') or ''),
                     'quote_message_id': str((turn_context or {}).get('inbound_message_id') or '') if observed_non_at else '',
@@ -247,7 +295,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             )
         else:
             user_id = str(route.get('user_id') or '').strip()
-            turn_context = _turn_context_for_output(output, session_id)
             text = _append_billing_note(text, turn_context)
             item_change_ret = cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
             if item_change_ret.get('changes'):
