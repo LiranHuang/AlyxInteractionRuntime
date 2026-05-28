@@ -13,12 +13,16 @@ FARM_CATEGORY = '农场仓库'
 SPECIAL_CATEGORY = '特殊仓库'
 
 FARM_ITEM_DESCRIPTIONS: dict[str, str] = {
+    '普通鱼饵': '接下来10次钓鱼小幅提高稳定性',
     '高级鱼饵': '接下来10次钓鱼稀有率提升',
+    '夜光鱼饵': '接下来10次深水区鱼王感提升',
+    '军需鱼饵': '接下来10次废弃码头大鱼/补给感提升',
     '丰收肥料': '下次收获只提升稀有率',
     '幸运水桶': '今日钓鱼垃圾率下降',
     '温室券': '下次播种立即成熟',
     '自动照料卡': '今日前 3 次种田不消耗行动力',
     '活力饮料': '使用后恢复 1 点行动力',
+    '补给箱': '可使用：高概率开出基础种子或普通鱼饵，低概率开出高级种子、加工品或高级鱼饵',
     '金色鱼竿': '高级鱼竿，永久提升钓鱼品质',
     '军需面包': '小麦制成的便携军需干粮',
     '番茄鱼汤': '番茄和鱼熬成的暖胃汤品',
@@ -64,8 +68,9 @@ for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '�
     for _quality in ('优质', '精品', '极品'):
         ITEM_CATALOG[f'farm:fishq:{_quality}:{_name}'] = {'name': f'{_quality}{_name}', 'category': _category, 'desc': f'{_quality}品质渔获，出售价值更高'}
 for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
-    ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': '钓鱼捞起的杂物，可出售或用于部分委托'}
-for _name in ('高级鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
+    _desc = FARM_ITEM_DESCRIPTIONS.get(_name) if _name == '补给箱' else '钓鱼捞起的杂物，可出售或用于部分委托'
+    ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': _desc}
+for _name in ('普通鱼饵', '高级鱼饵', '夜光鱼饵', '军需鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
     ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}
 for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包', '军需饭团', '胡萝卜浓汤', '甜菜糖浆', '铁血豆罐头', '突击口粮'):
     ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}

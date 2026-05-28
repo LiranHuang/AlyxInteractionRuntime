@@ -307,6 +307,17 @@ PROCESS_RECIPES = {
     '草莓果酱': {'level': 2, 'req': {'草莓': 2, '甜菜': 1}, 'out': {'草莓果酱': 1}},
     '突击口粮': {'level': 3, 'req': {'军需饭团': 1, '铁血豆罐头': 1, '甜菜糖浆': 1}, 'out': {'突击口粮': 1}},
 }
+SUPPLY_CRATE_BASIC_SEEDS = ('小麦种子', '土豆种子', '番茄种子', '玉米种子', '水稻种子', '胡萝卜种子')
+SUPPLY_CRATE_ADVANCED_SEEDS = ('甜菜种子', '军需豆种子', '南瓜种子', '草莓种子', '铁血辣椒种子', '银叶白菜种子', '黄金麦穗种子')
+SUPPLY_CRATE_PROCESSED_PRODUCTS = tuple(PROCESSED_PRODUCTS)
+SUPPLY_CRATE_LOOT_TABLE = (
+    {'kind': 'basic_seed', 'label': '基础种子', 'weight': 42, 'items': SUPPLY_CRATE_BASIC_SEEDS, 'count': 3},
+    {'kind': 'normal_bait', 'label': '普通鱼饵', 'weight': 34, 'items': ('普通鱼饵',), 'count': 1},
+    {'kind': 'advanced_seed', 'label': '高级种子', 'weight': 12, 'items': SUPPLY_CRATE_ADVANCED_SEEDS, 'count': 2},
+    {'kind': 'processed_product', 'label': '加工品', 'weight': 8, 'items': SUPPLY_CRATE_PROCESSED_PRODUCTS, 'count': 1},
+    {'kind': 'advanced_bait', 'label': '高级鱼饵', 'weight': 4, 'items': ('高级鱼饵',), 'count': 1},
+)
+
 CROP_MUTATIONS = {
     '小麦': {'name': '金芒小麦', 'value': 22},
     '玉米': {'name': '爆裂玉米', 'value': 26},
@@ -1027,6 +1038,13 @@ def _warehouse_remove(user_id: str, name: str, amount: int, *, reason: str = 'ir
         return True
     except WarehouseError:
         return False
+
+
+def _supply_crate_reward(rng: Any | None = None) -> tuple[str, int, str]:
+    picker = rng or random.SystemRandom()
+    row = picker.choices(SUPPLY_CRATE_LOOT_TABLE, weights=[int(item['weight']) for item in SUPPLY_CRATE_LOOT_TABLE], k=1)[0]
+    name = str(picker.choice(tuple(row['items'])))
+    return name, int(row['count']), str(row['label'])
 
 
 def _farm_warehouse_items(user_id: str, *, include_special: bool = False) -> dict[str, int]:
@@ -4920,6 +4938,7 @@ def _withdraw(uid: str, u: dict[str, Any], text: str) -> str:
 
 
 FARM_USABLE_ITEMS = {
+    '补给箱': ('supply_crate', '开启后获得基础种子或普通鱼饵，小概率获得高级种子、加工品或高级鱼饵'),
     '普通鱼饵': ('bait_ready', '接下来 10 次钓鱼小幅提高稳定性'),
     '高级鱼饵': ('bait_ready', '接下来 10 次钓鱼稀有率提升'),
     '夜光鱼饵': ('bait_ready', '接下来 10 次钓鱼深水区鱼王感提升'),
@@ -4952,6 +4971,24 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
             return '你还没有农场喵。先发送“我的农场”开垦后再使用农场道具。'
         u = _user(data, uid, display_name or uid)
         buffs = u.setdefault('buffs', {})
+        if item_name == '补给箱':
+            reward_name, reward_count, reward_label = _supply_crate_reward()
+            try:
+                warehouse_apply_changes(
+                    uid,
+                    removes={_farm_item_id('补给箱'): 1},
+                    adds={_farm_item_id(reward_name): reward_count},
+                    reason='use_supply_crate',
+                    source='use_supply_crate',
+                )
+            except WarehouseError:
+                return '资产里没有 补给箱 喵。钓鱼时偶尔能捞到补给箱。'
+            if reward_name in PROCESSED_PRODUCTS:
+                _dex(u, '加工品', reward_name)
+            _stat(u, 'supply_crates_opened')
+            u['updated_at'] = beijing_iso()
+            _save(data)
+            return f'已开启补给箱：获得{reward_label} {reward_name}×{reward_count}。'
         if item_name == '活力饮料':
             _refresh_daily_and_recover_energy(u)
             if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
