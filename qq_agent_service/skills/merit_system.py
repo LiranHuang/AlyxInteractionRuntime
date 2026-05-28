@@ -11,7 +11,6 @@ from typing import Any
 
 from qq_agent_service.app import asset_market, asset_service, cat_feeding
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
-from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow
 from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, complete_order, get_order, list_orders, refund_order
@@ -459,9 +458,7 @@ def _fmt_orders(rows: list[dict[str, Any]]) -> str:
     return '\n'.join(lines)
 
 
-def _checkin_removed(group_id: str | None = None) -> str:
-    if not is_feature_enabled(group_id, 'deer_checkin'):
-        return '功勋签到已合并到鹿管签到啦。但本群未开启鹿管签到，不能在这里用“签到/鹿”领取功勋喵。请去已开启鹿管的群签到。'
+def _checkin_removed() -> str:
     return '功勋签到已合并到鹿管签到啦。请发送“鹿”“🦌”或“鹿管”完成每日签到并领取功勋。'
 
 def _week_key() -> str:
@@ -570,7 +567,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'我的资产明细', '资产明细', '我的收支明细', '收支明细', '个人资产收支', '资产收支明细', '资产流水', '我的资产流水'}:
         return {'handled': True, 'reply': _fmt_asset_flow_detail(user_id)}
     if text in {'签到', '每日签到'}:
-        return {'handled': True, 'reply': _checkin_removed(str(ctx.get('group_id') or ''))}
+        return {'handled': True, 'reply': _checkin_removed()}
     if text in {'猫猫士多店', '猫娘道具', '猫娘道具商店', '投喂道具商店', '士多店'}:
         return {'handled': True, 'reply': _render_cat_store()}
     if text in {'铁血军火库', '军火库', '查看商品'}:

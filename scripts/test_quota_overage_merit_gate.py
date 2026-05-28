@@ -76,20 +76,10 @@ def test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge():
 
 def test_paid_member_blocks_when_daily_access_charge_fails():
     calls: list[dict] = []
-    access_context = {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17', 'deer_checkin_enabled': True}
+    access_context = {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}
     patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。发送“鹿/🦌/鹿管”可获得今日功勋。'
-    assert calls == []
-    assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
-
-
-def test_paid_member_blocked_in_group_without_deer_checkin_gets_group_aware_hint():
-    calls: list[dict] = []
-    access_context = {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'deer_checkin_enabled': False}
-    patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1, 'access_context': access_context}, quota=0, used=0)
-    reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient-no-deer', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。本群未开启鹿管签到，不能在这里用“鹿/签到”领取功勋。请去已开启鹿管的群签到。'
+    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。发送“签到/鹿/🦌”可获得今日功勋。'
     assert calls == []
     assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
 
@@ -162,7 +152,6 @@ if __name__ == '__main__':
     test_paid_member_first_daily_chat_auto_charges_then_appends_notice()
     test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge()
     test_paid_member_blocks_when_daily_access_charge_fails()
-    test_paid_member_blocked_in_group_without_deer_checkin_gets_group_aware_hint()
     test_leader_or_deputy_free_quota_does_not_charge()
     test_access_context_explains_no_checkin_and_prior_spend()
     test_charge_daily_qqma_access_charges_first_then_every_five_conversations()
