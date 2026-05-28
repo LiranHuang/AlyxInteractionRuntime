@@ -67,6 +67,19 @@ def test_new_crops_and_processing_chains_are_registered() -> None:
         assert product in ironblood_farm.PROCESSED_PRODUCTS
 
 
+def test_processed_products_sell_above_materials_plus_energy_cost() -> None:
+    base_values = {str(item['name']): int(item['value']) for item in ironblood_farm.CROPS}
+    base_values.update({str(item['name']): int(item['value']) for item in ironblood_farm.FISH})
+    base_values.update({str(item['name']): int(item['value']) for item in ironblood_farm.JUNK})
+    base_values.update(ironblood_farm.FISH_KING_VALUES)
+    base_values.update(ironblood_farm.PROCESSED_PRODUCTS)
+    energy_cost = int(ironblood_farm.SHOP['活力饮料']['price'])
+    for name, recipe in ironblood_farm.PROCESS_RECIPES.items():
+        material_cost = sum(base_values[item] * int(count) for item, count in recipe.get('req', {}).items())
+        output_value = sum(ironblood_farm.PROCESSED_PRODUCTS[item] * int(count) for item, count in recipe.get('out', {}).items())
+        assert output_value > material_cost + energy_cost, name
+
+
 def test_rotation_and_continuous_crop_state() -> None:
     user = {'stats': {}}
     field = {'slot': 1}
@@ -883,6 +896,7 @@ if __name__ == '__main__':
     test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment()
     test_weather_panel_layout_keeps_long_description_inside_box()
     test_new_crops_and_processing_chains_are_registered()
+    test_processed_products_sell_above_materials_plus_energy_cost()
     test_rotation_and_continuous_crop_state()
     test_rotation_is_per_field_not_across_field_slots()
     test_crop_mutation_probability_is_rare()
