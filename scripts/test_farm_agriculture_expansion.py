@@ -53,9 +53,20 @@ def test_weather_panel_layout_keeps_long_description_inside_box() -> None:
     assert text_x + text_max_w <= inner[2] - 12
     for line in layout['desc_lines']:
         width, _ = farm_render._text_size(d, line, layout['desc_font'], stroke_width=1)
-        assert width <= text_max_w
+        punctuation_overhang = line[-1:] in farm_render.NON_STARTING_PUNCTUATION
+        assert width <= text_max_w or punctuation_overhang
     desc_bottom = inner[1] + 40 + max(0, len(layout['desc_lines']) - 1) * layout['desc_line_h'] + 15
     assert desc_bottom <= inner[3]
+
+
+def test_weather_panel_keeps_sentence_period_with_previous_text() -> None:
+    from PIL import Image, ImageDraw
+    img = Image.new('RGB', (960, 540), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    layout = farm_render._weather_panel_layout(d, '寒潮', '稀有鱼出没，作物无额外加成。')
+    assert layout['desc_lines']
+    assert layout['desc_lines'][-1] != '。'
+    assert layout['desc_lines'][-1].endswith('。')
 
 def test_new_crops_and_processing_chains_are_registered() -> None:
     for crop in ('水稻', '胡萝卜', '甜菜', '军需豆'):
@@ -948,6 +959,7 @@ if __name__ == '__main__':
     test_farm_house_level_five_uses_stage_five_assets()
     test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment()
     test_weather_panel_layout_keeps_long_description_inside_box()
+    test_weather_panel_keeps_sentence_period_with_previous_text()
     test_new_crops_and_processing_chains_are_registered()
     test_crops_sell_above_seed_plus_energy_cost()
     test_processed_products_sell_above_materials_plus_energy_cost()

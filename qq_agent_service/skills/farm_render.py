@@ -177,6 +177,9 @@ def _text_size(d, text: str, font, stroke_width: int = 0) -> tuple[int, int]:
         return len(value) * 12, 18
 
 
+NON_STARTING_PUNCTUATION = '。．，,、；;：:！!？?）)]》〉」』”’'
+
+
 def _wrap_text_by_width(d, text: str, font, max_width: int, *, max_lines: int = 2, stroke_width: int = 1) -> list[str]:
     value = str(text or '').strip()
     if not value:
@@ -186,6 +189,9 @@ def _wrap_text_by_width(d, text: str, font, max_width: int, *, max_lines: int = 
     for ch in value:
         candidate = current + ch
         if current and _text_size(d, candidate, font, stroke_width=stroke_width)[0] > max_width:
+            if ch in NON_STARTING_PUNCTUATION:
+                current = candidate
+                continue
             lines.append(current)
             current = ch
             if len(lines) >= max_lines:
