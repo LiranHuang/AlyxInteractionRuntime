@@ -67,6 +67,61 @@ def _normalize_reply_user_id(value: Any) -> str:
     return uid if re.fullmatch(r'\d{5,20}', uid) else ''
 
 
+
+
+def _normalize_string_list(value: Any, *, limit: int = 8, item_limit: int = 48) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        text = str(raw or '').strip()[:item_limit]
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _normalize_impression_meta(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        confidence = float(value.get('confidence', 0.5) or 0.5)
+    except Exception:
+        confidence = 0.5
+    confidence = max(0.0, min(1.0, confidence))
+    summary_delta = str(value.get('summary_delta') or value.get('impression_delta') or value.get('summary') or '').strip()[:180]
+    tags = _normalize_string_list(value.get('tags'), limit=8, item_limit=32)
+    traits = _normalize_string_list(value.get('traits') or value.get('trait_notes'), limit=6, item_limit=60)
+    preferences = _normalize_string_list(value.get('preferences') or value.get('preference_notes'), limit=6, item_limit=60)
+    notes: list[dict[str, Any]] = []
+    raw_notes = value.get('notes')
+    if isinstance(raw_notes, list):
+        for raw in raw_notes:
+            if isinstance(raw, dict):
+                text = str(raw.get('text') or raw.get('value') or '').strip()[:120]
+                category = str(raw.get('category') or raw.get('type') or 'general').strip()[:32] or 'general'
+                try:
+                    note_conf = float(raw.get('confidence', confidence) or confidence)
+                except Exception:
+                    note_conf = confidence
+            else:
+                text = str(raw or '').strip()[:120]
+                category = 'general'
+                note_conf = confidence
+            if text:
+                notes.append({'category': category, 'text': text, 'confidence': max(0.0, min(1.0, note_conf))})
+            if len(notes) >= 8:
+                break
+    reason = str(value.get('reason') or '').strip()[:120]
+    if not any([summary_delta, tags, traits, preferences, notes, reason]):
+        return None
+    return {'summary_delta': summary_delta, 'tags': tags, 'traits': traits, 'preferences': preferences, 'notes': notes, 'confidence': confidence, 'reason': reason}
+
+
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -132,6 +187,14 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 item_changes = normalize_item_changes(current.get('item_changes'))
                 if item_changes:
                     found['item_changes'] = item_changes
+            if isinstance(current.get('impression'), dict) and not isinstance(found.get('impression'), dict):
+                impression = _normalize_impression_meta(current.get('impression'))
+                if impression:
+                    found['impression'] = impression
+            if isinstance(current.get('impression_delta'), dict) and not isinstance(found.get('impression'), dict):
+                impression = _normalize_impression_meta(current.get('impression_delta'))
+                if impression:
+                    found['impression'] = impression
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -235,6 +298,14 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
             item_changes = []
         if item_changes:
             found['item_changes'] = item_changes
+    m = re.search(r'(?is)["\'](?:impression|impression_delta)["\']\s*[:：]\s*(\{.*?\})\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            impression = _normalize_impression_meta(json.loads(m.group(1)))
+        except Exception:
+            impression = None
+        if impression:
+            found['impression'] = impression
     return found
 
 

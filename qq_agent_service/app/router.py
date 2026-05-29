@@ -33,7 +33,7 @@ from qq_agent_service.app.observed_forward_policy import OBSERVED_IDLE_FORWARD_S
 from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_path
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, apply_user_impression_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_impression_path, user_profile_path
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
@@ -405,6 +405,7 @@ def _build_qqma_prompt_payload(
             'enabled': True,
             'user_id': str(user_id or ''),
             'profile_path': str(user_profile_path(str(user_id or ''))),
+            'profile_impression_path': str(user_profile_impression_path(str(user_id or ''))),
             'profile_summary': compact_profile_summary,
             'recent_context_path': str(user_recent_ctx.get('path') or ''),
             'recent_context_entries': list(user_recent_ctx.get('entries') or []),
@@ -1783,6 +1784,21 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'affinity_update_failed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': affinity_exc.__class__.__name__}})
         else:
             audit_events.append({'event_type': 'affinity_no_metadata', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
+        impression_meta = metadata.get('impression') if isinstance(metadata.get('impression'), dict) else None
+        if isinstance(impression_meta, dict):
+            try:
+                impression_ret = apply_user_impression_delta(
+                    user_id=qqma_target_user_id,
+                    impression=impression_meta,
+                    group_id=str(group_id or ''),
+                    message_id=str(message_id or ''),
+                    source='qqma_direct_reply',
+                )
+                audit_events.append({'event_type': 'user_impression_delta_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(impression_ret.get('updated', False)), 'reason': str(impression_ret.get('reason') or ''), 'md_path': str(impression_ret.get('md_path') or '')}})
+            except Exception as impression_exc:
+                audit_events.append({'event_type': 'user_impression_update_failed', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': impression_exc.__class__.__name__}})
+        else:
+            audit_events.append({'event_type': 'user_impression_no_metadata', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
         manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}
         if manager_tools:
             audit_events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})

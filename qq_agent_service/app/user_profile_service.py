@@ -16,6 +16,7 @@ SPECIAL_AFFINITY_101_USER_ID = '534612161'
 AFFINITY_POSITIVE_MIN_CONFIDENCE = 0.70
 AFFINITY_POSITIVE_STORY_EARLY_MIN_CONFIDENCE = 0.65
 AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
+IMPRESSION_MIN_CONFIDENCE = 0.65
 AFFINITY_POSITIVE_BLOCKED_REASON_TAGS = {
     'emoji_only',
     'image_reply',
@@ -82,6 +83,10 @@ def user_profile_path(user_id: str) -> Path:
     return _profile_path(user_id)
 
 
+def user_profile_impression_path(user_id: str) -> Path:
+    return PROFILE_ROOT / f'{str(user_id).strip()}.md'
+
+
 def _sanitize_preview(text: str, limit: int = 120) -> str:
     value = ' '.join(str(text or '').split())
     for token in ['token', 'auth-profile', 'cookie', '密码', '密钥', 'apikey', 'api key']:
@@ -104,6 +109,7 @@ def _default_profile(user_id: str) -> dict[str, Any]:
         'preferences': {'tone': '', 'language': '', 'reply_style': []},
         'interests': [],
         'facts': [],
+        'impressions': {'summary': '', 'tags': [], 'notes': [], 'history': [], 'updated_at': now},
         'interaction': {'first_seen_at': now, 'last_seen_at': now, 'mention_count': 0, 'last_message_preview': ''},
         'privacy': {'allow_profile': True, 'allow_user_memory': True, 'visible_to_self': True, 'visible_to_leader': False, 'visible_to_system_master': True},
         'consolidation': {'last_consolidated_at': '', 'last_run_status': ''},
@@ -137,6 +143,156 @@ def _default_profile(user_id: str) -> dict[str, Any]:
             'history': [],
         },
     }
+
+
+def _sanitize_impression_text(text: Any, limit: int = 160) -> str:
+    value = ' '.join(str(text or '').split())
+    if not value:
+        return ''
+    for token in ['token', 'auth-profile', 'cookie', '密码', '密钥', 'apikey', 'api key', '登录码', '2fa', '私钥', 'password']:
+        if token.lower() in value.lower():
+            return ''
+    return value[:limit]
+
+
+def _ensure_impressions(profile: dict[str, Any]) -> dict[str, Any]:
+    now = _now_iso()
+    impressions = profile.get('impressions') if isinstance(profile.get('impressions'), dict) else {}
+    impressions.setdefault('summary', '')
+    impressions.setdefault('tags', [])
+    impressions.setdefault('notes', [])
+    impressions.setdefault('history', [])
+    impressions.setdefault('updated_at', now)
+    profile['impressions'] = impressions
+    return impressions
+
+
+def _merge_impression_tag(tags: list[Any], name: str, confidence: float, now: str) -> list[dict[str, Any]]:
+    clean = _sanitize_impression_text(name, 32)
+    if not clean:
+        return [x for x in tags if isinstance(x, dict)][-30:]
+    rows = [dict(x) for x in tags if isinstance(x, dict)]
+    for row in rows:
+        if str(row.get('name') or '') == clean:
+            row['confidence'] = max(float(row.get('confidence', 0.0) or 0.0), float(confidence))
+            row['evidence_count'] = int(row.get('evidence_count', 0) or 0) + 1
+            row['updated_at'] = now
+            return rows[-30:]
+    rows.append({'name': clean, 'confidence': float(confidence), 'evidence_count': 1, 'updated_at': now})
+    return rows[-30:]
+
+
+def _render_user_profile_impression_markdown(profile: dict[str, Any]) -> str:
+    uid = str(profile.get('user_id') or '').strip()
+    impressions = _ensure_impressions(profile)
+    lines = [
+        f'# User Impression - {uid}',
+        '',
+        f'user_id: {uid}',
+        f'updated_at: {str(impressions.get("updated_at") or "")}',
+    ]
+    summary = _sanitize_impression_text(impressions.get('summary'), 500)
+    if summary:
+        lines.extend(['', '## 印象摘要', summary])
+    tags = [x for x in list(impressions.get('tags') or []) if isinstance(x, dict) and str(x.get('name') or '').strip()]
+    if tags:
+        lines.extend(['', '## 印象标签'])
+        for item in tags[-20:]:
+            lines.append(f"- {str(item.get('name') or '').strip()} (confidence={float(item.get('confidence', 0) or 0):.2f}, evidence={int(item.get('evidence_count', 0) or 0)})")
+    notes = [x for x in list(impressions.get('notes') or []) if isinstance(x, dict) and str(x.get('text') or '').strip()]
+    if notes:
+        lines.extend(['', '## 长期印象记录'])
+        for item in notes[-30:]:
+            category = _sanitize_impression_text(item.get('category') or 'general', 32) or 'general'
+            text = _sanitize_impression_text(item.get('text'), 180)
+            if text:
+                lines.append(f"- [{category}] {text} (confidence={float(item.get('confidence', 0) or 0):.2f})")
+    history = [x for x in list(impressions.get('history') or []) if isinstance(x, dict)]
+    if history:
+        lines.extend(['', '## 最近印象变化'])
+        for item in history[-12:]:
+            delta = _sanitize_impression_text(item.get('summary_delta') or item.get('reason'), 160)
+            if delta:
+                lines.append(f"- {str(item.get('ts') or '')}: {delta}")
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def write_user_profile_impression_markdown(profile: dict[str, Any]) -> Path | None:
+    uid = str(profile.get('user_id') or '').strip()
+    if not uid:
+        return None
+    path = PROFILE_ROOT / f'{uid}.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_render_user_profile_impression_markdown(profile), encoding='utf-8')
+    _log('user_profile_impression_markdown_updated', {'user_id': uid, 'path': str(path)})
+    return path
+
+
+def apply_user_impression_delta(user_id: str, impression: dict[str, Any] | None, group_id: str | None = None, message_id: str | None = None, *, source: str = 'qqma_reply') -> dict[str, Any]:
+    uid = str(user_id or '').strip()
+    if not uid or not isinstance(impression, dict):
+        return {'updated': False, 'reason': 'missing_impression_or_user'}
+    try:
+        confidence = max(0.0, min(1.0, float(impression.get('confidence', 0.5) or 0.5)))
+    except Exception:
+        confidence = 0.5
+    if confidence < IMPRESSION_MIN_CONFIDENCE:
+        _log('user_impression_delta_ignored_low_confidence', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': confidence})
+        return {'updated': False, 'reason': 'low_confidence'}
+    now = _now_iso()
+    profile = load_user_profile(uid)
+    impressions = _ensure_impressions(profile)
+    summary_delta = _sanitize_impression_text(impression.get('summary_delta'), 180)
+    tags = impressions.get('tags') if isinstance(impressions.get('tags'), list) else []
+    for tag in impression.get('tags') if isinstance(impression.get('tags'), list) else []:
+        tags = _merge_impression_tag(tags, str(tag), confidence, now)
+    for tag in (impression.get('traits') if isinstance(impression.get('traits'), list) else []):
+        tags = _merge_impression_tag(tags, str(tag), confidence, now)
+    impressions['tags'] = tags
+
+    notes = [dict(x) for x in list(impressions.get('notes') or []) if isinstance(x, dict)]
+    for category, values in [('trait', impression.get('traits')), ('preference', impression.get('preferences'))]:
+        if isinstance(values, list):
+            for value in values[:6]:
+                text = _sanitize_impression_text(value, 120)
+                if text:
+                    notes.append({'category': category, 'text': text, 'confidence': confidence, 'group_id': str(group_id or ''), 'source': source, 'updated_at': now})
+    for raw in impression.get('notes') if isinstance(impression.get('notes'), list) else []:
+        if not isinstance(raw, dict):
+            text = _sanitize_impression_text(raw, 120)
+            category = 'general'
+            note_conf = confidence
+        else:
+            text = _sanitize_impression_text(raw.get('text') or raw.get('value'), 120)
+            category = _sanitize_impression_text(raw.get('category') or raw.get('type') or 'general', 32) or 'general'
+            try:
+                note_conf = max(0.0, min(1.0, float(raw.get('confidence', confidence) or confidence)))
+            except Exception:
+                note_conf = confidence
+        if text and note_conf >= IMPRESSION_MIN_CONFIDENCE:
+            notes.append({'category': category, 'text': text, 'confidence': note_conf, 'group_id': str(group_id or ''), 'source': source, 'updated_at': now})
+    # Dedupe by category+text while preserving newest occurrence.
+    dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    for note in notes:
+        key = (str(note.get('category') or ''), str(note.get('text') or ''))
+        if key[1]:
+            dedup[key] = note
+    impressions['notes'] = list(dedup.values())[-80:]
+
+    if summary_delta:
+        prev = _sanitize_impression_text(impressions.get('summary'), 420)
+        impressions['summary'] = _sanitize_impression_text(f'{prev}；{summary_delta}' if prev and summary_delta not in prev else (prev or summary_delta), 500)
+    history = [dict(x) for x in list(impressions.get('history') or []) if isinstance(x, dict)]
+    reason = _sanitize_impression_text(impression.get('reason'), 120)
+    history.append({'ts': now, 'summary_delta': summary_delta, 'reason': reason, 'confidence': confidence, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': source})
+    impressions['history'] = history[-60:]
+    impressions['updated_at'] = now
+    profile['impressions'] = impressions
+    save_user_profile(profile)
+    md_path = write_user_profile_impression_markdown(profile)
+    _log('user_impression_delta_applied', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': confidence, 'summary_delta': summary_delta[:80], 'md_path': str(md_path or '')})
+    return {'updated': True, 'reason': 'applied', 'md_path': str(md_path or ''), 'confidence': confidence}
+
 
 
 def _affinity_level(score: int) -> str:
@@ -1091,6 +1247,7 @@ def load_user_profile(user_id: str) -> dict[str, Any]:
         profile = _default_profile(uid)
     before_affinity = dict(profile.get('affinity') or {}) if isinstance(profile.get('affinity'), dict) else {}
     _ensure_affinity(profile)
+    _ensure_impressions(profile)
     after_affinity = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
     if _is_pinned_soulmate_user(uid) and (
         before_affinity.get('score') != after_affinity.get('score')
@@ -1226,6 +1383,7 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
     inter = profile.get('interaction') if isinstance(profile.get('interaction'), dict) else {}
     groups = list((profile.get('groups_seen') or {}).keys())[:6] if isinstance(profile.get('groups_seen'), dict) else []
     facts = list(profile.get('facts', []) or [])
+    impressions = _ensure_impressions(profile)
     affinity = _ensure_affinity(profile)
     relationship = _relationship_state(affinity)
     if not include_private:
@@ -1243,6 +1401,15 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
         f"关系标签: {'、'.join(relationship['tags'])}",
         f"关系最近变化: {relationship['recent_change']}",
     ]
+    impression_summary = _sanitize_impression_text(impressions.get('summary'), 360)
+    if impression_summary:
+        lines.append('印象摘要: ' + impression_summary)
+    impression_tags = [str(x.get('name') or '').strip() for x in list(impressions.get('tags') or []) if isinstance(x, dict) and str(x.get('name') or '').strip()]
+    if impression_tags:
+        lines.append('印象标签: ' + '、'.join(impression_tags[-8:]))
+    impression_notes = [str(x.get('text') or '').strip() for x in list(impressions.get('notes') or []) if isinstance(x, dict) and str(x.get('text') or '').strip()]
+    if impression_notes:
+        lines.append('印象记录: ' + '；'.join(impression_notes[-4:]))
     if facts:
         lines.append('facts: ' + '；'.join(f"{str(x.get('key',''))}={str(x.get('value',''))}" for x in facts[:4] if isinstance(x, dict)))
     return '\n'.join(lines)[:1500]

@@ -138,6 +138,21 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
     )
 
 
+def _apply_output_impression(metadata: dict[str, Any], route: dict[str, Any], output: dict[str, Any], speaker_user_id: str) -> dict[str, Any]:
+    impression = metadata.get('impression') if isinstance(metadata.get('impression'), dict) else None
+    uid = str(speaker_user_id or route.get('user_id') or '').strip()
+    if not impression or not uid:
+        return {'updated': False, 'reason': 'missing_impression_or_user'}
+    return apply_user_impression_delta(
+        user_id=uid,
+        impression=impression,
+        group_id=str(route.get('group_id') or ''),
+        message_id=str(output.get('run_id') or output.get('id') or ''),
+        source='qqma_mirror_reply',
+    )
+
+
+
 def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> str:
     # Main path: prefer QQMA JSON user_id; fallback to recorded turn speaker for
     # non-observed turns so direct-path @ and affinity display stay stable.
@@ -280,6 +295,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
             affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
             audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
+            impression_ret = _apply_output_impression(metadata, route, output, speaker_user_id)
+            audit('qqma_mirror_impression_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(impression_ret.get('updated', False)), reason=str(impression_ret.get('reason', '') or ''), md_path=str(impression_ret.get('md_path') or ''))
             observed_non_at = _is_observed_non_at_output(output, turn_context)
             audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source='observed_non_at_no_mention' if observed_non_at else 'qqma_json_user_id')
             sent = send_group_reply(
@@ -312,6 +329,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
             affinity_ret = _apply_output_affinity(metadata, route, output, user_id)
             audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
+            impression_ret = _apply_output_impression(metadata, route, output, user_id)
+            audit('qqma_mirror_impression_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(impression_ret.get('updated', False)), reason=str(impression_ret.get('reason', '') or ''), md_path=str(impression_ret.get('md_path') or ''))
             delivery_signature = _private_delivery_signature(user_id, text)
             if delivery_signature and not claim_route_delivery_signature(route_key, delivery_signature, ttl_ms=3_600_000):
                 update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)

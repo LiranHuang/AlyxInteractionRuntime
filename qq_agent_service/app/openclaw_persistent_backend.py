@@ -555,14 +555,14 @@ TECHNICAL_EXPLAIN_KEYWORDS = (
 QQMA_JSON_REPLY_SYSTEM_PROMPT = (
     'Output contract for QQMA (hard): reply with exactly one valid JSON object parseable by JSON.parse; '
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
-    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}. '
-    'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
+    'The top-level schema is fixed: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}. '
+    'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), impression (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
     'Required affinity fields: event_type, delta_affinity (integer -3..3), delta_trust (integer -3..3), scene_id (string), branch_flag (string), chapter_progress (0..100), confidence (0..1), reason_tag (string), reason (string). For key galgame story nodes, scene_id should be a stable short id and chapter_progress should mark the node reached; this metadata is what QQA persists to the affinity route. '
     'Positive affinity can grow from clear or warm relationship-building moments: trust, continued care, practical help, gift/feeding, sincere supportive feedback, gentle friendly gestures such as 摸摸头, compliments, or playful banter may use event_type="relationship_positive" with delta_affinity=1 when confidence>=0.70. Pure emoji, one-off flirting, spam, image-only reactions, or routine game-performance comments should usually keep delta_affinity=0. '
-    'Never stringify affinity as text; affinity must be a JSON object, not a quoted JSON string. '
+    'Never stringify affinity or impression as text; affinity and impression must be JSON objects, not quoted JSON strings. '
     'Tool-call short replies are allowed and should be forwarded normally when useful (for example: brief progress/ack/result). Do not force silence just because reply is short. '
     'If no meaningful visible reply is needed, use reply="NO_REPLY" (still inside the same single JSON object). '
-    'If there is no affinity change, use event_type="casual", delta_affinity=0, delta_trust=0, confidence=0.5, reason_tag="unclear", reason="". If no inventory item changed, use item_changes=[].'
+    'If there is no affinity change, use event_type="casual", delta_affinity=0, delta_trust=0, confidence=0.5, reason_tag="unclear", reason="". For impression, record only stable new impressions about the current user that are useful for future personalization; do not record secrets, transient mood, one-off jokes, insults, or private sensitive data. If no stable impression changed, use impression={"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""}. If no inventory item changed, use item_changes=[].'
 )
 
 QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
@@ -657,7 +657,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
     if isinstance(payload.get('user_profile_context'), dict):
         aff = payload.get('user_profile_context', {}).get('affinity')
     if isinstance(aff, dict):
-        prompts.append('You will receive current_speaker affinity context. Use it only to adjust tone/closeness. Never reveal numeric affinity in normal replies. Keep the same fixed JSON schema and set affinity.delta/confidence/reason_tag/reason according to this turn; if uncertain use delta=0 confidence=0.5 reason_tag=unclear reason="".')
+        prompts.append('You will receive current_speaker affinity/profile context. Use affinity only to adjust tone/closeness and never reveal numeric affinity in normal replies. Keep the same fixed JSON schema. Set affinity according to this turn; if uncertain use delta=0 confidence=0.5 reason_tag=unclear reason="". Also set impression when this reply reveals a stable user preference, communication style, interest, habit, or long-term impression worth remembering; otherwise use the empty impression object.')
     return ' '.join(prompts).strip()
 
 
@@ -724,7 +724,7 @@ def _message_text_for_payload(payload: dict) -> str:
             '- 你要尽可能以猫娘的语气给出可爱的答复。',
             '- 正向好感门槛已下调：明确信任、持续关心、实际帮助、礼物/投喂、关系建设，或带上下文的真诚安慰/支持、摸摸头、夸夸、轻松玩梗，可在 confidence>=0.70 时用 event_type="relationship_positive" 且 delta_affinity=1；纯 emoji、刷屏、一次性调情、图片-only 反应、普通游戏表现评价仍保持 delta_affinity=0。没有亲密度变化时使用这些默认值。reply 为空字符串表示静默不回复。',
             '- 风格上注意 QQMA 输出必须是单个合法 JSON 对象，可被 JSON.parse 解析；不要 Markdown、代码块、XML、多余前后缀或多个 JSON。',
-            '- 固定格式：{"user_id":"<current_speaker>","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"item_changes":[]}。输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。affinity 必须是对象，不能是字符串化 JSON。工具调用时的短回复允许正常输出转发，不要因为“太短”而屏蔽。',
+            '- 固定格式：{"user_id":"<current_speaker>","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}。输出契约：你必须只输出一个可被 JSON.parse 解析的 JSON 对象，不要 Markdown、不要代码块、不要前后缀或多个 JSON。affinity 和 impression 必须是对象，不能是字符串化 JSON。impression 只记录当前发言人的稳定偏好/兴趣/长期印象；没有稳定变化时输出空 impression。工具调用时的短回复允许正常输出转发，不要因为“太短”而屏蔽。',
         ])
         base = '\n'.join(ctx_lines)
 
