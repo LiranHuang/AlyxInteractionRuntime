@@ -79,7 +79,7 @@ def _credit_item(user_id: str, item_key: str, amount: int, order_id: str) -> Non
 def deliver_auto_product(order: dict[str, Any], product: dict[str, Any]) -> str:
     category = str(product.get('category') or '')
     if category == 'llm_quota':
-        raise MeritOrderError('Alyx 对话次数购买渠道已取消；普通群友当天第 1、6、11… 次 Alyx/QQMA 对话会自动扣除 1 功勋')
+        raise MeritOrderError('Alyx 对话次数购买渠道已取消；普通群友当天第 1、11、21… 次 Alyx/QQMA 对话会自动扣除 1 功勋')
     if category == 'qqa_item':
         item_key = next(iter(_item_adds_for_product(product).keys()))
         return f'已发放道具：{product.get("name") or item_label(item_key)}'

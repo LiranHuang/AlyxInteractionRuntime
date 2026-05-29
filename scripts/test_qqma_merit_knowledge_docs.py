@@ -15,7 +15,7 @@ def test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs():
     }
     assert '不同运行层/内部标签，不是不同角色、姐妹、另一个机器人或第三方' in docs['current']
     assert '不要区分“QQA 能/QQMA 不能”' in docs['current']
-    assert '第 1、6、11… 次 Alyx 对话会各自动扣 1 功勋' in docs['current']
+    assert '第 1、11、21… 次 Alyx 对话会各自动扣 1 功勋' in docs['current']
     assert '不要说“QQMA 看不到消费记录”' in docs['current']
     assert '功勋账单' in docs['current'] and '资产流水' in docs['current']
     assert '对话扣费/流水回答硬规则' in docs['assets']

@@ -14,7 +14,7 @@ from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, appe
 from qq_agent_service.app.time_service import beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
-QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 5
+QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 10
 STATE_PATH = MERIT_STATE_DIR / 'qqma_daily_access.json'
 LOCK_PATH = MERIT_STATE_DIR / 'qqma_daily_access.lock'
 
@@ -190,7 +190,7 @@ def qqma_access_reason_facts(access_context: dict[str, Any] | None) -> str:
 
 
 def qqma_access_rule_facts() -> str:
-    return '普通成员当天第 1、6、11… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
+    return '普通成员当天第 1、11、21… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
 
 
 def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -247,4 +247,4 @@ def daily_access_insufficient_text(access_context: dict[str, Any] | None = None)
     ctx = access_context if isinstance(access_context, dict) else {}
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
-    return f'功勋余额不足喵，解锁今日对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。'
+    return f'功勋余额不足喵，解锁本轮 10 次对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。'

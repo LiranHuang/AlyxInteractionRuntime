@@ -56,10 +56,10 @@ def test_paid_member_first_daily_chat_auto_charges_then_appends_notice():
     access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'charged_amount': 1}
     patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-paid', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == 'QQMA回答\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。）'
+    assert reply == 'QQMA回答\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 9。）'
     assert len(calls) == 1
     assert calls[0]['payload']['qqma_access_context']['wallet_available_after'] == 9
-    assert calls[0]['payload']['billing_note'] == '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'
+    assert calls[0]['payload']['billing_note'] == '已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 9。'
     assert any(e.get('event_type') == 'qqma_daily_access_charged' for e in events)
     assert not any(e.get('event_type') == 'quota_overage_confirmation_requested' for e in events)
 
@@ -79,7 +79,7 @@ def test_paid_member_blocks_when_daily_access_charge_fails():
     access_context = {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}
     patches = _base_patches(calls, charge_result={'ok': False, 'error': 'insufficient_available', 'amount': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-insufficient', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == '功勋余额不足喵，解锁今日对话需要1功勋。当前可用功勋 0。发送“签到/鹿/🦌”可获得今日功勋。'
+    assert reply == '功勋余额不足喵，解锁本轮 10 次对话需要1功勋。当前可用功勋 0。发送“签到/鹿/🦌”可获得今日功勋。'
     assert calls == []
     assert any(e.get('event_type') == 'qqma_daily_access_charge_failed' for e in events)
 
@@ -118,7 +118,7 @@ def test_access_context_explains_no_checkin_and_prior_spend():
     assert '余额已用完' in reason
 
 
-def test_charge_daily_qqma_access_charges_first_then_every_five_conversations():
+def test_charge_daily_qqma_access_charges_first_then_every_ten_conversations():
     deductions: list[dict] = []
 
     def fake_fund_receive_user(user_id, amount, reason, operator_user_id, tx_type='fund_receive'):
@@ -129,23 +129,23 @@ def test_charge_daily_qqma_access_charges_first_then_every_five_conversations():
         state_path = Path(tmp) / 'qqma_daily_access.json'
         lock_path = Path(tmp) / 'qqma_daily_access.lock'
         with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), Patch(quota_overage, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 42, 'has_checkin_today': True}), Patch(quota_overage, 'append_audit', lambda *a, **k: None):
-            results = [quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-18', 'quota': 0, 'used': 0}) for _ in range(6)]
+            results = [quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-18', 'quota': 0, 'used': 0}) for _ in range(11)]
             next_day = quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-19', 'quota': 0, 'used': 0})
             state = quota_overage._load_json(state_path, {})
-    assert [r['amount'] for r in results] == [1, 0, 0, 0, 0, 1]
-    assert [r['access_index'] for r in results] == [1, 2, 3, 4, 5, 6]
+    assert [r['amount'] for r in results] == [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    assert [r['access_index'] for r in results] == list(range(1, 12))
     assert results[0]['tx_id'] == 'tx1'
-    assert results[5]['tx_id'] == 'tx2'
+    assert results[10]['tx_id'] == 'tx2'
     assert next_day['ok'] and next_day['amount'] == 1 and next_day['tx_id'] == 'tx3' and next_day['access_index'] == 1
     assert len(deductions) == 3
     assert deductions[0]['reason'] == '2026-05-18 Alyx 当日第 1 次对话准入'
     assert deductions[0]['operator_user_id'] == 'qqma_daily_access'
     assert deductions[0]['tx_type'] == 'qqma_daily_access'
-    assert deductions[1]['reason'] == '2026-05-18 Alyx 当日第 6 次对话准入'
+    assert deductions[1]['reason'] == '2026-05-18 Alyx 当日第 11 次对话准入'
     assert deductions[2]['reason'] == '2026-05-19 Alyx 当日第 1 次对话准入'
     rows = [x for x in state.get('charges', []) if x.get('date') == '2026-05-18']
-    assert len(rows) == 6
-    assert [x.get('charge_due') for x in rows] == [True, False, False, False, False, True]
+    assert len(rows) == 11
+    assert [x.get('charge_due') for x in rows] == [True, False, False, False, False, False, False, False, False, False, True]
 
 
 if __name__ == '__main__':
@@ -154,5 +154,5 @@ if __name__ == '__main__':
     test_paid_member_blocks_when_daily_access_charge_fails()
     test_leader_or_deputy_free_quota_does_not_charge()
     test_access_context_explains_no_checkin_and_prior_spend()
-    test_charge_daily_qqma_access_charges_first_then_every_five_conversations()
+    test_charge_daily_qqma_access_charges_first_then_every_ten_conversations()
     print('OK: QQMA daily access merit gate verified')

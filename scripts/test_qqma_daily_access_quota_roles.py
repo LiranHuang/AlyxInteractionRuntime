@@ -70,7 +70,7 @@ def test_rules_text_matches_current_policy():
     assert 'master：不限额度，不扣功勋' in text
     assert '团长：10 次/天免费额度' in text
     assert '副团长：5 次/天免费额度' in text
-    assert '其他群友：当天第 1、6、11… 次 Alyx 对话各自动扣除 1 功勋' in text
+    assert '其他群友：当天第 1、11、21… 次 Alyx 对话各自动扣除 1 功勋' in text
 
 
 if __name__ == '__main__':
