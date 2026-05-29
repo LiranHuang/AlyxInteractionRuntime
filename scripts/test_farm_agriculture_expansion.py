@@ -196,6 +196,19 @@ def test_uninitialized_farm_routes_to_terrain_selection(tmp_path) -> None:
         ironblood_farm.LOCK_PATH = original_lock_path
 
 
+def test_farm_selection_image_cache_tracks_latest_background_assets(tmp_path) -> None:
+    original_state_dir = ironblood_farm.STATE_DIR
+    try:
+        ironblood_farm.STATE_DIR = tmp_path
+        rendered = ironblood_farm._render_farm_selection_image()
+    finally:
+        ironblood_farm.STATE_DIR = original_state_dir
+    assert rendered.exists()
+    assert rendered.parent == tmp_path / 'farm_selection_images'
+    assert rendered.name.startswith('farm_terrain_selection_v4_')
+    assert rendered.name.endswith('.jpg')
+    assert 'v2_vertical' not in rendered.name
+
 
 def test_new_farm_selection_passes_center_newbie_guide(tmp_path) -> None:
     original_state_path = ironblood_farm.STATE_PATH
@@ -958,6 +971,8 @@ if __name__ == '__main__':
         test_existing_farm_without_init_flag_is_not_forced_to_reselect(Path(d))
     test_farm_house_level_five_uses_stage_five_assets()
     test_farm_scene_backgrounds_keep_crop_anchor_soil_alignment()
+    with tempfile.TemporaryDirectory() as d:
+        test_farm_selection_image_cache_tracks_latest_background_assets(Path(d))
     test_weather_panel_layout_keeps_long_description_inside_box()
     test_weather_panel_keeps_sentence_period_with_previous_text()
     test_new_crops_and_processing_chains_are_registered()

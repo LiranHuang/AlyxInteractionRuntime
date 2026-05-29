@@ -1661,13 +1661,26 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
+def _farm_selection_asset_signature(paths: dict[str, Path]) -> str:
+    parts: list[str] = []
+    for key in ('valley', 'river', 'plains'):
+        path = Path(paths[key])
+        try:
+            stat = path.stat()
+            parts.append(f'{key}:{path.name}:{stat.st_size}:{stat.st_mtime_ns}')
+        except OSError:
+            parts.append(f'{key}:{path.name}:missing')
+    return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()[:12]
+
+
 def _render_farm_selection_image() -> Path:
     IMAGE_DIR = STATE_DIR / 'farm_selection_images'
     IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-    out = IMAGE_DIR / 'farm_terrain_selection_v2_vertical.jpg'
+    paths = farm_selection_background_paths()
+    asset_sig = _farm_selection_asset_signature(paths)
+    out = IMAGE_DIR / f'farm_terrain_selection_v4_{asset_sig}.jpg'
     if out.exists() and out.stat().st_size > 1000:
         return out
-    paths = farm_selection_background_paths()
     labels = [('valley', '山谷农场'), ('river', '河畔农场'), ('plains', '平原农场')]
     thumb_w, thumb_h = 720, 405
     footer_h = 104
