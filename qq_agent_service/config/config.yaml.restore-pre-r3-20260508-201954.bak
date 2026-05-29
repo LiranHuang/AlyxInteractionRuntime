@@ -557,6 +557,3 @@ join_card_rename:
 weekly_report:
   retain_uploaded_images_days: 90
   persist_uploaded_screenshots: true
-user_memory_dreaming:
-  mode: model_first
-  fallback_to_rule_based: true
