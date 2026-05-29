@@ -234,6 +234,25 @@ def test_storyline_catalog_exposes_chapter_animation_nodes():
     assert '不要每次回复都提示' in storyline['natural_hint']
 
 
+def test_storyline_next_hint_stays_actionable_after_animation_unlock():
+    profile = ups._default_profile('20004-actionable')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 65
+    aff['affinity_score'] = 65
+    aff['trust_score'] = 60
+    aff['chapter_progress'] = 38
+    aff['chapter'] = 2
+    aff['memory_album'] = [
+        {'scene_id': 'familiar_scent_01', 'title': '熟悉的气味'},
+        {'scene_id': 'chapter_2_familiar_presence', 'title': '习惯你的存在'},
+    ]
+    storyline = ups.get_affinity_context(profile)['storyline']
+    assert storyline['animation_unlocked'] is True
+    assert '可以继续推进下一段更深的关系节点' not in storyline['next_hint']
+    assert '下一步：' in storyline['next_hint']
+    assert any(token in storyline['next_hint'] for token in ('投喂', '陪玩', '认真聊', '逗猫棒', '陪伴'))
+
+
 def test_storyline_memory_hint_skips_unlocked_node():
     profile = ups._default_profile('20004')
     aff = ups._ensure_affinity(profile)

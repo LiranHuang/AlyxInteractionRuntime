@@ -360,7 +360,7 @@ def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: l
     elif not animation_unlocked:
         next_hint = f"{base_hint} 达成后会接近本章动画「{chapter.get('animation_title', '')}」。"
     else:
-        next_hint = f"本章动画已解锁。可以继续推进下一段更深的关系节点。"
+        next_hint = f"本章动画已解锁。下一步：{base_hint}"
     locked_title = str((next_node or {}).get('title') or chapter.get('animation_title') or '下一段回忆')
     memory_hint = f"未解锁回忆线索：第 {chapter.get('chapter', 1)} 章还有一段和「{locked_title}」有关的回忆。"
     weekly_goal = _TAG_HINTS.get(str(((next_node or {}).get('trigger_tags') or [''])[0]), '') if next_node else ''
