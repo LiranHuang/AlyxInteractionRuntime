@@ -297,13 +297,12 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
     else:
         lines.append('当前库存: 无')
     lines.extend([
-        '使用说明: 只能使用当前【猫娘道具库存】里已购买且确实存在的道具进行投喂或玩耍。',
-        '使用说明: 没有对应库存就不要虚空投喂、不要虚构已消耗道具、不要默认产生好感变化。',
-        '使用说明: 若上下文里只有“喂你/投喂你”但库存为空或不匹配，应视为未实际投喂，提示先购买对应道具。',
-        '日常互动: 用户平时可以购买零食/玩具来投喂、逗猫、陪 Alyx 玩；这类互动可以正常被接受、正常消耗库存、正常回复可爱互动。',
-        'V3好感联动: V3 只决定是否把本次互动记录为好感/剧情事件，不是投喂权限；普通日常投喂可 item_changes 消耗道具但 affinity 保持 casual/0。',
-        'V3好感联动: 如果确实消耗库存道具且 Alyx 真心接受/享受，可同时输出 item_changes 和 affinity 事件；投喂用 reason_tag=gift_feed，玩具互动用 reason_tag=quality_companionship。',
-        'V3好感联动: routine/敷衍/越界/刷屏/库存不匹配时保持 event_type=casual、delta_affinity=0、delta_trust=0、scene_id/branch_flag 为空。',
+        '使用说明: 只能使用当前库存里已购买且确实存在的道具；无匹配库存时不要虚空投喂、不要虚构消耗或好感变化。',
+        '使用说明: 若用户只说“喂你/投喂你”但库存为空或不匹配，应视为未实际投喂，并提示先去猫猫士多店购买对应道具。',
+        '日常互动: 已购零食/玩具可用于投喂、逗猫、陪 Alyx 玩；可正常接受、消耗库存并回复可爱互动。',
+        'V3说明: V3 只决定是否把已接受互动记录为好感/剧情事件，不是投喂权限；普通日常投喂可只消耗 item_changes，affinity 保持 casual/0。',
+        'V3说明: 确实消耗库存且 Alyx 真心接受/享受时，可同时输出 item_changes 和 affinity；投喂 reason_tag=gift_feed，玩具互动 reason_tag=quality_companionship。',
+        'V3章节进度: progress≤ 是绝对节点上限提示，不是增量；若当前 chapter_progress 已达到或超过该值，不要输出这个较低 chapter_progress。',
     ])
     if items:
         summaries = [summary for summary in (_v3_item_event_summary(x) for x in items[:8] if isinstance(x, dict)) if summary]
