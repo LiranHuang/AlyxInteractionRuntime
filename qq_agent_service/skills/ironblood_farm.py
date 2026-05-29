@@ -519,7 +519,7 @@ QUALITY_PREFIXES = ('极品', '精品', '优质')
 
 def _fish_product_names() -> set[str]:
     return {str(x['name']) for x in FISH} | set(FISH_KING_VALUES)
-QUALITY_MULTIPLIER = {'普通': 1.0, '优质': 1.5, '精品': 2.2, '极品': 3.5}
+QUALITY_MULTIPLIER = {'普通': 1.0, '优质': 1.5, '精品': 2.0, '极品': 2.5}
 SKILL_EXP_PER_ACTION = 1
 SKILL_LEVEL_THRESHOLDS = (0, 20, 45, 75, 110, 150, 195, 245, 300, 360, 430, 520, 630, 760, 910, 1080)
 MAX_SKILL_LEVEL = len(SKILL_LEVEL_THRESHOLDS) - 1
