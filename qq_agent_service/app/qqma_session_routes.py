@@ -267,6 +267,46 @@ def all_routes() -> list[dict[str, Any]]:
     return sorted(by_key.values(), key=lambda r: str(r.get('route_key') or ''))
 
 
+
+def claim_route_delivery_signature(route_key: str, signature: str, *, ttl_ms: int = 3_600_000) -> bool:
+    key = str(route_key or '').strip()
+    sig = str(signature or '').strip()
+    if not key or not sig:
+        return True
+    now_ms = int(time.time() * 1000)
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return True
+        last_sig = str(route.get('qqma_last_delivery_signature') or '').strip()
+        last_ms = int(route.get('qqma_last_delivery_signature_ms') or 0)
+        if last_sig == sig and now_ms - last_ms <= max(1_000, int(ttl_ms or 3_600_000)):
+            return False
+        route['qqma_last_delivery_signature'] = sig
+        route['qqma_last_delivery_signature_ms'] = now_ms
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+        return True
+
+
+def release_route_delivery_signature(route_key: str, signature: str) -> None:
+    key = str(route_key or '').strip()
+    sig = str(signature or '').strip()
+    if not key or not sig:
+        return
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route or str(route.get('qqma_last_delivery_signature') or '').strip() != sig:
+            return
+        route['qqma_last_delivery_signature'] = ''
+        route['qqma_last_delivery_signature_ms'] = 0
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
 def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', task_type: str = '', billing_note: str = '', access_context: dict[str, Any] | None = None) -> None:
     rid = str(run_id or '').strip()
     if not rid:

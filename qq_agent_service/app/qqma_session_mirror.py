@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import concurrent.futures
+import hashlib
 import json
 import threading
 import time
@@ -14,7 +15,7 @@ from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
-from qq_agent_service.app.qqma_session_routes import active_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_typing_activity
+from qq_agent_service.app.qqma_session_routes import active_routes, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_typing_activity, claim_route_delivery_signature, release_route_delivery_signature
 
 STOP = threading.Event()
 THREAD: threading.Thread | None = None
@@ -40,6 +41,13 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> 
     with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
         data = json.loads(resp.read().decode('utf-8', errors='replace'))
     return data if isinstance(data, dict) else {}
+
+
+def _private_delivery_signature(user_id: str, text: str) -> str:
+    clean = ' '.join(str(text or '').strip().split())
+    if not clean:
+        return ''
+    return hashlib.sha256(f"private:{str(user_id or '').strip()}:{clean}".encode('utf-8')).hexdigest()[:20]
 
 
 def _send_private_typing_status(user_id: str | None, *, route_key: str = '', session_id: str = '', dry_run: bool = False) -> bool:
@@ -304,6 +312,16 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
             affinity_ret = _apply_output_affinity(metadata, route, output, user_id)
             audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'))
+            delivery_signature = _private_delivery_signature(user_id, text)
+            if delivery_signature and not claim_route_delivery_signature(route_key, delivery_signature, ttl_ms=3_600_000):
+                update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+                if terminal_run_id:
+                    terminal_run_ids.add(terminal_run_id)
+                    complete_route_runs(route_key, [terminal_run_id])
+                extend_route_observe_window(route_key)
+                delivered += 1
+                audit('qqma_private_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
+                continue
             sent = send_private_reply(
                 user_id,
                 text,
@@ -311,6 +329,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 context={'session_id': session_id, 'output_id': output_id, 'qqma_reply': True},
                 dedupe_ttl_seconds=3600,
             )
+            if not bool(sent.get('success', False)) and delivery_signature:
+                release_route_delivery_signature(route_key, delivery_signature)
         success = bool(sent.get('success', False))
         sent_output_id = str(sent.get('output_id') or '').strip() if isinstance(sent, dict) else ''
         sent_session_id = str(sent.get('session_id') or '').strip() if isinstance(sent, dict) else ''

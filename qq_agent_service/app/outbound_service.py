@@ -4,6 +4,7 @@ import hashlib
 import base64
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from qq_agent_service.app.sticker_service import has_sticker_token, split_text_a
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
+_OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 MEDIA_DIRECTIVE_INLINE_RE = re.compile(r'MEDIA\s*:\s*(?:"([^"]+)"|\'([^\']+)\'|(\S+))', re.IGNORECASE)
@@ -88,25 +90,96 @@ def _dedupe_key(target_id: str, source: str, text: str) -> str:
     return f"{str(target_id or '').strip()}:{str(source or '').strip()}:{_hash_text(text)}"
 
 
-def _dedupe_should_suppress(target_id: str, source: str, text: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> tuple[bool, str]:
-    key = _dedupe_key(target_id, source, text)
+def _dedupe_entry_ts(entry: Any) -> float:
+    if isinstance(entry, dict):
+        try:
+            return float(entry.get('ts', 0) or 0)
+        except Exception:
+            return 0
+    try:
+        return float(entry or 0)
+    except Exception:
+        return 0
+
+
+def _dedupe_state(ttl_seconds: int = DEFAULT_TTL_SECONDS) -> tuple[dict[str, Any], float]:
     now = time.time()
     data = _load_json(OUTBOUND_DEDUPE_PATH, {})
     data = data if isinstance(data, dict) else {}
+    changed = False
     for k in list(data.keys()):
-        try:
-            ts = float(data.get(k, 0) or 0)
-        except Exception:
-            ts = 0
+        ts = _dedupe_entry_ts(data.get(k))
         if now - ts > max(1, ttl_seconds):
             data.pop(k, None)
-    ts = float(data.get(key, 0) or 0)
-    if ts and now - ts <= max(1, ttl_seconds):
+            changed = True
+    if changed:
+        _save_json(OUTBOUND_DEDUPE_PATH, data)
+    return data, now
+
+
+def _dedupe_should_suppress(target_id: str, source: str, text: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> tuple[bool, str]:
+    key = _dedupe_key(target_id, source, text)
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, now = _dedupe_state(ttl_seconds)
+        ts = _dedupe_entry_ts(data.get(key))
+    return bool(ts and now - ts <= max(1, ttl_seconds)), key
+
+
+def _dedupe_claim_or_suppress(target_id: str, source: str, text: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> tuple[bool, str]:
+    key = _dedupe_key(target_id, source, text)
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, now = _dedupe_state(ttl_seconds)
+        ts = _dedupe_entry_ts(data.get(key))
+        if ts and now - ts <= max(1, ttl_seconds):
+            return False, key
+        data[key] = {'ts': now, 'status': 'pending', 'message_id': ''}
         _save_json(OUTBOUND_DEDUPE_PATH, data)
         return True, key
-    data[key] = now
-    _save_json(OUTBOUND_DEDUPE_PATH, data)
-    return False, key
+
+
+def _dedupe_mark_sent(target_id: str, source: str, text: str, ttl_seconds: int = DEFAULT_TTL_SECONDS, message_id: str = '', is_group: bool = False) -> str:
+    key = _dedupe_key(target_id, source, text)
+    current_message_id = str(message_id or '').strip()
+    duplicate_message_id = ''
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, now = _dedupe_state(ttl_seconds)
+        previous = data.get(key) if isinstance(data.get(key), dict) else {}
+        previous_message_id = str((previous or {}).get('message_id') or '').strip() if isinstance(previous, dict) else ''
+        previous_status = str((previous or {}).get('status') or '').strip() if isinstance(previous, dict) else ''
+        if previous_status == 'sent' and previous_message_id and current_message_id and previous_message_id != current_message_id:
+            duplicate_message_id = current_message_id
+            data[key] = {'ts': _dedupe_entry_ts(previous) or now, 'status': 'sent', 'message_id': previous_message_id}
+        else:
+            data[key] = {'ts': now, 'status': 'sent', 'message_id': current_message_id}
+        _save_json(OUTBOUND_DEDUPE_PATH, data)
+    if duplicate_message_id:
+        _recall_duplicate_message(duplicate_message_id, source=source, target_id=target_id, is_group=is_group, reason='post_send_duplicate_detected')
+    return key
+
+
+def _dedupe_release_claim(target_id: str, source: str, text: str, key: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> None:
+    expected = key or _dedupe_key(target_id, source, text)
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, _now = _dedupe_state(ttl_seconds)
+        entry = data.get(expected)
+        if isinstance(entry, dict) and str(entry.get('status') or '') == 'pending':
+            data.pop(expected, None)
+            _save_json(OUTBOUND_DEDUPE_PATH, data)
+
+
+def _recall_duplicate_message(message_id: str, *, source: str = '', target_id: str = '', is_group: bool = False, reason: str = 'duplicate_detected') -> bool:
+    mid = str(message_id or '').strip()
+    if not mid:
+        audit('outbound_duplicate_recall_skipped', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), reason='missing_message_id')
+        return False
+    try:
+        res = get_napcat_client().delete_msg(mid)
+        ok = bool(res.get('ok'))
+        audit('outbound_duplicate_recall_result', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), message_id=mid, ok=ok, status_code=int(res.get('status_code') or 0), reason=reason)
+        return ok
+    except Exception as exc:
+        audit('outbound_duplicate_recall_failed', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), message_id=mid, error_type=exc.__class__.__name__, reason=reason)
+        return False
 
 
 def _prepare_text(text: str, source: str) -> str:
@@ -480,9 +553,9 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     if not str(prepared or '').strip():
         audit('outbound_empty_skipped', source=str(source or ''), group_id=safe_group_id(group_id))
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
-    if suppress:
-        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    if not claimed:
+        audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120), recall_attempted=False)
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
     segments: list[dict[str, Any]] = []
     for uid in resolved_mentions:
@@ -506,7 +579,10 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared, context=context)
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
+        _dedupe_mark_sent(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
         _write_group_outbound_memory(group_id, prepared, body=body, source=source, context=context)
+    else:
+        _dedupe_release_claim(str(group_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds)
     return payload
 
 
@@ -526,9 +602,9 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     if not str(prepared or '').strip():
         audit('outbound_empty_skipped', source=str(source or ''), user_id=safe_user_id(user_id))
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
-    if suppress:
-        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120))
+    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    if not claimed:
+        audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120), recall_attempted=False)
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
     audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared))
     res = get_napcat_client().send_private_msg(user_id, prepared)
@@ -537,6 +613,10 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     status_code = int(res.get('status_code') or 0)
     payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared, context=context)
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
+    if ok:
+        _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
+    else:
+        _dedupe_release_claim(str(user_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds)
     return payload
 
 

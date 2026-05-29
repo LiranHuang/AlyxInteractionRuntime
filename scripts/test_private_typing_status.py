@@ -174,3 +174,61 @@ if __name__ == '__main__':
     test_private_observing_route_without_typing_window_does_not_send_typing()
     test_group_mirror_poll_does_not_send_private_typing()
     print('OK: private typing status is driven by QQMA mirror polling')
+
+
+def test_private_mirror_suppresses_repeated_same_reply_text():
+    fake = FakeNapCat()
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_get = mirror.get_napcat_client
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    old_complete = mirror.complete_route_runs
+    old_claim = mirror.claim_route_delivery_signature
+    old_release = mirror.release_route_delivery_signature
+    send_calls = []
+    cursor_calls = []
+    complete_calls = []
+    claimed = set()
+    try:
+        mirror.active_routes = lambda: [{
+            'route_key': 'private:534612161',
+            'session_id': 'sess-private',
+            'scene': 'private',
+            'user_id': '534612161',
+            'last_seen_timestamp_ms': 100,
+            'last_seen_output_ids': [],
+            'active_run_ids': ['run-1', 'run-2'],
+        }]
+        mirror.get_napcat_client = lambda: fake
+        mirror._post_json = lambda *_a, **_k: {'outputs': [
+            {'id': 'final-1', 'timestamp_ms': 200, 'run_id': 'run-1', 'text': '{"user_id":"534612161","reply":"同一句喵","safety":"ok","affinity":{"delta":0}}'},
+            {'id': 'final-2', 'timestamp_ms': 201, 'run_id': 'run-2', 'text': '{"user_id":"534612161","reply":"同一句喵","safety":"ok","affinity":{"delta":0}}'},
+        ]}
+        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: None
+        mirror.complete_route_runs = lambda *a, **k: complete_calls.append((a, k))
+        def claim(_route_key, sig, **_k):
+            if sig in claimed:
+                return False
+            claimed.add(sig)
+            return True
+        mirror.claim_route_delivery_signature = claim
+        mirror.release_route_delivery_signature = lambda *a, **k: None
+        assert mirror.scan_once(worker_url='http://worker') == 2
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.get_napcat_client = old_get
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+        mirror.complete_route_runs = old_complete
+        mirror.claim_route_delivery_signature = old_claim
+        mirror.release_route_delivery_signature = old_release
+    assert len(send_calls) == 1
+    assert send_calls[0][0][1] == '同一句喵'
+    assert [call[1].get('output_id') for call in cursor_calls] == ['final-1', 'final-2']
+    assert len(complete_calls) == 2

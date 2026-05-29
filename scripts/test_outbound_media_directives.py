@@ -5,13 +5,16 @@ from qq_agent_service.app import outbound_service as outbound
 
 
 class FakeNapcat:
-    def __init__(self):
+    def __init__(self, *, private_ok=True, group_ok=True):
         self.group_calls = []
         self.private_calls = []
+        self.private_text_calls = []
+        self.private_ok = private_ok
+        self.group_ok = group_ok
 
     def send_group_segments(self, group_id, segments):
         self.group_calls.append((group_id, segments))
-        return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+        return {'ok': self.group_ok, 'status_code': 200, 'body': {'retcode': 0 if self.group_ok else 200, 'status': 'ok' if self.group_ok else 'failed'}}
 
     def send_group_msg(self, group_id, message):
         raise AssertionError('MEDIA replies must not be sent as plain group text')
@@ -21,7 +24,8 @@ class FakeNapcat:
         return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
 
     def send_private_msg(self, user_id, message):
-        raise AssertionError('MEDIA replies must not be sent as plain private text')
+        self.private_text_calls.append((user_id, message))
+        return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
 
 
 def test_group_media_directives_are_sent_as_image_segments():
@@ -147,3 +151,61 @@ if __name__ == '__main__':
     test_group_media_caption_is_dropped_for_pure_image_format()
     test_private_media_directives_are_sent_as_image_segments()
     print('OK: outbound MEDIA directives verified')
+
+
+def test_private_duplicate_text_is_claimed_before_send_and_suppressed():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        fake = FakeNapcat(private_ok=True)
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.get_napcat_client = lambda: fake
+            first = outbound.send_private_text('534612161', '重复喵', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            second = outbound.send_private_text('534612161', '重复喵', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert first['success'] is True
+        assert second['success'] is True and second['skipped'] is True
+        assert fake.private_text_calls == [('534612161', '重复喵')]
+
+def test_duplicate_recall_uses_napcat_delete_msg_api():
+    class RecallFake(FakeNapcat):
+        def __init__(self):
+            super().__init__()
+            self.deleted = []
+        def delete_msg(self, message_id):
+            self.deleted.append(message_id)
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+    fake = RecallFake()
+    old_client = outbound.get_napcat_client
+    try:
+        outbound.get_napcat_client = lambda: fake
+        assert outbound._recall_duplicate_message('12345', source='qqma_session_mirror', target_id='534612161', is_group=False) is True
+    finally:
+        outbound.get_napcat_client = old_client
+    assert fake.deleted == ['12345']
+
+def test_post_send_duplicate_detection_recalls_newer_message_id():
+    class RecallFake(FakeNapcat):
+        def __init__(self):
+            super().__init__()
+            self.deleted = []
+        def delete_msg(self, message_id):
+            self.deleted.append(message_id)
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+    with tempfile.TemporaryDirectory() as td:
+        fake = RecallFake()
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            key = outbound._dedupe_key('534612161', 'qqma_session_mirror', '撞车喵')
+            outbound._save_json(outbound.OUTBOUND_DEDUPE_PATH, {key: {'ts': 9999999999, 'status': 'sent', 'message_id': '111'}})
+            outbound._dedupe_mark_sent('534612161', 'qqma_session_mirror', '撞车喵', ttl_seconds=3600, message_id='222', is_group=False)
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert fake.deleted == ['222']
