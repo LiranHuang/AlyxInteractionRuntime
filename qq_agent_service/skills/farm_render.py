@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v57'
+RENDER_VERSION = 'v58'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -552,7 +552,7 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
         desc = str(row.get('desc') or '')
         bonus = str(row.get('bonus') or '')
         festival = str(row.get('festival') or '')
-        icon_box = (box[0] + 16, box[1] + 18, box[0] + 84, box[1] + 86)
+        icon_box = (box[0] + 20, box[1] + 22, box[0] + 88, box[1] + 90)
         _draw_weather_icon_on_tv(img, weather, icon_box)
         text_x = box[0] + 118
         d.text((text_x, box[1] + 12), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
@@ -567,8 +567,8 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
         caption_lines.append(footer_text)
     y = caption_box[1] + 2
     for line in caption_lines:
-        for wrapped in _wrap_text_by_width(d, line, _font(14), caption_box[2] - caption_box[0] - 8, max_lines=2, stroke_width=0):
-            d.text((caption_box[0] + 2, y), wrapped, font=_font(14), fill=(78, 47, 27), stroke_width=1, stroke_fill=(255, 237, 187))
+        for wrapped in _wrap_text_by_width(d, line, _font(14), caption_box[2] - caption_box[0] - 16, max_lines=2, stroke_width=0):
+            d.text((caption_box[0] + 10, y), wrapped, font=_font(14), fill=(78, 47, 27), stroke_width=1, stroke_fill=(255, 237, 187))
             y += 18
             if y > caption_box[3] - 14:
                 break
