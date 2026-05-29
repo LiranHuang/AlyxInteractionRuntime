@@ -175,8 +175,8 @@ JUNK = [
 FISHING_BAITS = {
     '普通鱼饵': {'price': 10, 'bonus': 1, 'junk_delta': -0.02, 'rare_bonus': 0, 'quality_bonus': 0, 'king_mult': 1.0, 'size_mult': 1.00, 'desc': '主要提高上钩率，稀有加成很小'},
     '高级鱼饵': {'price': 40, 'bonus': 2, 'junk_delta': -0.05, 'rare_bonus': 1, 'quality_bonus': 1, 'king_mult': 1.15, 'size_mult': 1.04, 'desc': '显著提高上钩率，并小幅提升稀有率'},
-    '夜光鱼饵': {'price': 70, 'bonus': 3, 'junk_delta': -0.05, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.35, 'size_mult': 1.08, 'spot': '深水区', 'spot_bonus': 3, 'spot_junk_delta': -0.03, 'spot_rare_bonus': 3, 'spot_quality_bonus': 2, 'spot_king_mult': 1.55, 'spot_size_mult': 1.08, 'desc': '深水区专用高阶鱼饵，大幅提高稀有鱼/鱼王感'},
-    '军需鱼饵': {'price': 100, 'bonus': 4, 'junk_delta': -0.08, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.20, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_bonus': 3, 'spot_junk_delta': -0.06, 'spot_rare_bonus': 2, 'spot_quality_bonus': 2, 'spot_king_mult': 1.30, 'spot_size_mult': 1.08, 'desc': '废弃码头专用高阶鱼饵，压低垃圾率并提高大鱼/补给收益'},
+    '夜光鱼饵': {'price': 70, 'bonus': 3, 'junk_delta': -0.06, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.40, 'size_mult': 1.10, 'spot': '深水区', 'spot_bonus': 4, 'spot_junk_delta': -0.04, 'spot_rare_bonus': 4, 'spot_quality_bonus': 3, 'spot_king_mult': 1.65, 'spot_size_mult': 1.10, 'desc': '深水区专用高阶鱼饵，大幅提高稀有鱼/鱼王感'},
+    '军需鱼饵': {'price': 100, 'bonus': 5, 'junk_delta': -0.10, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.30, 'size_mult': 1.15, 'spot': '废弃码头', 'spot_bonus': 5, 'spot_junk_delta': -0.08, 'spot_rare_bonus': 4, 'spot_quality_bonus': 3, 'spot_king_mult': 1.45, 'spot_size_mult': 1.10, 'desc': '废弃码头专用高阶鱼饵，压低垃圾率并提高大鱼/补给收益'},
 }
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
@@ -185,16 +185,16 @@ FISH_EMPTY_RATE_BASE = 0.80
 FISHING_EMPTY_RATE_BAIT_MULTIPLIERS = {
     '普通鱼饵': 0.25,
     '高级鱼饵': 0.20,
-    '夜光鱼饵': 0.12,
-    '军需鱼饵': 0.08,
+    '夜光鱼饵': 0.10,
+    '军需鱼饵': 0.06,
 }
 FISH_CHUM_BAIT_COST = 1
 FISH_CHUM_USES = 5
 FISHING_CHUM_EFFECTS = {
     '普通鱼饵': {'empty_mult': 0.50, 'junk_delta': -0.01, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.15, 'desc': '稳窝：主要提升稀有感，附带小幅提高上钩率'},
     '高级鱼饵': {'empty_mult': 0.40, 'junk_delta': -0.02, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.30, 'desc': '精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率'},
-    '夜光鱼饵': {'empty_mult': 0.25, 'junk_delta': -0.03, 'rare_bonus': 4, 'quality_bonus': 2, 'king_mult': 1.55, 'spot': '深水区', 'spot_junk_delta': -0.02, 'spot_quality_bonus': 3, 'spot_rare_bonus': 3, 'spot_king_mult': 1.35, 'desc': '夜窝：深水区稀有鱼/鱼王感显著提升，附带提高上钩率'},
-    '军需鱼饵': {'empty_mult': 0.16, 'junk_delta': -0.06, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.30, 'size_mult': 1.08, 'spot': '废弃码头', 'spot_junk_delta': -0.04, 'spot_quality_bonus': 2, 'spot_rare_bonus': 2, 'spot_king_mult': 1.20, 'desc': '重窝：废弃码头垃圾率显著下降，高价值鱼获更稳定'},
+    '夜光鱼饵': {'empty_mult': 0.22, 'junk_delta': -0.04, 'rare_bonus': 5, 'quality_bonus': 3, 'king_mult': 1.70, 'spot': '深水区', 'spot_junk_delta': -0.03, 'spot_quality_bonus': 4, 'spot_rare_bonus': 4, 'spot_king_mult': 1.45, 'desc': '夜窝：深水区稀有鱼/鱼王感显著提升，附带提高上钩率'},
+    '军需鱼饵': {'empty_mult': 0.12, 'junk_delta': -0.08, 'rare_bonus': 4, 'quality_bonus': 3, 'king_mult': 1.45, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_junk_delta': -0.06, 'spot_quality_bonus': 3, 'spot_rare_bonus': 3, 'spot_king_mult': 1.30, 'desc': '重窝：废弃码头垃圾率显著下降，高价值鱼获更稳定'},
 }
 
 FISHING_SPOTS = {
