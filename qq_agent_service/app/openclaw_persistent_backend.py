@@ -690,6 +690,8 @@ def _message_text_for_payload(payload: dict) -> str:
             f"group_id: {str(speaker.get('group_id') or '')}",
             f"群名片: {str(speaker.get('card') or '')}",
             f"QQ昵称: {str(speaker.get('nickname') or '')}",
+            f"群头衔: {str(speaker.get('title') or speaker.get('special_title') or '')}",
+            f"群角色: {str(speaker.get('group_role') or '')}",
             f"WOTB绑定: {bind_text}",
             f"角色: {role_text}",
         ]

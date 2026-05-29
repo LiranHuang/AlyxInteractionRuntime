@@ -98,6 +98,48 @@ class NapCatClientService:
     def get_group_member_info(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
         return self.call_api('get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': bool(no_cache)})
 
+    @staticmethod
+    def _member_info_data(response: dict[str, Any]) -> dict[str, Any]:
+        body = response.get('body') if isinstance(response, dict) else {}
+        if not isinstance(body, dict):
+            return {}
+        data = body.get('data')
+        if isinstance(data, dict):
+            return data
+        return body
+
+    @staticmethod
+    def _clean_member_field(value: Any, max_chars: int = 80) -> str:
+        text = str(value or '').strip()
+        if not text:
+            return ''
+        return ' '.join(text.split())[:max_chars]
+
+    def get_group_member_identity(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
+        """Read QQ group member display identity from NapCat's main member-info API.
+
+        NapCat/OneBot variants expose special titles as either `title` or
+        `special_title`; keep both normalized so prompt builders do not guess.
+        """
+        response = self.get_group_member_info(group_id, user_id, no_cache=no_cache)
+        data = self._member_info_data(response)
+        title = self._clean_member_field(data.get('title') or data.get('special_title') or data.get('group_title') or data.get('honor_title'), 80)
+        card = self._clean_member_field(data.get('card') or data.get('card_name'), 80)
+        nickname = self._clean_member_field(data.get('nickname') or data.get('nick') or data.get('user_name'), 80)
+        role = self._clean_member_field(data.get('role'), 40)
+        return {
+            'ok': bool(response.get('ok')) and bool(data),
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'card': card,
+            'nickname': nickname,
+            'title': title,
+            'special_title': title,
+            'role': role,
+            'source': 'napcat.get_group_member_info',
+            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed'),
+        }
+
     def get_group_member_list(self, group_id: str | int) -> dict[str, Any]:
         return self.call_api('get_group_member_list', {'group_id': int(group_id)})
 

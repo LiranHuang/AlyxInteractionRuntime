@@ -24,6 +24,7 @@ from qq_agent_service.app.async_reply import release, send_deferred_result, shou
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
+from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
@@ -232,16 +233,66 @@ def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
         return None
 
 
-def _build_current_speaker(scene: str, user_id: str | None, group_id: str | None, display_name: str, sender_card: str, nickname: str) -> dict[str, Any]:
+def _read_group_member_identity_for_prompt(
+    *,
+    scene: str,
+    group_id: str | None,
+    user_id: str | None,
+    audit_events: list[dict] | None = None,
+    route: str = '',
+) -> dict[str, Any]:
+    if scene != 'group' or not str(group_id or '').strip() or not str(user_id or '').strip():
+        return {}
+    try:
+        identity = get_napcat_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
+    except Exception as exc:
+        if audit_events is not None:
+            audit_events.append({'event_type': 'napcat_group_member_identity_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'route': route, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:200]}})
+        return {}
+    if audit_events is not None:
+        audit_events.append({'event_type': 'napcat_group_member_identity_read', 'payload': {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'route': route,
+            'ok': bool(identity.get('ok')),
+            'has_card': bool(str(identity.get('card') or '').strip()),
+            'has_nickname': bool(str(identity.get('nickname') or '').strip()),
+            'has_title': bool(str(identity.get('title') or identity.get('special_title') or '').strip()),
+            'role': str(identity.get('role') or '')[:40],
+        }})
+    return identity if isinstance(identity, dict) and bool(identity.get('ok')) else {}
+
+
+def _build_current_speaker(
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    *,
+    sender_title: str = '',
+    sender_role: str = '',
+    group_member_identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     gid = str(group_id or '').strip() if scene == 'group' else 'private'
     binding = _find_wotb_binding_for_user(uid) or {}
+    member = group_member_identity if isinstance(group_member_identity, dict) else {}
+    card = str(member.get('card') or sender_card or '')[:80]
+    nick = str(member.get('nickname') or nickname or '')[:80]
+    title = str(member.get('title') or member.get('special_title') or sender_title or '')[:80]
+    role = str(member.get('role') or sender_role or '')[:40]
     return {
         'user_id': uid,
         'group_id': gid,
-        'display_name': str(display_name or sender_card or nickname or uid)[:80],
-        'card': str(sender_card or '')[:80],
-        'nickname': str(nickname or '')[:80],
+        'display_name': str(display_name or card or nick or uid)[:80],
+        'card': card,
+        'nickname': nick,
+        'title': title,
+        'special_title': title,
+        'group_role': role,
+        'member_info_source': str(member.get('source') or ('inbound_event' if (sender_card or nickname or sender_title or sender_role) else ''))[:80],
         'wotb_binding': {
             'nickname': str(binding.get('nickname') or ''),
             'server': str(binding.get('region') or ''),
@@ -278,7 +329,9 @@ def _build_qqma_prompt_payload(
     quoted_context = str(quoted_context or '')
     recent_list = recent if isinstance(recent, list) else []
 
-    identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str(nickname or '')}][sender_card:{str(sender_card or '')}][group_id:{str(group_id or '')}]"
+    speaker_title = str((current_speaker or {}).get('title') or (current_speaker or {}).get('special_title') or '')
+    speaker_group_role = str((current_speaker or {}).get('group_role') or '')
+    identity_context = f"[user_id:{str(user_id or '')}][display_name:{str(display_name or '')}][nickname:{str((current_speaker or {}).get('nickname') or nickname or '')}][sender_card:{str((current_speaker or {}).get('card') or sender_card or '')}][title:{speaker_title}][group_role:{speaker_group_role}][group_id:{str(group_id or '')}]"
     composed_user_input = f"{identity_context} 当前用户消息：{current_text}"
     if quoted_context:
         composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
@@ -341,8 +394,11 @@ def _build_qqma_prompt_payload(
         'user_profile': {
             'user_id': str(user_id or ''),
             'display_name': str(display_name or ''),
-            'nickname': str(nickname or ''),
-            'sender_card': str(sender_card or ''),
+            'nickname': str(current_speaker.get('nickname') or nickname or ''),
+            'sender_card': str(current_speaker.get('card') or sender_card or ''),
+            'title': str(current_speaker.get('title') or current_speaker.get('special_title') or ''),
+            'special_title': str(current_speaker.get('special_title') or current_speaker.get('title') or ''),
+            'group_role': str(current_speaker.get('group_role') or ''),
             'group_id': str(group_id or ''),
         },
         'user_profile_context': {
@@ -1327,7 +1383,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     except Exception:
         pass
 
-    current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname)
+    group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='main_qqma')
+    current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
     if not str(current_speaker.get('user_id') or '').strip():
         audit_events.append({'event_type': 'current_speaker_missing_blocked', 'payload': {'sender_user_id': str(user_id or ''), 'group_id': str(group_id or '')}})
         return '我暂时拿不到当前发言人身份喵，请稍后再试。', audit_events
