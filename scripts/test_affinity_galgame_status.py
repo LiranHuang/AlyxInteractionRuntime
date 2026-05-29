@@ -180,6 +180,8 @@ def test_cat_store_v3_event_updates_story_album():
         album_text = ups.get_memory_album_text('10004')
         assert '投喂小鱼干' in album_text
         assert 'cat feed dried fish' not in album_text
+        assert ups._display_scene_id('cat_feed_milk_tea_hk') == '投喂港式奶茶'
+        assert 'cat feed milk tea hk' not in ups.get_memory_album_text('10004')
         assert '稀有' in album_text
         ctx = ups.get_affinity_context(profile)
         assert '投喂常客' in ctx['tags']
@@ -188,6 +190,11 @@ def test_cat_store_v3_event_updates_story_album():
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
         tmp.cleanup()
+
+
+def test_memory_album_display_localizes_unknown_english_scene_ids():
+    assert ups._display_scene_id('stand_with_master_joke') == '陪主人开玩笑'
+    assert ups._display_scene_id('totally_unknown_scene') == '未命名回忆'
 
 
 def test_affinity_context_injects_route_tags_events_and_boundaries():

@@ -596,6 +596,13 @@ _CAT_SCENE_DISPLAY = {
     'cream_pudding': '投喂奶油布丁',
     'premium_cat_meal': '投喂豪华猫饭',
     'seafood_platter': '投喂深海拼盘',
+    'milk_tea_hk': '投喂港式奶茶',
+    'lemon_tea_hk': '投喂冻柠茶',
+    'yin_yang': '投喂鸳鸯茶',
+    'red_bean_ice': '投喂红豆冰',
+    'vanilla_cone': '投喂香草雪糕',
+    'chocolate_sundae': '投喂巧克力新地',
+    'strawberry_icecream': '投喂草莓雪糕',
     'teaser_wand': '一起玩逗猫棒',
     'yarn_ball': '一起玩毛线球',
     'laser_pointer': '追逐小红点',
@@ -605,9 +612,35 @@ _CAT_SCENE_DISPLAY = {
     'purple_mood': '紫色心情事件',
 }
 
+_SCENE_TOKEN_DISPLAY = {
+    'cat': '猫猫',
+    'feed': '投喂',
+    'toy': '玩具',
+    'stand': '陪伴',
+    'with': '和',
+    'master': '主人',
+    'joke': '玩笑',
+    'milk': '奶茶',
+    'tea': '茶',
+    'hk': '港式',
+    'lemon': '柠檬',
+    'yin': '鸳鸯',
+    'yang': '鸳鸯',
+    'red': '红豆',
+    'bean': '红豆',
+    'ice': '冰',
+    'vanilla': '香草',
+    'cone': '雪糕筒',
+    'chocolate': '巧克力',
+    'sundae': '新地',
+    'strawberry': '草莓',
+    'icecream': '雪糕',
+}
+
 _SCENE_DISPLAY = {
     **_SCENE_TITLE_BY_ID,
     'bond_night_01': '羁绊夜谈',
+    'stand_with_master_joke': '陪主人开玩笑',
     'test_scene': '测试场景',
 }
 
@@ -639,8 +672,14 @@ def _display_scene_id(value: str) -> str:
             slug = key[len(prefix):]
             if slug in _CAT_SCENE_DISPLAY:
                 return _CAT_SCENE_DISPLAY[slug]
-    text = raw.replace('_', ' ').strip()
-    return text or '未命名回忆'
+    tokens = [part for part in key.split('_') if part]
+    translated = [_SCENE_TOKEN_DISPLAY.get(part, '') for part in tokens]
+    translated = [part for part in translated if part]
+    if translated and len(translated) == len(tokens):
+        return ''.join(translated)
+    if translated:
+        return '互动回忆：' + ''.join(translated)
+    return '未命名回忆'
 
 
 def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> str:
