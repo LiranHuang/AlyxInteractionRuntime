@@ -59,12 +59,12 @@ WITHDRAW_FARM_COIN_PER_MERIT = 100
 INITIAL_FARM_COINS = 20
 TERRAIN_SWITCH_COST = 999
 NEW_USER_FREE_TERRAIN_CHANGES = 2
-NEWBIE_FARM_GUIDE_LINES = [
-    '新手指引',
-    '农场商店：先买种子',
-    '种田 小麦：播种第一块田',
-    '收获：成熟后拿作物',
-    '钓鱼｜农场仓库｜农场帮助',
+NEWBIE_FARM_TUTOR_PORTRAIT_PATH = NPC_PORTRAIT_DIR / 'newbie_catgirl_teacher.jpg'
+NEWBIE_FARM_TUTOR_LINES = [
+    '先去「农场商店」买种子。',
+    '发送「种田 小麦」把第一块田种起来。',
+    '成熟后发送「收获」，作物会进农场仓库。',
+    '没体力也能看「钓鱼」「农场仓库」「农场帮助」。',
 ]
 INITIAL_FIELDS = 1
 MAX_FIELDS = 6
@@ -1713,7 +1713,23 @@ def _player_status_text(u: dict[str, Any]) -> str:
     return f'{spec}Lv0'
 
 
-def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str], *, center_text_lines: list[str] | None = None) -> str:
+def _newbie_farm_tutorial_panel() -> dict[str, Any]:
+    return {
+        'title': '猫娘新手教学',
+        'speaker': '喵～农场开好啦，我来教你第一轮操作：',
+        'portrait_path': str(NEWBIE_FARM_TUTOR_PORTRAIT_PATH),
+        'lines': list(NEWBIE_FARM_TUTOR_LINES),
+    }
+
+
+def _farm_scene_hud_reply(
+    user_id: str,
+    u: dict[str, Any],
+    info_lines: list[str],
+    *,
+    center_text_lines: list[str] | None = None,
+    center_dialogue_panel: dict[str, Any] | None = None,
+) -> str:
     today = _today(); weather, desc, _, _ = _weather(today)
     try:
         media_path = render_farm_status_image(
@@ -1731,6 +1747,7 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
             terrain=_terrain_key(u),
             game_info_lines=info_lines,
             center_text_lines=list(center_text_lines or []),
+            center_dialogue_panel=dict(center_dialogue_panel or {}),
             scarecrow_count=_scarecrow_count(u),
             player_status_text=_player_status_text(u),
             achievement_title=_title(u),
@@ -1739,7 +1756,11 @@ def _farm_scene_hud_reply(user_id: str, u: dict[str, Any], info_lines: list[str]
         media_path = ''
     if media_path:
         return f'MEDIA:{media_path}'
-    return '\n'.join(info_lines)[:1000]
+    fallback_lines = list(info_lines or []) + list(center_text_lines or [])
+    if center_dialogue_panel:
+        fallback_lines.extend([str(center_dialogue_panel.get('title') or ''), str(center_dialogue_panel.get('speaker') or '')])
+        fallback_lines.extend(str(x) for x in center_dialogue_panel.get('lines') or [])
+    return '\n'.join(x for x in fallback_lines if str(x).strip())[:1000]
 
 
 def _npc_base_name(npc: str) -> str:
@@ -5253,7 +5274,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                         uid,
                         u,
                         [f'已选择：{TERRAIN_LABELS[selected_key]}'],
-                        center_text_lines=NEWBIE_FARM_GUIDE_LINES,
+                        center_dialogue_panel=_newbie_farm_tutorial_panel(),
                     )
                 else:
                     if existing:

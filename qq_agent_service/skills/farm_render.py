@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v58'
+RENDER_VERSION = 'v59'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -1009,6 +1009,77 @@ def _draw_center_item_panel(img, d, panel: dict[str, Any]) -> None:
         _draw_fit_text(d, (content[0] + 10, y), line, max_w, 15, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=10)
         y += 20
 
+
+def _load_dialogue_portrait(path_text: str):
+    if Image is None:
+        return None
+    raw = str(path_text or '').strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if not path.is_absolute():
+        path = _SERVICE_ROOT / path
+    if not path.exists():
+        return None
+    try:
+        return Image.open(path).convert('RGBA')
+    except Exception:
+        return None
+
+
+def _draw_center_dialogue_panel(img, d, panel: dict[str, Any]) -> None:
+    if not isinstance(panel, dict) or not panel:
+        return
+    title = str(panel.get('title') or '').strip()
+    speaker = str(panel.get('speaker') or '').strip()
+    lines = [str(x).strip() for x in (panel.get('lines') or []) if str(x).strip()]
+    portrait = _load_dialogue_portrait(str(panel.get('portrait_path') or ''))
+    if not title and not speaker and not lines and portrait is None:
+        return
+
+    title_font = _font(21)
+    body_font = _font(16)
+    panel_w = 680
+    portrait_box_w = 138 if portrait is not None else 0
+    text_max_w = panel_w - portrait_box_w - 92
+    wrapped: list[tuple[str, bool]] = []
+    if title:
+        for line in _wrap_text_by_width(d, title, title_font, text_max_w, max_lines=1, stroke_width=1):
+            wrapped.append((line, True))
+    if speaker:
+        for line in _wrap_text_by_width(d, speaker, body_font, text_max_w, max_lines=1, stroke_width=1):
+            wrapped.append((line, False))
+    for raw in lines[:5]:
+        remaining = 7 - len(wrapped)
+        if remaining <= 0:
+            break
+        for line in _wrap_text_by_width(d, raw, body_font, text_max_w, max_lines=remaining, stroke_width=1):
+            wrapped.append((line, False))
+    line_h = 25
+    portrait_h = 132 if portrait is not None else 0
+    panel_h = max(172, 38 + max(portrait_h, len(wrapped) * line_h))
+    panel_h = min(248, panel_h)
+    x0 = (_W - panel_w) // 2
+    y0 = 156
+    content = _draw_stardew_text_panel(d, (x0, y0, x0 + panel_w, y0 + panel_h))
+
+    text_x = content[0] + 20
+    if portrait is not None:
+        portrait_box = (content[0] + 16, content[1] + 16, content[0] + 140, content[1] + 140)
+        d.rounded_rectangle(portrait_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
+        tile = portrait.copy()
+        tile.thumbnail((portrait_box[2] - portrait_box[0] - 8, portrait_box[3] - portrait_box[1] - 8), Image.Resampling.LANCZOS)
+        img.paste(tile, (portrait_box[0] + (portrait_box[2] - portrait_box[0] - tile.width) // 2, portrait_box[1] + (portrait_box[3] - portrait_box[1] - tile.height) // 2), tile)
+        text_x = portrait_box[2] + 18
+    text_w = max(160, content[2] - text_x - 18)
+    y = content[1] + 16
+    for line, is_title in wrapped[:7]:
+        font_size = 21 if is_title else 16
+        fill = (67, 38, 20) if is_title else (92, 52, 28)
+        _draw_fit_text(d, (text_x, y), line, text_w, font_size, fill, (255, 238, 190), stroke_width=1, min_size=12)
+        y += line_h
+
+
 def render_farm_status_image(
     user_id: str,
     user_name: str,
@@ -1033,6 +1104,7 @@ def render_farm_status_image(
     right_info_lines: list[str] | None = None,
     center_item_panel: dict[str, Any] | None = None,
     center_text_lines: list[str] | None = None,
+    center_dialogue_panel: dict[str, Any] | None = None,
 ) -> str:
     if Image is None or ImageDraw is None:
         return ''
@@ -1042,7 +1114,7 @@ def render_farm_status_image(
 
     terrain_key = _normalise_terrain(terrain)
     period = _normalise_time_period(time_period)
-    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or ''), str(right_info_lines or []), str(center_item_panel or {}), str(center_text_lines or [])] + [str(line or '') for line in (game_info_lines or [])[:8]]
+    status_for_hash = list(status_lines or []) + [str(user_name or ''), str(energy_recover_text or ''), str(player_status_text or ''), str(achievement_title or ''), str(background_path or ''), str(draw_fields), str(npc_portrait_path or ''), str(right_info_lines or []), str(center_item_panel or {}), str(center_text_lines or []), str(center_dialogue_panel or {})] + [str(line or '') for line in (game_info_lines or [])[:8]]
     scarecrows = max(0, min(4, int(scarecrow_count or 0)))
     state_key = _state_hash(uid, weather, int(energy), int(farm_coins), fields, status_for_hash, house_level, weather_desc, terrain_key, period, scarecrows)
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1182,8 +1254,11 @@ def render_farm_status_image(
     equip_lines = [str(line).strip() for line in (right_info_lines or []) if str(line).strip()]
     if equip_lines:
         _draw_line_panel(d, (_W - 338, (_H - 240) // 2, _W - 18, (_H + 240) // 2), equip_lines[:8], font_size=15, max_lines=8)
-    _draw_center_item_panel(img, d, center_item_panel or {})
-    if not center_item_panel:
+    if center_dialogue_panel:
+        _draw_center_dialogue_panel(img, d, center_dialogue_panel or {})
+    else:
+        _draw_center_item_panel(img, d, center_item_panel or {})
+    if not center_item_panel and not center_dialogue_panel:
         _draw_center_text_panel(d, list(center_text_lines or []))
 
     info_lines = [str(line).strip() for line in (game_info_lines or []) if str(line).strip()]

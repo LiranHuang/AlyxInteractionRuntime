@@ -210,8 +210,11 @@ def test_new_farm_selection_passes_center_newbie_guide(tmp_path) -> None:
     assert selected and selected['reply'] == 'MEDIA:/tmp/farm-newbie-guide.jpg'
     assert captured['terrain'] == 'river'
     assert captured['game_info_lines'] == ['已选择：河畔']
-    assert captured['center_text_lines'][0] == '新手指引'
-    assert any('种田 小麦' in line for line in captured['center_text_lines'])
+    assert captured.get('center_text_lines') == []
+    dialogue = captured['center_dialogue_panel']
+    assert dialogue['title'] == '猫娘新手教学'
+    assert dialogue['portrait_path'].endswith('newbie_catgirl_teacher.jpg')
+    assert any('种田 小麦' in line for line in dialogue['lines'])
 
 
 def test_existing_farm_without_init_flag_is_not_forced_to_reselect(tmp_path) -> None:
