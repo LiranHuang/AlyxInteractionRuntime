@@ -47,11 +47,11 @@ def _with_patches(fake, fn):
 
 def test_successful_group_text_is_written_to_group_memory():
     fake = FakeNapcat(ok=True)
-    result, calls = _with_patches(fake, lambda: outbound.send_group_text('111840729', '功勋余额不足喵，解锁今日对话需要1功勋。', source='router_reply'))
+    result, calls = _with_patches(fake, lambda: outbound.send_group_text('111840729', '功勋余额不足喵，解锁本轮 10 次对话需要1功勋。', source='router_reply'))
     assert result['success'] is True
     assert len(calls) == 1
     args, kwargs = calls[0]
-    assert args[:3] == ('111840729', '2267236706', '功勋余额不足喵，解锁今日对话需要1功勋。')
+    assert args[:3] == ('111840729', '2267236706', '功勋余额不足喵，解锁本轮 10 次对话需要1功勋。')
     assert kwargs['sender_card'] == 'Alyx'
     assert kwargs['display_name'] == 'Alyx'
     assert kwargs['nickname'] == 'Alyx'

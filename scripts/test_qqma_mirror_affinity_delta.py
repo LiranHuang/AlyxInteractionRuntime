@@ -64,7 +64,7 @@ def test_mirror_appends_billing_note_from_turn_context_before_delivery():
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 9。'}
         mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -77,7 +77,7 @@ def test_mirror_appends_billing_note_from_turn_context_before_delivery():
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
-    assert calls['send'][0][1] == '可以下载 Epic 启动器喵\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。）'
+    assert calls['send'][0][1] == '可以下载 Epic 启动器喵\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 9。）'
 
 
 def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
