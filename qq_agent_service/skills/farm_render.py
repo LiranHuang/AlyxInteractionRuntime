@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v55'
+RENDER_VERSION = 'v56'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -552,14 +552,14 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
         desc = str(row.get('desc') or '')
         bonus = str(row.get('bonus') or '')
         festival = str(row.get('festival') or '')
-        icon_box = (box[0] + 12, box[1] + 14, box[0] + 74, box[1] + 76)
+        icon_box = (box[0] + 22, box[1] + 25, box[0] + 66, box[1] + 69)
         _draw_weather_icon_on_tv(img, weather, icon_box)
-        text_x = box[0] + 92
-        d.text((text_x, box[1] + 14), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
-        d.text((text_x, box[1] + 42), f'{weather}｜{bonus}', font=_font(15), fill=(108, 61, 32), stroke_width=1, stroke_fill=(255, 239, 197))
+        text_x = box[0] + 122
+        d.text((text_x, box[1] + 12), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
+        d.text((text_x, box[1] + 39), f'{weather}｜{bonus}', font=_font(15), fill=(108, 61, 32), stroke_width=1, stroke_fill=(255, 239, 197))
         desc_line = '｜'.join(x for x in (desc, festival) if x)
         for line_idx, line in enumerate(_wrap_text_by_width(d, desc_line, _font(12), box[2] - text_x - 12, max_lines=2, stroke_width=0)):
-            d.text((text_x, box[1] + 67 + line_idx * 15), line, font=_font(12), fill=(75, 65, 46))
+            d.text((text_x, box[1] + 62 + line_idx * 15), line, font=_font(12), fill=(75, 65, 46))
 
     caption_box = _farm_tv_caption_box()
     caption_lines = host_text[:2]
