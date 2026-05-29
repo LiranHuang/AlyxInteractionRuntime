@@ -325,8 +325,8 @@ def test_shop_splits_agriculture_and_fishing_goods() -> None:
     assert '普通鱼饵' in fishing_shop
     assert '普通鱼饵｜10 农场币' in fishing_shop
     assert '高级鱼饵｜40 农场币' in fishing_shop
-    assert '夜光鱼饵｜70 农场币' in fishing_shop
-    assert '军需鱼饵｜100 农场币' in fishing_shop
+    assert '夜光鱼饵｜100 农场币' in fishing_shop
+    assert '军需鱼饵｜70 农场币' in fishing_shop
     assert '竹制鱼竿' in fishing_shop
     assert '小麦种子' not in fishing_shop
 
