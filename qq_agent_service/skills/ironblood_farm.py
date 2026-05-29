@@ -709,6 +709,13 @@ def _farm_tv() -> str:
     return '农场电视暂时无信号，请稍后再试。'
 
 
+COMMAND_TRAILING_PUNCTUATION = '。．.!！?？；;，,'
+
+
+def _normalize_command_text(text: str) -> str:
+    return str(text or '').strip().rstrip(COMMAND_TRAILING_PUNCTUATION).strip()
+
+
 def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
     result = str(text or '').strip()
     for seg in ctx.get('message_segments', []) or []:
@@ -720,7 +727,7 @@ def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
             for token in (str(data.get('name') or ''), qq, str(data.get('display') or '')):
                 if token.strip():
                     result = result.replace(f'@{token.strip()}', '').strip()
-    return result
+    return _normalize_command_text(result)
 
 
 def _display_name(ctx: dict[str, Any], user_id: str) -> str:

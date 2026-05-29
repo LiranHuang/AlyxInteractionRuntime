@@ -157,6 +157,19 @@ def test_farm_tv_renders_weather_broadcast_media() -> None:
     assert Path(reply.replace('MEDIA:', '')).exists()
 
 
+def test_farm_commands_accept_trailing_sentence_punctuation() -> None:
+    ctx = {'user_id': 'period-command-user', 'scene': 'group', 'group_id': '321734968', 'nickname': '句号测试'}
+    original_render_selection = ironblood_farm._farm_selection_reply
+    try:
+        ironblood_farm._farm_selection_reply = lambda: 'SELECT_TERRAIN'
+        for command in ('我的农场。', '钓鱼。', '农场天气。'):
+            result = ironblood_farm.try_handle(command, ctx)
+            assert result is not None, command
+            assert result['handled'] is True
+            assert result['action'] == 'ironblood_farm'
+    finally:
+        ironblood_farm._farm_selection_reply = original_render_selection
+
 def test_rainstorm_deep_spot_fishing_costs_one_energy() -> None:
     original_apply = ironblood_farm.warehouse_apply_changes
     original_random = ironblood_farm.random.SystemRandom
@@ -616,6 +629,7 @@ if __name__ == '__main__':
     test_fishing_events_are_spot_specific()
     test_fish_reply_uses_scene_hud_media_path()
     test_farm_tv_renders_weather_broadcast_media()
+    test_farm_commands_accept_trailing_sentence_punctuation()
     test_rainstorm_deep_spot_fishing_costs_one_energy()
     test_fishing_spot_unlock_and_rod_upgrade_only()
     test_fishing_reply_shows_other_unlocked_spots()
