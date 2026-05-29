@@ -52,11 +52,11 @@ def _segment_text(segments):
     return ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
 
 
-def test_private_qqma_reply_gets_affinity_suffix():
+def test_private_qqma_reply_does_not_get_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_private_reply('1040395659', '收到喵', source='qqma_session_mirror', context={'qqma_reply': True})
         assert res['success'] is True
-        assert fake.private_msgs == [('1040395659', '收到喵\n(好感度: 64 | 熟悉)')]
+        assert fake.private_msgs == [('1040395659', '收到喵')]
     _with_fake(run)
 
 
@@ -76,7 +76,7 @@ def test_private_master_qqma_reply_does_not_get_affinity_suffix():
     _with_fake(run)
 
 
-def test_group_qqma_reply_gets_one_affinity_suffix():
+def test_group_qqma_reply_strips_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
@@ -85,7 +85,7 @@ def test_group_qqma_reply_gets_one_affinity_suffix():
             context={'sender_user_id': '1040395659', 'qqma_reply': True},
         )
         assert res['success'] is True
-        assert fake.group_msgs == [('1072756612', '已经处理啦\n(好感度: 64 | 熟悉)')]
+        assert fake.group_msgs == [('1072756612', '已经处理啦')]
     _with_fake(run)
 
 
@@ -134,7 +134,7 @@ def test_qqma_media_reply_sends_image_only_without_affinity_caption():
 
 
 
-def test_router_qqma_direct_reply_gets_affinity_suffix():
+def test_router_qqma_direct_reply_does_not_get_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
@@ -143,7 +143,7 @@ def test_router_qqma_direct_reply_gets_affinity_suffix():
             context={'sender_user_id': '1040395659', 'qqma_reply': True},
         )
         assert res['success'] is True
-        assert fake.group_msgs == [('1072756612', '直返回答\n(好感度: 64 | 熟悉)')]
+        assert fake.group_msgs == [('1072756612', '直返回答')]
     _with_fake(run)
 
 
@@ -162,7 +162,7 @@ def test_router_qqma_direct_reply_mentions_json_user_and_uses_target_affinity():
         assert len(fake.group_segments) == 1
         segments = fake.group_segments[0][1]
         assert segments[0] == {'type': 'at', 'data': {'qq': '1040395659'}}
-        assert _segment_text(segments) == ' 按收藏强度和稀有度算喵\n(好感度: 64 | 熟悉)'
+        assert _segment_text(segments) == ' 按收藏强度和稀有度算喵'
     _with_fake(run)
 
 def test_group_reply_without_speaker_id_does_not_guess_default_affinity():
@@ -215,16 +215,16 @@ def test_system_private_text_strips_leaked_affinity_suffix():
 
 
 if __name__ == '__main__':
-    test_private_qqma_reply_gets_affinity_suffix()
+    test_private_qqma_reply_does_not_get_affinity_suffix()
     test_private_qqa_reply_does_not_get_affinity_suffix()
     test_private_master_qqma_reply_does_not_get_affinity_suffix()
-    test_group_qqma_reply_gets_one_affinity_suffix()
+    test_group_qqma_reply_strips_affinity_suffix()
     test_group_qqa_reply_does_not_get_affinity_suffix()
     test_group_master_qqma_reply_does_not_get_affinity_suffix()
     test_qqma_media_reply_sends_image_only_without_affinity_caption()
-    test_router_qqma_direct_reply_gets_affinity_suffix()
+    test_router_qqma_direct_reply_does_not_get_affinity_suffix()
     test_router_qqma_direct_reply_mentions_json_user_and_uses_target_affinity()
     test_group_reply_without_speaker_id_does_not_guess_default_affinity()
     test_system_group_text_strips_leaked_affinity_suffix()
     test_system_private_text_strips_leaked_affinity_suffix()
-    print('OK: affinity suffix display verified')
+    print('OK: affinity suffix suppression verified')

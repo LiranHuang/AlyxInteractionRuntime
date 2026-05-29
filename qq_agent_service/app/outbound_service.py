@@ -10,7 +10,6 @@ from typing import Any
 
 from qq_agent_service.app import group_memory_service
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.config_service import get_bot_identity
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
 from qq_agent_service.app.napcat_client import get_napcat_client
@@ -22,7 +21,6 @@ OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 DEFAULT_TTL_SECONDS = 3
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 MEDIA_DIRECTIVE_INLINE_RE = re.compile(r'MEDIA\s*:\s*(?:"([^"]+)"|\'([^\']+)\'|(\S+))', re.IGNORECASE)
-AFFINITY_DEFAULT_SCORE = 50
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
 )
@@ -138,44 +136,6 @@ def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | Non
         if uid:
             return uid
     return ''
-
-
-def _affinity_display_for_user(user_id: str) -> tuple[int, str]:
-    uid = str(user_id or '').strip()
-    if not uid:
-        return AFFINITY_DEFAULT_SCORE, '普通'
-    try:
-        profile = load_user_profile(uid)
-        ctx = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
-        score = max(0, min(100, int(ctx.get('score', AFFINITY_DEFAULT_SCORE) or AFFINITY_DEFAULT_SCORE)))
-        stage = str(ctx.get('stage') or '').strip() or '普通'
-        return score, stage
-    except Exception as exc:
-        audit('outbound_affinity_display_load_failed', user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
-        return AFFINITY_DEFAULT_SCORE, '普通'
-
-
-def _should_append_affinity_display(source: str, context: dict[str, Any] | None) -> bool:
-    ctx = context or {}
-    task_type = str(ctx.get('task_type') or '').strip().lower()
-    lane = str(ctx.get('lane') or '').strip().lower()
-    if task_type == 'observed_group_chat' or lane in {'observed', 'group_observed_chat'}:
-        return False
-    return bool(ctx.get('qqma_reply') or ctx.get('allow_affinity_display') or str(source or '') == 'qqma_session_mirror')
-
-
-def _with_affinity_display(text: str, *, target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
-    body = str(text or '').strip()
-    if not body:
-        return body
-    body = AFFINITY_DISPLAY_RE.sub('', body).rstrip()
-    uid = _reply_user_id(target_id, is_group, context)
-    if not uid:
-        return body
-    if is_system_master(uid):
-        return body
-    score, stage = _affinity_display_for_user(uid)
-    return f'{body}\n(好感度: {score} | {stage})'
 
 
 def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = None) -> tuple[str, bool]:
@@ -390,10 +350,7 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
-    if _should_append_affinity_display(source, context):
-        text_body = _with_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
-    else:
-        text_body = _strip_affinity_display(text_body)
+    text_body = _strip_affinity_display(text_body)
     if media_paths:
         ctx = context or {}
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
@@ -461,10 +418,7 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
-    if _should_append_affinity_display(source, context):
-        text_body = _with_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
-    else:
-        text_body = _strip_affinity_display(text_body)
+    text_body = _strip_affinity_display(text_body)
     if media_paths:
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
