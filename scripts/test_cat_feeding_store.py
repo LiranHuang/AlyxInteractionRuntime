@@ -66,6 +66,10 @@ def main() -> None:
             assert captured['rows'][0]['name'] == '小鱼干'
             assert captured['rows'][0]['icon']
             assert any(row['section'] == '猫猫玩具' and row['name'] == '紫色心情' and row['icon'] and '震动棒' in row['meta'] for row in captured['rows'])
+            star_rows = [row for row in captured['rows'] if row['section'] == '猫猫玩具' and row['name'] == '星愿铃铛']
+            assert len(star_rows) == 1
+            assert star_rows[0]['icon'].endswith('star_bell_keepsake.png')
+            assert Path(star_rows[0]['icon']).exists()
 
             old_render_cat_store = merit_system.render_farm_inventory_template
             try:

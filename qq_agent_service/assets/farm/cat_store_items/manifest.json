@@ -29,6 +29,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "drinks_icecream_01"
   },
+  "星愿铃铛": {
+    "file": "star_bell_keepsake.png",
+    "model": "fal/fal-ai/flux/dev",
+    "source_batch": "single_star_bell_keepsake_20260529"
+  },
   "毛线球": {
     "file": "yarn_ball.png",
     "model": "openai/gpt-image-2",

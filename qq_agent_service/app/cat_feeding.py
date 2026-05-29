@@ -32,6 +32,7 @@ CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
     {'slug': 'bell_mouse', 'name': '铃铛小鼠', 'price': 5, 'section': '猫猫玩具', 'aliases': ('小鼠玩具', '铃铛鼠'), 'note': '会叮铃响的仿真小鼠', 'affinity_hint': '互动玩具：投其所好时可 +1'},
     {'slug': 'feather_bell', 'name': '羽毛铃铛', 'price': 6, 'section': '猫猫玩具', 'aliases': ('羽毛铃',), 'note': '羽毛和铃声双重诱惑', 'affinity_hint': '高互动玩具：气氛合适可 +1 或 +2'},
     {'slug': 'cardboard_castle', 'name': '纸箱城堡', 'price': 9, 'section': '猫猫玩具', 'aliases': ('纸箱', '猫猫城堡'), 'note': '可以占领一整晚的纸箱据点', 'affinity_hint': '高价值陪伴玩具：温柔布置/专属感强时可 +2'},
+    {'slug': 'star_bell_keepsake', 'name': '星愿铃铛', 'price': 18, 'section': '猫猫玩具', 'aliases': ('星愿铃', '纪念铃铛', '专属铃铛'), 'note': '只属于特别回忆的小铃铛', 'affinity_hint': 'C5剧情道具：专属纪念互动，真心接受时推进专属回忆'},
     {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'section': '猫猫玩具', 'aliases': ('紫麦', '紫色麦克风', '震动棒', '紫色震动棒'), 'note': '神秘的紫色震动棒', 'affinity_hint': '超高价值特殊道具：若 Alyx 真正接受，通常 +2，可在强情绪/特殊纪念场景 +3；仍可因越界或语境不合拒绝'},
 )
 
