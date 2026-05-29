@@ -135,13 +135,13 @@ TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(
 DEX_DISPLAY_KINDS = ('作物', '变异作物', '加工品', '鱼类', '杂物')
 
 CROPS = [
-    {'name': '小麦', 'value': 14, 'weight': 24}, {'name': '土豆', 'value': 14, 'weight': 20},
-    {'name': '番茄', 'value': 16, 'weight': 16}, {'name': '玉米', 'value': 17, 'weight': 14},
-    {'name': '南瓜', 'value': 22, 'weight': 8}, {'name': '草莓', 'value': 25, 'weight': 6},
-    {'name': '铁血辣椒', 'value': 34, 'weight': 3}, {'name': '银叶白菜', 'value': 42, 'weight': 2},
-    {'name': '黄金麦穗', 'value': 65, 'weight': 1},
-    {'name': '水稻', 'value': 16, 'weight': 14}, {'name': '胡萝卜', 'value': 17, 'weight': 12},
-    {'name': '甜菜', 'value': 20, 'weight': 9}, {'name': '军需豆', 'value': 23, 'weight': 7},
+    {'name': '小麦', 'value': 12, 'weight': 24}, {'name': '土豆', 'value': 12, 'weight': 20},
+    {'name': '番茄', 'value': 14, 'weight': 16}, {'name': '玉米', 'value': 15, 'weight': 14},
+    {'name': '南瓜', 'value': 19, 'weight': 8}, {'name': '草莓', 'value': 21, 'weight': 6},
+    {'name': '铁血辣椒', 'value': 29, 'weight': 3}, {'name': '银叶白菜', 'value': 36, 'weight': 2},
+    {'name': '黄金麦穗', 'value': 55, 'weight': 1},
+    {'name': '水稻', 'value': 14, 'weight': 14}, {'name': '胡萝卜', 'value': 15, 'weight': 12},
+    {'name': '甜菜', 'value': 17, 'weight': 9}, {'name': '军需豆', 'value': 20, 'weight': 7},
 ]
 CROP_GROW_MINUTES = {
     '小麦': 30, '土豆': 45, '番茄': 60, '玉米': 90, '南瓜': 135,
@@ -222,19 +222,19 @@ SHOP = {
     '自动照料卡': {'price': 24, 'kind': 'item', 'item': '自动照料卡', 'desc': '今日前 3 次种田不消耗行动力'},
     '活力饮料': {'price': 10, 'kind': 'item', 'item': '活力饮料', 'desc': '使用后恢复 1 点行动力'},
     '稻草人': {'price': 100, 'kind': 'defense', 'desc': '永久防偷概率 +20%，最多叠加 4 个'},
-    '小麦种子': {'price': 8, 'kind': 'seed', 'seed': '小麦种子', 'count': 3, 'desc': '获得小麦种子×3'},
-    '土豆种子': {'price': 9, 'kind': 'seed', 'seed': '土豆种子', 'count': 3, 'desc': '获得土豆种子×3'},
-    '番茄种子': {'price': 15, 'kind': 'seed', 'seed': '番茄种子', 'count': 3, 'desc': '获得番茄种子×3'},
-    '玉米种子': {'price': 18, 'kind': 'seed', 'seed': '玉米种子', 'count': 3, 'desc': '获得玉米种子×3'},
-    '水稻种子': {'price': 17, 'kind': 'seed', 'seed': '水稻种子', 'count': 3, 'desc': '获得水稻种子×3'},
-    '胡萝卜种子': {'price': 20, 'kind': 'seed', 'seed': '胡萝卜种子', 'count': 3, 'desc': '获得胡萝卜种子×3'},
-    '甜菜种子': {'price': 27, 'kind': 'seed', 'seed': '甜菜种子', 'count': 3, 'desc': '获得甜菜种子×3'},
-    '军需豆种子': {'price': 33, 'kind': 'seed', 'seed': '军需豆种子', 'count': 3, 'desc': '获得军需豆种子×3'},
-    '南瓜种子': {'price': 36, 'kind': 'seed', 'seed': '南瓜种子', 'count': 3, 'desc': '获得南瓜种子×3'},
-    '草莓种子': {'price': 45, 'kind': 'seed', 'seed': '草莓种子', 'count': 3, 'desc': '获得草莓种子×3'},
-    '铁血辣椒种子': {'price': 72, 'kind': 'seed', 'seed': '铁血辣椒种子', 'count': 3, 'desc': '获得铁血辣椒种子×3'},
-    '银叶白菜种子': {'price': 96, 'kind': 'seed', 'seed': '银叶白菜种子', 'count': 3, 'desc': '获得银叶白菜种子×3'},
-    '黄金麦穗种子': {'price': 180, 'kind': 'seed', 'seed': '黄金麦穗种子', 'count': 3, 'desc': '获得黄金麦穗种子×3'},
+    '小麦种子': {'price': 5, 'kind': 'seed', 'seed': '小麦种子', 'count': 3, 'desc': '获得小麦种子×3'},
+    '土豆种子': {'price': 6, 'kind': 'seed', 'seed': '土豆种子', 'count': 3, 'desc': '获得土豆种子×3'},
+    '番茄种子': {'price': 10, 'kind': 'seed', 'seed': '番茄种子', 'count': 3, 'desc': '获得番茄种子×3'},
+    '玉米种子': {'price': 12, 'kind': 'seed', 'seed': '玉米种子', 'count': 3, 'desc': '获得玉米种子×3'},
+    '水稻种子': {'price': 11, 'kind': 'seed', 'seed': '水稻种子', 'count': 3, 'desc': '获得水稻种子×3'},
+    '胡萝卜种子': {'price': 13, 'kind': 'seed', 'seed': '胡萝卜种子', 'count': 3, 'desc': '获得胡萝卜种子×3'},
+    '甜菜种子': {'price': 16, 'kind': 'seed', 'seed': '甜菜种子', 'count': 3, 'desc': '获得甜菜种子×3'},
+    '军需豆种子': {'price': 19, 'kind': 'seed', 'seed': '军需豆种子', 'count': 3, 'desc': '获得军需豆种子×3'},
+    '南瓜种子': {'price': 22, 'kind': 'seed', 'seed': '南瓜种子', 'count': 3, 'desc': '获得南瓜种子×3'},
+    '草莓种子': {'price': 29, 'kind': 'seed', 'seed': '草莓种子', 'count': 3, 'desc': '获得草莓种子×3'},
+    '铁血辣椒种子': {'price': 47, 'kind': 'seed', 'seed': '铁血辣椒种子', 'count': 3, 'desc': '获得铁血辣椒种子×3'},
+    '银叶白菜种子': {'price': 63, 'kind': 'seed', 'seed': '银叶白菜种子', 'count': 3, 'desc': '获得银叶白菜种子×3'},
+    '黄金麦穗种子': {'price': 117, 'kind': 'seed', 'seed': '黄金麦穗种子', 'count': 3, 'desc': '获得黄金麦穗种子×3'},
 }
 
 FURNITURE = {
@@ -4378,8 +4378,8 @@ def _sellable_value(name: str) -> int:
 
 def _planting_sell_bonus_rate(u: dict[str, Any]) -> float:
     level = max(0, int(_skill_level(u, 'planting') or 0))
-    # 等级收益加成：1%~3%，避免种植流在高等级后压过钓鱼流过多。
-    percent = min(3, max(1, 1 + level // 4))
+    # 等级收益加成：1%~5%
+    percent = min(5, max(1, 1 + level // 2))
     return percent / 100.0
 
 

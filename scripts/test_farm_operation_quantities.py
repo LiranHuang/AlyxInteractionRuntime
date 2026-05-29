@@ -18,7 +18,7 @@ def test_buy_seed_alias_with_quantity() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
     assert '购买成功：玉米种子×3' in reply
     assert '获得 玉米种子×9' in reply
-    assert user['farm_coins'] == 46
+    assert user['farm_coins'] == 64
     assert captured == {'farm:seed:玉米': 9}
 
 
