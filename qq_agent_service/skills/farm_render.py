@@ -103,7 +103,7 @@ _SCENERY_CACHE: dict[str, Any] = {}
 _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
-RENDER_VERSION = 'v56'
+RENDER_VERSION = 'v57'
 LIST_TEMPLATE_VERSION = 'v3'
 
 
@@ -541,8 +541,8 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
 
     # The image-generated asset owns the TV frame, screen, weather cards, studio, and host art.
     # The renderer only fills dynamic broadcast text/icons into the blank screen regions.
-    title_font = _font(17)
-    d.text((486, 26), title_text, font=title_font, fill=(255, 236, 172), stroke_width=2, stroke_fill=(60, 35, 18))
+    title_font = _font(16)
+    d.text((112, 18), title_text, font=title_font, fill=(255, 236, 172), stroke_width=2, stroke_fill=(60, 35, 18))
 
     for idx, row in enumerate(clean_rows[:3]):
         box = _farm_tv_row_boxes()[idx]
@@ -552,9 +552,9 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
         desc = str(row.get('desc') or '')
         bonus = str(row.get('bonus') or '')
         festival = str(row.get('festival') or '')
-        icon_box = (box[0] + 22, box[1] + 25, box[0] + 66, box[1] + 69)
+        icon_box = (box[0] + 16, box[1] + 18, box[0] + 84, box[1] + 86)
         _draw_weather_icon_on_tv(img, weather, icon_box)
-        text_x = box[0] + 122
+        text_x = box[0] + 118
         d.text((text_x, box[1] + 12), f'{label} {date}', font=_font(18), fill=(73, 45, 26), stroke_width=1, stroke_fill=(255, 239, 197))
         d.text((text_x, box[1] + 39), f'{weather}｜{bonus}', font=_font(15), fill=(108, 61, 32), stroke_width=1, stroke_fill=(255, 239, 197))
         desc_line = '｜'.join(x for x in (desc, festival) if x)
@@ -565,10 +565,10 @@ def render_farm_tv_image(weather_rows: list[dict[str, str]], *, headline: str = 
     caption_lines = host_text[:2]
     if footer_text:
         caption_lines.append(footer_text)
-    y = caption_box[1] + 8
+    y = caption_box[1] + 2
     for line in caption_lines:
-        for wrapped in _wrap_text_by_width(d, line, _font(14), caption_box[2] - caption_box[0] - 22, max_lines=2, stroke_width=0):
-            d.text((caption_box[0] + 12, y), wrapped, font=_font(14), fill=(78, 47, 27), stroke_width=1, stroke_fill=(255, 237, 187))
+        for wrapped in _wrap_text_by_width(d, line, _font(14), caption_box[2] - caption_box[0] - 8, max_lines=2, stroke_width=0):
+            d.text((caption_box[0] + 2, y), wrapped, font=_font(14), fill=(78, 47, 27), stroke_width=1, stroke_fill=(255, 237, 187))
             y += 18
             if y > caption_box[3] - 14:
                 break
