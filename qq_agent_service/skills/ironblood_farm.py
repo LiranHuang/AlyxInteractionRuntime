@@ -175,8 +175,8 @@ JUNK = [
 FISHING_BAITS = {
     '普通鱼饵': {'price': 10, 'bonus': 1, 'junk_delta': -0.02, 'rare_bonus': 0, 'quality_bonus': 0, 'king_mult': 1.0, 'size_mult': 1.00, 'desc': '主要提高上钩率，稀有加成很小'},
     '高级鱼饵': {'price': 40, 'bonus': 2, 'junk_delta': -0.05, 'rare_bonus': 1, 'quality_bonus': 1, 'king_mult': 1.15, 'size_mult': 1.04, 'desc': '显著提高上钩率，并小幅提升稀有率'},
-    '夜光鱼饵': {'price': 70, 'bonus': 2, 'junk_delta': -0.03, 'rare_bonus': 1, 'quality_bonus': 1, 'king_mult': 1.25, 'size_mult': 1.06, 'spot': '深水区', 'desc': '主要提高上钩率，深水区有额外稀有感'},
-    '军需鱼饵': {'price': 100, 'bonus': 3, 'junk_delta': -0.07, 'rare_bonus': 1, 'quality_bonus': 1, 'king_mult': 1.10, 'size_mult': 1.10, 'spot': '废弃码头', 'desc': '主要提高上钩率，兼顾大鱼与补给稳定性'},
+    '夜光鱼饵': {'price': 70, 'bonus': 3, 'junk_delta': -0.05, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.35, 'size_mult': 1.08, 'spot': '深水区', 'spot_bonus': 3, 'spot_junk_delta': -0.03, 'spot_rare_bonus': 3, 'spot_quality_bonus': 2, 'spot_king_mult': 1.55, 'spot_size_mult': 1.08, 'desc': '深水区专用高阶鱼饵，大幅提高稀有鱼/鱼王感'},
+    '军需鱼饵': {'price': 100, 'bonus': 4, 'junk_delta': -0.08, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.20, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_bonus': 3, 'spot_junk_delta': -0.06, 'spot_rare_bonus': 2, 'spot_quality_bonus': 2, 'spot_king_mult': 1.30, 'spot_size_mult': 1.08, 'desc': '废弃码头专用高阶鱼饵，压低垃圾率并提高大鱼/补给收益'},
 }
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
@@ -185,23 +185,23 @@ FISH_EMPTY_RATE_BASE = 0.80
 FISHING_EMPTY_RATE_BAIT_MULTIPLIERS = {
     '普通鱼饵': 0.25,
     '高级鱼饵': 0.20,
-    '夜光鱼饵': 0.15,
-    '军需鱼饵': 0.10,
+    '夜光鱼饵': 0.12,
+    '军需鱼饵': 0.08,
 }
 FISH_CHUM_BAIT_COST = 1
 FISH_CHUM_USES = 5
 FISHING_CHUM_EFFECTS = {
     '普通鱼饵': {'empty_mult': 0.50, 'junk_delta': -0.01, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.15, 'desc': '稳窝：主要提升稀有感，附带小幅提高上钩率'},
     '高级鱼饵': {'empty_mult': 0.40, 'junk_delta': -0.02, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.30, 'desc': '精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率'},
-    '夜光鱼饵': {'empty_mult': 0.30, 'junk_delta': -0.02, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.45, 'spot': '深水区', 'spot_quality_bonus': 2, 'spot_king_mult': 1.25, 'desc': '夜窝：主要提升稀有与鱼王感，深水区更强，附带小幅提高上钩率'},
-    '军需鱼饵': {'empty_mult': 0.20, 'junk_delta': -0.04, 'rare_bonus': 2, 'quality_bonus': 2, 'king_mult': 1.20, 'size_mult': 1.06, 'spot': '废弃码头', 'spot_junk_delta': -0.02, 'spot_quality_bonus': 1, 'desc': '重窝：主要提升高价值鱼获概率，附带小幅提高上钩率'},
+    '夜光鱼饵': {'empty_mult': 0.25, 'junk_delta': -0.03, 'rare_bonus': 4, 'quality_bonus': 2, 'king_mult': 1.55, 'spot': '深水区', 'spot_junk_delta': -0.02, 'spot_quality_bonus': 3, 'spot_rare_bonus': 3, 'spot_king_mult': 1.35, 'desc': '夜窝：深水区稀有鱼/鱼王感显著提升，附带提高上钩率'},
+    '军需鱼饵': {'empty_mult': 0.16, 'junk_delta': -0.06, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.30, 'size_mult': 1.08, 'spot': '废弃码头', 'spot_junk_delta': -0.04, 'spot_quality_bonus': 2, 'spot_rare_bonus': 2, 'spot_king_mult': 1.20, 'desc': '重窝：废弃码头垃圾率显著下降，高价值鱼获更稳定'},
 }
 
 FISHING_SPOTS = {
-    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.00, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '锦鲤'}, 'desc': '稳定入门钓点', 'scene': 'pond'},
-    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.03, 'size_mult': 1.04, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤'}, 'desc': '鱼种更丰富', 'scene': 'riverbend'},
-    '废弃码头': {'level': 4, 'pond': 2, 'bonus': 2, 'junk_delta': 0.04, 'size_mult': 1.10, 'fish': {'鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '装甲鲟鱼'}, 'desc': '杂物和补给都多，适合军需鱼饵', 'scene': 'dock'},
-    '深水区': {'level': 6, 'pond': 3, 'bonus': 3, 'junk_delta': -0.02, 'size_mult': 1.18, 'fish': {'鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'}, 'desc': '高风险高价值，适合夜光鱼饵', 'scene': 'deepwater'},
+    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.04, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼'}, 'desc': '入门钓点，收益稳定但上限低', 'scene': 'pond'},
+    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.01, 'size_mult': 1.04, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤'}, 'desc': '进阶钓点，鱼种更丰富', 'scene': 'riverbend'},
+    '废弃码头': {'level': 5, 'pond': 2, 'bonus': 3, 'junk_delta': 0.06, 'size_mult': 1.14, 'fish': {'鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '装甲鲟鱼'}, 'desc': '中后期钓点，收益波动高，适合军需鱼饵', 'scene': 'dock'},
+    '深水区': {'level': 10, 'pond': 0, 'level_only': True, 'bonus': 5, 'junk_delta': -0.04, 'size_mult': 1.28, 'fish': {'鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'}, 'desc': 'Lv10后期钓点，高价值鱼集中，适合夜光鱼饵', 'scene': 'deepwater'},
 }
 FISHING_SCENES = {
     'pond': {'name': '池塘', 'terrain': 'valley', 'mood': '木栈小池、浅水睡莲、近景芦苇', 'morning': '薄雾和暖金晨光', 'noon': '清亮水面和短影', 'evening': '橙紫晚霞与萤火', 'rainy': '雨圈、水草低垂、木牌湿亮'},
@@ -214,8 +214,8 @@ FISH_SIZE_CM = {'鲫鱼': (12, 32), '鲤鱼': (25, 70), '鲈鱼': (22, 62), '鳗
 SHOP = {
     '普通鱼饵': {'price': 10, 'kind': 'item', 'item': '普通鱼饵', 'desc': '接下来10次钓鱼小幅提高稳定性'},
     '高级鱼饵': {'price': 40, 'kind': 'item', 'item': '高级鱼饵', 'desc': '接下来10次钓鱼稀有率提升'},
-    '夜光鱼饵': {'price': 70, 'kind': 'item', 'item': '夜光鱼饵', 'desc': '接下来10次深水区鱼王感提升'},
-    '军需鱼饵': {'price': 100, 'kind': 'item', 'item': '军需鱼饵', 'desc': '接下来10次废弃码头大鱼/补给感提升'},
+    '夜光鱼饵': {'price': 70, 'kind': 'item', 'item': '夜光鱼饵', 'desc': '接下来10次强化稀有鱼/鱼王感，深水区效果更强'},
+    '军需鱼饵': {'price': 100, 'kind': 'item', 'item': '军需鱼饵', 'desc': '接下来10次压低垃圾率并强化大鱼，废弃码头效果更强'},
     '丰收肥料': {'price': 18, 'kind': 'item', 'item': '丰收肥料', 'desc': '下次收获只提升稀有率'},
     '幸运水桶': {'price': 18, 'kind': 'buff', 'buff': 'lucky_bucket', 'desc': '今日钓鱼垃圾率下降'},
     '温室券': {'price': 30, 'kind': 'item', 'item': '温室券', 'desc': '下次播种立即成熟'},
@@ -3491,6 +3491,10 @@ def _fish_spot_unlocked(u: dict[str, Any], spot_name: str, fishing_level: int) -
     req_level = int(spot.get('level') or 0)
     req_pond = int(spot.get('pond') or 0)
     pond = _building_level(u, '鱼塘')
+    if bool(spot.get('level_only')):
+        if fishing_level >= req_level:
+            return True, ''
+        return False, f'{spot_name} 需要钓鱼Lv{req_level}后解锁，当前钓鱼Lv{fishing_level}。'
     if fishing_level >= req_level or pond >= req_pond:
         return True, ''
     return False, f'{spot_name} 需要钓鱼Lv{req_level}或鱼塘Lv{req_pond}，当前钓鱼Lv{fishing_level}、鱼塘Lv{pond}。'
@@ -3514,7 +3518,7 @@ def _fishing_spots_reply(u: dict[str, Any]) -> str:
     lines = ['【铁血农场｜钓点】']
     for name, spec in FISHING_SPOTS.items():
         ok, _reason = _fish_spot_unlocked(u, name, level)
-        lock = '已解锁' if ok else f'需钓鱼Lv{int(spec.get("level") or 0)}/鱼塘Lv{int(spec.get("pond") or 0)}'
+        lock = '已解锁' if ok else (f'需钓鱼Lv{int(spec.get("level") or 0)}' if spec.get('level_only') else f'需钓鱼Lv{int(spec.get("level") or 0)}/鱼塘Lv{int(spec.get("pond") or 0)}')
         fish_names = '、'.join(str(x) for x in spec.get('fish', []))
         lines.append(f'• {name}｜{lock}｜{spec.get("desc", "")}｜鱼：{fish_names}')
     lines.append('用法：钓鱼 [钓点] [鱼饵]，例：钓鱼 深水区 夜光鱼饵')
@@ -3730,13 +3734,24 @@ def _consume_active_fishing_chum_use(u: dict[str, Any]) -> tuple[str, int]:
     return bait, uses_left
 
 
-def _fishing_chum_spec(bait_name: str, spot_name: str = '') -> dict[str, Any]:
-    spec = dict(FISHING_CHUM_EFFECTS.get(_normalize_fishing_bait(bait_name), {}))
-    if spec and spot_name and spec.get('spot') == spot_name:
-        spec['junk_delta'] = float(spec.get('junk_delta') or 0.0) + float(spec.get('spot_junk_delta') or 0.0)
-        spec['quality_bonus'] = int(spec.get('quality_bonus') or 0) + int(spec.get('spot_quality_bonus') or 0)
-        spec['king_mult'] = float(spec.get('king_mult') or 1.0) * float(spec.get('spot_king_mult') or 1.0)
+def _apply_spot_specific_fishing_effect(spec: dict[str, Any], spot_name: str = '') -> dict[str, Any]:
+    if not spec or not spot_name or spec.get('spot') != spot_name:
+        return spec
+    spec['bonus'] = int(spec.get('bonus') or 0) + int(spec.get('spot_bonus') or 0)
+    spec['junk_delta'] = float(spec.get('junk_delta') or 0.0) + float(spec.get('spot_junk_delta') or 0.0)
+    spec['rare_bonus'] = int(spec.get('rare_bonus') or 0) + int(spec.get('spot_rare_bonus') or 0)
+    spec['quality_bonus'] = int(spec.get('quality_bonus') or 0) + int(spec.get('spot_quality_bonus') or 0)
+    spec['king_mult'] = float(spec.get('king_mult') or 1.0) * float(spec.get('spot_king_mult') or 1.0)
+    spec['size_mult'] = float(spec.get('size_mult') or 1.0) * float(spec.get('spot_size_mult') or 1.0)
     return spec
+
+
+def _fishing_bait_spec(bait_name: str, spot_name: str = '') -> dict[str, Any]:
+    return _apply_spot_specific_fishing_effect(dict(FISHING_BAITS.get(_normalize_fishing_bait(bait_name), {})), spot_name)
+
+
+def _fishing_chum_spec(bait_name: str, spot_name: str = '') -> dict[str, Any]:
+    return _apply_spot_specific_fishing_effect(dict(FISHING_CHUM_EFFECTS.get(_normalize_fishing_bait(bait_name), {})), spot_name)
 
 
 def _chum_effect_text(bait_name: str, uses_left: int) -> str:
@@ -3802,10 +3817,10 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
             _activate_fishing_bait(u, requested_bait)
             active_bait, active_bait_uses = requested_bait, FISHING_BAIT_EFFECT_USES
         bait_name = active_bait
-        bait_spec = FISHING_BAITS[bait_name]
+        bait_spec = _fishing_bait_spec(bait_name, spot_name)
     elif active_bait:
         bait_name = active_bait
-        bait_spec = FISHING_BAITS[bait_name]
+        bait_spec = _fishing_bait_spec(bait_name, spot_name)
     chum_bait, _ = _active_fishing_chum(u)
     chum_spec = _fishing_chum_spec(chum_bait, spot_name) if chum_bait else {}
     rod = _current_fishing_rod(u)
@@ -3818,8 +3833,6 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
         bonus = max(0, bonus - 2)
     if bait_spec:
         bonus += int(bait_spec.get('bonus') or 0)
-        if bait_spec.get('spot') == spot_name:
-            bonus += 2
     if u.setdefault('buffs', {}).get('lucky_bucket') == _today():
         bonus += 1
     fishing_exp, fishing_level = _gain_skill(u, 'fishing')

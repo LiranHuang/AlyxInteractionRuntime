@@ -190,7 +190,7 @@ def test_rainstorm_deep_spot_fishing_costs_one_energy() -> None:
 def test_fishing_spot_unlock_and_rod_upgrade_only() -> None:
     user = {'buildings': {}, 'skills': {'fishing': 0}, 'permanent': {}, 'stats': {}, 'dex': {}}
     reply = ironblood_farm._fish('u1', {**user, 'energy': 10, 'energy_date': ironblood_farm._today(), 'energy_updated_at': ironblood_farm.beijing_iso(), 'buffs': {}}, '钓鱼 深水区')
-    assert '需要钓鱼Lv6或鱼塘Lv3' in reply
+    assert '需要钓鱼Lv10后解锁' in reply
     assert '钓点' in ironblood_farm._fishing_spots_reply(user)
     original_render = ironblood_farm.render_farm_inventory_template
     try:
