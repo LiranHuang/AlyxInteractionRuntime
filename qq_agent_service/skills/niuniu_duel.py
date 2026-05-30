@@ -325,7 +325,7 @@ def _extract_mentions(ctx: dict[str, Any]) -> list[dict[str, str]]:
         qq = str(data.get('qq') or data.get('id') or '').strip()
         if not qq or qq in BOT_QQ_IDS or qq in seen:
             continue
-        name = str(data.get('name') or data.get('display') or data.get('card') or qq).strip()
+        name = str(data.get('card') or data.get('display') or data.get('name') or qq).strip()
         out.append({'user_id': qq, 'name': name[:40]})
         seen.add(qq)
     return out
@@ -405,24 +405,28 @@ def _is_numeric_fallback(user_id: str, name: str = '') -> bool:
 
 
 def _resolve_group_member_display_name(group_id: str, user_id: str, fallback: str = '') -> str:
-    if not _is_numeric_fallback(user_id, fallback):
-        return str(fallback or '').strip()[:40]
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
+    fallback_name = str(fallback or '').strip()[:40]
     if not gid or not uid:
-        return str(fallback or '').strip()[:40]
+        return fallback_name
     try:
         res = get_napcat_client().get_group_member_info(gid, uid, no_cache=False)
         body = res.get('body') if isinstance(res.get('body'), dict) else {}
         data = body.get('data') if isinstance(body.get('data'), dict) else body
         if isinstance(data, dict):
-            name = str(data.get('card') or data.get('nickname') or '').strip()
-            if name and name != uid:
-                audit('niuniu_target_name_resolved', group_id=safe_group_id(gid), user_id=safe_user_id(uid), name=preview_text(name, 80))
-                return name[:40]
+            card = str(data.get('card') or '').strip()
+            if card and card != uid:
+                audit('niuniu_target_name_resolved', group_id=safe_group_id(gid), user_id=safe_user_id(uid), name=preview_text(card, 80), source='sender_card')
+                return card[:40]
+            if _is_numeric_fallback(uid, fallback_name):
+                nickname = str(data.get('nickname') or '').strip()
+                if nickname and nickname != uid:
+                    audit('niuniu_target_name_resolved', group_id=safe_group_id(gid), user_id=safe_user_id(uid), name=preview_text(nickname, 80), source='nickname_fallback')
+                    return nickname[:40]
     except Exception as exc:
         audit('niuniu_target_name_resolve_failed', group_id=safe_group_id(gid), user_id=safe_user_id(uid), error=preview_text(str(exc), 120))
-    return str(fallback or '').strip()[:40]
+    return fallback_name
 
 
 def _leading_sender_name(user_id: str, fallback: str = '') -> str:

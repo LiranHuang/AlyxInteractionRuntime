@@ -81,9 +81,29 @@ def run() -> dict:
         assert ctx['non_at_handler'] == 'niuniu_duel'
         assert ctx['media_first'] is False
 
+    def t_mentions_and_resolved_targets_prefer_sender_card_over_nickname():
+        parsed = n._extract_mentions({
+            'message_segments': [
+                {'type': 'at', 'data': {'qq': '10002', 'name': '昵称乙', 'card': '群名片乙'}},
+            ],
+        })
+        assert parsed == [{'user_id': '10002', 'name': '群名片乙'}]
+
+        class FakeNapcat:
+            def get_group_member_info(self, group_id, user_id, no_cache=False):
+                return {'body': {'data': {'card': '群名片乙', 'nickname': '昵称乙'}}}
+
+        old_client = n.get_napcat_client
+        try:
+            n.get_napcat_client = lambda: FakeNapcat()
+            assert n._resolve_group_member_display_name('g1', '10002', '昵称乙') == '群名片乙'
+        finally:
+            n.get_napcat_client = old_client
+
     test_case('injection_amount_scales_with_niuniu_length', t_injection_amount_scales_with_niuniu_length)
     test_case('inject_reply_records_total_and_avatar_media', t_inject_reply_records_total_and_avatar_media)
     test_case('non_at_injection_preserves_group_media_caption_opt_in', t_non_at_injection_preserves_group_media_caption_opt_in)
+    test_case('mentions_and_resolved_targets_prefer_sender_card_over_nickname', t_mentions_and_resolved_targets_prefer_sender_card_over_nickname)
     return out
 
 
