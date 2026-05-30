@@ -324,7 +324,7 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
 
 
 def test_fertilizer_no_longer_increases_crop_quantity() -> None:
-    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, rare_bonus=4, disease_chance=0.0, continuous_yield_penalty=1)
+    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, rare_bonus=4, disease_chance=0.0)
     assert applied_penalty == 0
     assert disease_hit is False
     assert not mutations
@@ -332,7 +332,16 @@ def test_fertilizer_no_longer_increases_crop_quantity() -> None:
     assert sum(adds.values()) == 1
 
 
-def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
+def test_continuous_crop_penalty_can_reduce_single_yield_crop_to_zero() -> None:
+    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('黄金麦穗', 20, 0, disease_chance=0.0, continuous_yield_penalty=1)
+    assert applied_penalty == 1
+    assert disease_hit is False
+    assert not mutations
+    assert counts == {}
+    assert adds == {}
+
+
+def test_disease_penalty_can_reduce_single_yield_crop_to_zero() -> None:
     original_random = ironblood_farm.random.SystemRandom
 
     class FixedRandom:
@@ -354,9 +363,30 @@ def test_harvest_can_emit_mutation_and_disease_penalty() -> None:
         ironblood_farm.random.SystemRandom = original_random
     assert disease_hit is True
     assert applied_penalty == 0
-    assert mutations
-    assert '金芒小麦' in counts
-    assert adds[ironblood_farm._farm_item_id('金芒小麦')] == 1
+    assert not mutations
+    assert counts == {}
+    assert adds == {}
+
+
+def test_harvest_can_emit_mutation_without_disease_or_continuous_penalty() -> None:
+    original_random = ironblood_farm.random.SystemRandom
+
+    class FixedRandom:
+        def random(self):
+            return 0.0
+        def choices(self, population, weights=None, k=1):
+            return [population[-1]]
+
+    try:
+        ironblood_farm.random.SystemRandom = lambda: FixedRandom()
+        adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, rare_bonus=4, disease_chance=0.0, rotation_bonus=True)
+    finally:
+        ironblood_farm.random.SystemRandom = original_random
+    assert disease_hit is False
+    assert applied_penalty == 0
+    assert mutations == ['金芒小麦']
+    assert counts == {'金芒小麦': 1}
+    assert adds == {ironblood_farm._farm_item_id('金芒小麦'): 1}
 
 
 def test_rain_weather_auto_waters_planted_fields_once() -> None:
@@ -989,7 +1019,9 @@ if __name__ == '__main__':
     test_high_value_crop_seed_products_are_registered_and_visible()
     test_level_unlocked_crops_do_not_require_planting_specialization()
     test_fertilizer_no_longer_increases_crop_quantity()
-    test_harvest_can_emit_mutation_and_disease_penalty()
+    test_continuous_crop_penalty_can_reduce_single_yield_crop_to_zero()
+    test_disease_penalty_can_reduce_single_yield_crop_to_zero()
+    test_harvest_can_emit_mutation_without_disease_or_continuous_penalty()
     test_rain_weather_auto_waters_planted_fields_once()
     test_manual_watering_after_rain_auto_watering_is_not_needed()
     test_farm_scene_hud_info_includes_operation_and_event()

@@ -2337,11 +2337,11 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
 def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
     # Balance path: fertilizer only buffs mutation rarity; weather may buff quality. Neither changes quantity.
     qty = 1
-    applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)), max(0, qty - 1))
-    qty = max(1, qty - applied_yield_penalty)
-    disease_hit = bool(float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
-    if disease_hit and qty > 1:
-        qty -= 1
+    applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)), qty)
+    qty = max(0, qty - applied_yield_penalty)
+    disease_hit = bool(qty > 0 and float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
+    if disease_hit:
+        qty = max(0, qty - 1)
     adds: dict[str, int] = {}
     quality_counts: dict[str, int] = {}
     mutations: list[str] = []
