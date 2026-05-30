@@ -135,7 +135,7 @@ TV_COMMAND_PATTERN = re.compile(rf"^({'|'.join(re.escape(cmd) for cmd in sorted(
 DEX_DISPLAY_KINDS = ('作物', '变异作物', '加工品', '鱼类', '杂物')
 
 CROPS = [
-    {'name': '小麦', 'value': 12, 'weight': 24}, {'name': '土豆', 'value': 12, 'weight': 20},
+    {'name': '小麦', 'value': 12, 'weight': 24}, {'name': '土豆', 'value': 13, 'weight': 20},
     {'name': '番茄', 'value': 14, 'weight': 16}, {'name': '玉米', 'value': 15, 'weight': 14},
     {'name': '南瓜', 'value': 19, 'weight': 8}, {'name': '草莓', 'value': 21, 'weight': 6},
     {'name': '铁血辣椒', 'value': 29, 'weight': 3}, {'name': '银叶白菜', 'value': 36, 'weight': 2},
