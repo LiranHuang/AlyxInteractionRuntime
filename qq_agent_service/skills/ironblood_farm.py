@@ -152,9 +152,13 @@ CROP_BY_NAME = {str(item['name']): item for item in CROPS}
 SEED_NAMES = {f'{name}种子' for name in CROP_BY_NAME}
 STARTER_SEEDS = {'小麦种子': 3, '土豆种子': 2}
 FISH = [
-    {'name': '鲫鱼', 'value': 7, 'weight': 26}, {'name': '鲤鱼', 'value': 9, 'weight': 22},
-    {'name': '鲈鱼', 'value': 11, 'weight': 16}, {'name': '鳗鱼', 'value': 14, 'weight': 8},
-    {'name': '锦鲤', 'value': 16, 'weight': 4}, {'name': '银鳞鱼', 'value': 20, 'weight': 3},
+    {'name': '泥鳅', 'value': 6, 'weight': 30}, {'name': '鲫鱼', 'value': 7, 'weight': 26},
+    {'name': '鲤鱼', 'value': 9, 'weight': 22}, {'name': '青鱼', 'value': 10, 'weight': 18},
+    {'name': '鲈鱼', 'value': 11, 'weight': 16}, {'name': '黑鱼', 'value': 13, 'weight': 10},
+    {'name': '鳗鱼', 'value': 14, 'weight': 8}, {'name': '锦鲤', 'value': 16, 'weight': 4},
+    {'name': '虹鳟', 'value': 18, 'weight': 5}, {'name': '银鳞鱼', 'value': 20, 'weight': 3},
+    {'name': '军港鲶', 'value': 22, 'weight': 3}, {'name': '炮弹河豚', 'value': 24, 'weight': 2},
+    {'name': '夜光鳐', 'value': 28, 'weight': 2}, {'name': '蓝晶鲑', 'value': 32, 'weight': 1},
     {'name': '铁血锦鲤', 'value': 34, 'weight': 1}, {'name': '装甲鲟鱼', 'value': 38, 'weight': 1},
 ]
 FISH_KING_CHANCE = 0.01
@@ -198,10 +202,10 @@ FISHING_CHUM_EFFECTS = {
 }
 
 FISHING_SPOTS = {
-    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.04, 'size_mult': 1.00, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼'}, 'desc': '入门钓点，收益稳定但上限低', 'scene': 'pond'},
-    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.01, 'size_mult': 1.04, 'fish': {'鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤'}, 'desc': '进阶钓点，鱼种更丰富', 'scene': 'riverbend'},
-    '废弃码头': {'level': 5, 'pond': 2, 'bonus': 3, 'junk_delta': 0.06, 'size_mult': 1.14, 'fish': {'鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '装甲鲟鱼'}, 'desc': '中后期钓点，收益波动高，适合军需鱼饵', 'scene': 'dock'},
-    '深水区': {'level': 10, 'pond': 0, 'level_only': True, 'bonus': 5, 'junk_delta': -0.04, 'size_mult': 1.28, 'fish': {'鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼'}, 'desc': 'Lv10后期钓点，高价值鱼集中，适合夜光鱼饵', 'scene': 'deepwater'},
+    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.04, 'size_mult': 1.00, 'fish': {'泥鳅', '鲫鱼', '鲤鱼', '青鱼', '鲈鱼'}, 'desc': '入门钓点，浅水鱼种丰富、收益稳定', 'scene': 'pond'},
+    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.01, 'size_mult': 1.04, 'fish': {'泥鳅', '鲫鱼', '鲤鱼', '青鱼', '鲈鱼', '黑鱼', '鳗鱼', '锦鲤', '虹鳟'}, 'desc': '进阶钓点，鱼种更丰富', 'scene': 'riverbend'},
+    '废弃码头': {'level': 5, 'pond': 2, 'bonus': 3, 'junk_delta': 0.06, 'size_mult': 1.14, 'fish': {'鲤鱼', '青鱼', '鲈鱼', '黑鱼', '鳗鱼', '锦鲤', '虹鳟', '银鳞鱼', '军港鲶', '炮弹河豚', '装甲鲟鱼'}, 'desc': '中后期钓点，军港鱼获收益波动高，适合军需鱼饵', 'scene': 'dock'},
+    '深水区': {'level': 10, 'pond': 0, 'level_only': True, 'bonus': 5, 'junk_delta': -0.04, 'size_mult': 1.28, 'fish': {'鳗鱼', '锦鲤', '虹鳟', '银鳞鱼', '军港鲶', '炮弹河豚', '夜光鳐', '蓝晶鲑', '铁血锦鲤', '装甲鲟鱼'}, 'desc': 'Lv10后期钓点，高价值鱼集中，适合夜光鱼饵', 'scene': 'deepwater'},
 }
 FISHING_SCENES = {
     'pond': {'name': '池塘', 'terrain': 'valley', 'mood': '木栈小池、浅水睡莲、近景芦苇', 'morning': '薄雾和暖金晨光', 'noon': '清亮水面和短影', 'evening': '橙紫晚霞与萤火', 'rainy': '雨圈、水草低垂、木牌湿亮'},
@@ -210,7 +214,7 @@ FISHING_SCENES = {
     'deepwater': {'name': '深水区', 'terrain': 'plains', 'mood': '深蓝水面、浮标、远岸暗礁', 'morning': '蓝灰晨雾', 'noon': '深水反光', 'evening': '暗紫水色和鱼影', 'rainy': '厚云压低、雨点击出大圆纹'},
 }
 FISHING_SPOT_ALIASES = {'鱼塘': '池塘', '池子': '池塘', '河边': '河湾', '码头': '废弃码头', '深水': '深水区'}
-FISH_SIZE_CM = {'鲫鱼': (12, 32), '鲤鱼': (25, 70), '鲈鱼': (22, 62), '鳗鱼': (35, 95), '锦鲤': (28, 88), '银鳞鱼': (45, 120), '铁血锦鲤': (70, 160), '装甲鲟鱼': (90, 220), '春潮鱼王': (180, 320), '炎夏鱼王': (180, 320), '秋汛鱼王': (180, 320), '寒渊鱼王': (180, 320)}
+FISH_SIZE_CM = {'泥鳅': (10, 28), '鲫鱼': (12, 32), '鲤鱼': (25, 70), '青鱼': (35, 95), '鲈鱼': (22, 62), '黑鱼': (30, 90), '鳗鱼': (35, 95), '锦鲤': (28, 88), '虹鳟': (32, 82), '银鳞鱼': (45, 120), '军港鲶': (50, 135), '炮弹河豚': (18, 48), '夜光鳐': (60, 150), '蓝晶鲑': (55, 140), '铁血锦鲤': (70, 160), '装甲鲟鱼': (90, 220), '春潮鱼王': (180, 320), '炎夏鱼王': (180, 320), '秋汛鱼王': (180, 320), '寒渊鱼王': (180, 320)}
 SHOP = {
     '普通鱼饵': {'price': 10, 'kind': 'item', 'item': '普通鱼饵', 'desc': '接下来10次钓鱼小幅提高稳定性'},
     '高级鱼饵': {'price': 40, 'kind': 'item', 'item': '高级鱼饵', 'desc': '接下来10次钓鱼稀有率提升'},

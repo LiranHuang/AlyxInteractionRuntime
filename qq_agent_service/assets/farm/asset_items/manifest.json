@@ -9,6 +9,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "junk_01"
   },
+  "军港鲶": {
+    "file": "fish_harbor_catfish.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
+  },
   "军需豆": {
     "file": "crop_military_bean.png",
     "model": "openai/gpt-image-2",
@@ -33,6 +38,11 @@
     "file": "crop_potato.png",
     "model": "openai/gpt-image-2",
     "source_batch": "crops_01"
+  },
+  "夜光鳐": {
+    "file": "fish_night_ray.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
   },
   "寒渊鱼王": {
     "file": "fish_king_winter.png",
@@ -104,10 +114,20 @@
     "model": "openai/gpt-image-2",
     "source_batch": "crops_02"
   },
+  "泥鳅": {
+    "file": "fish_loach.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
+  },
   "炎夏鱼王": {
     "file": "rare_summer_fish_king.png",
     "model": "openai/gpt-image-2",
     "source_batch": "rare_01"
+  },
+  "炮弹河豚": {
+    "file": "fish_shell_puffer.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
   },
   "爆裂玉米": {
     "file": "rare_burst_corn.png",
@@ -173,6 +193,16 @@
     "file": "processed_strawberry_jam.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_processed_03"
+  },
+  "蓝晶鲑": {
+    "file": "fish_crystal_salmon.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
+  },
+  "虹鳟": {
+    "file": "fish_rainbow_trout.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
   },
   "螺丝": {
     "file": "junk_screw.png",
@@ -244,6 +274,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "dex_processed_02"
   },
+  "青鱼": {
+    "file": "fish_black_carp.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
+  },
   "鲈鱼": {
     "file": "fish_bass.png",
     "model": "openai/gpt-image-2",
@@ -268,5 +303,10 @@
     "file": "crop_golden_wheat.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_crops_04"
+  },
+  "黑鱼": {
+    "file": "fish_snakehead.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "fish_03"
   }
 }

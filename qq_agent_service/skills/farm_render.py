@@ -16,6 +16,13 @@ except Exception:  # pragma: no cover
     Image = None
     ImageDraw = None
 
+if Image is not None:
+    _RESAMPLE_LANCZOS = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.LANCZOS)
+    _RESAMPLE_NEAREST = getattr(getattr(Image, 'Resampling', Image), 'NEAREST', Image.NEAREST)
+else:  # pragma: no cover
+    _RESAMPLE_LANCZOS = None
+    _RESAMPLE_NEAREST = None
+
 
 _W = 960
 _H = 540
@@ -275,7 +282,7 @@ def _draw_shop_icon(img, d, icon_path: str, box: tuple[int, int, int, int]) -> N
     if icon is None:
         return
     tile = icon.copy()
-    tile.thumbnail((box[2] - box[0] - 8, box[3] - box[1] - 8), Image.Resampling.LANCZOS)
+    tile.thumbnail((box[2] - box[0] - 8, box[3] - box[1] - 8), _RESAMPLE_LANCZOS)
     d.rounded_rectangle(box, radius=8, fill=(255, 221, 159), outline=(198, 112, 28), width=1)
     img.paste(tile, (box[0] + (box[2] - box[0] - tile.width) // 2, box[1] + (box[3] - box[1] - tile.height) // 2), tile)
 
@@ -463,7 +470,7 @@ def _load_weather_effect(name: str):
     if not path.exists():
         return None
     try:
-        effect = Image.open(path).convert('RGBA').resize((_W, _H), Image.Resampling.LANCZOS)
+        effect = Image.open(path).convert('RGBA').resize((_W, _H), _RESAMPLE_LANCZOS)
     except Exception:
         return None
     _WEATHER_EFFECT_CACHE[key] = effect
@@ -499,7 +506,7 @@ def _load_farm_tv_background():
     if Image is None or not _FARM_TV_BG_PATH.exists():
         return None
     try:
-        return Image.open(_FARM_TV_BG_PATH).convert('RGB').resize((_W, _H), Image.Resampling.NEAREST)
+        return Image.open(_FARM_TV_BG_PATH).convert('RGB').resize((_W, _H), _RESAMPLE_NEAREST)
     except Exception:
         return None
 
@@ -509,7 +516,7 @@ def _draw_weather_icon_on_tv(img, weather: str, box: tuple[int, int, int, int]) 
     if icon is None:
         return
     tile = icon.copy()
-    tile.thumbnail((box[2] - box[0], box[3] - box[1]), Image.Resampling.NEAREST)
+    tile.thumbnail((box[2] - box[0], box[3] - box[1]), _RESAMPLE_NEAREST)
     img.paste(tile, (box[0] + (box[2] - box[0] - tile.width) // 2, box[1] + (box[3] - box[1] - tile.height) // 2), tile)
 
 
@@ -638,7 +645,7 @@ def _draw_scarecrows(img, count: int = 0) -> None:
     positions = ((190, 292), (770, 292), (130, 456), (830, 456))
     for x, y in positions[:max(0, min(4, int(count or 0)))]:
         tile = sprite.copy()
-        tile.thumbnail((58, 78), Image.Resampling.LANCZOS)
+        tile.thumbnail((58, 78), _RESAMPLE_LANCZOS)
         img.paste(tile, (int(x - tile.width / 2), int(y - tile.height)), tile)
 
 
@@ -652,7 +659,7 @@ def _draw_locked_field_signs(img, purchased_slots: set[int]) -> None:
         fx, fy = _SLOT_FRAC[slot]
         cx, cy = int(_W * fx), int(_H * fy)
         tile = sprite.copy()
-        tile.thumbnail((42, 60), Image.Resampling.LANCZOS)
+        tile.thumbnail((42, 60), _RESAMPLE_LANCZOS)
         img.paste(tile, (int(cx - tile.width / 2), int(cy - tile.height + 16)), tile)
 
 
@@ -888,7 +895,7 @@ def _draw_weather_panel(img, d, weather: str, desc: str) -> None:
     icon = _load_weather_icon(name)
     if icon is not None:
         tile = icon.copy()
-        tile.thumbnail((42, 42), Image.Resampling.LANCZOS)
+        tile.thumbnail((42, 42), _RESAMPLE_LANCZOS)
         img.paste(tile, (inner[0] + 12, inner[1] + (inner[3] - inner[1] - tile.height) // 2), tile)
     text_x = int(layout['text_x'])
     text_max_w = int(layout['text_max_w'])
@@ -997,7 +1004,7 @@ def _draw_center_item_panel(img, d, panel: dict[str, Any]) -> None:
     if icon_path and icon_path.exists():
         try:
             icon = Image.open(icon_path).convert('RGBA')
-            icon.thumbnail((96, max(70, icon_h - 6)), Image.Resampling.LANCZOS)
+            icon.thumbnail((96, max(70, icon_h - 6)), _RESAMPLE_LANCZOS)
             img.paste(icon, (icon_box[0] + (icon_box[2] - icon_box[0] - icon.width) // 2, icon_box[1] + (icon_box[3] - icon_box[1] - icon.height) // 2), icon)
         except Exception:
             d.rounded_rectangle(icon_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
@@ -1074,7 +1081,7 @@ def _draw_center_dialogue_panel(img, d, panel: dict[str, Any]) -> None:
         portrait_box = (content[0] + 16, content[1] + 16, content[0] + 140, content[1] + 140)
         d.rounded_rectangle(portrait_box, radius=12, fill=(255, 235, 188), outline=(126, 65, 18), width=2)
         tile = portrait.copy()
-        tile.thumbnail((portrait_box[2] - portrait_box[0] - 8, portrait_box[3] - portrait_box[1] - 8), Image.Resampling.LANCZOS)
+        tile.thumbnail((portrait_box[2] - portrait_box[0] - 8, portrait_box[3] - portrait_box[1] - 8), _RESAMPLE_LANCZOS)
         img.paste(tile, (portrait_box[0] + (portrait_box[2] - portrait_box[0] - tile.width) // 2, portrait_box[1] + (portrait_box[3] - portrait_box[1] - tile.height) // 2), tile)
         text_x = portrait_box[2] + 18
     text_w = max(160, content[2] - text_x - 18)
@@ -1155,7 +1162,7 @@ def render_farm_status_image(
         sprite = _load_crop_sprite(crop, stage)
         if sprite is not None:
             tile = sprite.copy()
-            tile.thumbnail((sprite_size, sprite_size), Image.Resampling.LANCZOS)
+            tile.thumbnail((sprite_size, sprite_size), _RESAMPLE_LANCZOS)
             img.paste(tile, (cx - tile.width // 2, cy - tile.height // 2), tile)
         remain = _remaining_text(str((f or {}).get('ready_at') or ''))
         label_y = cy + sprite_size // 2 + 14
@@ -1175,7 +1182,7 @@ def render_farm_status_image(
     if npc_path and npc_path.exists():
         try:
             portrait = Image.open(npc_path).convert('RGBA')
-            portrait.thumbnail((176, 220), Image.Resampling.LANCZOS)
+            portrait.thumbnail((176, 220), _RESAMPLE_LANCZOS)
             px = 28
             py = max(92, _H - portrait.height - 118)
             shadow = Image.new('RGBA', (portrait.width + 18, portrait.height + 18), (0, 0, 0, 0))
@@ -1220,7 +1227,7 @@ def render_farm_status_image(
     avatar_path = _download_avatar(uid)
     if avatar_path:
         try:
-            av = Image.open(avatar_path).convert('RGB').resize((avatar_size, avatar_size), Image.Resampling.LANCZOS)
+            av = Image.open(avatar_path).convert('RGB').resize((avatar_size, avatar_size), _RESAMPLE_LANCZOS)
             img.paste(av, (avatar_x, avatar_y))
         except Exception:
             d.rectangle((avatar_x, avatar_y, avatar_x + avatar_size, avatar_y + avatar_size), fill=(92, 124, 84), outline=(126, 65, 18), width=1)
