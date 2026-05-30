@@ -1345,6 +1345,8 @@ def _refresh_daily_and_recover_energy(u: dict[str, Any]) -> None:
         buffs.pop('auto_care_ready', None)
         buffs.pop('auto_care_date', None)
         buffs.pop('auto_care_uses_left', None)
+        buffs.pop('energy_drink_date', None)
+        buffs.pop('energy_drink_uses', None)
         u['energy_updated_at'] = now.isoformat(timespec='seconds')
     else:
         updated_at = _parse_dt(u.get('energy_updated_at')) or now
@@ -1464,7 +1466,7 @@ def _help() -> str:
         '• 出售收成：出售全部作物/鱼获/杂物\n'
         '• 出售作物 / 出售渔获 / 出售垃圾：按类别出售\n'
         '• 出售 <物品名> [数量]：指定出售\n'
-        '• 使用道具 <道具名>：使用农场资产道具\n'
+        '• 使用道具 <道具名> / 使用 <道具名>：使用农场资产道具\n'
         '• 购买农田：扩建农田\n'
         '• 农场委托 / 今日委托 / 农场订单 / 今日订单（已合并）\n'
         '• 接委托 <编号> / 交委托 / 放弃委托\n'
@@ -4147,7 +4149,7 @@ def _shop(u: dict[str, Any]) -> str:
         '农场商店｜农业/农场币',
         rows,
         subtitle=f'农田扩建：第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}',
-        footer='作物种子：农场作物｜渔业道具：农场渔具｜家具：农场家具｜购买 道具名 [数量]｜使用道具 道具名',
+        footer='作物种子：农场作物｜渔业道具：农场渔具｜家具：农场家具｜购买 道具名 [数量]｜使用/使用道具 道具名',
         columns=2,
     )
     if media:
@@ -4161,7 +4163,7 @@ def _shop(u: dict[str, Any]) -> str:
         lines.append(_shop_item_line(name, item, u))
     lines.append(f'农田扩建：发送“购买农田”，消耗农场币；第2块 {FIELD_BASE_COST} 农场币，之后每块 +{FIELD_COST_INCREMENT}。')
     lines.append('作物种子：发送“农场作物”；渔业道具：发送“农场渔具”；家具：发送“农场家具”。')
-    lines.append('指令：购买 道具名 [数量]｜使用：使用道具 道具名')
+    lines.append('指令：购买 道具名 [数量]｜使用：使用 道具名 / 使用道具 道具名')
     return '\n'.join(lines)[:1200]
 
 
@@ -5012,6 +5014,9 @@ def _withdraw(uid: str, u: dict[str, Any], text: str) -> str:
     return f'提现成功：消耗 {cost} 农场币，获得 {merit} 功勋。今日剩余可提现 {_daily_withdraw_left(u)} 功勋，当前农场币 {_farm_coin_balance(u)}，功勋余额 {int(wallet.get("available", 0) or 0)}。'
 
 
+ENERGY_DRINK_DAILY_USE_LIMIT = 10
+
+
 FARM_USABLE_ITEMS = {
     '补给箱': ('supply_crate', '开启后获得基础种子或普通鱼饵，小概率获得高级种子、加工品或高级鱼饵'),
     '普通鱼饵': ('bait_ready', '接下来 10 次钓鱼小幅提高稳定性'),
@@ -5066,12 +5071,20 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
             return f'已开启补给箱：获得{reward_label} {reward_name}×{reward_count}。'
         if item_name == '活力饮料':
             _refresh_daily_and_recover_energy(u)
+            today = _today()
+            if buffs.get('energy_drink_date') != today:
+                buffs['energy_drink_date'] = today
+                buffs['energy_drink_uses'] = 0
+            used_today = int(buffs.get('energy_drink_uses', 0) or 0)
+            if used_today >= ENERGY_DRINK_DAILY_USE_LIMIT:
+                return f'活力饮料今天已经使用 {ENERGY_DRINK_DAILY_USE_LIMIT} 次了喵，明天再喝。'
             if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
                 return '行动力已经满了喵，先不用喝活力饮料。'
             try:
                 warehouse_apply_changes(uid, removes={_farm_item_id(item_name): 1}, reason='use_global_farm_item')
             except WarehouseError:
                 return f'资产里没有 {item_name} 喵。农业道具看“农场商店”，渔业道具看“农场渔具”。'
+            buffs['energy_drink_uses'] = used_today + 1
             u['energy'] = min(DAILY_ENERGY, int(u.get('energy', 0) or 0) + 1)
             if int(u.get('energy', 0) or 0) >= DAILY_ENERGY:
                 u['energy_updated_at'] = beijing_now().isoformat(timespec='seconds')
