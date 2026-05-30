@@ -479,7 +479,11 @@ def _daily_count(user: dict[str, Any], key: str, today: str) -> int:
 
 def _fatigue_actions(user: dict[str, Any], today: str | None = None) -> int:
     key = today or _date_key()
-    return _daily_count(user, 'daily_duels', key) + _daily_count(user, 'daily_exercises', key)
+    return (
+        _daily_count(user, 'daily_duels', key)
+        + _daily_count(user, 'daily_exercises', key)
+        + _daily_count(user, 'daily_injections_done', key)
+    )
 
 
 def _fatigue_value(user: dict[str, Any], now: datetime | None = None) -> int:
@@ -1239,6 +1243,14 @@ def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str 
         data = _load_unlocked()
         group = _group(data, group_id)
         actor = _user(group, group_id, actor_id, actor_name)
+        cooldown_left = _seconds_until_user_action_ready(actor)
+        if cooldown_left > 0:
+            _save_unlocked(data)
+            return {'reply': _cooldown_reply(cooldown_left)}
+        if _fatigue_value(actor) <= 0:
+            reply = _fatigue_empty_reply(actor_id, actor_name, actor)
+            _save_unlocked(data)
+            return {'reply': reply}
         users = group.setdefault('users', {})
         resolved_target_id = str(target_id or '').strip()
         if resolved_target_id:
@@ -1254,6 +1266,9 @@ def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str 
             resolved_target_id, target = rand.choice(candidates)
         resolved_target_name = _plain_name(resolved_target_id, str(target.get('name') or target_name or resolved_target_id))
         actor_power = int(actor.get('power') or _base_power(group_id, actor_id))
+        actor_fatigue_after = _consume_fatigue(actor, 1)
+        _bump_daily_counter(actor, 'daily_injections_done', today, 1)
+        _mark_user_action(actor)
         amount = _injection_amount_ml(actor_power, roll=rand.random())
         daily = target.setdefault('daily_injections', {})
         if not isinstance(daily, dict):
@@ -1273,6 +1288,7 @@ def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str 
                 'actor_power': actor_power,
                 'amount_ml': amount,
                 'target_daily_total_ml': total,
+                'actor_fatigue_after': actor_fatigue_after,
             })
             del injections[:-200]
         _save_unlocked(data)
@@ -1282,12 +1298,13 @@ def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str 
         f'{intro}\n'
         f'好诶！{_plain_name(actor_id, actor_name)} 给 {resolved_target_name} 注入了 {amount:.2f} 毫升的脱氧核糖核酸。\n'
         f'{resolved_target_name} 当日的总注入量为 {total:.2f} 毫升。\n'
-        f'牛牛长度 {actor_power}，长度越长，单次注入的毫升数越高。'
+        f'牛牛长度 {actor_power}，长度越长，单次注入的毫升数越高。\n'
+        f'本次注入消耗 1 点疲劳，当前疲劳值 {actor_fatigue_after}/{FATIGUE_MAX_VALUE}。'
     )
     avatar = _avatar_media_url(resolved_target_id)
     if avatar:
         text = f'{text}\nMEDIA:{avatar}'
-    audit('niuniu_injection_done', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(resolved_target_id), actor_power=actor_power, amount_ml=amount, target_daily_total_ml=total)
+    audit('niuniu_injection_done', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(resolved_target_id), actor_power=actor_power, amount_ml=amount, target_daily_total_ml=total, actor_fatigue_after=actor_fatigue_after)
     return {'reply': text, 'mentions': [actor_id, resolved_target_id], 'allow_group_media_caption': True}
 
 
