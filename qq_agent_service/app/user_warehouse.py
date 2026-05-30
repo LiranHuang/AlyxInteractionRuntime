@@ -61,7 +61,13 @@ FARM_MUTATED_CROPS = {'金芒小麦', '爆裂玉米', '巨型南瓜', '水晶草
 for _name in FARM_MUTATED_CROPS:
     ITEM_CATALOG[f'farm:cropm:{_name}'] = {'name': _name, 'category': SPECIAL_CATEGORY, 'desc': '稀有变异作物，可收藏、出售或用于高阶委托'}
 
-for _name in ('鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼', '铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王'):
+FARM_FISH_NAMES = (
+    '泥鳅', '鲫鱼', '鲤鱼', '青鱼', '鲈鱼', '黑鱼', '鳗鱼', '锦鲤',
+    '虹鳟', '银鳞鱼', '军港鲶', '炮弹河豚', '夜光鳐', '蓝晶鲑',
+    '铁血锦鲤', '装甲鲟鱼', '春潮鱼王', '炎夏鱼王', '秋汛鱼王', '寒渊鱼王',
+)
+
+for _name in FARM_FISH_NAMES:
     _category = SPECIAL_CATEGORY if _name in FARM_RARE_FISH else FARM_CATEGORY
     _desc = '稀有渔获，可收藏、出售或提交特殊委托' if _name in FARM_RARE_FISH else '农场钓鱼渔获，可出售、加工或提交委托'
     ITEM_CATALOG[f'farm:fish:{_name}'] = {'name': _name, 'category': _category, 'desc': _desc}

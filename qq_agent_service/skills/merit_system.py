@@ -17,7 +17,7 @@ from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, com
 from qq_agent_service.app.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
 from qq_agent_service.app.time_service import beijing_now, beijing_iso
-from qq_agent_service.app.user_warehouse import WarehouseError, get_warehouse, item_category as warehouse_item_category, item_description as warehouse_item_description, summary as warehouse_summary
+from qq_agent_service.app.user_warehouse import WarehouseError, get_warehouse, item_category as warehouse_item_category, item_description as warehouse_item_description, item_label as warehouse_item_label, summary as warehouse_summary
 from qq_agent_service.skills import title_customization
 from qq_agent_service.skills.farm_render import render_farm_inventory_template
 
@@ -287,7 +287,7 @@ def _asset_template_rows(user_id: str) -> list[dict[str, Any]]:
         count = int(rec.get('count', 0) or 0)
         if count <= 0:
             continue
-        name = str(rec.get('name') or item_id)
+        name = warehouse_item_label(str(item_id))
         category = warehouse_item_category(str(item_id))
         rows.append({
             'section': '农场仓库' if category == '铁血农场' else category,

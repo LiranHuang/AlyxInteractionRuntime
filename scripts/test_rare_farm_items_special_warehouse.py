@@ -12,8 +12,18 @@ def test_fish_kings_and_rare_fish_are_special_warehouse_items():
 
 
 def test_normal_fish_stay_in_farm_category():
-    for name in ['鲫鱼', '鲤鱼', '鲈鱼', '鳗鱼', '锦鲤', '银鳞鱼']:
+    for name in ['泥鳅', '鲫鱼', '鲤鱼', '青鱼', '鲈鱼', '黑鱼', '鳗鱼', '锦鲤', '虹鳟', '银鳞鱼', '军港鲶', '炮弹河豚', '夜光鳐', '蓝晶鲑']:
+        assert user_warehouse.item_label(f'farm:fish:{name}') == name
         assert user_warehouse.item_category(f'farm:fish:{name}') == '农场仓库'
+        assert user_warehouse.item_label(f'farm:fishq:优质:{name}') == f'优质{name}'
+        assert user_warehouse.item_category(f'farm:fishq:优质:{name}') == '农场仓库'
+
+
+def test_warehouse_catalog_covers_all_farm_fish_species():
+    from qq_agent_service.skills import ironblood_farm
+
+    farm_fish_names = {str(item['name']) for item in ironblood_farm.FISH} | set(ironblood_farm.FISH_KING_NAMES)
+    assert farm_fish_names <= set(user_warehouse.FARM_FISH_NAMES)
 
 
 def test_mutated_crops_are_special_warehouse_items():
@@ -146,6 +156,7 @@ def test_named_quality_sell_can_remove_special_warehouse_farm_fish():
 if __name__ == '__main__':
     test_fish_kings_and_rare_fish_are_special_warehouse_items()
     test_normal_fish_stay_in_farm_category()
+    test_warehouse_catalog_covers_all_farm_fish_species()
     test_mutated_crops_are_special_warehouse_items()
     test_summary_orders_special_warehouse_after_farm_items()
     test_farm_warehouse_items_includes_special_farm_items_only()
