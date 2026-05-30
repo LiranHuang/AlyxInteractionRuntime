@@ -972,6 +972,17 @@ def _resolve_target_id(body: dict[str, Any], scene: str) -> str:
     return conv_id or target_id
 
 
+
+def _events_allow_group_media_caption(audit_events: list[dict]) -> bool:
+    for event in audit_events or []:
+        if not isinstance(event, dict):
+            continue
+        if str(event.get('event_type') or '') == 'skill_group_media_caption_allowed':
+            payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+            if bool(payload.get('skill_reply_media_caption')):
+                return True
+    return False
+
 def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
     runtime = {
         'backend_used': None,
@@ -1123,6 +1134,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
     qqma_direct_reply = _events_mark_qqma_direct_reply(audit_events)
+    allow_group_media_caption = _events_allow_group_media_caption(audit_events)
     qqma_direct_reply_user_id = _qqma_direct_reply_user_id(audit_events)
     segments_to_send = [final_reply]
     sent = []
@@ -1159,6 +1171,8 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
             reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}
+            if allow_group_media_caption:
+                reply_context['allow_group_media_caption'] = True
             mention_user_ids = None
             mention_sender = True
             if qqma_direct_reply:

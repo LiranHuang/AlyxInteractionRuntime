@@ -1498,6 +1498,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
+        if bool(skill_reply.get('allow_group_media_caption')):
+            audit_events.append({'event_type': 'skill_group_media_caption_allowed', 'payload': {'message_id': str(message_id or ''), 'skill_reply_media_caption': True}})
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events

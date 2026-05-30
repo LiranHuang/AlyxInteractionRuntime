@@ -438,15 +438,21 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             stripped = True
         if stripped:
             audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
-        # QQ group image replies are intentionally image-only: no caption, no @,
-        # no leftover model text. Keep private media captions unchanged.
-        text_body = ''
+        allow_caption = bool((context or {}).get('allow_group_media_caption'))
+        # QQ group image replies are image-only by default: no caption, no @,
+        # no leftover model text. Explicit skill opt-in keeps text+image for
+        # native features that require a mixed reply.
+        if not allow_caption:
+            text_body = ''
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if suppress:
             audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-        segments = [{'type': 'image', 'data': {'file': path}} for path in media_paths]
+        segments = []
+        if text_body:
+            segments.append({'type': 'text', 'data': {'text': text_body}})
+        segments.extend({'type': 'image', 'data': {'file': path}} for path in media_paths)
         if not segments:
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))

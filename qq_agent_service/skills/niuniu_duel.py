@@ -50,10 +50,15 @@ DUEL_WIN_RATE_FACTORS = (
 )
 DUEL_LONGER_BONUS = 5
 DUEL_NOT_LONGER_PENALTY = 5
+INJECT_BASE_ML = 10.0
+INJECT_VARIANCE_PERCENT = 100.0
+INJECT_POWER_SCALE_PER_100 = 1.0
 
 HELP_COMMANDS = {'牛牛帮助', '牛子帮助', '牛牛决斗帮助', '牛牛菜单'}
 PROFILE_COMMANDS = {'我的牛牛', '牛牛', '牛子', '查看牛牛'}
 RANK_COMMANDS = {'牛牛榜', '牛牛排行', '牛子榜', '牛子排行'}
+INJECT_COMMANDS = {'注入'}
+INJECT_RANK_COMMANDS = {'注入排行榜', '今日注入排行榜'}
 # 牛牛每日签到不再有独立入口；唯一全局签到入口是鹿管签到。
 DAILY_COMMANDS: set[str] = set()
 RECORD_COMMANDS = {'牛牛记录', '牛牛战报', '牛牛历史', '牛子记录', '牛牛战绩', '牛子战绩'}
@@ -256,6 +261,13 @@ def _user(group: dict[str, Any], group_id: str, user_id: str, name: str = '') ->
         'daily_targets': {},
     })
     user['user_id'] = user_id
+    seen_groups = user.setdefault('seen_group_ids', [])
+    if not isinstance(seen_groups, list):
+        seen_groups = []
+        user['seen_group_ids'] = seen_groups
+    gid = str(group_id or '').strip()
+    if gid and gid != GLOBAL_GROUP_ID and gid not in seen_groups:
+        seen_groups.append(gid)
     if name:
         user['name'] = name
     user.setdefault('name', name or user_id)
@@ -343,6 +355,10 @@ def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
         return {'kind': 'profile', 'mentions': mentions}
     if compact in RANK_COMMANDS:
         return {'kind': 'rank', 'mentions': mentions}
+    if compact in INJECT_RANK_COMMANDS:
+        return {'kind': 'inject_rank', 'mentions': mentions}
+    if compact in INJECT_COMMANDS:
+        return {'kind': 'inject', 'mentions': mentions}
     if compact in WEEK_RANK_COMMANDS:
         return {'kind': 'week_rank', 'mentions': mentions}
     if compact in MONTH_RANK_COMMANDS:
@@ -704,6 +720,8 @@ def _help_text() -> str:
         '常用指令\n'
         '• 我的牛牛 / 牛牛：查看状态\n'
         '• 牛牛决斗 @用户：主动挑战\n'
+        '• 注入 @用户 / 注入：注入脱氧核糖核酸并发送对方头像\n'
+        '• 注入排行榜：查看今日注入榜\n'
         '• 牛牛道具：查看道具和已装备道具\n'
         '• 牛牛商店：查看可购买道具\n'
         '• 购买 放大镜：购买道具到“我的资产”\n'
@@ -1181,6 +1199,116 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
     )[:1200]
 
 
+
+def _avatar_media_url(user_id: str) -> str:
+    uid = re.sub(r'\D+', '', str(user_id or ''))
+    return f'https://q1.qlogo.cn/g?b=qq&nk={uid}&s=640' if uid else ''
+
+
+def _injection_amount_ml(actor_power: int, *, roll: float | None = None) -> float:
+    ratio = random.random() if roll is None else max(0.0, min(1.0, float(roll)))
+    min_base = INJECT_BASE_ML * (1 - INJECT_VARIANCE_PERCENT / 100.0)
+    max_base = INJECT_BASE_ML * (1 + INJECT_VARIANCE_PERCENT / 100.0)
+    base = min_base + ratio * (max_base - min_base)
+    scale = max(0.1, 1.0 + max(0, int(actor_power or 0)) / 100.0 * INJECT_POWER_SCALE_PER_100)
+    return round(max(0.01, base * scale), 2)
+
+
+def _inject_candidates(users: dict[str, Any], *, actor_id: str, group_id: str) -> list[tuple[str, dict[str, Any]]]:
+    gid = str(group_id or '').strip()
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for uid, user in users.items():
+        uid = str(uid or '').strip()
+        if not uid or uid == str(actor_id or '').strip() or uid in BOT_QQ_IDS or not isinstance(user, dict):
+            continue
+        seen_groups = user.get('seen_group_ids') if isinstance(user.get('seen_group_ids'), list) else []
+        if gid and gid != GLOBAL_GROUP_ID and seen_groups and gid not in [str(x) for x in seen_groups]:
+            continue
+        candidates.append((uid, user))
+    return candidates
+
+
+def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str = '', target_name: str = '', *, rng: random.Random | None = None) -> dict[str, Any]:
+    today = _date_key()
+    rand = rng or random.SystemRandom()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        actor = _user(group, group_id, actor_id, actor_name)
+        users = group.setdefault('users', {})
+        resolved_target_id = str(target_id or '').strip()
+        if resolved_target_id:
+            if resolved_target_id == str(actor_id or '').strip():
+                _save_unlocked(data)
+                return {'reply': f'{_leading_sender_name(actor_id, actor_name)} 不允许自己注入自己哦，换一个群友吧。'}
+            target = _user(group, group_id, resolved_target_id, target_name or resolved_target_id)
+        else:
+            candidates = _inject_candidates(users, actor_id=actor_id, group_id=group_id)
+            if not candidates:
+                _save_unlocked(data)
+                return {'reply': f'{_leading_sender_name(actor_id, actor_name)} 暂时没有可随机注入的牛牛记录喵；可以先让群友发送“我的牛牛”，或使用“注入 @用户”。'}
+            resolved_target_id, target = rand.choice(candidates)
+        resolved_target_name = _plain_name(resolved_target_id, str(target.get('name') or target_name or resolved_target_id))
+        actor_power = int(actor.get('power') or _base_power(group_id, actor_id))
+        amount = _injection_amount_ml(actor_power, roll=rand.random())
+        daily = target.setdefault('daily_injections', {})
+        if not isinstance(daily, dict):
+            daily = {}
+            target['daily_injections'] = daily
+        total = round(float(daily.get(today) or 0.0) + amount, 2)
+        daily[today] = total
+        injections = group.setdefault('injections', [])
+        if isinstance(injections, list):
+            injections.append({
+                'at': _iso(),
+                'day': today,
+                'actor_id': actor_id,
+                'actor_name': _plain_name(actor_id, actor_name),
+                'target_id': resolved_target_id,
+                'target_name': resolved_target_name,
+                'actor_power': actor_power,
+                'amount_ml': amount,
+                'target_daily_total_ml': total,
+            })
+            del injections[:-200]
+        _save_unlocked(data)
+    intro = '现在咱将随机抽取一位幸运群友送给 ' + _plain_name(actor_id, actor_name) + '！' if not str(target_id or '').strip() else _plain_name(actor_id, actor_name) + ' 锁定了注入目标！'
+    text = (
+        f'{_leading_sender_name(actor_id, actor_name)} 【注入】\n'
+        f'{intro}\n'
+        f'好诶！{_plain_name(actor_id, actor_name)} 给 {resolved_target_name} 注入了 {amount:.2f} 毫升的脱氧核糖核酸。\n'
+        f'{resolved_target_name} 当日的总注入量为 {total:.2f} 毫升。\n'
+        f'牛牛长度 {actor_power}，长度越长，单次注入的毫升数越高。'
+    )
+    avatar = _avatar_media_url(resolved_target_id)
+    if avatar:
+        text = f'{text}\nMEDIA:{avatar}'
+    audit('niuniu_injection_done', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(resolved_target_id), actor_power=actor_power, amount_ml=amount, target_daily_total_ml=total)
+    return {'reply': text, 'mentions': [actor_id, resolved_target_id], 'allow_group_media_caption': True}
+
+
+def _inject_rank_reply(group_id: str) -> str:
+    today = _date_key()
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        users = group.get('users') if isinstance(group.get('users'), dict) else {}
+        rows: list[tuple[float, str, str]] = []
+        for uid, user in users.items():
+            if not isinstance(user, dict):
+                continue
+            daily = user.get('daily_injections') if isinstance(user.get('daily_injections'), dict) else {}
+            amount = float(daily.get(today) or 0.0)
+            if amount > 0:
+                rows.append((amount, str(uid), str(user.get('name') or uid)))
+    if not rows:
+        return '今日还没有注入记录喵。发送“注入 @用户”或“注入”开始。'
+    rows.sort(reverse=True)
+    lines = ['【今日注入排行榜】']
+    for idx, (amount, uid, name) in enumerate(rows[:10], 1):
+        lines.append(f'{idx}. {_plain_name(uid, name)}：{amount:.2f} mL')
+    return '\n'.join(lines)[:1000]
+
 def _bounty_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
     if actor_id == target_id:
         return f'{_leading_sender_name(actor_id, actor_name)} 不能通缉自己喵。'
@@ -1265,6 +1393,19 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': _profile_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
     if kind == 'rank':
         return {'handled': True, 'reply': _rank_reply(group_id)}
+    if kind == 'inject_rank':
+        return {'handled': True, 'reply': _inject_rank_reply(group_id)}
+    if kind == 'inject':
+        if len(mentions) > 1:
+            return {'handled': True, 'reply': '一次只能注入一个群友喵。'}
+        if len(mentions) == 1:
+            target = mentions[0]
+            target_id = str(target.get('user_id') or '').strip()
+            target_name = _resolve_group_member_display_name(group_id, target_id, str(target.get('name') or target_id)) or target_id
+            result = _inject_reply(group_id, user_id, actor_name, target_id, target_name)
+        else:
+            result = _inject_reply(group_id, user_id, actor_name)
+        return {'handled': True, 'reply': str(result.get('reply') or ''), 'mentions': result.get('mentions') or [user_id], 'allow_group_media_caption': bool(result.get('allow_group_media_caption'))}
     if kind == 'week_rank':
         return {'handled': True, 'reply': _rank_reply(group_id, season_key=_month_key(), title=_season_title())}
     if kind == 'month_rank':
