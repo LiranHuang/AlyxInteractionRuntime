@@ -14,7 +14,7 @@ MIRROR = ROOT / 'config' / 'qqagent.yaml'
 # Every per-group QQA capability switch that must be explicit in
 # groups.registry.<group_id>.features. Keep non-runtime mirror files aligned.
 REQUIRED_FEATURES = {
-    'chat', 'wotb', 'wotb_compare', 'wotb_clan_search', 'tank_stats', 'chat_gate',
+    'chat', 'wotb', 'wotb_compare', 'wotb_clan_search', 'chat_gate',
     'group_card_audit', 'team_match', 'all_members_counter', 'group_level',
     'weekly_report', 'join_request_auto_approve', 'join_request_review',
     'join_card_rename', 'join_welcome', 'local_docs', 'knowledge',

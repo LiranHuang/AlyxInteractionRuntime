@@ -38,7 +38,6 @@ def _base_patches(calls: list[dict]):
         Patch(router, 'get_affinity_context', lambda *a, **k: {'level': 'neutral'}),
         Patch(router, 'skill_route', lambda *a, **k: None),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
-        Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
         Patch(router, '_observed_sample_hit', lambda *a, **k: True),
         Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': True}}) or (True, None, {'allowed': True}))),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),

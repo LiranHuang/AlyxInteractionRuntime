@@ -25,7 +25,6 @@ from qq_agent_service.app.model_backend import generate_reply as generate_model_
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app import wotb_formatter
-from qq_agent_service.skills import tank_stats
 from qq_agent_service.app import wotb_pending
 from qq_agent_service.app import wotb_resolver
 from qq_agent_service.app import wotb_binding
@@ -1623,9 +1622,6 @@ def _parse_generic_query_command(text: str) -> tuple[str, str | None] | None:
     if not raw:
         return None
     if not GENERIC_QUERY_PREFIXES:
-        return None
-    if tank_stats.is_tank_intent_text(raw):
-        _log('wotb_query_skipped_tank_intent', {'query': raw[:120], 'route': 'generic_query'})
         return None
     # 避免与非 WOTB 命令冲突（例如：查看本周汇报状态）
     if raw.startswith(('查看', '生成本周汇报', '自动生成本周汇报', '检查群名片', '预览群名片', '执行群名片', '回滚上次群名片')):
@@ -3402,12 +3398,6 @@ def _with_identity_warn(reply: str | dict[str, Any], ctx: dict[str, Any]) -> str
 def _looks_like_wotb_command(text: str, context: dict[str, Any]) -> bool:
     if not text:
         return False
-    if tank_stats.is_tank_intent_text(text):
-        scene = str((context or {}).get('scene') or '')
-        _log('wotb_query_skipped_tank_intent', {'query': text[:120], 'route': 'looks_like_wotb', 'scene': scene})
-        if scene == 'private':
-            _log('wotb_query_skipped_tank_intent_private', {'query': text[:120], 'route': 'looks_like_wotb'})
-        return False
     prefix_groups = [
         QUERY_PREFIXES,
         CLAN_QUERY_PREFIXES,
@@ -3466,12 +3456,6 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     text = str(content or '').strip()
     ctx = dict(context or {})
     _log('wotb_trace_started', _trace_payload(ctx, query=text[:160]))
-    if tank_stats.is_tank_intent_text(text):
-        scene0 = str(ctx.get('scene') or '')
-        _log('wotb_query_skipped_tank_intent', {'query': text[:120], 'route': 'try_handle', 'scene': scene0})
-        if scene0 == 'private':
-            _log('wotb_query_skipped_tank_intent_private', {'query': text[:120], 'route': 'try_handle'})
-        return None
     user_id = str(ctx.get('user_id', '') or '')
     scene = str(ctx.get('scene', '') or '')
     group_id = str(ctx.get('group_id', '') or '').strip()

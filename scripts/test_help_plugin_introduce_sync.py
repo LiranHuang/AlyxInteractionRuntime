@@ -12,10 +12,10 @@ def _reply(command: str) -> str:
 def test_basic_expanded_restores_plugin_introduce_commands():
     text = _reply('help 展开')
     for token in [
-        '有人组队嘛',
+        'WOTB 战绩',
+        '查军团成员',
         '鹿锁',
-        '购买 <道具>',
-        '农场建筑',
+        '牛牛通缉 @用户',
         '农场加工',
         '农场专精',
         '基地仓库',
@@ -36,7 +36,7 @@ def test_topic_help_restores_plugin_introduce_commands():
         'help 用户画像与好感度': ['清除我的画像'],
         'help 军团周报': ['修正本周 <分团> 最高贡献 <玩家名>', '转发周报到主群', '周报生产先进分团账户', '优先承担本分团干部工资'],
         'help 入群审核': ['查看加群审核记录', '查看待设置名片', '清理过期加群记录'],
-        'help 管理': ['军团经济', '订单', '坦克数据库维护'],
+        'help 管理': ['军团经济', '订单', 'help 团长'],
     }
     for command, tokens in expectations.items():
         text = _reply(command)

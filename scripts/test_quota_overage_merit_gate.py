@@ -40,7 +40,6 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', lambda *a, **k: {'allowed': True}),
-        Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
     ]
 
 

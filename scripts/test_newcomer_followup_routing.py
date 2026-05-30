@@ -87,7 +87,6 @@ def run() -> dict:
         orig_observed = router._submit_observed_non_at_to_qqma
         orig_quota = router._handle_group_quota_for_qqma
         orig_wotb = router.wotb_stats._looks_like_wotb_command
-        orig_tank = router.tank_stats.is_tank_stats_command
         try:
             router.has_access = lambda user_id: True
             router.check_rate_limit = lambda *a, **k: True
@@ -102,7 +101,6 @@ def run() -> dict:
             router._submit_observed_non_at_to_qqma = lambda **kw: (_ for _ in ()).throw(AssertionError('observed lane should not be used for active newcomer'))
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})
             router.wotb_stats._looks_like_wotb_command = lambda *a, **k: False
-            router.tank_stats.is_tank_stats_command = lambda *a, **k: False
             reply, events = router.handle_message('group', '2598066179', '111840729', '新人发的非at消息', message_id='newcomer-msg-1', display_name='探路者', raw_text='新人发的非at消息')
             assert reply == '__NO_REPLY__'
             assert submitted and submitted[0]['group_id'] == '111840729' and submitted[0]['user_id'] == '2598066179'
@@ -121,7 +119,6 @@ def run() -> dict:
             router._submit_observed_non_at_to_qqma = orig_observed
             router._handle_group_quota_for_qqma = orig_quota
             router.wotb_stats._looks_like_wotb_command = orig_wotb
-            router.tank_stats.is_tank_stats_command = orig_tank
 
     test_case('newcomer_payload_uses_group_session', t_newcomer_payload_uses_group_session)
     test_case('join_welcome_submits_qqma_notice', t_join_welcome_submits_qqma_notice)

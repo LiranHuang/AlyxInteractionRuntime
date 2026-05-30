@@ -116,7 +116,6 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: true
         chat_gate: false
         group_card_audit: true
         team_match: true
@@ -143,7 +142,6 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: true
         chat_gate: true
         group_card_audit: true
         team_match: true
@@ -171,7 +169,6 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: true
         chat_gate: true
         group_card_audit: true
         team_match: true
@@ -198,7 +195,6 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: false
         chat_gate: false
         group_card_audit: false
         team_match: false
@@ -225,7 +221,6 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: false
         chat_gate: false
         group_card_audit: false
         team_match: false
@@ -252,7 +247,6 @@ groups:
         wotb: true
         wotb_compare: true
         wotb_clan_search: true
-        tank_stats: true
         chat_gate: false
         group_card_audit: true
         team_match: true
@@ -483,12 +477,6 @@ startup_wake_notice:
   groups: []
 wotb:
   bindings_path: QQManagerAgent/memory/wotb/bindings.json
-tank_stats:
-  armor_fallback:
-    enabled: true
-    provider: wotinspector
-    overwrite_existing: false
-    cache_ttl_days: 30
 join_request_review:
   enabled: true
   verify_game_id_with_blitzstars: true

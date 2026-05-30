@@ -5,7 +5,7 @@ from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
 from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text
-from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pdf_reader, ping, summarize, tank_stats, title_customization, weekly_legion_report, wotb_stats, zombie_base
+from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pdf_reader, ping, summarize, title_customization, weekly_legion_report, wotb_stats, zombie_base
 
 Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
 
@@ -166,13 +166,6 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'handler': ironblood_farm.try_handle,
         'source': 'ironblood_farm_non_at',
         'reason': 'ironblood_farm',
-    },
-    {
-        'name': 'tank_stats',
-        'handler': tank_stats.try_handle,
-        'source': 'tank_stats_non_at',
-        'reason': 'tank_stats',
-        'mention_sender': True,
     },
     {
         'name': 'wotb',

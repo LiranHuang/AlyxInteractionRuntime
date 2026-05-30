@@ -38,7 +38,7 @@ from qq_agent_service.app.user_recent_context_service import get_user_recent_con
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
-from qq_agent_service.skills import all_members_counter, tank_stats, team_match, wotb_stats
+from qq_agent_service.skills import all_members_counter, team_match, wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -1441,66 +1441,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
-
-    # Hard-route tank static commands first to avoid chat-gate/LLM fallback conflicts.
-    if tank_stats.is_tank_stats_command(str(content or '')):
-        if scene == 'private':
-            audit_events.append({'event_type': 'tank_stats_private_intent_detected', 'payload': {'user_id': str(user_id or ''), 'content': str(content or '')[:120], 'message_id': str(message_id or '')}})
-        audit_events.append({'event_type': 'tank_stats_hard_route_triggered', 'payload': {'content': str(content or '')[:120], 'message_id': str(message_id or '')}})
-        if not wotb_stats.has_user_binding({
-            'scene': scene,
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'sender_card': sender_card,
-            'nickname': nickname,
-            'display_name': display_name,
-        }, str(user_id or '')):
-            suggest = wotb_stats.suggest_auto_bind_for_unbound({
-                'scene': scene,
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
-                'sender_card': sender_card,
-                'nickname': nickname,
-                'display_name': display_name,
-                'message_segments': message_segments or [],
-            }, str(content or ''))
-            audit_events.append({'event_type': 'wotb_unbound_gate_for_tank_stats', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
-            if scene == 'private':
-                audit_events.append({'event_type': 'tank_stats_private_binding_required', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content': str(content or '')[:120]}})
-            if suggest:
-                _append_conversation_turn(user_id, group_id, 'assistant', str(suggest))
-                return str(suggest), audit_events
-        direct_tank = tank_stats.try_handle(str(content or ''), {
-            'recent': recent,
-            'scene': scene,
-            'user_id': str(user_id or ''),
-            'group_id': str(group_id or ''),
-            'display_name': display_name,
-            'sender_card': sender_card,
-            'nickname': nickname,
-            'sender_title': sender_title,
-            'raw_text': raw_text,
-            'media': media or {},
-            'message_segments': message_segments or [],
-            'message_id': message_id,
-            'timestamp': timestamp,
-            'content': content,
-            'dry_run': dry_run,
-        })
-        if isinstance(direct_tank, dict) and direct_tank.get('handled'):
-            reply_text = str(direct_tank.get('reply') or '')
-            if scene == 'private':
-                audit_events.append({'event_type': 'tank_stats_private_handled', 'payload': {'user_id': str(user_id or ''), 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
-            audit_events.append({'event_type': 'tank_stats_hard_route_handled', 'payload': {'handled': True, 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
-            if reply_text:
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-            return reply_text, audit_events
-        if isinstance(direct_tank, str) and direct_tank.strip():
-            if scene == 'private':
-                audit_events.append({'event_type': 'tank_stats_private_handled', 'payload': {'user_id': str(user_id or ''), 'has_reply': True, 'message_id': str(message_id or '')}})
-            audit_events.append({'event_type': 'tank_stats_hard_route_handled', 'payload': {'handled': True, 'has_reply': True, 'message_id': str(message_id or '')}})
-            _append_conversation_turn(user_id, group_id, 'assistant', direct_tank)
-            return direct_tank, audit_events
 
     # Hard-route WOTB commands to avoid falling through generic chat runtime.
     if wotb_stats._looks_like_wotb_command(str(content or ''), {  # noqa: SLF001

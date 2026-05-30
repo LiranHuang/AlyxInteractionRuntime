@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import contextlib
+
 from qq_agent_service.app import router
 
 
@@ -31,7 +33,7 @@ def _assert_model_route_for_text(text: str, message_id: str):
          Patch(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat'}), \
          Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}), \
          Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False), \
-         Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False):
+         contextlib.nullcontext():
         reply, events = router.handle_message('private', 'u1', '', text, message_id=message_id)
     assert reply == 'QQMA回答'
     assert len(calls) == 1

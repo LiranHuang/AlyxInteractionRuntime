@@ -36,7 +36,6 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
         Patch(router, 'increment_group_level_usage', lambda *a, **k: {'ok': True}),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
         Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', lambda *a, **k: (chat_gate_result or {'allowed': True})),
-        Patch(router.tank_stats, 'is_tank_stats_command', lambda *a, **k: False),
     ]
 
 

@@ -108,7 +108,7 @@ group feature 唯一治理方式：
 例如：
 
 - chat
-- wotb / wotb_compare / wotb_clan_search / tank_stats
+- wotb / wotb_compare / wotb_clan_search
 - group_card_audit / team_match / all_members_counter / group_level / weekly_report
 - join_request_auto_approve / join_request_review / join_card_rename / join_welcome
 - deer_checkin / niuniu_duel / ironblood_farm / zombie_base
