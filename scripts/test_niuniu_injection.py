@@ -5,7 +5,9 @@ import json
 import tempfile
 from pathlib import Path
 
+from app import main as app_main
 from qq_agent_service.skills import niuniu_duel as n
+from qq_agent_service.skills.non_at_group_commands import route as non_at_group_route
 
 
 def run() -> dict:
@@ -41,15 +43,20 @@ def run() -> dict:
                     actor['power'] = 100
                     n._user(group, 'g1', '10002', '乙')
                     n._save_unlocked(data)
-                ret = n.try_handle('注入', {
+                ctx = {
                     'scene': 'group',
                     'group_id': 'g1',
                     'user_id': '10001',
                     'display_name': '甲',
                     'message_segments': [],
-                })
+                }
+                ret = n.try_handle('注入', ctx)
                 assert ret and ret.get('handled') is True
                 assert ret.get('allow_group_media_caption') is True
+                local = non_at_group_route('注入', ctx)
+                assert local and local.get('handled') is True
+                assert local.get('source') == 'niuniu_duel_non_at'
+                assert local.get('allow_group_media_caption') is True
                 reply = ret.get('reply') or ''
                 assert '【注入】' in reply
                 assert '脱氧核糖核酸' in reply
@@ -63,8 +70,20 @@ def run() -> dict:
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
 
+    def t_non_at_injection_preserves_group_media_caption_opt_in():
+        ctx = app_main._local_group_reply_context(
+            {'allow_group_media_caption': True},
+            envelope={'message_id': 'mid-1'},
+            user_id='10001',
+            handler_name='niuniu_duel',
+        )
+        assert ctx['allow_group_media_caption'] is True
+        assert ctx['non_at_handler'] == 'niuniu_duel'
+        assert ctx['media_first'] is False
+
     test_case('injection_amount_scales_with_niuniu_length', t_injection_amount_scales_with_niuniu_length)
     test_case('inject_reply_records_total_and_avatar_media', t_inject_reply_records_total_and_avatar_media)
+    test_case('non_at_injection_preserves_group_media_caption_opt_in', t_non_at_injection_preserves_group_media_caption_opt_in)
     return out
 
 

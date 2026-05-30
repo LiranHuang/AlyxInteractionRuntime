@@ -983,6 +983,20 @@ def _events_allow_group_media_caption(audit_events: list[dict]) -> bool:
                 return True
     return False
 
+
+
+def _local_group_reply_context(local: dict[str, Any], *, envelope: dict[str, Any], user_id: str, handler_name: str) -> dict[str, Any]:
+    context = {
+        'inbound_message_id': str(envelope.get('message_id', '') or ''),
+        'sender_user_id': str(user_id or ''),
+        'non_at_handler': str(handler_name or ''),
+        'media_first': str(handler_name or '') == 'ironblood_farm',
+    }
+    if bool(local.get('allow_group_media_caption')):
+        context['allow_group_media_caption'] = True
+    return context
+
+
 def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
     runtime = {
         'backend_used': None,
@@ -1629,7 +1643,8 @@ async def napcat_webhook(request: Request):
                         mention_user_ids = _leading_plain_qq_mentions(reply_text) if bool(local.get('extract_leading_mentions')) else []
                         final_reply = _format_group_reply(reply_text, str(user_id or ''), 'group', str(display_name or '')) if mention_sender else reply_text
                         handler_name = str(local.get('non_at_handler') or '')
-                        send_group_reply(str(group_id or ''), final_reply, source=source, context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or ''), 'non_at_handler': handler_name, 'media_first': handler_name == 'ironblood_farm'}, mention_sender=mention_sender, mention_user_ids=mention_user_ids)
+                        reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name)
+                        send_group_reply(str(group_id or ''), final_reply, source=source, context=reply_context, mention_sender=mention_sender, mention_user_ids=mention_user_ids)
                     audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
             except Exception as exc:
