@@ -132,7 +132,7 @@ groups:
         ironblood_farm: true
         zombie_base: true
         deer_checkin: true
-        niuniu_duel: false
+        niuniu_duel: true
     '469117293':
       name: 正式群
       type: official
