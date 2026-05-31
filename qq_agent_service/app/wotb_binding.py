@@ -396,7 +396,6 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
         _log('wotb_auto_bind_pending_cleared_after_bind', {'group_id': str(context.get('group_id') or ''), 'target_user_id': user_id, 'actor_user_id': str(context.get('user_id') or ''), 'cleared_count': cleared})
     try:
         from qq_agent_service.app.user_profile_service import update_user_wotb_binding
-        from qq_agent_service.app.user_memory_service import append_user_memory
         update_user_wotb_binding(
             str(user_id),
             {
@@ -405,13 +404,6 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
                 'clan_tag': str(((bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}).get('clan_tag') or ''),
             },
             group_id=str(context.get('group_id') or ''),
-        )
-        append_user_memory(
-            str(user_id),
-            f"用户绑定了WOTB账号 {str(bucket[user_id].get('nickname') or '')}",
-            group_id=str(context.get('group_id') or ''),
-            source='wotb',
-            confidence=0.95,
         )
     except Exception:
         pass
@@ -712,9 +704,7 @@ def _unbind_target(context: dict[str, Any], target_user_id: str) -> tuple[bool, 
         _save_bindings(bindings)
         try:
             from qq_agent_service.app.user_profile_service import update_user_wotb_binding
-            from qq_agent_service.app.user_memory_service import append_user_memory
             update_user_wotb_binding(uid, {'bound_nickname': '', 'server': '', 'clan_tag': ''}, group_id=str(context.get('group_id') or ''))
-            append_user_memory(uid, '用户解除了WOTB账号绑定', group_id=str(context.get('group_id') or ''), source='wotb', confidence=0.95)
         except Exception:
             pass
     _clear_user_pending(context, uid)
