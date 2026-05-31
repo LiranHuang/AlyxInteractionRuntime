@@ -3228,14 +3228,16 @@ def _commission_template_rows(uid: str, u: dict[str, Any], items: list[dict[str,
         reward, _ = _apply_farm_coin_settlement_multiplier(reward, _today())
         status = '已完成' if bool(item.get('done', False)) else ('已接取' if str(item.get('id') or '') == accepted_id else '可接取')
         first_req = next(iter(req), '')
+        task_line = str(item.get('line') or '').strip()
+        req_line = f'需求：{req_text}' + (f'｜缺：{"、".join(missing)}' if missing else '')
         rows.append({
             'section': '今日委托',
             'name': f'{idx}. {npc_name}',
             'meta': f'{status}｜关系 {npc_level}({npc_score})',
             'price': f'农场币 {reward}',
-            'desc': f'需求：{req_text}' + (f'｜缺：{"、".join(missing)}' if missing else ''),
+            'desc': f'{task_line}｜{req_line}' if task_line else req_line,
             'tag': status,
-            'owned': str(item.get('line') or ''),
+            'owned': '',
             'icon': _npc_portrait_path(npc_name, head=True) or _asset_icon_path(first_req),
         })
     return rows

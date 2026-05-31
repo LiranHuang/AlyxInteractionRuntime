@@ -111,7 +111,7 @@ _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
 RENDER_VERSION = 'v59'
-LIST_TEMPLATE_VERSION = 'v3'
+LIST_TEMPLATE_VERSION = 'v4'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -354,9 +354,14 @@ def render_farm_inventory_template(
         has_icon = bool(str(raw.get('icon') or '').strip())
         icon_w = 56 if has_icon else 0
         text_w = card_w - 24 - icon_w
-        desc_lines = _wrap_text_by_width(measure, str(raw.get('desc') or ''), desc_font, text_w, max_lines=2, stroke_width=0)
+        price_text = str(raw.get('price') or '').strip()
+        owned_text = str(raw.get('owned') or '').strip()
+        desc_text = str(raw.get('desc') or '').strip()
+        if price_text and owned_text:
+            desc_text = f'{desc_text}｜{owned_text}' if desc_text else owned_text
+        desc_lines = _wrap_text_by_width(measure, desc_text, desc_font, text_w, max_lines=2, stroke_width=0)
         name_lines = _wrap_text_by_width(measure, str(raw.get('name') or ''), name_font, max(80, text_w - 84), max_lines=1, stroke_width=0)
-        card_h = max(82 if has_icon else 72, 48 + len(desc_lines) * line_h)
+        card_h = max(96 if has_icon else 86, 62 + len(desc_lines) * line_h)
         measured.append({'item': raw, 'section': str(raw.get('section') or '').strip(), 'desc_lines': desc_lines, 'name_lines': name_lines, 'card_h': card_h, 'has_icon': has_icon})
 
     groups: list[tuple[str, list[dict[str, Any]]]] = []
@@ -421,10 +426,16 @@ def render_farm_inventory_template(
                 _draw_fit_text(d, (text_x, cy + 9), name, max(80, text_w - 80), 18, (67, 38, 20), (255, 238, 190), stroke_width=1, min_size=13)
                 meta = str(item.get('meta') or '').strip()
                 price = str(item.get('price') or '').strip()
-                if meta or price:
-                    _draw_fit_text(d, (text_x, cy + 33), '｜'.join(x for x in (meta, price) if x), max(80, text_w - 70), 14, (130, 72, 38), (255, 238, 190), stroke_width=1, min_size=11)
+                if price:
+                    price_w = min(86, max(48, _text_size(d, price, small_font, stroke_width=1)[0] + 12))
+                    price_x = card_box[2] - price_w - 8
+                    d.rounded_rectangle((price_x - 2, cy + 32, card_box[2] - 8, cy + 50), radius=5, fill=(255, 244, 207), outline=(198, 112, 28), width=1)
+                    _draw_fit_text(d, (price_x + 2, cy + 33), price, price_w - 6, 14, (130, 72, 38), (255, 238, 190), stroke_width=1, min_size=10)
+                if meta:
+                    price_reserved = 92 if price else 0
+                    _draw_fit_text(d, (text_x, cy + 33), meta, max(72, text_w - price_reserved), 14, (130, 72, 38), (255, 238, 190), stroke_width=1, min_size=10)
                 owned = str(item.get('owned') or '').strip()
-                if owned:
+                if owned and not price:
                     _draw_fit_text(d, (cx + card_w - 78, cy + 33), owned, 64, 14, (130, 37, 30), (255, 238, 190), stroke_width=1, min_size=11)
                 for line_idx, line in enumerate(card['desc_lines']):
                     d.text((text_x, cy + 52 + line_idx * line_h), line, font=desc_font, fill=(86, 63, 45), stroke_width=1, stroke_fill=(255, 238, 190))
