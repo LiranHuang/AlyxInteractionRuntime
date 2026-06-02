@@ -120,6 +120,39 @@ def test_private_menu_and_full_order_flow():
             assert 'secret-password' in calls['private'][0][1]
 
 
+def test_master_notice_includes_next_order_commands():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, send_patch:
+            order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
+            oid = order['order_id']
+            arsenal_orders.declare_paid(oid, '10001')
+            arsenal_orders.set_account_field(oid, '10001', 'server', 'asia')
+            arsenal_orders.set_account_field(oid, '10001', 'nickname', 'LeonYellow')
+            arsenal_orders.set_account_field(oid, '10001', 'login_account', 'leon@example.com')
+            result = route('secret-password', dry_run=False)
+            assert result.get('action') == 'arsenal_credentials_submitted'
+            assert calls['private'], calls
+            notice = calls['private'][0][1]
+            assert 'master可用指令：' in notice, notice
+            assert f'确认收款 {oid}' in notice, notice
+            assert f'开始处理 {oid}' in notice, notice
+            assert f'完成订单 {oid}' in notice, notice
+            assert notice.count('master可用指令：') == 1, notice
+            assert '完成订单 <订单号>' not in notice, notice
+
+
+def test_non_master_order_detail_does_not_show_master_commands():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
+        detail = ironblood_arsenal._order_detail(order)
+        assert 'master可用指令：' not in detail, detail
+        assert '完成订单' not in detail, detail
+
+
 def test_payment_reply_uses_configured_qr_image_paths():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:

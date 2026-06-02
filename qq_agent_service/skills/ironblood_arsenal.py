@@ -162,7 +162,28 @@ def _my_orders(user_id: str) -> str:
     return '最近订单：\n' + '\n'.join(_order_line(row) for row in rows)
 
 
-def _order_detail(order: dict[str, Any], *, include_secret: bool = False) -> str:
+def _master_action_hint(order: dict[str, Any]) -> str:
+    order_id = str(order.get('order_id') or '').strip()
+    if not order_id:
+        return ''
+    status = str(order.get('status') or '').strip()
+    if status in {'pending_pay', 'paid_declared', 'credentials_submitted'}:
+        return (
+            'master可用指令：\n'
+            f'确认收款 {order_id}\n'
+            f'开始处理 {order_id}\n'
+            f'完成订单 {order_id}'
+        )
+    if status in {'paid_confirmed', 'processing'}:
+        return (
+            'master可用指令：\n'
+            f'开始处理 {order_id}\n'
+            f'完成订单 {order_id}'
+        )
+    return ''
+
+
+def _order_detail(order: dict[str, Any], *, include_secret: bool = False, include_master_actions: bool = False) -> str:
     acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
     pw = acct.get('account_passwords') if isinstance(acct.get('account_passwords'), dict) else {}
     lines = [
@@ -187,11 +208,15 @@ def _order_detail(order: dict[str, Any], *, include_secret: bool = False) -> str
     note = str(order.get('master_note') or '').strip()
     if note:
         lines.append(f'备注：{note}')
+    if include_master_actions:
+        hint = _master_action_hint(order)
+        if hint:
+            lines.append(hint)
     return '\n'.join(lines)
 
 
 def _notify_master(order: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
-    text = '【铁血军火库待处理订单】\n' + _order_detail(order, include_secret=True) + '\n\n状态：待核验付款 + 人工代充'
+    text = '【铁血军火库待处理订单】\n' + _order_detail(order, include_secret=True, include_master_actions=True) + '\n\n状态：待核验付款 + 人工代充'
     masters = role_members('system_master') or ['534612161']
     sent: list[dict[str, Any]] = []
     for uid in masters:
@@ -328,7 +353,7 @@ def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, An
         order = arsenal_orders.get_order(oid)
         if not order:
             return {'handled': True, 'reply': '没找到这个订单喵。', 'action': 'arsenal_order_missing'}
-        return {'handled': True, 'reply': _order_detail(order, include_secret=is_deputy_or_above(user_id)), 'action': 'arsenal_order_detail'}
+        return {'handled': True, 'reply': _order_detail(order, include_secret=is_deputy_or_above(user_id), include_master_actions=True), 'action': 'arsenal_order_detail'}
     match = re.match(r'^(确认收款|开始处理|完成订单|驳回付款|取消订单|清除凭据)\s+(\S+)(?:\s+(.+))?$', text)
     if not match:
         return {'handled': True, 'reply': '格式：确认收款/开始处理/完成订单/驳回付款/取消订单/清除凭据 <订单号> [备注]', 'action': 'arsenal_master_format'}
