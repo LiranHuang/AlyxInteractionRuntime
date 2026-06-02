@@ -153,10 +153,15 @@ def _creed_order_value(path: Path) -> tuple[int, str]:
     return 99, title
 
 
+def _is_creed_overview(path: Path) -> bool:
+    title = path.stem
+    return title.endswith('_总览') or '信条_总览' in title
+
+
 def _creed_documents() -> list[Path]:
     if not CREED_DIR.exists():
         return []
-    return sorted((p for p in CREED_DIR.glob('*.md') if p.is_file()), key=_creed_order_value)
+    return sorted((p for p in CREED_DIR.glob('*.md') if p.is_file() and not _is_creed_overview(p)), key=_creed_order_value)
 
 
 def _creed_menu_reply() -> str:

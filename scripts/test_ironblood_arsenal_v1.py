@@ -293,6 +293,7 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
         chronicle_dir = root / '军团编年史'
         creed_dir.mkdir(parents=True)
         chronicle_dir.mkdir(parents=True)
+        (creed_dir / '铁血信条_总览.md').write_text('总览', encoding='utf-8')
         (creed_dir / '铁血信条_二_委员会决策.md').write_text('二', encoding='utf-8')
         (creed_dir / '铁血信条_一_总篇.md').write_text('一', encoding='utf-8')
         (chronicle_dir / '铁血编年史_2015-2024版.md').write_text('2024', encoding='utf-8')
@@ -308,6 +309,7 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
             menu = assert_handled(route('6'), '【军团信条目录】')
             assert '1. 铁血信条 一 总篇' in menu, menu
             assert '2. 铁血信条 二 委员会决策' in menu, menu
+            assert '铁血信条 总览' not in menu, menu
             assert '0. 返回主菜单' in menu, menu
             assert calls.get('docs') is None
 
