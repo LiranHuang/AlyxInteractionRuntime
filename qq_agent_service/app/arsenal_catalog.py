@@ -80,10 +80,10 @@ DEFAULT_PRODUCTS: tuple[dict[str, Any], ...] = (
 
 DEFAULT_PAYMENT_QR = {
     'default': {
-        'payment_method': 'qr_alipay',
-        'payment_qr_id': 'master_alipay_v1',
-        'display_text': '请使用 master 指定收款码付款；如未看到二维码，请联系 master 补发。',
-        'image_path': '',
+        'payment_method': 'qr_alipay_wechat',
+        'payment_qr_id': 'master_qr_v1',
+        'display_text': '请使用下方支付宝或微信收款码付款。',
+        'image_paths': [],
         'updated_at': '',
     }
 }

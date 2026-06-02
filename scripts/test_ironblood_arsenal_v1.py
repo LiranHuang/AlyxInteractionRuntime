@@ -120,6 +120,38 @@ def test_private_menu_and_full_order_flow():
             assert 'secret-password' in calls['private'][0][1]
 
 
+def test_payment_reply_uses_configured_qr_image_paths():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        reset_paths(root)
+        root.mkdir(parents=True, exist_ok=True)
+        arsenal_catalog.PAYMENT_QR_PATH.write_text(json.dumps({
+            'version': 1,
+            'payment_qr': {
+                'default': {
+                    'payment_method': 'qr_alipay_wechat',
+                    'payment_qr_id': 'master_qr_v1',
+                    'display_text': '请使用下方支付宝或微信收款码付款。',
+                    'image_paths': ['/tmp/alipay.jpg', '/tmp/wechat.jpg'],
+                    'updated_at': '2026-06-02T00:00:00+08:00',
+                }
+            },
+            'updated_at': '2026-06-02T00:00:00+08:00',
+        }, ensure_ascii=False), encoding='utf-8')
+        wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, send_patch:
+            assert_handled(route('2'), '铁血军火库')
+            assert_handled(route('1'), '请选择商品分类')
+            assert_handled(route('1'), '金币商品')
+            assert_handled(route('1'), '最多可抵扣')
+            payment = assert_handled(route('1'), '支付宝或微信收款码')
+            assert payment.count('MEDIA:') == 2, payment
+            assert 'MEDIA:/tmp/alipay.jpg' in payment, payment
+            assert 'MEDIA:/tmp/wechat.jpg' in payment, payment
+            assert 'image_path' not in arsenal_catalog.PAYMENT_QR_PATH.read_text(encoding='utf-8')
+
+
 def test_master_confirm_complete_clears_credentials_and_deducts_merit():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:

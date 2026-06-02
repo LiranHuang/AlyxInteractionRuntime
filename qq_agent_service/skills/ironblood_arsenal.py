@@ -143,9 +143,11 @@ def _payment_reply(order: dict[str, Any]) -> str:
         '1. 我已付款\n'
         '2. 取消订单'
     )
-    image = str(qr.get('image_path') or '').strip()
-    if image:
-        msg += f'\nMEDIA:{image}'
+    image_paths = qr.get('image_paths') if isinstance(qr.get('image_paths'), list) else []
+    for image in image_paths:
+        image_path = str(image or '').strip()
+        if image_path:
+            msg += f'\nMEDIA:{image_path}'
     return msg
 
 
