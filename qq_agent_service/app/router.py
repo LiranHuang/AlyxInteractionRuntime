@@ -38,7 +38,7 @@ from qq_agent_service.app.user_recent_context_service import get_user_recent_con
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
-from qq_agent_service.skills import all_members_counter, team_match, wotb_stats
+from qq_agent_service.skills import all_members_counter, ironblood_arsenal, team_match, wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -1506,6 +1506,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if skill_reply:
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
+
+    if scene == 'private' and not ironblood_arsenal.is_passthrough_chat(user_id):
+        menu_reply = ironblood_arsenal.private_main_menu_reply()
+        audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or '')}})
+        _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
+        return menu_reply, audit_events
 
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)

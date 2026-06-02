@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICE_ROOT = ROOT / 'qq_agent_service'
+if str(SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SERVICE_ROOT))
+
+from qq_agent_service.app import arsenal_catalog, arsenal_orders
+from qq_agent_service.skills import ironblood_arsenal
+
+
+class Patch:
+    def __init__(self, obj, name, value):
+        self.obj = obj
+        self.name = name
+        self.value = value
+        self.old = getattr(obj, name)
+
+    def __enter__(self):
+        setattr(self.obj, self.name, self.value)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        setattr(self.obj, self.name, self.old)
+
+
+def reset_paths(root: Path) -> None:
+    arsenal_catalog.ARSENAL_DIR = root
+    arsenal_catalog.CATALOG_PATH = root / 'catalog.json'
+    arsenal_catalog.PAYMENT_QR_PATH = root / 'payment_qr.json'
+    arsenal_orders.ARSENAL_DIR = root
+    arsenal_orders.ORDERS_PATH = root / 'orders.json'
+    arsenal_orders.SESSIONS_PATH = root / 'user_sessions.json'
+    arsenal_orders.AUDIT_PATH = root / 'audit.jsonl'
+    arsenal_orders.LOCK_PATH = root / 'orders.lock'
+    arsenal_orders.SECRET_PATH = root / 'secret.key'
+
+
+def ctx(user_id: str = '10001', **extra):
+    data = {
+        'scene': 'private',
+        'user_id': user_id,
+        'display_name': 'LeonYellow',
+        'dry_run': True,
+    }
+    data.update(extra)
+    return data
+
+
+def route(text: str, user_id: str = '10001', **extra):
+    return ironblood_arsenal.try_handle(text, ctx(user_id, **extra))
+
+
+def assert_handled(result, needle: str = ''):
+    assert isinstance(result, dict) and result.get('handled'), result
+    reply = str(result.get('reply') or '')
+    if needle:
+        assert needle in reply, reply
+    return reply
+
+
+def only_order() -> dict:
+    orders = arsenal_orders.load_orders().get('orders') or {}
+    assert len(orders) == 1, orders
+    return dict(next(iter(orders.values())))
+
+
+def install_test_wallet_and_notices(calls: dict):
+    def wallet(user_id: str):
+        return {'user_id': str(user_id), 'available': 80}
+
+    def deduct(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'deduct'):
+        calls.setdefault('deducts', []).append((str(user_id), int(amount), str(reason), str(operator_user_id or ''), tx_type))
+        return wallet(user_id), {'tx_id': 'tx-test'}
+
+    def send_private(user_id: str, text: str, **kwargs):
+        calls.setdefault('private', []).append((str(user_id), str(text), dict(kwargs)))
+        return {'success': True}
+
+    return (
+        Patch(arsenal_orders, 'get_wallet', wallet),
+        Patch(arsenal_orders, 'deduct_merit', deduct),
+        Patch(ironblood_arsenal, 'send_private_reply', send_private),
+    )
+
+
+def test_private_menu_and_full_order_flow():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, send_patch:
+            assert_handled(route('2'), '铁血军火库')
+            assert_handled(route('1'), '请选择商品分类')
+            assert_handled(route('1'), '金币商品')
+            assert_handled(route('1'), '最多可抵扣')
+            payment = assert_handled(route('1'), '订单已创建')
+            assert '应付：¥63' in payment, payment
+            order = only_order()
+            assert order['status'] == 'pending_pay'
+            assert order['merit_used'] == 50
+
+            assert_handled(route('1'), '请选择服务器')
+            assert_handled(route('1'), '请发送游戏昵称')
+            assert_handled(route('LeonYellow'), '请发送登录账号')
+            assert_handled(route('leon@example.com'), '请发送登录密码')
+            assert_handled(route('secret-password', dry_run=False), '账号信息已收到')
+
+            order = only_order()
+            assert order['status'] == 'credentials_submitted'
+            raw = arsenal_orders.ORDERS_PATH.read_text(encoding='utf-8')
+            assert 'secret-password' not in raw
+            assert 'password_ciphertext' in raw
+            assert calls['private'], calls
+            assert 'secret-password' in calls['private'][0][1]
+
+
+def test_master_confirm_complete_clears_credentials_and_deducts_merit():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, send_patch:
+            order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 50)
+            oid = order['order_id']
+            arsenal_orders.declare_paid(oid, '10001')
+            arsenal_orders.set_account_field(oid, '10001', 'server', 'asia')
+            arsenal_orders.set_account_field(oid, '10001', 'nickname', 'LeonYellow')
+            arsenal_orders.set_account_field(oid, '10001', 'login_account', 'leon@example.com')
+            arsenal_orders.set_account_field(oid, '10001', 'password', 'secret-password')
+
+            assert_handled(route(f'确认收款 {oid}', user_id='534612161'), '已确认收款')
+            assert calls['deducts'][0][1] == 50
+            assert_handled(route(f'完成订单 {oid}', user_id='534612161'), '订单已完成并清除凭据')
+
+            done = arsenal_orders.get_order(oid)
+            assert done and done['status'] == 'completed'
+            acct = done.get('wotb_account') or {}
+            pw = acct.get('account_passwords') or {}
+            assert acct.get('login_account') == ''
+            assert pw.get('login_account') == ''
+            assert pw.get('password_ciphertext') == ''
+            assert 'secret-password' not in arsenal_orders.ORDERS_PATH.read_text(encoding='utf-8')
+
+
+def test_group_intent_only_prompts_private_chat():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        result = ironblood_arsenal.try_handle('我要代充金币', {'scene': 'group', 'user_id': '10001', 'group_id': '111'})
+        assert_handled(result, '只支持私聊')
+        assert not (arsenal_orders.SESSIONS_PATH.exists() and json.loads(arsenal_orders.SESSIONS_PATH.read_text(encoding='utf-8')).get('sessions'))
+
+
+def test_private_default_menu_and_qqma_passthrough():
+    from qq_agent_service.app import router
+
+    calls = []
+
+    def append_turn(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        patches = [
+            Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
+            Patch(router, 'get_recent', lambda *args, **kwargs: []),
+            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_append_conversation_turn', append_turn),
+            Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
+            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+        ]
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            reply, events = router.handle_message('private', '10001', '', '随便说点', message_id='m1', debug_skip_rate_limit=True, dry_run=True)
+            assert '军团服务' in reply
+            assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
+
+            assert_handled(route('3'), 'Alyx 对话模式')
+            reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
+            assert '军团服务' not in reply2
+            assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
+
+
+if __name__ == '__main__':
+    test_private_menu_and_full_order_flow()
+    test_master_confirm_complete_clears_credentials_and_deducts_merit()
+    test_group_intent_only_prompts_private_chat()
+    test_private_default_menu_and_qqma_passthrough()
+    print('ok')

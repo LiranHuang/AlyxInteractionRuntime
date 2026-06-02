@@ -1,0 +1,450 @@
+from __future__ import annotations
+
+import base64
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app import arsenal_catalog
+from qq_agent_service.app.audit_logger import audit, preview_text
+from qq_agent_service.app.merit_ledger import STATE_DIR
+from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
+from qq_agent_service.app.time_service import beijing_iso
+
+ARSENAL_DIR = STATE_DIR / 'arsenal'
+ORDERS_PATH = ARSENAL_DIR / 'orders.json'
+SESSIONS_PATH = ARSENAL_DIR / 'user_sessions.json'
+AUDIT_PATH = ARSENAL_DIR / 'audit.jsonl'
+LOCK_PATH = ARSENAL_DIR / 'orders.lock'
+SECRET_PATH = ARSENAL_DIR / 'secret.key'
+
+MERIT_PER_CNY = 10
+MAX_DISCOUNT_CNY = 5.0
+MAX_DISCOUNT_MERIT = 50
+MIN_PAYABLE_CNY = 0.01
+
+OPEN_STATUSES = {
+    'pending_pay',
+    'paid_declared',
+    'collecting_server',
+    'collecting_nickname',
+    'collecting_login_account',
+    'collecting_password',
+    'credentials_submitted',
+    'paid_confirmed',
+    'processing',
+}
+
+
+class ArsenalOrderError(ValueError):
+    pass
+
+
+class ArsenalLock:
+    def __enter__(self):
+        ARSENAL_DIR.mkdir(parents=True, exist_ok=True)
+        self._fh = LOCK_PATH.open('a+', encoding='utf-8')
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._fh.close()
+
+
+def _empty_orders() -> dict[str, Any]:
+    return {'version': 1, 'orders': {}}
+
+
+def _empty_sessions() -> dict[str, Any]:
+    return {'version': 1, 'sessions': {}}
+
+
+def _read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    try:
+        if not path.exists():
+            return dict(default)
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else dict(default)
+    except Exception:
+        return dict(default)
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.stem + '.', suffix='.tmp', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write('\n')
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except Exception:
+            pass
+
+
+def _append_audit(event_type: str, payload: dict[str, Any]) -> None:
+    ARSENAL_DIR.mkdir(parents=True, exist_ok=True)
+    redacted = dict(payload)
+    if 'password' in redacted:
+        redacted['password'] = '[REDACTED]'
+    if 'password_ciphertext' in redacted:
+        redacted['password_ciphertext'] = '[REDACTED]'
+    with AUDIT_PATH.open('a', encoding='utf-8') as f:
+        f.write(json.dumps({'event_type': event_type, 'payload': redacted, 'created_at': beijing_iso()}, ensure_ascii=False) + '\n')
+    audit('arsenal_' + event_type, **redacted)
+
+
+def _secret() -> bytes:
+    env = str(os.getenv('QQAGENT_ARSENAL_SECRET') or '').strip()
+    if env:
+        return hashlib.sha256(env.encode('utf-8')).digest()
+    ARSENAL_DIR.mkdir(parents=True, exist_ok=True)
+    if not SECRET_PATH.exists():
+        SECRET_PATH.write_text(secrets.token_hex(32) + '\n', encoding='utf-8')
+        try:
+            SECRET_PATH.chmod(0o600)
+        except Exception:
+            pass
+    return hashlib.sha256(SECRET_PATH.read_bytes()).digest()
+
+
+def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
+    chunks: list[bytes] = []
+    counter = 0
+    while sum(len(c) for c in chunks) < length:
+        chunks.append(hashlib.sha256(key + nonce + counter.to_bytes(4, 'big')).digest())
+        counter += 1
+    return b''.join(chunks)[:length]
+
+
+def encrypt_secret(plain: str) -> str:
+    raw = str(plain or '').encode('utf-8')
+    nonce = secrets.token_bytes(16)
+    key = _secret()
+    cipher = bytes(a ^ b for a, b in zip(raw, _keystream(key, nonce, len(raw))))
+    mac = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
+    return base64.urlsafe_b64encode(nonce + mac + cipher).decode('ascii')
+
+
+def decrypt_secret(token: str) -> str:
+    try:
+        blob = base64.urlsafe_b64decode(str(token or '').encode('ascii'))
+        nonce, mac, cipher = blob[:16], blob[16:32], blob[32:]
+        key = _secret()
+        expected = hmac.new(key, nonce + cipher, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(mac, expected):
+            raise ArsenalOrderError('credential integrity check failed')
+        raw = bytes(a ^ b for a, b in zip(cipher, _keystream(key, nonce, len(cipher))))
+        return raw.decode('utf-8')
+    except ArsenalOrderError:
+        raise
+    except Exception as exc:
+        raise ArsenalOrderError(f'credential decrypt failed: {exc.__class__.__name__}')
+
+
+def password_hint(password: str) -> str:
+    text = str(password or '')
+    tail = text[-2:] if len(text) >= 2 else '**'
+    return f'长度{len(text)}，末尾2位：{tail}'
+
+
+def calculate_discount(price_cny: float, available_merit: int, requested_merit: int | None = None) -> dict[str, Any]:
+    price = round(float(price_cny or 0), 2)
+    available = max(0, int(available_merit or 0))
+    cap_merit = min(available, MAX_DISCOUNT_MERIT)
+    if requested_merit is not None:
+        cap_merit = min(cap_merit, max(0, int(requested_merit or 0)))
+    max_by_price = max(0, int(((price - MIN_PAYABLE_CNY) * MERIT_PER_CNY) // 1))
+    merit_used = min(cap_merit, max_by_price)
+    discount = round(merit_used / MERIT_PER_CNY, 2)
+    return {
+        'merit_used': merit_used,
+        'discount_cny': discount,
+        'payable_cny': round(max(MIN_PAYABLE_CNY, price - discount), 2),
+    }
+
+
+def new_order_id() -> str:
+    stamp = re.sub(r'[^0-9]', '', beijing_iso())[:14]
+    return f'ARM{stamp}{secrets.token_hex(2).upper()}'
+
+
+def load_orders() -> dict[str, Any]:
+    with ArsenalLock():
+        data = _read_json(ORDERS_PATH, _empty_orders())
+        data.setdefault('orders', {})
+        _write_json(ORDERS_PATH, data)
+        return json.loads(json.dumps(data, ensure_ascii=False))
+
+
+def load_sessions() -> dict[str, Any]:
+    with ArsenalLock():
+        data = _read_json(SESSIONS_PATH, _empty_sessions())
+        data.setdefault('sessions', {})
+        _write_json(SESSIONS_PATH, data)
+        return json.loads(json.dumps(data, ensure_ascii=False))
+
+
+def _save_order_unlocked(order: dict[str, Any]) -> dict[str, Any]:
+    data = _read_json(ORDERS_PATH, _empty_orders())
+    data.setdefault('orders', {})[str(order.get('order_id') or '')] = dict(order)
+    _write_json(ORDERS_PATH, data)
+    return dict(order)
+
+
+def get_order(order_id: str) -> dict[str, Any] | None:
+    oid = str(order_id or '').strip()
+    if not oid:
+        return None
+    data = load_orders()
+    row = (data.get('orders') or {}).get(oid)
+    return dict(row) if isinstance(row, dict) else None
+
+
+def list_orders(user_id: str | None = None, *, limit: int = 10, open_only: bool = False) -> list[dict[str, Any]]:
+    rows = [dict(o) for o in (load_orders().get('orders') or {}).values() if isinstance(o, dict)]
+    if user_id:
+        rows = [o for o in rows if str(o.get('user_id') or '') == str(user_id)]
+    if open_only:
+        rows = [o for o in rows if str(o.get('status') or '') in OPEN_STATUSES]
+    rows.sort(key=lambda o: str(o.get('created_at') or ''), reverse=True)
+    return rows[:max(1, int(limit or 10))]
+
+
+def set_session(user_id: str, session: dict[str, Any] | None) -> None:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return
+    with ArsenalLock():
+        data = _read_json(SESSIONS_PATH, _empty_sessions())
+        sessions = data.setdefault('sessions', {})
+        if session:
+            sessions[uid] = dict(session)
+        else:
+            sessions.pop(uid, None)
+        _write_json(SESSIONS_PATH, data)
+
+
+def get_session(user_id: str) -> dict[str, Any] | None:
+    uid = str(user_id or '').strip()
+    row = (load_sessions().get('sessions') or {}).get(uid)
+    return dict(row) if isinstance(row, dict) else None
+
+
+def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> dict[str, Any]:
+    uid = str(user_id or '').strip()
+    product = arsenal_catalog.get_product(sku)
+    if not uid:
+        raise ArsenalOrderError('missing user_id')
+    if not product or str(product.get('status') or '') != 'available':
+        raise ArsenalOrderError('product unavailable')
+    wallet = get_wallet(uid)
+    pricing = calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0), int(merit_used or 0))
+    qr = arsenal_catalog.payment_qr()
+    now = beijing_iso()
+    order = {
+        'order_id': new_order_id(),
+        'user_id': uid,
+        'user_display': str(user_display or uid)[:80],
+        'chat_type': 'private',
+        'sku': str(product.get('sku') or ''),
+        'item_name': str(product.get('name') or ''),
+        'price_cny': round(float(product.get('base_price_cny') or 0), 2),
+        'merit_available_snapshot': int(wallet.get('available') or 0),
+        'merit_used': int(pricing['merit_used']),
+        'discount_cny': float(pricing['discount_cny']),
+        'payable_cny': float(pricing['payable_cny']),
+        'payment_method': str(qr.get('payment_method') or 'qr_alipay'),
+        'payment_qr_id': str(qr.get('payment_qr_id') or 'master_alipay_v1'),
+        'status': 'pending_pay',
+        'wotb_account': {'server': '', 'nickname': '', 'login_account': '', 'account_passwords': {}},
+        'created_at': now,
+        'updated_at': now,
+        'paid_declared_at': None,
+        'paid_confirmed_at': None,
+        'completed_at': None,
+        'cancelled_at': None,
+        'credentials_cleared_at': None,
+        'master_note': '',
+        'merit_deducted': False,
+    }
+    with ArsenalLock():
+        saved = _save_order_unlocked(order)
+    _append_audit('order_created', {'order_id': saved['order_id'], 'user_id': uid, 'sku': saved['sku'], 'payable_cny': saved['payable_cny'], 'merit_used': saved['merit_used']})
+    return saved
+
+
+def update_order(order: dict[str, Any], event_type: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    order = dict(order)
+    order['updated_at'] = beijing_iso()
+    with ArsenalLock():
+        saved = _save_order_unlocked(order)
+    audit_payload = {'order_id': str(saved.get('order_id') or ''), 'status': str(saved.get('status') or '')}
+    if payload:
+        audit_payload.update(payload)
+    _append_audit(event_type, audit_payload)
+    return saved
+
+
+def declare_paid(order_id: str, user_id: str) -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('user_id') or '') != str(user_id or ''):
+        raise ArsenalOrderError('cannot update other user order')
+    if str(order.get('status') or '') not in {'pending_pay', 'paid_declared'}:
+        raise ArsenalOrderError(f'order status cannot declare paid: {order.get("status")}')
+    order['status'] = 'collecting_server'
+    order['paid_declared_at'] = beijing_iso()
+    return update_order(order, 'paid_declared')
+
+
+def set_account_field(order_id: str, user_id: str, field: str, value: str) -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('user_id') or '') != str(user_id or ''):
+        raise ArsenalOrderError('cannot update other user order')
+    acct = dict(order.get('wotb_account') or {})
+    text = str(value or '').strip()
+    if field == 'server':
+        server = text.lower()
+        if server not in {'asia', 'eu', 'na'}:
+            raise ArsenalOrderError('invalid server')
+        acct['server'] = server
+        order['status'] = 'collecting_nickname'
+    elif field == 'nickname':
+        if not text:
+            raise ArsenalOrderError('missing nickname')
+        acct['nickname'] = text[:80]
+        order['status'] = 'collecting_login_account'
+    elif field == 'login_account':
+        if not text:
+            raise ArsenalOrderError('missing login account')
+        acct['login_account'] = text[:160]
+        order['status'] = 'collecting_password'
+    elif field == 'password':
+        if not text:
+            raise ArsenalOrderError('missing password')
+        acct['account_passwords'] = {
+            'login_account': str(acct.get('login_account') or ''),
+            'password_ciphertext': encrypt_secret(text),
+            'password_hint': password_hint(text),
+            'received_at': beijing_iso(),
+            'cleared_at': None,
+        }
+        order['status'] = 'credentials_submitted'
+    else:
+        raise ArsenalOrderError('unknown account field')
+    order['wotb_account'] = acct
+    return update_order(order, 'account_field_updated', {'field': field})
+
+
+def decrypted_password(order: dict[str, Any]) -> str:
+    acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
+    pw = acct.get('account_passwords') if isinstance(acct.get('account_passwords'), dict) else {}
+    token = str(pw.get('password_ciphertext') or '').strip()
+    if not token:
+        return ''
+    return decrypt_secret(token)
+
+
+def confirm_payment(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('status') or '') not in {'credentials_submitted', 'paid_declared', 'pending_pay', 'collecting_server', 'collecting_nickname', 'collecting_login_account', 'collecting_password'}:
+        raise ArsenalOrderError(f'order status cannot confirm payment: {order.get("status")}')
+    if int(order.get('merit_used') or 0) > 0 and not bool(order.get('merit_deducted')):
+        try:
+            deduct_merit(str(order.get('user_id') or ''), int(order.get('merit_used') or 0), f"铁血军火库抵扣：{order.get('item_name')} {order.get('order_id')}", operator_user_id, tx_type='arsenal_discount')
+        except MeritError as exc:
+            raise ArsenalOrderError(f'merit deduct failed: {exc}')
+        order['merit_deducted'] = True
+    order['status'] = 'paid_confirmed'
+    order['paid_confirmed_at'] = beijing_iso()
+    if note:
+        order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+    return update_order(order, 'payment_confirmed', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
+
+
+def start_processing(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('status') or '') not in {'paid_confirmed', 'credentials_submitted'}:
+        raise ArsenalOrderError(f'order status cannot start processing: {order.get("status")}')
+    order['status'] = 'processing'
+    if note:
+        order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+    return update_order(order, 'processing_started', {'operator_user_id': str(operator_user_id or '')})
+
+
+def clear_credentials(order_id: str, operator_user_id: str | None = None) -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    acct = dict(order.get('wotb_account') or {})
+    pw = dict(acct.get('account_passwords') or {})
+    if pw:
+        pw['login_account'] = ''
+        pw['password_ciphertext'] = ''
+        pw['cleared_at'] = beijing_iso()
+        acct['account_passwords'] = pw
+    acct['login_account'] = ''
+    order['wotb_account'] = acct
+    order['credentials_cleared_at'] = beijing_iso()
+    return update_order(order, 'credentials_cleared', {'operator_user_id': str(operator_user_id or '')})
+
+
+def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('status') or '') not in {'paid_confirmed', 'processing', 'credentials_submitted'}:
+        raise ArsenalOrderError(f'order status cannot complete: {order.get("status")}')
+    if int(order.get('merit_used') or 0) > 0 and not bool(order.get('merit_deducted')):
+        order = confirm_payment(order_id, operator_user_id)
+    order['status'] = 'completed'
+    order['completed_at'] = beijing_iso()
+    if note:
+        order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+    saved = update_order(order, 'order_completed', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
+    return clear_credentials(str(saved.get('order_id') or ''), operator_user_id)
+
+
+def cancel_order(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('status') or '') == 'completed':
+        raise ArsenalOrderError('completed order cannot cancel')
+    order['status'] = 'cancelled'
+    order['cancelled_at'] = beijing_iso()
+    if note:
+        order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+    saved = update_order(order, 'order_cancelled', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
+    return clear_credentials(str(saved.get('order_id') or ''), operator_user_id)
+
+
+def reject_payment(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    order['status'] = 'pending_pay'
+    if note:
+        order['master_note'] = (str(order.get('master_note') or '') + '\n驳回付款：' + str(note).strip()).strip()
+    return update_order(order, 'payment_rejected', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
