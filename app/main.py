@@ -1416,6 +1416,26 @@ async def napcat_webhook(request: Request):
             'flag': str(body.get('flag') or body.get('request_id') or ''),
             'comment_preview': str(body.get('comment') or body.get('answer') or body.get('message') or '')[:120],
         })
+        if request_type == 'friend':
+            flag = str(body.get('flag') or body.get('request_id') or '').strip()
+            user_id = str(body.get('user_id') or body.get('requester_uin') or '').strip()
+            audit('friend_request_auto_approve_started', {
+                'user_id': user_id,
+                'flag': flag,
+                'comment_preview': str(body.get('comment') or body.get('message') or '')[:120],
+            })
+            if not flag:
+                audit('friend_request_auto_approve_failed', {'user_id': user_id, 'reason': 'missing_flag'})
+                return JSONResponse({'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'})
+            result = get_napcat_client().set_friend_add_request(flag, approve=True, remark='')
+            audit('friend_request_auto_approve_response', {
+                'user_id': user_id,
+                'flag': flag,
+                'ok': bool(result.get('ok')),
+                'status_code': result.get('status_code'),
+                'error': str(result.get('error') or '')[:160],
+            })
+            return JSONResponse({'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result})
         if request_type == 'group' and sub_type in {'add', 'invite', ''}:
             event = dict(body or {})
             if not event.get('user_id'):

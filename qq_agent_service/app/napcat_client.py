@@ -152,6 +152,9 @@ class NapCatClientService:
     def set_group_add_request(self, flag: str, sub_type: str = 'add', approve: bool = True, reason: str = '') -> dict[str, Any]:
         return self.call_api('set_group_add_request', {'flag': str(flag or ''), 'sub_type': str(sub_type or 'add'), 'approve': bool(approve), 'reason': str(reason or '')})
 
+    def set_friend_add_request(self, flag: str, approve: bool = True, remark: str = '') -> dict[str, Any]:
+        return self.call_api('set_friend_add_request', {'flag': str(flag or ''), 'approve': bool(approve), 'remark': str(remark or '')})
+
     def get_msg(self, message_id: str | int) -> dict[str, Any]:
         return self.call_api('get_msg', {'message_id': int(message_id)})
 
