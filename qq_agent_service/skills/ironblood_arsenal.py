@@ -422,7 +422,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': 'WOTB 查询请直接发送：战绩 <游戏昵称>，或发送“绑定WOTB账号 <游戏昵称>”。', 'action': 'main_menu_wotb'}
     if text == '1':
         _set_session(user_id, 'qqma_chat')
-        return {'handled': True, 'reply': '已进入 Alyx 对话模式。直接说问题即可；回复 # 回到主菜单。', 'action': 'main_menu_qqma'}
+        return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】', 'action': 'main_menu_qqma'}
     if text == '4':
         return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
     if text == '5':

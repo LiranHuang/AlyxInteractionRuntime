@@ -256,7 +256,7 @@ def test_private_default_menu_and_qqma_passthrough():
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
             assert_handled(route('2'), 'WOTB 查询')
-            assert_handled(route('1'), 'Alyx 对话模式')
+            assert_handled(route('1'), '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】')
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
             assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
