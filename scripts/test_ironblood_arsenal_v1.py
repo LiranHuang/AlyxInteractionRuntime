@@ -225,9 +225,14 @@ def test_private_default_menu_and_qqma_passthrough():
     from qq_agent_service.app import router
 
     calls = []
+    model_calls = []
 
     def append_turn(*args, **kwargs):
         calls.append((args, kwargs))
+
+    def generate_model_reply(*args, **kwargs):
+        model_calls.append((args, kwargs))
+        raise AssertionError('dry_run should not submit to QQMA persistent backend')
 
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
@@ -238,8 +243,9 @@ def test_private_default_menu_and_qqma_passthrough():
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, 'generate_model_reply', generate_model_reply),
         ]
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             reply, events = router.handle_message('private', '10001', '', '随便说点', message_id='m1', debug_skip_rate_limit=True, dry_run=True)
             assert '军团服务' in reply
             assert reply.startswith('你好呀！我是Alyx，你的军团助手~\n有什么需要帮助喵？\n\n')
@@ -260,6 +266,9 @@ def test_private_default_menu_and_qqma_passthrough():
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
             assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
+            assert any(e.get('event_type') == 'persistent_dispatch_dry_run_skipped' for e in events2)
+            assert not any(e.get('event_type') == 'persistent_direct_dispatch' for e in events2)
+            assert model_calls == []
 
 
 if __name__ == '__main__':
