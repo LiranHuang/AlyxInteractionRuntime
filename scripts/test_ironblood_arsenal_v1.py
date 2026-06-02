@@ -95,7 +95,7 @@ def test_private_menu_and_full_order_flow():
         reset_paths(Path(d))
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('2'), '铁血军火库')
+            assert_handled(route('3'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -174,7 +174,7 @@ def test_payment_reply_uses_configured_qr_image_paths():
         }, ensure_ascii=False), encoding='utf-8')
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('2'), '铁血军火库')
+            assert_handled(route('3'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -244,6 +244,7 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '军团服务' in reply
             assert reply.startswith('你好呀！我是Alyx，你的军团助手~\n有什么需要帮助喵？\n\n')
             assert '\n\n【军团服务】\n' in reply
+            assert '1. Alyx对话\n2. WOTB战绩查询\n3. 铁血军火库代充' in reply
             assert '\n\n【军团小游戏】\n' in reply
             assert '\n\n【军团QA】\n' in reply
             assert reply.count('【军团服务】') == 1
@@ -254,7 +255,8 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
-            assert_handled(route('3'), 'Alyx 对话模式')
+            assert_handled(route('2'), 'WOTB 查询')
+            assert_handled(route('1'), 'Alyx 对话模式')
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
             assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)

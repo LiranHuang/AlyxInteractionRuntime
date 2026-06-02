@@ -16,9 +16,9 @@ def private_main_menu_reply() -> str:
         '你好呀！我是Alyx，你的军团助手~\n'
         '有什么需要帮助喵？\n\n'
         '【军团服务】\n'
-        '1. WOTB战绩查询\n'
-        '2. 铁血军火库代充\n'
-        '3. Alyx大语言模型对话\n\n'
+        '1. Alyx对话\n'
+        '2. WOTB战绩查询\n'
+        '3. 铁血军火库代充\n\n'
         '【军团小游戏】\n'
         '4. 铁血农场\n'
         '5. 牛牛决斗\n'
@@ -415,12 +415,12 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'#', '菜单', '主菜单', '0'}:
         _clear_session(user_id)
         return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
-    if text in {'2', '铁血军火库', '军火库', '代充', '充值'}:
+    if text in {'3', '铁血军火库', '军火库', '代充', '充值'}:
         _set_session(user_id, 'arsenal_menu')
         return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
-    if text == '1':
+    if text == '2':
         return {'handled': True, 'reply': 'WOTB 查询请直接发送：战绩 <游戏昵称>，或发送“绑定WOTB账号 <游戏昵称>”。', 'action': 'main_menu_wotb'}
-    if text == '3':
+    if text == '1':
         _set_session(user_id, 'qqma_chat')
         return {'handled': True, 'reply': '已进入 Alyx 对话模式。直接说问题即可；回复 # 回到主菜单。', 'action': 'main_menu_qqma'}
     if text == '4':
