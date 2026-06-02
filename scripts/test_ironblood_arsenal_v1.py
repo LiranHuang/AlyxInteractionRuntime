@@ -257,13 +257,16 @@ def test_private_default_menu_and_qqma_passthrough():
             assert reply.count('【军团小游戏】') == 1
             assert reply.count('【军团QA】') == 1
             assert '————————' not in reply
-            assert '10. 军团功勋系统\n\n回复数字使用服务' in reply
+            assert '7. 军团信条\n8. 军团编年史\n9. 军团功勋系统\n\n回复数字使用服务' in reply
+            assert '7. 末日生存' not in reply
             assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
             assert_handled(route('1'), '【Alyx 基础功能】')
             assert_handled(route('3'), 'WOTB 查询')
             assert_handled(route('4', user_id='20001'), '铁血军火库')
+            assert_handled(route('9'), '【军团功勋说明】')
+            assert_handled(route('#'), '军团服务')
             assert_handled(route('2'), '需要先绑定 WOTB 账号')
             with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \
                  Patch(ironblood_arsenal, '_has_merit_account', lambda *args, **kwargs: False):
@@ -277,6 +280,59 @@ def test_private_default_menu_and_qqma_passthrough():
             assert any(e.get('event_type') == 'persistent_dispatch_dry_run_skipped' for e in events2)
             assert not any(e.get('event_type') == 'persistent_direct_dispatch' for e in events2)
             assert model_calls == []
+
+
+def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        reset_paths(root / 'arsenal')
+        creed_dir = root / '军团信条'
+        chronicle_dir = root / '军团编年史'
+        creed_dir.mkdir(parents=True)
+        chronicle_dir.mkdir(parents=True)
+        (creed_dir / '铁血信条_二_委员会决策.md').write_text('二', encoding='utf-8')
+        (creed_dir / '铁血信条_一_总篇.md').write_text('一', encoding='utf-8')
+        (chronicle_dir / '铁血编年史_2015-2024版.md').write_text('2024', encoding='utf-8')
+        (chronicle_dir / '铁血编年史_2015-2025版.md').write_text('2025', encoding='utf-8')
+
+        def send_file(user_id, segments, **kwargs):
+            calls.setdefault('files', []).append((str(user_id), list(segments), dict(kwargs)))
+            return {'success': True}
+
+        with Patch(ironblood_arsenal, 'CREED_DIR', creed_dir), \
+             Patch(ironblood_arsenal, 'CHRONICLE_DIR', chronicle_dir), \
+             Patch(ironblood_arsenal, 'send_private_segments', send_file):
+            menu = assert_handled(route('7'), '【军团信条目录】')
+            assert '1. 铁血信条 一 总篇' in menu, menu
+            assert '2. 铁血信条 二 委员会决策' in menu, menu
+            assert '0. 返回主菜单' in menu, menu
+            assert calls.get('files') is None
+
+            reply = assert_handled(route('1'), '已发送：铁血信条 一 总篇')
+            assert reply.count('已发送') == 1, reply
+            assert calls['files'][0][0] == '10001'
+            assert calls['files'][0][1][0]['type'] == 'file'
+            assert calls['files'][0][1][0]['data']['file'].endswith('铁血信条_一_总篇.md')
+
+            assert_handled(route('#'), '军团服务')
+            chronicle = assert_handled(route('8'), '已发送：铁血编年史 2015-2025版')
+            assert '2015-2024版' not in chronicle, chronicle
+            assert calls['files'][1][1][0]['data']['file'].endswith('铁血编年史_2015-2025版.md')
+
+
+def test_private_merit_menu_is_fixed_three_item_list():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        reply = assert_handled(route('9'), '【军团功勋说明】')
+        assert '1. 功勋是什么' in reply, reply
+        assert '2. 功勋有什么用' in reply, reply
+        assert '3. 如何获取功勋' in reply, reply
+        assert '0. 返回主菜单' in reply, reply
+        assert reply.count('【军团功勋说明】') == 1, reply
+        assert_handled(route('1'), '【功勋是什么】')
+        assert_handled(route('2'), '【功勋有什么用】')
+        assert_handled(route('3'), '【如何获取功勋】')
 
 
 def test_private_qqma_passthrough_charges_daily_access():

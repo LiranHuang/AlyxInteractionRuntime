@@ -1,15 +1,33 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, wotb_binding
 from qq_agent_service.app.manager_core import get_help_reply
-from qq_agent_service.app.outbound_service import send_private_reply
+from qq_agent_service.app.outbound_service import send_private_reply, send_private_segments
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
+QQMA_KNOWLEDGE_BASE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base')
+CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
+CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
+CREED_ORDER = {
+    '总览': 0,
+    '一': 1,
+    '二': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+    '十': 10,
+    '十一': 11,
+}
 
 
 def private_main_menu_reply() -> str:
@@ -23,12 +41,11 @@ def private_main_menu_reply() -> str:
         '4. 铁血军火库代充\n\n'
         '【军团小游戏】\n'
         '5. 铁血农场\n'
-        '6. 牛牛决斗\n'
-        '7. 末日生存\n\n'
+        '6. 牛牛决斗\n\n'
         '【军团QA】\n'
-        '8. 军团信条\n'
-        '9. 军团编年史\n'
-        '10. 军团功勋系统\n\n'
+        '7. 军团信条\n'
+        '8. 军团编年史\n'
+        '9. 军团功勋系统\n\n'
         '回复数字使用服务\n'
         '回复#返回当前主菜单'
     )
@@ -127,6 +144,81 @@ def _has_merit_account(user_id: str) -> bool:
 def _basic_help_menu(user_id: str) -> str:
     reply, _kind = get_help_reply('help', user_id)
     return str(reply or '')
+
+
+def _document_title(path: Path) -> str:
+    title = path.stem.replace('_', ' ').strip()
+    title = re.sub(r'\s+', ' ', title)
+    return title
+
+
+def _creed_order_value(path: Path) -> tuple[int, str]:
+    title = path.stem
+    for key in sorted(CREED_ORDER, key=len, reverse=True):
+        if f'_{key}_' in title or title.endswith(f'_{key}') or f'信条_{key}' in title:
+            return CREED_ORDER[key], title
+    return 99, title
+
+
+def _creed_documents() -> list[Path]:
+    if not CREED_DIR.exists():
+        return []
+    return sorted((p for p in CREED_DIR.glob('*.md') if p.is_file()), key=_creed_order_value)
+
+
+def _creed_menu_reply() -> str:
+    docs = _creed_documents()
+    if not docs:
+        return '军团信条目录暂时没有可用文件喵。'
+    lines = ['【军团信条目录】']
+    for idx, path in enumerate(docs, start=1):
+        lines.append(f'{idx}. {_document_title(path)}')
+    lines.append('0. 返回主菜单')
+    lines.append('')
+    lines.append('回复数字获取对应文件。')
+    return '\n'.join(lines)
+
+
+def _latest_chronicle_document() -> Path | None:
+    if not CHRONICLE_DIR.exists():
+        return None
+    docs = [p for p in CHRONICLE_DIR.glob('*.md') if p.is_file()]
+    if not docs:
+        return None
+    return max(docs, key=lambda p: (max([int(y) for y in re.findall(r'20\d{2}', p.stem)] or [0]), p.name))
+
+
+def _merit_qa_menu_reply() -> str:
+    return '【军团功勋说明】\n1. 功勋是什么\n2. 功勋有什么用\n3. 如何获取功勋\n0. 返回主菜单'
+
+
+def _merit_qa_detail(text: str) -> str:
+    if text == '1':
+        return '【功勋是什么】\n功勋是军团内部贡献积分，用来记录成员参与签到、活动、周任务、管理协作等行为获得的贡献。'
+    if text == '2':
+        return '【功勋有什么用】\n功勋可用于铁血军火库抵扣、猫猫士多店/道具消耗，以及后续军团活动、奖励兑换等功能。'
+    if text == '3':
+        return '【如何获取功勋】\n可通过每日签到、军团活动、周任务贡献奖励、管理发放、特殊任务奖励等方式获得。'
+    return ''
+
+
+def _send_private_file_path(user_id: str, path: Path, *, dry_run: bool, source: str) -> dict[str, Any]:
+    if dry_run:
+        return {'success': True, 'dry_run': True, 'file_path': str(path)}
+    return send_private_segments(
+        user_id,
+        [{'type': 'file', 'data': {'file': str(path), 'name': path.name}}],
+        source=source,
+        context={'file_path': str(path)},
+    )
+
+
+def _file_reply(user_id: str, path: Path | None, ctx: dict[str, Any], *, source: str) -> dict[str, Any]:
+    if not path or not path.exists() or not path.is_file():
+        return {'handled': True, 'reply': '没有找到对应文件喵。', 'action': f'{source}_missing'}
+    sent = _send_private_file_path(user_id, path, dry_run=bool(ctx.get('dry_run')), source=source)
+    status = '已发送' if bool(sent.get('success')) else '发送失败'
+    return {'handled': True, 'reply': f'{status}：{_document_title(path)}', 'action': source, 'file_sent': sent, 'file_path': str(path)}
 
 
 def _enter_qqma_chat(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
@@ -285,6 +377,24 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
     if step == 'qqma_chat':
         return {'handled': False, 'action': 'qqma_passthrough'}
+    if step == 'creed_menu':
+        docs = _creed_documents()
+        if text == '0':
+            _clear_session(user_id)
+            return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
+        try:
+            path = docs[int(text) - 1]
+        except Exception:
+            return {'handled': True, 'reply': _creed_menu_reply(), 'action': 'main_menu_creed'}
+        return _file_reply(user_id, path, ctx, source='main_menu_creed_file')
+    if step == 'merit_qa_menu':
+        if text == '0':
+            _clear_session(user_id)
+            return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
+        detail = _merit_qa_detail(text)
+        if detail:
+            return {'handled': True, 'reply': detail, 'action': 'main_menu_merit_detail'}
+        return {'handled': True, 'reply': _merit_qa_menu_reply(), 'action': 'main_menu_merit'}
     if text == '0':
         if step in {'category', 'product', 'discount'}:
             _set_session(user_id, 'arsenal_menu')
@@ -470,12 +580,14 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
     if text == '6':
         return {'handled': True, 'reply': '牛牛决斗请发送“牛牛帮助”。', 'action': 'main_menu_niuniu'}
-    if text == '7':
+    if text in {'末日', '末日生存'}:
         return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
+    if text == '7':
+        _set_session(user_id, 'creed_menu')
+        return {'handled': True, 'reply': _creed_menu_reply(), 'action': 'main_menu_creed'}
     if text == '8':
-        return {'handled': True, 'reply': '军团信条可以直接提问，例如：铁血信条是什么？', 'action': 'main_menu_creed'}
+        return _file_reply(user_id, _latest_chronicle_document(), ctx, source='main_menu_chronicle_file')
     if text == '9':
-        return {'handled': True, 'reply': '军团编年史可以直接提问，例如：铁血编年史里有什么？', 'action': 'main_menu_chronicle'}
-    if text == '10':
-        return {'handled': True, 'reply': '军团功勋系统请发送“我的功勋”“功勋账单”或“我的资产”。', 'action': 'main_menu_merit'}
+        _set_session(user_id, 'merit_qa_menu')
+        return {'handled': True, 'reply': _merit_qa_menu_reply(), 'action': 'main_menu_merit'}
     return None
