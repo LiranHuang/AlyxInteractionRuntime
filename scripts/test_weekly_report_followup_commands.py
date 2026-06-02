@@ -75,6 +75,54 @@ def test_forward_uses_stored_report_text_without_followup_prompt():
             weekly.send_group_mixed_text_image = old_mixed
 
 
+def test_forward_requires_mixed_text_image_send():
+    with tempfile.TemporaryDirectory() as td:
+        old_state = weekly.STATE_BASE
+        old_current_week = weekly.current_week_id
+        old_is_feature = weekly.is_feature_enabled
+        old_role = weekly.is_leader_or_above
+        old_main_group = weekly._weekly_main_group_id
+        old_mixed = weekly.send_group_mixed_text_image
+        old_text = weekly.send_group_text
+        old_image = weekly.send_group_image
+        try:
+            weekly.STATE_BASE = Path(td)
+            weekly.current_week_id = lambda now=None: '2026-W21'
+            weekly.is_feature_enabled = lambda group_id, feature: True
+            weekly.is_leader_or_above = lambda user_id: True
+            weekly._weekly_main_group_id = lambda: '469117293'
+            calls = {'mixed': 0, 'text': 0, 'image': 0}
+            weekly.send_group_mixed_text_image = lambda *args, **kwargs: calls.__setitem__('mixed', calls['mixed'] + 1) or {'success': False, 'error': 'mixed unavailable'}
+            weekly.send_group_text = lambda *args, **kwargs: calls.__setitem__('text', calls['text'] + 1) or {'success': True}
+            weekly.send_group_image = lambda *args, **kwargs: calls.__setitem__('image', calls['image'] + 1) or {'success': True}
+            gid = '1072756612'
+            wd = weekly.week_dir('2026-W21', gid)
+            wd.mkdir(parents=True)
+            image = wd / 'weekly_report_collage.jpg'
+            image.write_bytes(b'fake image')
+            weekly._save_json(weekly.metadata_path('2026-W21', gid), {
+                'week_id': '2026-W21',
+                'group_id': gid,
+                'items': [],
+                'finalized_at': '2026-05-18T00:00:00+00:00',
+                'finalized_by': '534612161',
+                'final_report_text': '周报正文',
+                'final_image_path': str(image),
+            })
+            result = weekly.try_handle('转发到主群', _mentioned_ctx(gid))
+            assert '转发到主群失败喵' in result
+            assert calls == {'mixed': 1, 'text': 0, 'image': 0}
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.current_week_id = old_current_week
+            weekly.is_feature_enabled = old_is_feature
+            weekly.is_leader_or_above = old_role
+            weekly._weekly_main_group_id = old_main_group
+            weekly.send_group_mixed_text_image = old_mixed
+            weekly.send_group_text = old_text
+            weekly.send_group_image = old_image
+
+
 def test_settlement_command_requires_finalized_report_and_passes_effective_validation():
     with tempfile.TemporaryDirectory() as td:
         old_state = weekly.STATE_BASE
@@ -129,5 +177,6 @@ def test_settlement_command_requires_finalized_report_and_passes_effective_valid
 if __name__ == '__main__':
     test_followup_prompt_appended_once()
     test_forward_uses_stored_report_text_without_followup_prompt()
+    test_forward_requires_mixed_text_image_send()
     test_settlement_command_requires_finalized_report_and_passes_effective_validation()
     print('ok')

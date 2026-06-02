@@ -2509,17 +2509,44 @@ def _qqma_weekly_summary_text(reply: str) -> str:
     return '\n'.join(lines).strip()
 
 
+def _weekly_report_broadcast_title(week_id: str) -> str:
+    year_text = ''
+    week_text = ''
+    try:
+        year_text, week_raw = str(week_id or '').split('-W', 1)
+        week_text = str(int(week_raw))
+    except Exception:
+        current = current_week_id()
+        year_text, week_raw = current.split('-W', 1)
+        week_text = str(int(week_raw))
+    return f'{year_text}年{week_text}周军团周报放送中~'
+
+
+def _ensure_weekly_report_broadcast_title(report_text: str, week_id: str) -> str:
+    text = str(report_text or '').strip()
+    title = _weekly_report_broadcast_title(week_id)
+    if not text:
+        return title
+    first_line = text.splitlines()[0].strip()
+    if first_line == title:
+        return text
+    if re.match(r'^\d{4}年\d{1,2}周军团周报放送中[~～]?$', first_line):
+        return text
+    return f'{title}\n{text}'
+
+
 def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
     structured = _structured_weekly_report_payload(week_id, group_id)
     memory_window = structured.get('group_memory_topic_request') if isinstance(structured.get('group_memory_topic_request'), dict) else {}
+    report_title = _weekly_report_broadcast_title(week_id)
     content = (
         '请使用可用图片分析能力读取 weekly_collage_path 指向的周报长图，并结合结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
         '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
         'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；必须覆盖其中 group_ids/groups 列出的所有军团群，不要只读取 source_group_id 单一群；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
-        '排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。标题用"一、分团进度" "二、第一贡献" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。第一贡献行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
+        f'排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。第一行必须是大标题"{report_title}"，随后依次使用"一、分团进度" "二、第一贡献" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。第一贡献行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
-        '{"report_text":"适合直接发到QQ群的完整周报文本，必须包含上周热点事件段落",'
+        '{"report_text":"适合直接发到QQ群的完整周报文本，第一行必须是周报大标题，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
         '"hot_events_summary":[{"title":"热点标题","detail":"一句话总结","participants":["可选"],"evidence_date":"YYYY-MM-DD"}],"confidence":0.0,"reason":""}\n'
         f'结构元数据：{json.dumps(structured, ensure_ascii=False)}\n'
@@ -2553,7 +2580,8 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
     submitted_after_ms = int(time.time() * 1000)
     result = generate_model_reply(payload, 180)
     reply = _resolve_qqma_json_reply(result if isinstance(result, dict) else {}, submitted_after_ms=submitted_after_ms, timeout_seconds=180, event_prefix='weekly_qqma_summary') if isinstance(result, dict) else str(result or '').strip()
-    return {'ok': bool(reply), 'reply': reply, 'summary_text': _qqma_weekly_summary_text(reply), 'raw': result, 'structured': structured}
+    summary_text = _ensure_weekly_report_broadcast_title(_qqma_weekly_summary_text(reply), week_id) if reply else ''
+    return {'ok': bool(reply), 'reply': reply, 'summary_text': summary_text, 'raw': result, 'structured': structured}
 
 
 def _short_error_text(value: Any) -> str:
@@ -3133,14 +3161,9 @@ def _forward_weekly_report_to_main_group(group_id: str, requested_by: str) -> tu
     if bool(mixed_res.get('success')):
         _log('weekly_report_forward_to_main_success', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'mode': 'mixed'})
         return True, main_group_id
-    text_res = send_group_text(main_group_id, report_text, source='weekly_report_forward_to_main_text', context={'group_id': source_group_id, 'target_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or '')})
-    image_res = send_group_image(main_group_id, ref, source='weekly_report_forward_to_main_image', context={'group_id': source_group_id, 'target_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or '')})
-    if bool(text_res.get('success')) and bool(image_res.get('success')):
-        _log('weekly_report_forward_to_main_success', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'mode': 'split'})
-        return True, main_group_id
-    err = _short_error_text({'text': text_res, 'image': image_res, 'mixed': mixed_res})
+    err = _short_error_text(mixed_res)
     _log('weekly_report_forward_to_main_failed', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'error': err})
-    return False, err or 'send_failed'
+    return False, err or 'mixed_send_failed'
 
 
 def _weekly_valid_settlement_submissions(week_id: str, group_id: str) -> list[dict[str, Any]]:

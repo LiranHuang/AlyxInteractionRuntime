@@ -362,6 +362,8 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                 assert 'hot_events_summary' in payload['content']
                 assert '不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选' in payload['content']
                 assert '不要只读取 source_group_id 单一群' in payload['content']
+                assert '第一行必须是大标题"2026年20周军团周报放送中~"' in payload['content']
+                assert '"一、分团进度" "二、第一贡献" "三、上周军团群热点"' in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
                 assert payload['group_memory_context']['status'] == 'previous_week_all_weekly_report_group_window'
                 assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
@@ -398,6 +400,7 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
             weekly.generate_model_reply = original_generate
             weekly.PROCESSED_MESSAGES_PATH = original_processed_path
         assert result['ok'] is True
+        assert result['summary_text'].startswith('2026年20周军团周报放送中~\n')
         assert '上周热点' in result['summary_text']
         assert captured['timeout_seconds'] == 180
 
