@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -21,9 +21,9 @@ STATE_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.json'
 STATE_LOCK_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.lock'
 DEFAULT_FEED_URL = 'https://wotblitz.com/en/news/'
 DEFAULT_BASE_URL = 'https://wotblitz.com'
-DEFAULT_STEAM_APP_ID = 444200
-DEFAULT_STEAM_NEWS_COUNT = 20
-DEFAULT_STEAM_NEWS_MAX_LENGTH = 60000
+DEFAULT_COMMUNITY_SOURCES = [
+    {'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'},
+]
 DEFAULT_TARGET_GROUPS = ['111840729', '894271601']
 DEFAULT_WORKER_ENDPOINT = 'http://127.0.0.1:18916/generate'
 USER_AGENT = 'QQAgent-WoTBlitz-NewsWatcher/1.0 (+https://wotblitz.com/en/news/)'
@@ -85,10 +85,8 @@ def _cfg() -> dict[str, Any]:
         'enabled': bool(cfg.get('enabled', True)),
         'feed_url': str(cfg.get('feed_url') or DEFAULT_FEED_URL).strip(),
         'base_url': str(cfg.get('base_url') or DEFAULT_BASE_URL).strip().rstrip('/'),
-        'steam_enabled': bool(cfg.get('steam_enabled', True)),
-        'steam_app_id': max(1, int(cfg.get('steam_app_id') or DEFAULT_STEAM_APP_ID)),
-        'steam_news_count': max(1, int(cfg.get('steam_news_count') or DEFAULT_STEAM_NEWS_COUNT)),
-        'steam_news_max_length': max(1000, int(cfg.get('steam_news_max_length') or DEFAULT_STEAM_NEWS_MAX_LENGTH)),
+        'community_enabled': bool(cfg.get('community_enabled', True)),
+        'community_sources': _community_sources(cfg.get('community_sources')),
         'target_group_ids': [str(x).strip() for x in (cfg.get('target_group_ids') if isinstance(cfg.get('target_group_ids'), list) else DEFAULT_TARGET_GROUPS) if str(x).strip()],
         'worker_endpoint': str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT).strip(),
         'min_confidence': float(cfg.get('min_confidence') or 0.75),
@@ -110,19 +108,33 @@ def _resolve_path(raw: str, default_path: Path) -> Path:
     return path
 
 
+def _community_sources(raw: Any) -> list[dict[str, str]]:
+    values = raw if isinstance(raw, list) else DEFAULT_COMMUNITY_SOURCES
+    out: list[dict[str, str]] = []
+    for idx, item in enumerate(values):
+        if isinstance(item, str):
+            url = item.strip()
+            source_id = re.sub(r'[^0-9a-z]+', '-', url.casefold()).strip('-') or f'source-{idx + 1}'
+            label = url
+        elif isinstance(item, dict):
+            url = str(item.get('url') or '').strip()
+            source_id = str(item.get('id') or '').strip()
+            label = str(item.get('label') or '').strip()
+            if not source_id:
+                source_id = re.sub(r'[^0-9a-z]+', '-', url.casefold()).strip('-') or f'source-{idx + 1}'
+            if not label:
+                label = url
+        else:
+            continue
+        if url:
+            out.append({'id': source_id, 'url': url, 'label': label})
+    return out
+
+
 def _fetch_url(url: str, *, timeout: int = 20) -> str:
     req = urllib.request.Request(str(url), headers={'User-Agent': USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode('utf-8', 'ignore')
-
-
-def _fetch_json_url(url: str, *, timeout: int = 20) -> dict[str, Any]:
-    raw = _fetch_url(url, timeout=timeout)
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
 
 
 def _extract_js_object(html_text: str, marker: str = 'var context = ') -> dict[str, Any]:
@@ -202,23 +214,6 @@ def _extract_feed_items(feed_html: str, *, base_url: str) -> list[dict[str, Any]
     return out
 
 
-def _steam_news_url(app_id: int, *, count: int, max_length: int) -> str:
-    return (
-        'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/'
-        f'?appid={int(app_id)}&count={int(count)}&maxlength={int(max_length)}&format=json'
-    )
-
-
-def _iso_from_unix(raw: Any) -> str:
-    try:
-        ts = int(raw or 0)
-    except Exception:
-        ts = 0
-    if ts <= 0:
-        return ''
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
-
-
 def _plain_text_from_htmlish(raw: str) -> str:
     parser = _TextExtractor()
     parser.feed(str(raw or ''))
@@ -231,35 +226,60 @@ def _plain_text_from_htmlish(raw: str) -> str:
     return text.strip()
 
 
-def _extract_steam_news_items(api_payload: dict[str, Any]) -> list[dict[str, Any]]:
-    appnews = api_payload.get('appnews') if isinstance(api_payload.get('appnews'), dict) else {}
-    raw_items = appnews.get('newsitems') if isinstance(appnews.get('newsitems'), list) else []
+def _telegram_message_blocks(page_html: str) -> list[str]:
+    text = str(page_html or '')
+    return re.findall(r'<div class="tgme_widget_message_wrap\b.*?(?=<div class="tgme_widget_message_wrap\b|</main>|$)', text, flags=re.S)
+
+
+def _community_message_title(body: str) -> str:
+    for line in str(body or '').splitlines():
+        text = re.sub(r'\s+', ' ', line).strip(' -')
+        if text:
+            return preview_text(text, 120)
+    return 'WoT Blitz 社区爆料'
+
+
+def _is_wotb_community_text(text: str) -> bool:
+    haystack = str(text or '').casefold()
+    return any(token in haystack for token in ('wot_blitz', 'wot blitz', 'world of tanks blitz', 'tanks blitz', 'type 5 heavy', 'o-ho', 'reforged'))
+
+
+def _extract_community_items(page_html: str, source: dict[str, str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for raw in raw_items:
-        if not isinstance(raw, dict):
+    source_id = str(source.get('id') or 'community').strip()
+    source_label = str(source.get('label') or source.get('url') or '社区爆料源').strip()
+    for block in _telegram_message_blocks(page_html):
+        post_match = re.search(r'\bdata-post="([^"]+)"', block)
+        date_match = re.search(r'<time\b[^>]*\bdatetime="([^"]+)"', block)
+        text_match = re.search(r'<div class="tgme_widget_message_text\b[^>]*>(.*?)</div>', block, flags=re.S)
+        if not post_match or not date_match or not text_match:
             continue
-        gid = str(raw.get('gid') or '').strip()
-        url = str(raw.get('url') or '').strip()
-        title = str(raw.get('title') or '').strip()
-        if not gid or not url or not title:
+        post = html.unescape(post_match.group(1)).strip()
+        body = _plain_text_from_htmlish(text_match.group(1))[:6000]
+        if not post or not body or not _is_wotb_community_text(body):
             continue
-        feedname = str(raw.get('feedname') or '').strip()
-        feedlabel = str(raw.get('feedlabel') or '').strip()
-        body = _plain_text_from_htmlish(str(raw.get('contents') or ''))[:6000]
+        links: list[str] = []
+        for href in re.findall(r'<a\b[^>]*\bhref="([^"]+)"', text_match.group(1)):
+            value = html.unescape(href).strip()
+            if value and value not in links:
+                links.append(value)
+        message_id = post.rsplit('/', 1)[-1].strip()
+        url = f'https://t.me/{post}'
         out.append({
-            'id': f'steam:{gid}',
-            'source': 'steam_community_announcements',
-            'source_label': 'Steam Community Announcements',
+            'id': f'community:{source_id}:{message_id}',
+            'source': 'community_bulletin',
+            'source_label': source_label,
             'url': url,
-            'title': title,
+            'title': _community_message_title(body),
             'description': body[:500],
-            'category': feedlabel or feedname or 'Steam News',
-            'category_slug': feedname,
-            'published_at': _iso_from_unix(raw.get('date')),
+            'category': 'Community Bulletin',
+            'category_slug': source_id,
+            'published_at': html.unescape(date_match.group(1)).strip(),
             'image': '',
             'body': body,
-            'links': [],
-            'steam_gid': gid,
+            'links': links[:12],
+            'community_source_id': source_id,
+            'community_post': post,
         })
     return out
 
@@ -268,9 +288,12 @@ def _collect_items(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     feed_html = _fetch_url(str(cfg.get('feed_url') or DEFAULT_FEED_URL))
     items.extend(_extract_feed_items(feed_html, base_url=str(cfg.get('base_url') or DEFAULT_BASE_URL)))
-    if bool(cfg.get('steam_enabled', True)):
-        payload = _fetch_json_url(_steam_news_url(int(cfg.get('steam_app_id') or DEFAULT_STEAM_APP_ID), count=int(cfg.get('steam_news_count') or DEFAULT_STEAM_NEWS_COUNT), max_length=int(cfg.get('steam_news_max_length') or DEFAULT_STEAM_NEWS_MAX_LENGTH)))
-        items.extend(_extract_steam_news_items(payload))
+    if bool(cfg.get('community_enabled', True)):
+        for source in list(cfg.get('community_sources') or []):
+            if not isinstance(source, dict):
+                continue
+            page_html = _fetch_url(str(source.get('url') or ''))
+            items.extend(_extract_community_items(page_html, {str(k): str(v) for k, v in source.items()}))
     return _dedupe_items(items)
 
 
@@ -340,7 +363,7 @@ def _mark_seen_item(state: dict[str, Any], seen: set[str], seen_keys: set[str], 
 
 
 def _extract_article(item: dict[str, Any]) -> dict[str, Any]:
-    if str(item.get('source') or '') == 'steam_community_announcements':
+    if str(item.get('source') or '') == 'community_bulletin':
         return dict(item)
     url = str(item.get('url') or '').strip()
     if not url:
@@ -370,13 +393,19 @@ def _extract_article(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _qqma_prompt(article: dict[str, Any], *, min_confidence: float) -> str:
-    source_label = str(article.get('source_label') or article.get('source') or 'WoT Blitz 官方来源').strip()
+    source = str(article.get('source') or '').strip()
+    source_label = str(article.get('source_label') or source or 'WoT Blitz 新闻来源').strip()
+    if source == 'community_bulletin':
+        source_rule = '来源为社区爆料时，只能按“社区爆料/未确认官方公告”口径转发；不要写成官方公告。'
+    else:
+        source_rule = '来源为 WoT Blitz 官网时，可按官方公告口径转发。'
     return (
-        '你是 QQMA，负责评估 WoT Blitz 官方新闻并生成可转发中文公告。\n'
-        '请只依据给定官方来源内容判断，不要编造。\n'
+        '你是 QQMA，负责评估 WoT Blitz 新闻/社区爆料并生成可转发中文公告。\n'
+        '请只依据给定来源内容判断，不要编造。\n'
         '输出必须是严格 JSON，不要 Markdown，不要代码块。字段：\n'
         '{"should_forward": true/false, "confidence": 0-1, "reason": "中文理由", "message_zh": "可直接转发到QQ群的中文公告"}\n'
-        f'转发门槛：confidence >= {min_confidence:.2f}，且确认为 WoT Blitz 官方新闻；Steam Community Announcements 视为官方来源。\n'
+        f'转发门槛：confidence >= {min_confidence:.2f}，且内容与 WoT Blitz 新闻、更新、活动、爆料直接相关。\n'
+        f'{source_rule}\n'
         'message_zh 只写要点摘要和原文链接，不要自行添加【WoT Blitz ...】标题前缀；来源标题由 watcher 统一添加。\n\n'
         f'【新闻来源】{source_label}\n'
         f"【标题】{article.get('title','')}\n"
@@ -443,8 +472,8 @@ def _should_deliver(review: dict[str, Any], min_confidence: float) -> bool:
 
 def _source_title_prefix(article: dict[str, Any]) -> str:
     source = str(article.get('source') or '').strip()
-    if source == 'steam_community_announcements':
-        return 'WoT Blitz Steam公告'
+    if source == 'community_bulletin':
+        return 'WoT Blitz 社区爆料'
     return 'WoT Blitz 官网公告'
 
 
@@ -453,7 +482,7 @@ def _strip_model_title_prefix(message: str) -> str:
     if not lines:
         return ''
     first = lines[0].strip()
-    if re.fullmatch(r'【WoT Blitz[^】]{0,24}公告】.*', first):
+    if re.fullmatch(r'【WoT Blitz[^】]{0,24}(?:公告|爆料|新闻)】.*', first):
         return '\n'.join(lines[1:]).strip()
     return '\n'.join(lines).strip()
 
