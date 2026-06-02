@@ -1,0 +1,479 @@
+from __future__ import annotations
+
+import html
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
+from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, get_feature_config
+from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.outbound_service import send_group_text
+
+STATE_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.json'
+STATE_LOCK_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.lock'
+DEFAULT_FEED_URL = 'https://wotblitz.com/en/news/'
+DEFAULT_BASE_URL = 'https://wotblitz.com'
+DEFAULT_STEAM_APP_ID = 444200
+DEFAULT_STEAM_NEWS_COUNT = 20
+DEFAULT_STEAM_NEWS_MAX_LENGTH = 60000
+DEFAULT_TARGET_GROUPS = ['111840729', '894271601']
+DEFAULT_WORKER_ENDPOINT = 'http://127.0.0.1:18916/generate'
+USER_AGENT = 'QQAgent-WoTBlitz-NewsWatcher/1.0 (+https://wotblitz.com/en/news/)'
+_LOCK = threading.RLock()
+
+
+class _TextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in {'p', 'br', 'li', 'h1', 'h2', 'h3', 'blockquote'}:
+            self.parts.append('\n')
+        if tag.lower() == 'a':
+            href = ''
+            for key, value in attrs:
+                if str(key or '').lower() == 'href':
+                    href = str(value or '').strip()
+                    break
+            if href:
+                self.hrefs.append(href)
+
+    def handle_data(self, data: str) -> None:
+        text = html.unescape(str(data or '')).strip()
+        if text:
+            self.parts.append(text)
+
+    def text(self) -> str:
+        raw = ' '.join(self.parts)
+        raw = re.sub(r'[ \t\r\f\v]+', ' ', raw)
+        raw = re.sub(r'\s*\n\s*', '\n', raw)
+        raw = re.sub(r'\n{3,}', '\n\n', raw)
+        return raw.strip()
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        if not path.exists():
+            return default
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if data is not None else default
+    except Exception:
+        return default
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
+
+
+def _cfg() -> dict[str, Any]:
+    raw = get_feature_config('wotb_news')
+    cfg = raw if isinstance(raw, dict) else {}
+    return {
+        'enabled': bool(cfg.get('enabled', True)),
+        'feed_url': str(cfg.get('feed_url') or DEFAULT_FEED_URL).strip(),
+        'base_url': str(cfg.get('base_url') or DEFAULT_BASE_URL).strip().rstrip('/'),
+        'steam_enabled': bool(cfg.get('steam_enabled', True)),
+        'steam_app_id': max(1, int(cfg.get('steam_app_id') or DEFAULT_STEAM_APP_ID)),
+        'steam_news_count': max(1, int(cfg.get('steam_news_count') or DEFAULT_STEAM_NEWS_COUNT)),
+        'steam_news_max_length': max(1000, int(cfg.get('steam_news_max_length') or DEFAULT_STEAM_NEWS_MAX_LENGTH)),
+        'target_group_ids': [str(x).strip() for x in (cfg.get('target_group_ids') if isinstance(cfg.get('target_group_ids'), list) else DEFAULT_TARGET_GROUPS) if str(x).strip()],
+        'worker_endpoint': str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT).strip(),
+        'min_confidence': float(cfg.get('min_confidence') or 0.75),
+        'max_new_items_per_run': max(1, int(cfg.get('max_new_items_per_run') or 3)),
+        'poll_interval_seconds': max(60, int(cfg.get('poll_interval_seconds') or 300)),
+        'initial_delay_seconds': max(0, int(cfg.get('initial_delay_seconds') or 30)),
+        'state_path': _resolve_path(str(cfg.get('state_path') or ''), STATE_PATH),
+    }
+
+
+def _resolve_path(raw: str, default_path: Path) -> Path:
+    value = str(raw or '').strip()
+    if not value:
+        return default_path
+    path = Path(value)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / value
+    return path
+
+
+def _fetch_url(url: str, *, timeout: int = 20) -> str:
+    req = urllib.request.Request(str(url), headers={'User-Agent': USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode('utf-8', 'ignore')
+
+
+def _fetch_json_url(url: str, *, timeout: int = 20) -> dict[str, Any]:
+    raw = _fetch_url(url, timeout=timeout)
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_js_object(html_text: str, marker: str = 'var context = ') -> dict[str, Any]:
+    text = str(html_text or '')
+    start = text.find(marker)
+    if start < 0:
+        return {}
+    idx = text.find('{', start + len(marker))
+    if idx < 0:
+        return {}
+    depth = 0
+    in_string = False
+    escape = False
+    for pos in range(idx, len(text)):
+        ch = text[pos]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                try:
+                    data = json.loads(text[idx:pos + 1])
+                    return data if isinstance(data, dict) else {}
+                except Exception:
+                    return {}
+    return {}
+
+
+def _article_url(base_url: str, page: dict[str, Any]) -> str:
+    category = page.get('category') if isinstance(page.get('category'), dict) else {}
+    cat = str(category.get('slug') or 'common').strip('/ ') or 'common'
+    slug = str(page.get('slug') or '').strip('/ ')
+    if not slug:
+        return ''
+    return f'{base_url}/en/news/{cat}/{slug}/'
+
+
+def _extract_feed_items(feed_html: str, *, base_url: str) -> list[dict[str, Any]]:
+    ctx = _extract_js_object(feed_html)
+    grid = ctx.get('grid') if isinstance(ctx.get('grid'), dict) else {}
+    widgets = grid.get('widgets') if isinstance(grid.get('widgets'), list) else []
+    out: list[dict[str, Any]] = []
+    for widget in widgets:
+        if not isinstance(widget, dict):
+            continue
+        page = widget.get('page') if isinstance(widget.get('page'), dict) else {}
+        if not page:
+            continue
+        translation = page.get('translation') if isinstance(page.get('translation'), dict) else {}
+        category = page.get('category') if isinstance(page.get('category'), dict) else {}
+        url = _article_url(base_url, page)
+        slug = str(page.get('slug') or '').strip()
+        if not slug or not url:
+            continue
+        out.append({
+            'id': f"{str(category.get('slug') or 'common')}:{slug}",
+            'source': 'wotblitz_news',
+            'source_label': 'WoT Blitz 官网 News/Feed',
+            'url': url,
+            'title': str(translation.get('title') or page.get('name') or '').strip(),
+            'description': str(translation.get('description') or '').strip(),
+            'category': str(category.get('title') or category.get('slug') or '').strip(),
+            'category_slug': str(category.get('slug') or '').strip(),
+            'published_at': str(page.get('publication_start_at') or '').strip(),
+            'image': str(((page.get('images') if isinstance(page.get('images'), dict) else {}).get('big')) or '').strip(),
+        })
+    return out
+
+
+def _steam_news_url(app_id: int, *, count: int, max_length: int) -> str:
+    return (
+        'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/'
+        f'?appid={int(app_id)}&count={int(count)}&maxlength={int(max_length)}&format=json'
+    )
+
+
+def _iso_from_unix(raw: Any) -> str:
+    try:
+        ts = int(raw or 0)
+    except Exception:
+        ts = 0
+    if ts <= 0:
+        return ''
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _plain_text_from_htmlish(raw: str) -> str:
+    parser = _TextExtractor()
+    parser.feed(str(raw or ''))
+    text = parser.text()
+    if text:
+        return text
+    text = html.unescape(str(raw or ''))
+    text = re.sub(r'<[^>]+>', ' ', text)
+    text = re.sub(r'\s+', ' ', text)
+    return text.strip()
+
+
+def _extract_steam_news_items(api_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    appnews = api_payload.get('appnews') if isinstance(api_payload.get('appnews'), dict) else {}
+    raw_items = appnews.get('newsitems') if isinstance(appnews.get('newsitems'), list) else []
+    out: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        gid = str(raw.get('gid') or '').strip()
+        url = str(raw.get('url') or '').strip()
+        title = str(raw.get('title') or '').strip()
+        if not gid or not url or not title:
+            continue
+        feedname = str(raw.get('feedname') or '').strip()
+        feedlabel = str(raw.get('feedlabel') or '').strip()
+        body = _plain_text_from_htmlish(str(raw.get('contents') or ''))[:6000]
+        out.append({
+            'id': f'steam:{gid}',
+            'source': 'steam_community_announcements',
+            'source_label': 'Steam Community Announcements',
+            'url': url,
+            'title': title,
+            'description': body[:500],
+            'category': feedlabel or feedname or 'Steam News',
+            'category_slug': feedname,
+            'published_at': _iso_from_unix(raw.get('date')),
+            'image': '',
+            'body': body,
+            'links': [],
+            'steam_gid': gid,
+        })
+    return out
+
+
+def _collect_items(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    feed_html = _fetch_url(str(cfg.get('feed_url') or DEFAULT_FEED_URL))
+    items.extend(_extract_feed_items(feed_html, base_url=str(cfg.get('base_url') or DEFAULT_BASE_URL)))
+    if bool(cfg.get('steam_enabled', True)):
+        payload = _fetch_json_url(_steam_news_url(int(cfg.get('steam_app_id') or DEFAULT_STEAM_APP_ID), count=int(cfg.get('steam_news_count') or DEFAULT_STEAM_NEWS_COUNT), max_length=int(cfg.get('steam_news_max_length') or DEFAULT_STEAM_NEWS_MAX_LENGTH)))
+        items.extend(_extract_steam_news_items(payload))
+    return _dedupe_items(items)
+
+
+def _normalize_key_text(raw: Any) -> str:
+    text = html.unescape(str(raw or '')).casefold()
+    text = re.sub(r'https?://\S+', ' ', text)
+    text = re.sub(r'[^0-9a-z\u4e00-\u9fff]+', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def _item_dedupe_key(item: dict[str, Any]) -> str:
+    title_key = _normalize_key_text(item.get('title'))
+    if title_key:
+        return f"title:{title_key}"
+    url = str(item.get('url') or '').strip().lower()
+    if url:
+        return f"url:{url.rstrip('/')}"
+    return f"id:{str(item.get('id') or '').strip()}"
+
+
+def _dedupe_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = _item_dedupe_key(item)
+        if not key or key in seen:
+            continue
+        copy = dict(item)
+        copy['dedupe_key'] = key
+        seen.add(key)
+        out.append(copy)
+    return out
+
+
+def _extract_article(item: dict[str, Any]) -> dict[str, Any]:
+    if str(item.get('source') or '') == 'steam_community_announcements':
+        return dict(item)
+    url = str(item.get('url') or '').strip()
+    if not url:
+        return dict(item)
+    page_html = _fetch_url(url)
+    ctx = _extract_js_object(page_html)
+    news_page = ctx.get('news_page') if isinstance(ctx.get('news_page'), dict) else {}
+    content_html = str(news_page.get('content') or '')
+    parser = _TextExtractor()
+    parser.feed(content_html)
+    body = parser.text()
+    links = []
+    for href in parser.hrefs:
+        value = href.strip()
+        if value.startswith('/'):
+            value = DEFAULT_BASE_URL + value
+        if value and value not in links:
+            links.append(value)
+    merged = dict(item)
+    translation = news_page.get('translation') if isinstance(news_page.get('translation'), dict) else {}
+    if translation:
+        merged['title'] = str(translation.get('title') or merged.get('title') or '').strip()
+        merged['description'] = str(translation.get('description') or merged.get('description') or '').strip()
+    merged['body'] = body[:6000]
+    merged['links'] = links[:12]
+    return merged
+
+
+def _qqma_prompt(article: dict[str, Any], *, min_confidence: float) -> str:
+    source_label = str(article.get('source_label') or article.get('source') or 'WoT Blitz 官方来源').strip()
+    return (
+        '你是 QQMA，负责评估 WoT Blitz 官方新闻并生成可转发中文公告。\n'
+        '请只依据给定官方来源内容判断，不要编造。\n'
+        '输出必须是严格 JSON，不要 Markdown，不要代码块。字段：\n'
+        '{"should_forward": true/false, "confidence": 0-1, "reason": "中文理由", "message_zh": "可直接转发到QQ群的中文公告"}\n'
+        f'转发门槛：confidence >= {min_confidence:.2f}，且确认为 WoT Blitz 官方新闻；Steam Community Announcements 视为官方来源。\n'
+        'message_zh 要包含：标题、要点摘要、原文链接；语气像群公告，简洁准确。\n\n'
+        f'【新闻来源】{source_label}\n'
+        f"【标题】{article.get('title','')}\n"
+        f"【分类】{article.get('category','')}\n"
+        f"【发布时间】{article.get('published_at','')}\n"
+        f"【摘要】{article.get('description','')}\n"
+        f"【链接】{article.get('url','')}\n"
+        f"【正文】\n{article.get('body','')}\n"
+    )
+
+
+def _post_json(url: str, payload: dict[str, Any], *, timeout: int = 90) -> dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(str(url), data=data, headers={'Content-Type': 'application/json; charset=utf-8', 'User-Agent': USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode('utf-8', 'ignore')
+        parsed = json.loads(raw) if raw else {}
+        return parsed if isinstance(parsed, dict) else {}
+
+
+def _parse_qqma_json_reply(reply: str) -> dict[str, Any]:
+    text = str(reply or '').strip()
+    if text.startswith('```'):
+        text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.I).strip()
+        text = re.sub(r'\s*```$', '', text).strip()
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        m = re.search(r'\{.*\}', text, re.S)
+        if not m:
+            return {}
+        try:
+            data = json.loads(m.group(0))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _evaluate_with_qqma(article: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        'current_user_message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
+        'message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
+        'task_type': 'wotb_news_review',
+        'session_key': 'agent:qqmanageragent:main',
+        'conversation_context': {'recent': []},
+        'current_speaker': {'user_id': 'system:wotb_news_watcher', 'display_name': 'WoT Blitz News Watcher'},
+        'submit_only': False,
+    }
+    response = _post_json(str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT), payload)
+    reply = str(response.get('reply') or '')
+    data = _parse_qqma_json_reply(reply)
+    data['_worker_ok'] = bool(response.get('ok'))
+    return data
+
+
+def _should_deliver(review: dict[str, Any], min_confidence: float) -> bool:
+    try:
+        conf = float(review.get('confidence') or 0)
+    except Exception:
+        conf = 0.0
+    return bool(review.get('should_forward')) and conf >= float(min_confidence or 0.75) and bool(str(review.get('message_zh') or '').strip())
+
+
+def _mark_essence_if_sent(group_id: str, send_result: dict[str, Any], *, article_id: str) -> dict[str, Any]:
+    message_id = str(send_result.get('message_id') or '').strip()
+    if not bool(send_result.get('success')) or bool(send_result.get('skipped')) or not message_id:
+        return {'success': False, 'skipped': True, 'reason': 'missing_sent_message_id'}
+    res = get_napcat_client().set_essence_msg(message_id)
+    audit('wotb_news_essence_mark_result', group_id=safe_group_id(group_id), article_id=article_id, message_id=message_id, success=bool(res.get('ok')), status_code=int(res.get('status_code') or 0))
+    return {'success': bool(res.get('ok')), 'message_id': message_id, 'result': res}
+
+
+def _deliver_to_groups(message: str, group_ids: list[str], *, article_id: str, url: str) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for gid in group_ids:
+        res = send_group_text(gid, message, source='wotb_news_watch', context={'article_id': article_id, 'url': url}, dedupe_ttl_seconds=86400)
+        essence = _mark_essence_if_sent(gid, res, article_id=article_id)
+        results.append({'group_id': gid, 'success': bool(res.get('success')), 'essence_success': bool(essence.get('success')), 'result': res, 'essence': essence})
+    return results
+
+
+def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
+    cfg = _cfg()
+    if not cfg.get('enabled'):
+        return {'ok': True, 'enabled': False, 'new_items': 0, 'sent': 0}
+    state_path = cfg['state_path'] if isinstance(cfg.get('state_path'), Path) else STATE_PATH
+    with _LOCK:
+        state = _read_json(state_path, {'seen_ids': [], 'sent_ids': [], 'items': {}})
+        seen = set(str(x) for x in (state.get('seen_ids') if isinstance(state.get('seen_ids'), list) else []))
+        seen_keys = set(str(x) for x in (state.get('seen_keys') if isinstance(state.get('seen_keys'), list) else []))
+        items = _collect_items(cfg)
+        new_items = [item for item in items if str(item.get('id') or '') not in seen and str(item.get('dedupe_key') or _item_dedupe_key(item)) not in seen_keys]
+        if bootstrap:
+            for item in items:
+                iid = str(item.get('id') or '')
+                if iid:
+                    seen.add(iid)
+                    seen_keys.add(str(item.get('dedupe_key') or _item_dedupe_key(item)))
+                    state.setdefault('items', {})[iid] = item
+            state['seen_ids'] = sorted(seen)
+            state['seen_keys'] = sorted(seen_keys)
+            state['last_checked_at'] = int(time.time())
+            _write_json(state_path, state)
+            return {'ok': True, 'bootstrapped': True, 'seen_count': len(seen), 'seen_key_count': len(seen_keys), 'new_items': len(new_items), 'sent': 0}
+        to_process = new_items[: int(cfg.get('max_new_items_per_run') or 3)]
+        sent = 0
+        processed: list[dict[str, Any]] = []
+        for item in to_process:
+            iid = str(item.get('id') or '')
+            if not iid:
+                continue
+            try:
+                article = _extract_article(item)
+                review = _evaluate_with_qqma(article, cfg)
+                delivered: list[dict[str, Any]] = []
+                if _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
+                    message = str(review.get('message_zh') or '').strip()
+                    delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article_id=iid, url=str(article.get('url') or ''))
+                    sent += sum(1 for x in delivered if x.get('success'))
+                    state.setdefault('sent_ids', []).append(iid)
+                state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
+                seen.add(iid)
+                seen_keys.add(str(item.get('dedupe_key') or _item_dedupe_key(item)))
+                processed.append({'id': iid, 'forwarded': bool(delivered), 'confidence': review.get('confidence'), 'title': item.get('title')})
+                audit('wotb_news_item_processed', article_id=iid, source=str(item.get('source') or ''), dedupe_key=str(item.get('dedupe_key') or ''), title=preview_text(str(item.get('title') or ''), 120), confidence=str(review.get('confidence') or ''), forwarded=bool(delivered), target_groups=[safe_group_id(x) for x in list(cfg.get('target_group_ids') or [])])
+            except Exception as exc:
+                audit('wotb_news_item_failed', article_id=iid, title=preview_text(str(item.get('title') or ''), 120), error_type=exc.__class__.__name__, error=preview_text(str(exc), 200))
+        state['seen_ids'] = sorted(seen)
+        state['seen_keys'] = sorted(seen_keys)
+        state['last_checked_at'] = int(time.time())
+        _write_json(state_path, state)
+        return {'ok': True, 'enabled': True, 'new_items': len(new_items), 'processed': processed, 'sent': sent, 'target_group_ids': list(cfg.get('target_group_ids') or [])}
