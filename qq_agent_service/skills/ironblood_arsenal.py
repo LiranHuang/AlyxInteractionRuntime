@@ -14,7 +14,7 @@ MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订
 def private_main_menu_reply() -> str:
     return (
         '你好呀！我是Alyx，你的军团助手~\n'
-        '有什么需要帮忙？\n\n'
+        '有什么需要帮助喵？\n\n'
         '【军团服务】\n'
         '1. WOTB战绩查询\n'
         '2. 铁血军火库代充\n'
