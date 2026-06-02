@@ -2159,7 +2159,7 @@ def _top_member_reply_text(top_member: dict | None) -> str:
     score = str(top_member.get('score', '') or '').strip()
     if not name:
         return '前三贡献未识别'
-    return f'第一贡献：{name}' + (f'（{score}）' if score else '')
+    return f'本周贡献榜：{name}' + (f'（{score}）' if score else '')
 
 
 def _status_text(week_id: str | None = None, group_id: str | None = None, resolved_items: list[dict] | None = None, pending_download_count: int | None = None) -> str:
@@ -2544,7 +2544,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
         'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；必须覆盖其中 group_ids/groups 列出的所有军团群，不要只读取 source_group_id 单一群；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
-        f'排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。第一行必须是大标题"{report_title}"，随后依次使用"一、分团进度" "二、第一贡献" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。第一贡献行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
+        f'排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。第一行必须是大标题"{report_title}"，随后依次使用"一、分团进度" "二、本周贡献榜" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。贡献榜行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"report_text":"适合直接发到QQ群的完整周报文本，第一行必须是周报大标题，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'

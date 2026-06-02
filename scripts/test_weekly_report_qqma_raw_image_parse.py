@@ -15,7 +15,7 @@ def test_parse_qqma_parenthesized_object_literal_with_multiline_report_text():
  participants: ['HHC-A'],
  report_text: '一、分团进度 🚀
 HHC-A： 8/10
-二、第一贡献')"""
+二、本周贡献榜')"""
     parsed = weekly._parse_qqma_weekly_json(reply)
     assert parsed['is_valid'] is True
     assert parsed['screenshot_kind'] == 'weekly_task_progress'
@@ -363,7 +363,9 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                 assert '不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选' in payload['content']
                 assert '不要只读取 source_group_id 单一群' in payload['content']
                 assert '第一行必须是大标题"2026年20周军团周报放送中~"' in payload['content']
-                assert '"一、分团进度" "二、第一贡献" "三、上周军团群热点"' in payload['content']
+                assert '"一、分团进度" "二、本周贡献榜" "三、上周军团群热点"' in payload['content']
+                assert '"二、第一贡献"' not in payload['content']
+                assert payload['content'].count('"二、本周贡献榜"') == 1
                 assert payload['group_memory_context']['path'] == str(memory_root)
                 assert payload['group_memory_context']['status'] == 'previous_week_all_weekly_report_group_window'
                 assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
