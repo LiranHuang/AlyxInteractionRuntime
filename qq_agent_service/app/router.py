@@ -673,6 +673,21 @@ def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, cont
     audit_events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context')}})
     return False, daily_access_insufficient_text(quota_info.get('access_context')), quota_info
 
+
+def _handle_private_qqma_access(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
+    charge = charge_daily_qqma_access(str(user_id or ''), '', 1, quota_info={})
+    quota_info: dict[str, Any] = {
+        'access_context': charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})
+    }
+    if charge.get('ok'):
+        event_type = 'private_qqma_daily_access_reused' if charge.get('already_unlocked') else 'private_qqma_daily_access_charged'
+        audit_events.append({'event_type': event_type, 'payload': {'user_id': str(user_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
+        if int(charge.get('amount') or 0) > 0:
+            quota_info['billing_note'] = daily_access_charge_text(int(charge.get('amount') or 0), charge.get('wallet_available'), charge.get('access_index'), charged_user_id=str(user_id or ''))
+        return True, None, quota_info
+    audit_events.append({'event_type': 'private_qqma_daily_access_charge_failed', 'payload': {'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or '')}})
+    return False, daily_access_insufficient_text(quota_info.get('access_context')), quota_info
+
 def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
     result = str(text or '')
     for seg in message_segments or []:
@@ -1523,6 +1538,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    if scene == 'private' and ironblood_arsenal.is_passthrough_chat(user_id) and not dry_run:
+        private_allowed, private_reply, private_quota_info = _handle_private_qqma_access(user_id, content, message_id, audit_events)
+        qqma_quota_info = private_quota_info
+        payload_preview['qqma_access_context'] = (private_quota_info or {}).get('access_context') if isinstance(private_quota_info, dict) else {}
+        payload_preview['billing_note'] = str((private_quota_info or {}).get('billing_note') or '') if isinstance(private_quota_info, dict) else ''
+        if not private_allowed:
+            return str(private_reply or _quota_exceeded_reply(private_quota_info or {})), audit_events
+        quota_checked = True
     if str(payload_preview.get('task_type', '') or '') == 'knowledge_native':
         audit_events.append({'event_type': 'knowledge_native_task_routed', 'payload': {'task_type': 'knowledge_native', 'knowledge_context_attached': False, 'source_facts_attached': False}})
     if persona_intent:

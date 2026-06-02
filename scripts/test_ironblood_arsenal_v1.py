@@ -95,7 +95,7 @@ def test_private_menu_and_full_order_flow():
         reset_paths(Path(d))
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('3'), '铁血军火库')
+            assert_handled(route('4'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -174,7 +174,7 @@ def test_payment_reply_uses_configured_qr_image_paths():
         }, ensure_ascii=False), encoding='utf-8')
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('3'), '铁血军火库')
+            assert_handled(route('4'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -250,19 +250,27 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '军团服务' in reply
             assert reply.startswith('你好呀！我是Alyx，你的军团助手~\n有什么需要帮助喵？\n\n')
             assert '\n\n【军团服务】\n' in reply
-            assert '1. Alyx对话\n2. WOTB战绩查询\n3. 铁血军火库代充' in reply
+            assert '1. Alyx基础功能\n2. Alyx对话/养成\n3. WOTB战绩查询\n4. 铁血军火库代充' in reply
             assert '\n\n【军团小游戏】\n' in reply
             assert '\n\n【军团QA】\n' in reply
             assert reply.count('【军团服务】') == 1
             assert reply.count('【军团小游戏】') == 1
             assert reply.count('【军团QA】') == 1
             assert '————————' not in reply
-            assert '9. 军团功勋系统\n\n回复数字使用服务' in reply
+            assert '10. 军团功勋系统\n\n回复数字使用服务' in reply
             assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
-            assert_handled(route('2'), 'WOTB 查询')
-            assert_handled(route('1'), '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】')
+            assert_handled(route('1'), '【Alyx 基础功能】')
+            assert_handled(route('3'), 'WOTB 查询')
+            assert_handled(route('4', user_id='20001'), '铁血军火库')
+            assert_handled(route('2'), '需要先绑定 WOTB 账号')
+            with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \
+                 Patch(ironblood_arsenal, '_has_merit_account', lambda *args, **kwargs: False):
+                assert_handled(route('2'), '需要先有功勋账户')
+            with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \
+                 Patch(ironblood_arsenal, '_has_merit_account', lambda *args, **kwargs: True):
+                assert_handled(route('2'), '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】')
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
             assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
@@ -271,9 +279,52 @@ def test_private_default_menu_and_qqma_passthrough():
             assert model_calls == []
 
 
+def test_private_qqma_passthrough_charges_daily_access():
+    from qq_agent_service.app import router
+
+    charges = []
+    payloads = []
+
+    def charge(user_id, group_id, cost=1, quota_info=None):
+        charges.append((str(user_id), str(group_id), int(cost), dict(quota_info or {})))
+        return {
+            'ok': True,
+            'amount': 1,
+            'wallet_available': 9,
+            'tx_id': 'tx-chat',
+            'access_index': 1,
+            'access_context': {'wallet_available': 10},
+        }
+
+    def generate_model_reply(payload, timeout_seconds):
+        payloads.append(dict(payload))
+        return {'reply': '收到喵', 'safety': 'ok', 'reason': '', 'backend_used': 'test', 'fallback_used': False}
+
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        ironblood_arsenal._set_session('10001', 'qqma_chat')
+        patches = [
+            Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
+            Patch(router, 'get_recent', lambda *args, **kwargs: []),
+            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
+            Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
+            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, 'charge_daily_qqma_access', charge),
+            Patch(router, 'generate_model_reply', generate_model_reply),
+        ]
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
+            reply, events = router.handle_message('private', '10001', '', '继续聊天', message_id='m-charge', debug_skip_rate_limit=True, debug_sync=True)
+            assert reply.startswith('收到喵')
+            assert charges == [('10001', '', 1, {})]
+            assert payloads and payloads[0].get('billing_note')
+            assert any(e.get('event_type') == 'private_qqma_daily_access_charged' for e in events)
+
+
 if __name__ == '__main__':
     test_private_menu_and_full_order_flow()
     test_master_confirm_complete_clears_credentials_and_deducts_merit()
     test_group_intent_only_prompts_private_chat()
     test_private_default_menu_and_qqma_passthrough()
+    test_private_qqma_passthrough_charges_daily_access()
     print('ok')

@@ -4,7 +4,8 @@ import re
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_orders
+from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, wotb_binding
+from qq_agent_service.app.manager_core import get_help_reply
 from qq_agent_service.app.outbound_service import send_private_reply
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
@@ -16,17 +17,18 @@ def private_main_menu_reply() -> str:
         '你好呀！我是Alyx，你的军团助手~\n'
         '有什么需要帮助喵？\n\n'
         '【军团服务】\n'
-        '1. Alyx对话\n'
-        '2. WOTB战绩查询\n'
-        '3. 铁血军火库代充\n\n'
+        '1. Alyx基础功能\n'
+        '2. Alyx对话/养成\n'
+        '3. WOTB战绩查询\n'
+        '4. 铁血军火库代充\n\n'
         '【军团小游戏】\n'
-        '4. 铁血农场\n'
-        '5. 牛牛决斗\n'
-        '6. 末日生存\n\n'
+        '5. 铁血农场\n'
+        '6. 牛牛决斗\n'
+        '7. 末日生存\n\n'
         '【军团QA】\n'
-        '7. 军团信条\n'
-        '8. 军团编年史\n'
-        '9. 军团功勋系统\n\n'
+        '8. 军团信条\n'
+        '9. 军团编年史\n'
+        '10. 军团功勋系统\n\n'
         '回复数字使用服务\n'
         '回复#返回当前主菜单'
     )
@@ -43,7 +45,7 @@ def _group_safety_reply() -> str:
 def _help_reply() -> str:
     return (
         '【铁血军火库帮助】\n'
-        '1. 私聊回复 2 进入军火库。\n'
+        '1. 私聊回复 4 进入军火库。\n'
         '2. 按数字选择分类、商品和功勋抵扣。\n'
         '3. 付款后回复“我已付款”，再按提示提交服务器、昵称、登录账号、登录密码。\n'
         '4. master 人工核验收款并代充；订单完成/取消后会清除账号凭据。\n'
@@ -102,6 +104,46 @@ def is_passthrough_chat(user_id: str | None) -> bool:
         return False
     session = _session(uid)
     return bool(session and str(session.get('step') or '') == 'qqma_chat')
+
+
+def _has_wotb_binding(ctx: dict[str, Any], user_id: str) -> bool:
+    return bool(wotb_binding.has_user_binding(ctx, user_id))
+
+
+def _has_merit_account(user_id: str) -> bool:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return False
+    try:
+        with asset_service.AssetLock():
+            data = asset_service.load_unlocked()
+            users = data.get('users') if isinstance(data.get('users'), dict) else {}
+            row = users.get(uid)
+            return isinstance(row, dict) and isinstance(row.get('wallet'), dict)
+    except Exception:
+        return False
+
+
+def _basic_help_menu(user_id: str) -> str:
+    reply, _kind = get_help_reply('help', user_id)
+    return str(reply or '')
+
+
+def _enter_qqma_chat(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
+    if not _has_wotb_binding(ctx, user_id):
+        return {
+            'handled': True,
+            'reply': '进入 Alyx 对话/养成前需要先绑定 WOTB 账号喵。\n请发送：绑定WOTB账号 <游戏昵称>',
+            'action': 'main_menu_qqma_wotb_required',
+        }
+    if not _has_merit_account(user_id):
+        return {
+            'handled': True,
+            'reply': '进入 Alyx 对话/养成前需要先有功勋账户喵。\n发送“签到/鹿/🦌”可获得今日功勋并创建账户。',
+            'action': 'main_menu_qqma_merit_required',
+        }
+    _set_session(user_id, 'qqma_chat')
+    return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】', 'action': 'main_menu_qqma'}
 
 
 def _display_name(ctx: dict[str, Any], user_id: str) -> str:
@@ -415,24 +457,25 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'#', '菜单', '主菜单', '0'}:
         _clear_session(user_id)
         return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
-    if text in {'3', '铁血军火库', '军火库', '代充', '充值'}:
+    if text in {'4', '铁血军火库', '军火库', '代充', '充值'}:
         _set_session(user_id, 'arsenal_menu')
         return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
-    if text == '2':
+    if text == '3':
         return {'handled': True, 'reply': 'WOTB 查询请直接发送：战绩 <游戏昵称>，或发送“绑定WOTB账号 <游戏昵称>”。', 'action': 'main_menu_wotb'}
     if text == '1':
-        _set_session(user_id, 'qqma_chat')
-        return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】', 'action': 'main_menu_qqma'}
-    if text == '4':
-        return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
+        return {'handled': True, 'reply': _basic_help_menu(user_id), 'action': 'main_menu_help'}
+    if text == '2':
+        return _enter_qqma_chat(ctx, user_id)
     if text == '5':
-        return {'handled': True, 'reply': '牛牛决斗请发送“牛牛帮助”。', 'action': 'main_menu_niuniu'}
+        return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
     if text == '6':
-        return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
+        return {'handled': True, 'reply': '牛牛决斗请发送“牛牛帮助”。', 'action': 'main_menu_niuniu'}
     if text == '7':
-        return {'handled': True, 'reply': '军团信条可以直接提问，例如：铁血信条是什么？', 'action': 'main_menu_creed'}
+        return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
     if text == '8':
-        return {'handled': True, 'reply': '军团编年史可以直接提问，例如：铁血编年史里有什么？', 'action': 'main_menu_chronicle'}
+        return {'handled': True, 'reply': '军团信条可以直接提问，例如：铁血信条是什么？', 'action': 'main_menu_creed'}
     if text == '9':
+        return {'handled': True, 'reply': '军团编年史可以直接提问，例如：铁血编年史里有什么？', 'action': 'main_menu_chronicle'}
+    if text == '10':
         return {'handled': True, 'reply': '军团功勋系统请发送“我的功勋”“功勋账单”或“我的资产”。', 'action': 'main_menu_merit'}
     return None
