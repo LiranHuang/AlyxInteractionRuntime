@@ -74,8 +74,22 @@ def test_qqma_prompt_has_single_official_source_semantic_owner() -> None:
     article = watcher._extract_steam_news_items(STEAM_NEWS)[0]
     prompt = watcher._qqma_prompt(article, min_confidence=0.75)
     assert 'Steam Community Announcements 视为官方来源' in prompt
+    assert '来源标题由 watcher 统一添加' in prompt
     assert prompt.count('【新闻来源】') == 1
     assert '且确认为 WoT Blitz 官方官网新闻' not in prompt
+    assert 'message_zh 要包含：标题' not in prompt
+
+
+def test_build_forward_message_uses_watcher_owned_source_title() -> None:
+    article = watcher._extract_steam_news_items(STEAM_NEWS)[0]
+    review = {
+        'message_zh': '【WoT Blitz 官方公告】Forgefire Countdown Event\n\n要点：\n- 6月17日上线。\n\n原文链接：https://steamstore-a.akamaihd.net/news/externalpost/steam_community_announcements/1833334318571672'
+    }
+    message = watcher._build_forward_message(article, review)
+    assert message.startswith('【WoT Blitz Steam公告】Forgefire Countdown Event in World of Tanks Blitz')
+    assert message.count('【WoT Blitz Steam公告】') == 1
+    assert '【WoT Blitz 官方公告】' not in message
+    assert 'steamstore-a.akamaihd.net' in message
 
 
 def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
@@ -172,6 +186,8 @@ def test_check_once_routes_steam_item_through_same_qqma_and_send_path() -> None:
     assert sent[0][0] == '111840729'
     assert sent[0][2]['source'] == 'wotb_news_watch'
     assert 'Forgefire Countdown Event' in sent[0][1]
+    assert sent[0][1].startswith('【WoT Blitz Steam公告】')
+    assert '【WoT Blitz 官方公告】' not in sent[0][1]
 
 
 def run() -> dict:
@@ -179,6 +195,7 @@ def run() -> dict:
     test_extract_steam_news_items_from_app_news_api()
     test_dedupe_items_collapses_same_title_before_send_path()
     test_qqma_prompt_has_single_official_source_semantic_owner()
+    test_build_forward_message_uses_watcher_owned_source_title()
     test_check_once_routes_new_item_through_qqma_before_group_send()
     test_check_once_routes_steam_item_through_same_qqma_and_send_path()
     return {'passed': True}

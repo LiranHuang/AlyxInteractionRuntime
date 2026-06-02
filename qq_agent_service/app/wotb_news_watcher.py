@@ -344,7 +344,7 @@ def _qqma_prompt(article: dict[str, Any], *, min_confidence: float) -> str:
         '输出必须是严格 JSON，不要 Markdown，不要代码块。字段：\n'
         '{"should_forward": true/false, "confidence": 0-1, "reason": "中文理由", "message_zh": "可直接转发到QQ群的中文公告"}\n'
         f'转发门槛：confidence >= {min_confidence:.2f}，且确认为 WoT Blitz 官方新闻；Steam Community Announcements 视为官方来源。\n'
-        'message_zh 要包含：标题、要点摘要、原文链接；语气像群公告，简洁准确。\n\n'
+        'message_zh 只写要点摘要和原文链接，不要自行添加【WoT Blitz ...】标题前缀；来源标题由 watcher 统一添加。\n\n'
         f'【新闻来源】{source_label}\n'
         f"【标题】{article.get('title','')}\n"
         f"【分类】{article.get('category','')}\n"
@@ -408,6 +408,30 @@ def _should_deliver(review: dict[str, Any], min_confidence: float) -> bool:
     return bool(review.get('should_forward')) and conf >= float(min_confidence or 0.75) and bool(str(review.get('message_zh') or '').strip())
 
 
+def _source_title_prefix(article: dict[str, Any]) -> str:
+    source = str(article.get('source') or '').strip()
+    if source == 'steam_community_announcements':
+        return 'WoT Blitz Steam公告'
+    return 'WoT Blitz 官网公告'
+
+
+def _strip_model_title_prefix(message: str) -> str:
+    lines = str(message or '').strip().splitlines()
+    if not lines:
+        return ''
+    first = lines[0].strip()
+    if re.fullmatch(r'【WoT Blitz[^】]{0,24}公告】.*', first):
+        return '\n'.join(lines[1:]).strip()
+    return '\n'.join(lines).strip()
+
+
+def _build_forward_message(article: dict[str, Any], review: dict[str, Any]) -> str:
+    title = str(article.get('title') or '').strip()
+    header = f'【{_source_title_prefix(article)}】{title}'.strip()
+    body = _strip_model_title_prefix(str(review.get('message_zh') or ''))
+    return f'{header}\n\n{body}'.strip()
+
+
 def _mark_essence_if_sent(group_id: str, send_result: dict[str, Any], *, article_id: str) -> dict[str, Any]:
     message_id = str(send_result.get('message_id') or '').strip()
     if not bool(send_result.get('success')) or bool(send_result.get('skipped')) or not message_id:
@@ -461,7 +485,7 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                 review = _evaluate_with_qqma(article, cfg)
                 delivered: list[dict[str, Any]] = []
                 if _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
-                    message = str(review.get('message_zh') or '').strip()
+                    message = _build_forward_message(article, review)
                     delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article_id=iid, url=str(article.get('url') or ''))
                     sent += sum(1 for x in delivered if x.get('success'))
                     state.setdefault('sent_ids', []).append(iid)
