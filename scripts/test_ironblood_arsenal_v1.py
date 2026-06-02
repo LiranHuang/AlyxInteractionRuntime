@@ -321,10 +321,48 @@ def test_private_qqma_passthrough_charges_daily_access():
             assert any(e.get('event_type') == 'private_qqma_daily_access_charged' for e in events)
 
 
+def test_private_qqma_master_bypasses_daily_access_charge():
+    from qq_agent_service.app import router
+
+    charges = []
+    payloads = []
+
+    def charge(user_id, group_id, cost=1, quota_info=None):
+        charges.append((str(user_id), str(group_id), int(cost), dict(quota_info or {})))
+        return {'ok': False, 'error': 'master_should_not_charge'}
+
+    def generate_model_reply(payload, timeout_seconds):
+        payloads.append(dict(payload))
+        return {'reply': '主人免扣喵', 'safety': 'ok', 'reason': '', 'backend_used': 'test', 'fallback_used': False}
+
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        ironblood_arsenal._set_session('534612161', 'qqma_chat')
+        patches = [
+            Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
+            Patch(router, 'get_recent', lambda *args, **kwargs: []),
+            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
+            Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
+            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, 'is_system_master', lambda user_id: str(user_id or '') == '534612161'),
+            Patch(router, 'charge_daily_qqma_access', charge),
+            Patch(router, 'generate_model_reply', generate_model_reply),
+        ]
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8]:
+            reply, events = router.handle_message('private', '534612161', '', '继续聊天', message_id='m-master', debug_skip_rate_limit=True, debug_sync=True)
+            assert reply.startswith('主人免扣喵')
+            assert charges == []
+            assert payloads and not payloads[0].get('billing_note')
+            assert any(e.get('event_type') == 'private_qqma_master_bypassed' for e in events)
+            assert not any(e.get('event_type') in {'private_qqma_daily_access_charged', 'private_qqma_daily_access_reused'} for e in events)
+
+
 if __name__ == '__main__':
     test_private_menu_and_full_order_flow()
     test_master_confirm_complete_clears_credentials_and_deducts_merit()
     test_group_intent_only_prompts_private_chat()
     test_private_default_menu_and_qqma_passthrough()
     test_private_qqma_passthrough_charges_daily_access()
+    test_private_qqma_master_bypasses_daily_access_charge()
     print('ok')

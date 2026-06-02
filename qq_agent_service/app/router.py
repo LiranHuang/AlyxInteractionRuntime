@@ -675,6 +675,10 @@ def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, cont
 
 
 def _handle_private_qqma_access(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
+    if is_system_master(user_id):
+        quota_info = {'access_context': get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})}
+        audit_events.append({'event_type': 'private_qqma_master_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
+        return True, None, quota_info
     charge = charge_daily_qqma_access(str(user_id or ''), '', 1, quota_info={})
     quota_info: dict[str, Any] = {
         'access_context': charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})
