@@ -7,7 +7,7 @@ from typing import Any
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, wotb_binding
 from qq_agent_service.app.manager_core import get_help_reply
-from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
+from qq_agent_service.app.outbound_service import send_private_forward_text, send_private_reply
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
@@ -202,16 +202,18 @@ def _merit_qa_detail(text: str) -> str:
     return ''
 
 
-def _send_private_file_path(user_id: str, path: Path, *, dry_run: bool, source: str) -> dict[str, Any]:
+def _send_private_document(user_id: str, path: Path, *, dry_run: bool, source: str) -> dict[str, Any]:
+    title = _document_title(path)
     if dry_run:
-        return {'success': True, 'dry_run': True, 'file_path': str(path)}
-    return send_private_file(user_id, path, name=path.name, source=source, context={'file_path': str(path)})
+        return {'success': True, 'dry_run': True, 'file_path': str(path), 'title': title}
+    text = path.read_text(encoding='utf-8', errors='replace')
+    return send_private_forward_text(user_id, title, text, source=source, context={'file_path': str(path), 'title': title})
 
 
 def _file_reply(user_id: str, path: Path | None, ctx: dict[str, Any], *, source: str) -> dict[str, Any]:
     if not path or not path.exists() or not path.is_file():
         return {'handled': True, 'reply': '没有找到对应文件喵。', 'action': f'{source}_missing'}
-    sent = _send_private_file_path(user_id, path, dry_run=bool(ctx.get('dry_run')), source=source)
+    sent = _send_private_document(user_id, path, dry_run=bool(ctx.get('dry_run')), source=source)
     status = '已发送' if bool(sent.get('success')) else '发送失败'
     return {'handled': True, 'reply': f'{status}：{_document_title(path)}', 'action': source, 'file_sent': sent, 'file_path': str(path)}
 

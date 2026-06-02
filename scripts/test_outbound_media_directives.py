@@ -8,6 +8,7 @@ class FakeNapcat:
     def __init__(self, *, private_ok=True, group_ok=True):
         self.group_calls = []
         self.private_calls = []
+        self.private_forward_calls = []
         self.private_text_calls = []
         self.private_ok = private_ok
         self.group_ok = group_ok
@@ -31,6 +32,10 @@ class FakeNapcat:
         self.private_calls.append((user_id, file_path, name))
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
 
+    def send_private_forward_msg(self, user_id, messages):
+        self.private_forward_calls.append((user_id, messages))
+        return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed', 'data': {'message_id': 123}}}
+
 
 def test_private_file_upload_uses_napcat_file_uri():
     with tempfile.TemporaryDirectory() as td:
@@ -45,6 +50,29 @@ def test_private_file_upload_uses_napcat_file_uri():
             outbound.get_napcat_client = old_client
         assert result['success'] is True
         assert fake.private_calls == [('534612161', f'file://{doc.resolve()}', doc.name)]
+
+
+def test_private_forward_text_sends_chunked_nodes():
+    old_client = outbound.get_napcat_client
+    fake = FakeNapcat()
+    try:
+        outbound.get_napcat_client = lambda: fake
+        result = outbound.send_private_forward_text(
+            '534612161',
+            '铁血信条 总览',
+            '第一段\n' + ('很长的正文' * 500),
+            source='test_private_forward_text',
+        )
+    finally:
+        outbound.get_napcat_client = old_client
+    assert result['success'] is True
+    assert len(fake.private_forward_calls) == 1
+    uid, nodes = fake.private_forward_calls[0]
+    assert uid == '534612161'
+    assert len(nodes) >= 2
+    assert all(node['type'] == 'node' for node in nodes)
+    assert '【铁血信条 总览】' in nodes[0]['data']['content']
+    assert '(1/' in nodes[0]['data']['content']
 
 
 def test_group_media_directives_are_sent_as_image_segments():
@@ -195,6 +223,7 @@ if __name__ == '__main__':
     test_group_media_caption_is_dropped_for_pure_image_format()
     test_private_media_directives_are_sent_as_image_segments()
     test_private_file_upload_uses_napcat_file_uri()
+    test_private_forward_text_sends_chunked_nodes()
     print('OK: outbound MEDIA directives verified')
 
 

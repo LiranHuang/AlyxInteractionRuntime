@@ -21,6 +21,7 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
+FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 MEDIA_DIRECTIVE_INLINE_RE = re.compile(r'MEDIA\s*:\s*(?:"([^"]+)"|\'([^\']+)\'|(\S+))', re.IGNORECASE)
 AFFINITY_DISPLAY_RE = re.compile(
@@ -513,6 +514,51 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
     payload['file_path'] = str(candidate)
     payload['file_name'] = upload_name
     audit('outbound_private_file_upload_result' if ok else 'outbound_private_file_upload_failed', **payload)
+    return payload
+
+
+def _forward_text_nodes(title: str, text: str, *, node_max_chars: int = FORWARD_NODE_MAX_CHARS) -> list[dict[str, Any]]:
+    heading = str(title or '文档').strip() or '文档'
+    body = str(text or '').strip()
+    if not body:
+        body = '（空文档）'
+    chunks: list[str] = []
+    current = ''
+    limit = max(200, int(node_max_chars or FORWARD_NODE_MAX_CHARS))
+    for paragraph in body.splitlines():
+        line = paragraph.rstrip()
+        candidate = f'{current}\n{line}' if current else line
+        if len(candidate) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        while len(line) > limit:
+            chunks.append(line[:limit])
+            line = line[limit:]
+        current = line
+    if current:
+        chunks.append(current)
+    nodes: list[dict[str, Any]] = []
+    total = len(chunks)
+    for idx, chunk in enumerate(chunks, start=1):
+        prefix = f'【{heading}】'
+        if total > 1:
+            prefix += f'\n({idx}/{total})'
+        nodes.append({'type': 'node', 'data': {'name': 'Alyx', 'uin': '2267236706', 'content': f'{prefix}\n\n{chunk}'}})
+    return nodes
+
+
+def send_private_forward_text(user_id: str, title: str, text: str, *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    nodes = _forward_text_nodes(title, text)
+    audit('outbound_private_forward_text_attempt', source=str(source or ''), user_id=safe_user_id(user_id), title=preview_text(title, 120), node_count=len(nodes), text_chars=len(str(text or '')))
+    res = get_napcat_client().send_private_forward_msg(user_id, nodes)
+    ok = bool(res.get('ok'))
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context)
+    payload['node_count'] = len(nodes)
+    payload['title'] = str(title or '').strip()
+    audit('outbound_private_forward_text_result' if ok else 'outbound_private_forward_text_failed', **payload)
     return payload
 
 
