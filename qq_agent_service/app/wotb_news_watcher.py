@@ -92,7 +92,8 @@ def _cfg() -> dict[str, Any]:
         'target_group_ids': [str(x).strip() for x in (cfg.get('target_group_ids') if isinstance(cfg.get('target_group_ids'), list) else DEFAULT_TARGET_GROUPS) if str(x).strip()],
         'worker_endpoint': str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT).strip(),
         'min_confidence': float(cfg.get('min_confidence') or 0.75),
-        'max_new_items_per_run': max(1, int(cfg.get('max_new_items_per_run') or 3)),
+        'max_new_items_per_run': max(1, int(cfg.get('max_new_items_per_run') or 1)),
+        'only_publish_date_today': bool(cfg.get('only_publish_date_today', True)),
         'poll_interval_seconds': max(60, int(cfg.get('poll_interval_seconds') or 300)),
         'initial_delay_seconds': max(0, int(cfg.get('initial_delay_seconds') or 30)),
         'state_path': _resolve_path(str(cfg.get('state_path') or ''), STATE_PATH),
@@ -306,6 +307,38 @@ def _dedupe_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _item_publish_date(item: dict[str, Any]) -> str:
+    raw = str(item.get('published_at') or '').strip()
+    if not raw:
+        return ''
+    value = raw[:-1] + '+00:00' if raw.endswith('Z') else raw
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return raw[:10] if re.fullmatch(r'\d{4}-\d{2}-\d{2}.*', raw) else ''
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return dt.date().isoformat()
+
+
+def _today_date_key() -> str:
+    return datetime.now().astimezone().date().isoformat()
+
+
+def _is_today_item(item: dict[str, Any], *, today: str | None = None) -> bool:
+    return _item_publish_date(item) == (today or _today_date_key())
+
+
+def _mark_seen_item(state: dict[str, Any], seen: set[str], seen_keys: set[str], item: dict[str, Any], *, reason: str | None = None) -> None:
+    iid = str(item.get('id') or '').strip()
+    if not iid:
+        return
+    seen.add(iid)
+    seen_keys.add(str(item.get('dedupe_key') or _item_dedupe_key(item)))
+    if reason:
+        state.setdefault('items', {})[iid] = {'item': item, 'skipped_reason': reason, 'ts': int(time.time())}
+
+
 def _extract_article(item: dict[str, Any]) -> dict[str, Any]:
     if str(item.get('source') or '') == 'steam_community_announcements':
         return dict(item)
@@ -463,17 +496,26 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
         new_items = [item for item in items if str(item.get('id') or '') not in seen and str(item.get('dedupe_key') or _item_dedupe_key(item)) not in seen_keys]
         if bootstrap:
             for item in items:
-                iid = str(item.get('id') or '')
-                if iid:
-                    seen.add(iid)
-                    seen_keys.add(str(item.get('dedupe_key') or _item_dedupe_key(item)))
-                    state.setdefault('items', {})[iid] = item
+                _mark_seen_item(state, seen, seen_keys, item)
             state['seen_ids'] = sorted(seen)
             state['seen_keys'] = sorted(seen_keys)
             state['last_checked_at'] = int(time.time())
             _write_json(state_path, state)
             return {'ok': True, 'bootstrapped': True, 'seen_count': len(seen), 'seen_key_count': len(seen_keys), 'new_items': len(new_items), 'sent': 0}
-        to_process = new_items[: int(cfg.get('max_new_items_per_run') or 3)]
+        skipped_by_date: list[dict[str, Any]] = []
+        if bool(cfg.get('only_publish_date_today', True)):
+            today = _today_date_key()
+            to_process_candidates: list[dict[str, Any]] = []
+            for item in new_items:
+                if _is_today_item(item, today=today):
+                    to_process_candidates.append(item)
+                else:
+                    skipped_by_date.append(item)
+                    _mark_seen_item(state, seen, seen_keys, item, reason=f'publish_date_not_today:{_item_publish_date(item) or "missing"}')
+                    audit('wotb_news_item_skipped_by_publish_date', article_id=str(item.get('id') or ''), source=str(item.get('source') or ''), published_at=str(item.get('published_at') or ''), today=today, title=preview_text(str(item.get('title') or ''), 120))
+        else:
+            to_process_candidates = new_items
+        to_process = to_process_candidates[: int(cfg.get('max_new_items_per_run') or 1)]
         sent = 0
         processed: list[dict[str, Any]] = []
         for item in to_process:
@@ -490,8 +532,7 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                     sent += sum(1 for x in delivered if x.get('success'))
                     state.setdefault('sent_ids', []).append(iid)
                 state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
-                seen.add(iid)
-                seen_keys.add(str(item.get('dedupe_key') or _item_dedupe_key(item)))
+                _mark_seen_item(state, seen, seen_keys, item)
                 processed.append({'id': iid, 'forwarded': bool(delivered), 'confidence': review.get('confidence'), 'title': item.get('title')})
                 audit('wotb_news_item_processed', article_id=iid, source=str(item.get('source') or ''), dedupe_key=str(item.get('dedupe_key') or ''), title=preview_text(str(item.get('title') or ''), 120), confidence=str(review.get('confidence') or ''), forwarded=bool(delivered), target_groups=[safe_group_id(x) for x in list(cfg.get('target_group_ids') or [])])
             except Exception as exc:
@@ -500,4 +541,4 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
         state['seen_keys'] = sorted(seen_keys)
         state['last_checked_at'] = int(time.time())
         _write_json(state_path, state)
-        return {'ok': True, 'enabled': True, 'new_items': len(new_items), 'processed': processed, 'sent': sent, 'target_group_ids': list(cfg.get('target_group_ids') or [])}
+        return {'ok': True, 'enabled': True, 'new_items': len(new_items), 'date_eligible_items': len(to_process_candidates), 'date_skipped_items': len(skipped_by_date), 'processed': processed, 'sent': sent, 'target_group_ids': list(cfg.get('target_group_ids') or [])}

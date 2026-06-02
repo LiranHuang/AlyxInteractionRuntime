@@ -102,7 +102,9 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_napcat_client
+        original_today = watcher._today_date_key
         try:
+            watcher._today_date_key = lambda: '2026-05-29'
             watcher._cfg = lambda: {
                 'enabled': True,
                 'feed_url': 'https://wotblitz.com/en/news/',
@@ -112,6 +114,7 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
                 'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
+                'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: ARTICLE_HTML if 'preview-weekend-guide' in url else FEED_HTML
@@ -130,6 +133,7 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_napcat_client = original_client
+            watcher._today_date_key = original_today
     assert result['sent'] == 2
     assert [gid for gid, _text in sent] == ['111840729', '894271601']
     assert essences == ['9001', '9002']
@@ -146,7 +150,9 @@ def test_check_once_routes_steam_item_through_same_qqma_and_send_path() -> None:
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_napcat_client
+        original_today = watcher._today_date_key
         try:
+            watcher._today_date_key = lambda: '2026-05-22'
             watcher._cfg = lambda: {
                 'enabled': True,
                 'feed_url': 'https://wotblitz.com/en/news/',
@@ -159,6 +165,7 @@ def test_check_once_routes_steam_item_through_same_qqma_and_send_path() -> None:
                 'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
+                'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
@@ -180,6 +187,7 @@ def test_check_once_routes_steam_item_through_same_qqma_and_send_path() -> None:
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_napcat_client = original_client
+            watcher._today_date_key = original_today
     assert result['sent'] == 1
     assert second['sent'] == 0
     assert len(sent) == 1
@@ -190,6 +198,64 @@ def test_check_once_routes_steam_item_through_same_qqma_and_send_path() -> None:
     assert '【WoT Blitz 官方公告】' not in sent[0][1]
 
 
+def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
+    sent: list[tuple[str, str, dict]] = []
+    evaluated: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'state.json'
+        original_cfg = watcher._cfg
+        original_fetch = watcher._fetch_url
+        original_fetch_json = watcher._fetch_json_url
+        original_eval = watcher._evaluate_with_qqma
+        original_send = watcher.send_group_text
+        original_client = watcher.get_napcat_client
+        original_today = watcher._today_date_key
+        try:
+            watcher._today_date_key = lambda: '2026-06-02'
+            watcher._cfg = lambda: {
+                'enabled': True,
+                'feed_url': 'https://wotblitz.com/en/news/',
+                'base_url': 'https://wotblitz.com',
+                'steam_enabled': True,
+                'steam_app_id': 444200,
+                'steam_news_count': 20,
+                'steam_news_max_length': 60000,
+                'target_group_ids': ['1072756612'],
+                'worker_endpoint': 'http://127.0.0.1:18916/generate',
+                'min_confidence': 0.75,
+                'max_new_items_per_run': 1,
+                'only_publish_date_today': True,
+                'state_path': state_path,
+            }
+            watcher._fetch_url = lambda url, timeout=20: FEED_HTML
+            watcher._fetch_json_url = lambda url, timeout=20: STEAM_NEWS
+            watcher._evaluate_with_qqma = lambda article, cfg: evaluated.append(str(article.get('id'))) or {
+                'should_forward': True,
+                'confidence': 0.95,
+                'reason': 'would forward',
+                'message_zh': 'would send',
+            }
+            watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9101'}
+            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            result = watcher.check_once()
+            state = watcher._read_json(state_path, {})
+        finally:
+            watcher._cfg = original_cfg
+            watcher._fetch_url = original_fetch
+            watcher._fetch_json_url = original_fetch_json
+            watcher._evaluate_with_qqma = original_eval
+            watcher.send_group_text = original_send
+            watcher.get_napcat_client = original_client
+            watcher._today_date_key = original_today
+    assert result['sent'] == 0
+    assert result['date_eligible_items'] == 0
+    assert result['date_skipped_items'] == 3
+    assert sent == []
+    assert evaluated == []
+    skipped = state.get('items', {})
+    assert skipped['steam:1833334318571672']['skipped_reason'] == 'publish_date_not_today:2026-05-22'
+
+
 def run() -> dict:
     test_extract_feed_items_from_official_context()
     test_extract_steam_news_items_from_app_news_api()
@@ -198,6 +264,7 @@ def run() -> dict:
     test_build_forward_message_uses_watcher_owned_source_title()
     test_check_once_routes_new_item_through_qqma_before_group_send()
     test_check_once_routes_steam_item_through_same_qqma_and_send_path()
+    test_check_once_skips_non_today_items_before_qqma_and_send()
     return {'passed': True}
 
 
