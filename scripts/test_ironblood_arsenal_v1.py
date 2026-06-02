@@ -249,6 +249,8 @@ def test_private_default_menu_and_qqma_passthrough():
             assert reply.count('【军团服务】') == 1
             assert reply.count('【军团小游戏】') == 1
             assert reply.count('【军团QA】') == 1
+            assert '————————' not in reply
+            assert '9. 军团功勋系统\n\n回复数字使用服务' in reply
             assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
