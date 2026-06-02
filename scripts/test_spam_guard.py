@@ -104,13 +104,13 @@ def test_repeated_same_message_warns_then_mutes() -> None:
         warnings: list[dict] = []
         mutes: list[dict] = []
 
-        for i in range(spam_guard.REPEAT_MESSAGE_COUNT - 1):
+        for i in range(spam_guard.REPEAT_MESSAGE_COUNT - 2):
             result = spam_guard.check_and_apply_group_spam_guard(
                 group_id='111',
                 user_id='333',
                 text='同一句话',
                 message_id=f'r{i}',
-                now=2000 + i,
+                now=2000 + i * 6,
                 sender_role='member',
                 self_id='999',
                 send_warning=lambda *args: warnings.append({'args': args}) or {'success': True},
@@ -119,12 +119,27 @@ def test_repeated_same_message_warns_then_mutes() -> None:
             )
             assert result['action'] == 'allow'
 
+        before_threshold = spam_guard.check_and_apply_group_spam_guard(
+            group_id='111',
+            user_id='333',
+            text='同一句话',
+            message_id='r-before-threshold',
+            now=2000 + (spam_guard.REPEAT_MESSAGE_COUNT - 2) * 6,
+            sender_role='member',
+            self_id='999',
+            send_warning=lambda *args: warnings.append({'args': args}) or {'success': True},
+            mute_user=lambda *args: mutes.append({'args': args}) or {'ok': True},
+            audit_func=lambda *_args, **_fields: None,
+        )
+        assert before_threshold['action'] == 'allow'
+        assert len(warnings) == 0
+
         warned = spam_guard.check_and_apply_group_spam_guard(
             group_id='111',
             user_id='333',
             text='同一句话',
             message_id='r-warn',
-            now=2002,
+            now=2000 + (spam_guard.REPEAT_MESSAGE_COUNT - 1) * 6,
             sender_role='member',
             self_id='999',
             send_warning=lambda *args: warnings.append({'args': args}) or {'success': True},
@@ -140,7 +155,7 @@ def test_repeated_same_message_warns_then_mutes() -> None:
             user_id='333',
             text='同一句话',
             message_id='r-mute',
-            now=2003,
+            now=2001 + (spam_guard.REPEAT_MESSAGE_COUNT - 1) * 6,
             sender_role='member',
             self_id='999',
             send_warning=lambda *args: warnings.append({'args': args}) or {'success': True},
