@@ -95,7 +95,7 @@ def test_private_menu_and_full_order_flow():
         reset_paths(Path(d))
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('4'), '铁血军火库')
+            assert_handled(route('3'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -174,7 +174,7 @@ def test_payment_reply_uses_configured_qr_image_paths():
         }, ensure_ascii=False), encoding='utf-8')
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('4'), '铁血军火库')
+            assert_handled(route('3'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -250,30 +250,32 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '军团服务' in reply
             assert reply.startswith('你好呀！我是Alyx，你的军团助手~\n有什么需要帮助喵？\n\n')
             assert '\n\n【军团服务】\n' in reply
-            assert '1. Alyx基础功能\n2. Alyx对话/养成\n3. WOTB战绩查询\n4. 铁血军火库代充' in reply
+            assert '1. Alyx对话/养成\n2. WOTB战绩查询\n3. 铁血军火库代充' in reply
             assert '\n\n【军团小游戏】\n' in reply
             assert '\n\n【军团QA】\n' in reply
             assert reply.count('【军团服务】') == 1
             assert reply.count('【军团小游戏】') == 1
             assert reply.count('【军团QA】') == 1
             assert '————————' not in reply
-            assert '7. 军团信条\n8. 军团编年史\n9. 军团功勋系统\n\n回复数字使用服务' in reply
+            assert '4. 铁血农场\n5. 牛牛决斗' in reply
+            assert '6. 军团信条\n7. 军团编年史\n8. 军团功勋系统\n\n回复数字使用服务' in reply
+            assert 'Alyx基础功能' not in reply
+            assert '9. 军团功勋系统' not in reply
             assert '7. 末日生存' not in reply
             assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
-            assert_handled(route('1'), '【Alyx 基础功能】')
-            assert_handled(route('3'), 'WOTB 查询')
-            assert_handled(route('4', user_id='20001'), '铁血军火库')
-            assert_handled(route('9'), '【军团功勋说明】')
+            assert_handled(route('2'), 'WOTB 查询')
+            assert_handled(route('3', user_id='20001'), '铁血军火库')
+            assert_handled(route('8'), '【军团功勋说明】')
             assert_handled(route('#'), '军团服务')
-            assert_handled(route('2'), '需要先绑定 WOTB 账号')
+            assert_handled(route('1'), '需要先绑定 WOTB 账号')
             with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \
                  Patch(ironblood_arsenal, '_has_merit_account', lambda *args, **kwargs: False):
-                assert_handled(route('2'), '需要先有功勋账户')
+                assert_handled(route('1'), '需要先有功勋账户')
             with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \
                  Patch(ironblood_arsenal, '_has_merit_account', lambda *args, **kwargs: True):
-                assert_handled(route('2'), '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】')
+                assert_handled(route('1'), '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】')
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
             assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
@@ -303,7 +305,7 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
         with Patch(ironblood_arsenal, 'CREED_DIR', creed_dir), \
              Patch(ironblood_arsenal, 'CHRONICLE_DIR', chronicle_dir), \
              Patch(ironblood_arsenal, 'send_private_forward_text', send_doc):
-            menu = assert_handled(route('7'), '【军团信条目录】')
+            menu = assert_handled(route('6'), '【军团信条目录】')
             assert '1. 铁血信条 一 总篇' in menu, menu
             assert '2. 铁血信条 二 委员会决策' in menu, menu
             assert '0. 返回主菜单' in menu, menu
@@ -316,7 +318,7 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
             assert calls['docs'][0][2] == '一'
 
             assert_handled(route('#'), '军团服务')
-            chronicle = assert_handled(route('8'), '已发送：铁血编年史 2015-2025版')
+            chronicle = assert_handled(route('7'), '已发送：铁血编年史 2015-2025版')
             assert '2015-2024版' not in chronicle, chronicle
             assert calls['docs'][1][1] == '铁血编年史 2015-2025版'
             assert calls['docs'][1][2] == '2025'
@@ -325,7 +327,7 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
 def test_private_merit_menu_is_fixed_three_item_list():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
-        reply = assert_handled(route('9'), '【军团功勋说明】')
+        reply = assert_handled(route('8'), '【军团功勋说明】')
         assert '1. 功勋是什么' in reply, reply
         assert '2. 功勋有什么用' in reply, reply
         assert '3. 如何获取功勋' in reply, reply
