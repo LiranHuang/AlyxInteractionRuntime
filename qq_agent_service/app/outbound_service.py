@@ -494,6 +494,28 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     return payload
 
 
+def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        candidate = Path(file_path).resolve()
+    except Exception:
+        audit('outbound_private_file_path_invalid', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(file_path or ''), 200))
+        return {'success': False, 'skipped': True, 'reason': 'invalid_file_path'}
+    if not candidate.exists() or not candidate.is_file():
+        audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
+        return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
+    upload_name = str(name or candidate.name).strip() or candidate.name
+    file_uri = f'file://{candidate}'
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(candidate.stat().st_size))
+    res = get_napcat_client().upload_private_file(user_id, file_uri, upload_name)
+    ok = bool(res.get('ok'))
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context)
+    payload['file_path'] = str(candidate)
+    payload['file_name'] = upload_name
+    audit('outbound_private_file_upload_result' if ok else 'outbound_private_file_upload_failed', **payload)
+    return payload
+
+
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)

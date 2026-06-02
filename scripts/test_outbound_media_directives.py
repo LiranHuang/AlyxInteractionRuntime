@@ -27,6 +27,25 @@ class FakeNapcat:
         self.private_text_calls.append((user_id, message))
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
 
+    def upload_private_file(self, user_id, file_path, name):
+        self.private_calls.append((user_id, file_path, name))
+        return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
+
+
+def test_private_file_upload_uses_napcat_file_uri():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        fake = FakeNapcat()
+        doc = Path(td) / '铁血信条_二_委员会决策.md'
+        doc.write_text('content', encoding='utf-8')
+        try:
+            outbound.get_napcat_client = lambda: fake
+            result = outbound.send_private_file('534612161', doc, name=doc.name, source='test_private_file_upload')
+        finally:
+            outbound.get_napcat_client = old_client
+        assert result['success'] is True
+        assert fake.private_calls == [('534612161', f'file://{doc.resolve()}', doc.name)]
+
 
 def test_group_media_directives_are_sent_as_image_segments():
     with tempfile.TemporaryDirectory() as td:
@@ -175,6 +194,7 @@ if __name__ == '__main__':
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
     test_group_media_caption_is_dropped_for_pure_image_format()
     test_private_media_directives_are_sent_as_image_segments()
+    test_private_file_upload_uses_napcat_file_uri()
     print('OK: outbound MEDIA directives verified')
 
 

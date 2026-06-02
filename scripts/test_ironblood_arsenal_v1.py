@@ -296,13 +296,13 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
         (chronicle_dir / '铁血编年史_2015-2024版.md').write_text('2024', encoding='utf-8')
         (chronicle_dir / '铁血编年史_2015-2025版.md').write_text('2025', encoding='utf-8')
 
-        def send_file(user_id, segments, **kwargs):
-            calls.setdefault('files', []).append((str(user_id), list(segments), dict(kwargs)))
+        def send_file(user_id, file_path, **kwargs):
+            calls.setdefault('files', []).append((str(user_id), Path(file_path), dict(kwargs)))
             return {'success': True}
 
         with Patch(ironblood_arsenal, 'CREED_DIR', creed_dir), \
              Patch(ironblood_arsenal, 'CHRONICLE_DIR', chronicle_dir), \
-             Patch(ironblood_arsenal, 'send_private_segments', send_file):
+             Patch(ironblood_arsenal, 'send_private_file', send_file):
             menu = assert_handled(route('7'), '【军团信条目录】')
             assert '1. 铁血信条 一 总篇' in menu, menu
             assert '2. 铁血信条 二 委员会决策' in menu, menu
@@ -312,13 +312,13 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
             reply = assert_handled(route('1'), '已发送：铁血信条 一 总篇')
             assert reply.count('已发送') == 1, reply
             assert calls['files'][0][0] == '10001'
-            assert calls['files'][0][1][0]['type'] == 'file'
-            assert calls['files'][0][1][0]['data']['file'].endswith('铁血信条_一_总篇.md')
+            assert calls['files'][0][1].name == '铁血信条_一_总篇.md'
+            assert calls['files'][0][2]['name'] == '铁血信条_一_总篇.md'
 
             assert_handled(route('#'), '军团服务')
             chronicle = assert_handled(route('8'), '已发送：铁血编年史 2015-2025版')
             assert '2015-2024版' not in chronicle, chronicle
-            assert calls['files'][1][1][0]['data']['file'].endswith('铁血编年史_2015-2025版.md')
+            assert calls['files'][1][1].name == '铁血编年史_2015-2025版.md'
 
 
 def test_private_merit_menu_is_fixed_three_item_list():

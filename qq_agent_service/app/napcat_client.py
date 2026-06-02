@@ -76,6 +76,9 @@ class NapCatClientService:
     def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
         return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': list(segments or [])})
 
+    def upload_private_file(self, user_id: str | int, file_path: str, name: str) -> dict[str, Any]:
+        return self.call_api('upload_private_file', {'user_id': int(user_id), 'file': str(file_path or ''), 'name': str(name or '')}, timeout=30)
+
     def set_input_status(self, user_id: str | int, event_type: int = 1) -> dict[str, Any]:
         return self.call_api('set_input_status', {'user_id': int(user_id), 'event_type': int(event_type)}, timeout=3)
 

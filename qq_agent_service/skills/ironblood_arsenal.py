@@ -7,7 +7,7 @@ from typing import Any
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, wotb_binding
 from qq_agent_service.app.manager_core import get_help_reply
-from qq_agent_service.app.outbound_service import send_private_reply, send_private_segments
+from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
@@ -205,12 +205,7 @@ def _merit_qa_detail(text: str) -> str:
 def _send_private_file_path(user_id: str, path: Path, *, dry_run: bool, source: str) -> dict[str, Any]:
     if dry_run:
         return {'success': True, 'dry_run': True, 'file_path': str(path)}
-    return send_private_segments(
-        user_id,
-        [{'type': 'file', 'data': {'file': str(path), 'name': path.name}}],
-        source=source,
-        context={'file_path': str(path)},
-    )
+    return send_private_file(user_id, path, name=path.name, source=source, context={'file_path': str(path)})
 
 
 def _file_reply(user_id: str, path: Path | None, ctx: dict[str, Any], *, source: str) -> dict[str, Any]:
