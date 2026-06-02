@@ -242,6 +242,14 @@ def test_private_default_menu_and_qqma_passthrough():
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             reply, events = router.handle_message('private', '10001', '', '随便说点', message_id='m1', debug_skip_rate_limit=True, dry_run=True)
             assert '军团服务' in reply
+            assert reply.startswith('你好呀！我是Alyx，你的军团助手~\n有什么需要帮忙？\n\n')
+            assert '\n\n【军团服务】\n' in reply
+            assert '\n\n【军团小游戏】\n' in reply
+            assert '\n\n【军团QA】\n' in reply
+            assert reply.count('【军团服务】') == 1
+            assert reply.count('【军团小游戏】') == 1
+            assert reply.count('【军团QA】') == 1
+            assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
             assert_handled(route('3'), 'Alyx 对话模式')
