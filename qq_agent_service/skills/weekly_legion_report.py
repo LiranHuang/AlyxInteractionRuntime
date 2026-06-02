@@ -2387,9 +2387,19 @@ def _progress_for_summary(item: dict) -> str:
     return str(validation.get('detected_progress', '') or '').strip()
 
 
+def _weekly_report_group_ids(group_id: str) -> list[str]:
+    group_ids = sorted(_normalized_group_id(gid) for gid in _weekly_allowed_group_ids())
+    source_gid = _normalized_group_id(group_id)
+    if source_gid and source_gid not in group_ids:
+        group_ids.append(source_gid)
+    seen: set[str] = set()
+    return [x for x in group_ids if x and not (x in seen or seen.add(x))]
+
+
 def _weekly_group_memory_window(week_id: str, group_id: str, *, days: int = 7) -> dict[str, Any]:
     root = get_qqmanager_group_memory_root()
     gid = _normalized_group_id(group_id)
+    report_group_ids = _weekly_report_group_ids(gid)
     today = datetime.now(timezone.utc).date()
     try:
         year_text, week_text = str(week_id or '').split('-W', 1)
@@ -2399,17 +2409,29 @@ def _weekly_group_memory_window(week_id: str, group_id: str, *, days: int = 7) -
         end_date = today - timedelta(days=1)
     start_date = end_date - timedelta(days=max(1, int(days)) - 1)
     files: list[str] = []
+    groups: list[dict[str, Any]] = []
+    files_by_group: dict[str, list[str]] = {report_gid: [] for report_gid in report_group_ids}
     day = start_date
     while day <= end_date:
-        p = root / f'group_memory_{gid}_{day.isoformat()}.md'
-        if p.exists():
-            files.append(str(p))
+        for report_gid in report_group_ids:
+            p = root / f'group_memory_{report_gid}_{day.isoformat()}.md'
+            if p.exists():
+                path = str(p)
+                files.append(path)
+                files_by_group.setdefault(report_gid, []).append(path)
         day += timedelta(days=1)
+    for report_gid in report_group_ids:
+        groups.append({
+            'group_id': report_gid,
+            'files': files_by_group.get(report_gid, []),
+        })
     return {
         'group_id': gid,
+        'group_ids': report_group_ids,
         'root': str(root),
         'start_date': start_date.isoformat(),
         'end_date': end_date.isoformat(),
+        'groups': groups,
         'files': files,
     }
 
@@ -2442,12 +2464,17 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
         'request_type': 'weekly_report_qqma_group_memory_topics_v2',
         'week_id': week_id,
         'source_group_id': group_id,
+        'group_memory_scope': 'all_weekly_report_groups',
+        'group_memory_group_ids': list(memory_window.get('group_ids') or []),
         'subgroups': list(grouped.values()),
         'group_memory_topic_request': {
-            'scope': 'previous_week_group_memory',
+            'scope': 'previous_week_all_weekly_report_group_memory',
+            'group_ids': list(memory_window.get('group_ids') or []),
+            'source_group_id': memory_window['group_id'],
             'group_memory_root': memory_window['root'],
             'start_date': memory_window['start_date'],
             'end_date': memory_window['end_date'],
+            'groups': list(memory_window.get('groups') or []),
             'files': memory_window['files'],
             'required': True,
             'owner': 'qqma',
@@ -2488,7 +2515,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
     content = (
         '请使用可用图片分析能力读取 weekly_collage_path 指向的周报长图，并结合结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
         '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
-        'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
+        'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；必须覆盖其中 group_ids/groups 列出的所有军团群，不要只读取 source_group_id 单一群；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
         '排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。标题用"一、分团进度" "二、第一贡献" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。第一贡献行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
@@ -2516,9 +2543,11 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         'knowledge_context': [],
         'group_memory_context': {
             'group_id': _normalized_group_id(group_id),
+            'group_ids': list(memory_window.get('group_ids') or []),
+            'groups': list(memory_window.get('groups') or []),
             'path': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
             'address': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
-            'status': 'previous_week_window',
+            'status': 'previous_week_all_weekly_report_group_window',
         },
     }
     submitted_after_ms = int(time.time() * 1000)

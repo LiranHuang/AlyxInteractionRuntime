@@ -338,14 +338,18 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         memory_root = root / 'group_memory'
         memory_root.mkdir()
         (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
+        (memory_root / 'group_memory_894271601_2026-05-10.md').write_text('- external group hot event\n', encoding='utf-8')
+        (memory_root / 'group_memory_469117293_2026-05-10.md').write_text('- cadre group hot event\n', encoding='utf-8')
         original_state = weekly.STATE_BASE
         original_memory_root = weekly.get_qqmanager_group_memory_root
+        original_allowed_groups = weekly._weekly_allowed_group_ids
         original_generate = weekly.generate_model_reply
         original_processed_path = weekly.PROCESSED_MESSAGES_PATH
         try:
             weekly.STATE_BASE = root / 'state'
             weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
             weekly.get_qqmanager_group_memory_root = lambda: memory_root
+            weekly._weekly_allowed_group_ids = lambda: {'111840729', '894271601', '469117293'}
             captured = {}
             def fake_generate(payload, timeout_seconds):
                 captured['payload'] = payload
@@ -357,15 +361,27 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                 assert '上周热点事件总结' in payload['content']
                 assert 'hot_events_summary' in payload['content']
                 assert '不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选' in payload['content']
+                assert '不要只读取 source_group_id 单一群' in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
+                assert payload['group_memory_context']['status'] == 'previous_week_all_weekly_report_group_window'
+                assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
+                assert len(payload['group_memory_context']['groups']) == 3
                 assert payload['source_facts'][1]['type'] == 'group_memory_topic_request'
                 structured = payload['source_facts'][0]['data']
                 assert structured['request_type'] == 'weekly_report_qqma_group_memory_topics_v2'
+                assert structured['group_memory_scope'] == 'all_weekly_report_groups'
+                assert structured['group_memory_group_ids'] == ['111840729', '469117293', '894271601']
                 assert 'hot_events' not in structured
                 topic_request = structured['group_memory_topic_request']
+                assert topic_request['scope'] == 'previous_week_all_weekly_report_group_memory'
+                assert topic_request['scope'] != 'previous_week_group_memory'
                 assert topic_request['required'] is True
                 assert topic_request['owner'] == 'qqma'
                 assert str(memory_root) == topic_request['group_memory_root']
+                assert topic_request['group_ids'] == ['111840729', '469117293', '894271601']
+                assert len(topic_request['groups']) == 3
+                assert len(topic_request['files']) == 3
+                assert not all('group_memory_111840729_' in p for p in topic_request['files'])
                 return {'reply': json.dumps({
                     'report_text': '本周汇报：各分团进度如下。\n上周热点：群里完成了战术复盘。',
                     'subgroups': [],
@@ -378,6 +394,7 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         finally:
             weekly.STATE_BASE = original_state
             weekly.get_qqmanager_group_memory_root = original_memory_root
+            weekly._weekly_allowed_group_ids = original_allowed_groups
             weekly.generate_model_reply = original_generate
             weekly.PROCESSED_MESSAGES_PATH = original_processed_path
         assert result['ok'] is True
