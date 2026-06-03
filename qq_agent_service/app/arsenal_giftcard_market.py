@@ -27,11 +27,11 @@ PRICE_PATTERNS = (
 
 DEFAULT_SOURCES: tuple[dict[str, Any], ...] = (
     {
-        'source_id': 'taobao_appstore_100_search',
+        'source_id': 'taobao_microsoft_xbox_100_search',
         'platform': 'taobao',
-        'card_type': 'App Store',
+        'card_type': 'Microsoft/Xbox',
         'face_value_cny': 100,
-        'source_url': 'https://s.taobao.com/search?q=App%20Store%20100%20%E7%A4%BC%E5%93%81%E5%8D%A1',
+        'source_url': 'https://s.taobao.com/search?q=Microsoft%20Xbox%20100%20%E7%A4%BC%E5%93%81%E5%8D%A1',
         'seller_name_masked': '淘宝搜索低价区',
         'seller_risk_level': 'medium',
         'usable_for_pricing': False,
@@ -39,11 +39,11 @@ DEFAULT_SOURCES: tuple[dict[str, Any], ...] = (
         'notes': '联网抓取搜索页最低候选价；若触发登录/验证码则标记 blocked，仅供 master 人工确认。',
     },
     {
-        'source_id': 'taobao_appstore_200_search',
+        'source_id': 'taobao_microsoft_xbox_200_search',
         'platform': 'taobao',
-        'card_type': 'App Store',
+        'card_type': 'Microsoft/Xbox',
         'face_value_cny': 200,
-        'source_url': 'https://s.taobao.com/search?q=App%20Store%20200%20%E7%A4%BC%E5%93%81%E5%8D%A1',
+        'source_url': 'https://s.taobao.com/search?q=Microsoft%20Xbox%20200%20%E7%A4%BC%E5%93%81%E5%8D%A1',
         'seller_name_masked': '淘宝搜索低价区',
         'seller_risk_level': 'medium',
         'usable_for_pricing': False,
@@ -51,6 +51,9 @@ DEFAULT_SOURCES: tuple[dict[str, Any], ...] = (
         'notes': '联网抓取搜索页最低候选价；若触发登录/验证码则标记 blocked，仅供 master 人工确认。',
     },
 )
+
+LEGACY_DEFAULT_SOURCE_IDS = {'taobao_appstore_100_search', 'taobao_appstore_200_search'}
+ALLOWED_CARD_TYPES = {'microsoft/xbox', 'microsoft', 'xbox'}
 
 
 class GiftcardMarketLock:
@@ -105,6 +108,13 @@ def ensure_sources() -> None:
     with GiftcardMarketLock():
         if not SOURCES_PATH.exists():
             _write_json(SOURCES_PATH, _default_sources_payload())
+            return
+        data = _read_json(SOURCES_PATH, _default_sources_payload())
+        sources = data.get('sources') if isinstance(data.get('sources'), list) else []
+        source_ids = {str(row.get('source_id') or '').strip() for row in sources if isinstance(row, dict)}
+        if source_ids == LEGACY_DEFAULT_SOURCE_IDS:
+            _write_json(SOURCES_PATH, _default_sources_payload())
+            _write_json(MARKET_PATH, _empty_market())
 
 
 def load_sources(*, enabled_only: bool = True) -> list[dict[str, Any]]:
@@ -119,6 +129,8 @@ def load_sources(*, enabled_only: bool = True) -> list[dict[str, Any]]:
         row = dict(item)
         source_id = str(row.get('source_id') or '').strip()
         if not source_id or source_id in seen:
+            continue
+        if str(row.get('card_type') or '').strip().lower() not in ALLOWED_CARD_TYPES:
             continue
         if enabled_only and not bool(row.get('enabled', True)):
             continue

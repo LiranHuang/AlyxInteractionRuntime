@@ -167,9 +167,9 @@ def test_giftcard_market_is_master_only_and_not_main_menu():
             'updated_at': '2026-06-03T00:00:00+08:00',
             'sources': [
                 {
-                    'source_id': 'unit_appstore_100',
+                    'source_id': 'unit_microsoft_xbox_100',
                     'platform': 'unit',
-                    'card_type': 'App Store',
+                    'card_type': 'Microsoft/Xbox',
                     'face_value_cny': 100,
                     'source_url': 'https://example.test/card',
                     'seller_name_masked': '单测源',
@@ -184,7 +184,7 @@ def test_giftcard_market_is_master_only_and_not_main_menu():
 
         def fetch(url, *, timeout_seconds=6):
             assert url == 'https://example.test/card'
-            return '<html>App Store 100 礼品卡 ￥92.50</html>'
+            return '<html>Microsoft Xbox 100 礼品卡 ￥92.50</html>'
 
         with Patch(arsenal_giftcard_market, '_fetch_text', fetch), \
              Patch(ironblood_arsenal, 'is_system_master', lambda user_id: str(user_id or '') == '534612161'):
@@ -192,9 +192,9 @@ def test_giftcard_market_is_master_only_and_not_main_menu():
             assert '候选价' not in denied, denied
             assert_handled(route('刷新礼品卡比价', user_id='534612161'), '候选 1，阻塞 0')
             report = assert_handled(route('礼品卡比价', user_id='534612161'), '【礼品卡联网比价｜master】')
-            assert 'unit｜App Store｜面值¥100｜候选¥92.50'.replace('92.50', '92.5') in report, report
+            assert 'unit｜Microsoft/Xbox｜面值¥100｜候选¥92.50'.replace('92.50', '92.5') in report, report
             assert '只给 master 做采购成本参考' in report, report
-            sources_reply = assert_handled(route('礼品卡比价源', user_id='534612161'), 'unit_appstore_100')
+            sources_reply = assert_handled(route('礼品卡比价源', user_id='534612161'), 'unit_microsoft_xbox_100')
             assert str(arsenal_giftcard_market.SOURCES_PATH) in sources_reply, sources_reply
             group_report = assert_handled(route('礼品卡比价', user_id='534612161', scene='group', group_id='1072756612'), '【礼品卡联网比价｜master】')
             assert '只给 master 做采购成本参考' in group_report, group_report
@@ -218,9 +218,9 @@ def test_master_order_detail_includes_giftcard_cost_hint():
             'updated_at': '2026-06-03T00:00:00+08:00',
             'candidates': [
                 {
-                    'source_id': 'unit_appstore_100',
+                    'source_id': 'unit_microsoft_xbox_100',
                     'platform': 'unit',
-                    'card_type': 'App Store',
+                    'card_type': 'Microsoft/Xbox',
                     'face_value_cny': 100,
                     'market_price_cny': 92.5,
                     'discount_rate': 0.925,
@@ -236,8 +236,60 @@ def test_master_order_detail_includes_giftcard_cost_hint():
         order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
         detail = ironblood_arsenal._order_detail(order, include_master_actions=True)
         assert '礼品卡参考成本：' in detail, detail
-        assert 'unit App Store 面值¥100 候选¥92.5 风险medium' in detail, detail
+        assert 'unit Microsoft/Xbox 面值¥100 候选¥92.5 风险medium' in detail, detail
         assert 'master可用指令：' in detail, detail
+
+
+def test_giftcard_default_sources_are_microsoft_xbox_only():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        sources = arsenal_giftcard_market.load_sources(enabled_only=False)
+        assert sources, sources
+        assert all(row.get('card_type') == 'Microsoft/Xbox' for row in sources), sources
+        assert not any('App Store' in json.dumps(row, ensure_ascii=False) for row in sources), sources
+
+
+def test_legacy_appstore_default_sources_migrate_to_microsoft_xbox():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        legacy = {
+            'version': 1,
+            'updated_at': '2026-06-03T00:00:00+08:00',
+            'sources': [
+                {'source_id': 'taobao_appstore_100_search', 'platform': 'taobao', 'card_type': 'App Store', 'face_value_cny': 100, 'enabled': True},
+                {'source_id': 'taobao_appstore_200_search', 'platform': 'taobao', 'card_type': 'App Store', 'face_value_cny': 200, 'enabled': True},
+            ],
+        }
+        stale_market = {
+            'version': 1,
+            'updated_at': '2026-06-03T00:00:00+08:00',
+            'candidates': [{'source_id': 'taobao_appstore_100_search', 'card_type': 'App Store'}],
+            'blocked_sources': [],
+        }
+        arsenal_giftcard_market.SOURCES_PATH.write_text(json.dumps(legacy, ensure_ascii=False), encoding='utf-8')
+        arsenal_giftcard_market.MARKET_PATH.write_text(json.dumps(stale_market, ensure_ascii=False), encoding='utf-8')
+        sources = arsenal_giftcard_market.load_sources(enabled_only=False)
+        assert {row.get('source_id') for row in sources} == {'taobao_microsoft_xbox_100_search', 'taobao_microsoft_xbox_200_search'}, sources
+        assert all(row.get('card_type') == 'Microsoft/Xbox' for row in sources), sources
+        market = arsenal_giftcard_market.load_market()
+        assert market.get('candidates') == [], market
+
+
+def test_non_microsoft_xbox_custom_sources_are_ignored_not_overwritten():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        custom = {
+            'version': 1,
+            'updated_at': '2026-06-03T00:00:00+08:00',
+            'sources': [
+                {'source_id': 'custom_appstore_audit_source', 'platform': 'unit', 'card_type': 'App Store', 'face_value_cny': 100, 'enabled': True},
+            ],
+        }
+        arsenal_giftcard_market.SOURCES_PATH.write_text(json.dumps(custom, ensure_ascii=False), encoding='utf-8')
+        sources = arsenal_giftcard_market.load_sources(enabled_only=False)
+        assert sources == [], sources
+        raw = json.loads(arsenal_giftcard_market.SOURCES_PATH.read_text(encoding='utf-8'))
+        assert raw == custom, raw
 
 
 def test_payment_reply_uses_configured_qr_image_paths():
@@ -518,6 +570,9 @@ if __name__ == '__main__':
     test_non_master_order_detail_does_not_show_master_commands()
     test_giftcard_market_is_master_only_and_not_main_menu()
     test_master_order_detail_includes_giftcard_cost_hint()
+    test_giftcard_default_sources_are_microsoft_xbox_only()
+    test_legacy_appstore_default_sources_migrate_to_microsoft_xbox()
+    test_non_microsoft_xbox_custom_sources_are_ignored_not_overwritten()
     test_payment_reply_uses_configured_qr_image_paths()
     test_master_confirm_complete_clears_credentials_and_deducts_merit()
     test_group_intent_only_prompts_private_chat()
