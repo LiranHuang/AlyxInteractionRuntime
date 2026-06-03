@@ -6,7 +6,8 @@ from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, wotb_binding
-from qq_agent_service.app.outbound_service import send_private_forward_text, send_private_reply
+from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
+from qq_agent_service.skills import merit_system
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
@@ -35,15 +36,16 @@ def private_main_menu_reply() -> str:
         '有什么需要帮助喵？\n\n'
         '【军团服务】\n'
         '1. Alyx对话/养成\n'
-        '2. WOTB战绩查询\n\n'
+        '2. WOTB战绩查询\n'
+        '3. 猫猫士多店\n\n'
         '【军团小游戏】\n'
-        '3. 铁血农场\n'
-        '4. 牛牛决斗\n'
-        '5. 末日生存\n\n'
+        '4. 铁血农场\n'
+        '5. 牛牛决斗\n'
+        '6. 末日生存\n\n'
         '【军团QA】\n'
-        '6. 军团信条\n'
-        '7. 军团编年史\n'
-        '8. 军团功勋系统\n\n'
+        '7. 军团信条\n'
+        '8. 军团编年史\n'
+        '9. 军团功勋系统\n\n'
         '回复数字使用服务\n'
         '回复#返回当前主菜单'
     )
@@ -201,11 +203,9 @@ def _merit_qa_detail(text: str) -> str:
 
 
 def _send_private_document(user_id: str, path: Path, *, dry_run: bool, source: str) -> dict[str, Any]:
-    title = _document_title(path)
     if dry_run:
-        return {'success': True, 'dry_run': True, 'file_path': str(path), 'title': title}
-    text = path.read_text(encoding='utf-8', errors='replace')
-    return send_private_forward_text(user_id, title, text, source=source, context={'file_path': str(path), 'title': title})
+        return {'success': True, 'dry_run': True, 'file_path': str(path), 'file_name': path.name}
+    return send_private_file(user_id, path, name=path.name, source=source, context={'file_path': str(path), 'title': _document_title(path)})
 
 
 def _file_reply(user_id: str, path: Path | None, ctx: dict[str, Any], *, source: str) -> dict[str, Any]:
@@ -231,6 +231,13 @@ def _enter_qqma_chat(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
         }
     _set_session(user_id, 'qqma_chat')
     return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n可发送 我的好感度 查看关系进度。\n【回复 # 返回主菜单】', 'action': 'main_menu_qqma'}
+
+
+def _cat_store_reply(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
+    routed = merit_system.try_handle('猫猫士多店', {**ctx, 'user_id': user_id})
+    if isinstance(routed, dict) and routed.get('handled') and str(routed.get('reply') or '').strip():
+        return {'handled': True, 'reply': str(routed.get('reply') or ''), 'action': 'main_menu_cat_store'}
+    return {'handled': True, 'reply': '猫猫士多店暂时不可用喵。', 'action': 'main_menu_cat_store_unavailable'}
 
 
 def _display_name(ctx: dict[str, Any], user_id: str) -> str:
@@ -570,17 +577,19 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text == '1':
         return _enter_qqma_chat(ctx, user_id)
     if text == '3':
-        return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
+        return _cat_store_reply(ctx, user_id)
     if text == '4':
+        return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
+    if text == '5':
         return {'handled': True, 'reply': '牛牛决斗请发送“牛牛帮助”。', 'action': 'main_menu_niuniu'}
-    if text == '5' or text in {'末日', '末日生存'}:
+    if text == '6' or text in {'末日', '末日生存'}:
         return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
-    if text == '6':
+    if text == '7':
         _set_session(user_id, 'creed_menu')
         return {'handled': True, 'reply': _creed_menu_reply(), 'action': 'main_menu_creed'}
-    if text == '7':
-        return _file_reply(user_id, _latest_chronicle_document(), ctx, source='main_menu_chronicle_file')
     if text == '8':
+        return _file_reply(user_id, _latest_chronicle_document(), ctx, source='main_menu_chronicle_file')
+    if text == '9':
         _set_session(user_id, 'merit_qa_menu')
         return {'handled': True, 'reply': _merit_qa_menu_reply(), 'action': 'main_menu_merit'}
     return None
