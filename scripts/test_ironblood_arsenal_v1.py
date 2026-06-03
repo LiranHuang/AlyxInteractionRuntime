@@ -196,6 +196,14 @@ def test_giftcard_market_is_master_only_and_not_main_menu():
             assert '只给 master 做采购成本参考' in report, report
             sources_reply = assert_handled(route('礼品卡比价源', user_id='534612161'), 'unit_appstore_100')
             assert str(arsenal_giftcard_market.SOURCES_PATH) in sources_reply, sources_reply
+            group_report = assert_handled(route('礼品卡比价', user_id='534612161', scene='group', group_id='1072756612'), '【礼品卡联网比价｜master】')
+            assert '只给 master 做采购成本参考' in group_report, group_report
+            group_denied = assert_handled(route('礼品卡比价', user_id='10001', scene='group', group_id='1072756612'), '仅限 system master')
+            assert '候选价' not in group_denied, group_denied
+            group_safety = assert_handled(route('军火库', user_id='534612161', scene='group', group_id='1072756612'), '只支持私聊')
+            assert group_safety.startswith('铁血军火库涉及付款'), group_safety
+            group_order = assert_handled(route('军火库订单', user_id='534612161', scene='group', group_id='1072756612'), '只支持私聊')
+            assert '待处理订单' not in group_order, group_order
 
         menu = ironblood_arsenal.private_main_menu_reply()
         assert '礼品卡' not in menu, menu

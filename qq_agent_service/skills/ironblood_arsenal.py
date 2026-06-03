@@ -10,7 +10,8 @@ from qq_agent_service.app.outbound_service import send_private_file, send_privat
 from qq_agent_service.skills import merit_system
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
-MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', '礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
+GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
+MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', *GIFTCARD_COMMANDS)
 QQMA_KNOWLEDGE_BASE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base')
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
 CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
@@ -495,18 +496,25 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
     return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
 
 
+def _handle_giftcard_market(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, Any] | None:
+    if not any(text.startswith(cmd) for cmd in GIFTCARD_COMMANDS):
+        return None
+    if not is_system_master(user_id):
+        return {'handled': True, 'reply': '礼品卡联网比价仅限 system master 使用喵。', 'action': 'arsenal_giftcard_denied'}
+    if text.startswith('刷新礼品卡比价'):
+        market = arsenal_giftcard_market.refresh_market()
+        return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report() + f"\n刷新结果：候选 {len(market.get('candidates') or [])}，阻塞 {len(market.get('blocked_sources') or [])}", 'action': 'arsenal_giftcard_refreshed'}
+    if text.startswith('礼品卡比价源'):
+        return {'handled': True, 'reply': arsenal_giftcard_market.render_sources_report(), 'action': 'arsenal_giftcard_sources'}
+    return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report(), 'action': 'arsenal_giftcard_report'}
+
+
 def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, Any] | None:
     if not any(text.startswith(cmd) for cmd in MASTER_COMMANDS):
         return None
-    if text.startswith('礼品卡比价') or text.startswith('刷新礼品卡比价'):
-        if not is_system_master(user_id):
-            return {'handled': True, 'reply': '礼品卡联网比价仅限 system master 使用喵。', 'action': 'arsenal_giftcard_denied'}
-        if text.startswith('刷新礼品卡比价'):
-            market = arsenal_giftcard_market.refresh_market()
-            return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report() + f"\n刷新结果：候选 {len(market.get('candidates') or [])}，阻塞 {len(market.get('blocked_sources') or [])}", 'action': 'arsenal_giftcard_refreshed'}
-        if text.startswith('礼品卡比价源'):
-            return {'handled': True, 'reply': arsenal_giftcard_market.render_sources_report(), 'action': 'arsenal_giftcard_sources'}
-        return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report(), 'action': 'arsenal_giftcard_report'}
+    giftcard = _handle_giftcard_market(text, ctx, user_id)
+    if giftcard:
+        return giftcard
     if not is_deputy_or_above(user_id):
         return {'handled': True, 'reply': '铁血军火库订单管理仅限副团长及以上使用喵。', 'action': 'arsenal_master_denied'}
     if text == '军火库订单':
@@ -565,6 +573,9 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if not user_id:
         return None
     if scene == 'group':
+        giftcard = _handle_giftcard_market(text, ctx, user_id)
+        if giftcard:
+            return giftcard
         if any(word in text for word in TRIGGER_WORDS):
             return {'handled': True, 'reply': _group_safety_reply(), 'action': 'arsenal_group_safety'}
         return None
