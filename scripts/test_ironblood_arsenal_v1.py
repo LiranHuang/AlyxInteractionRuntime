@@ -204,6 +204,10 @@ def test_giftcard_market_is_master_only_and_not_main_menu():
             assert group_safety.startswith('铁血军火库涉及付款'), group_safety
             group_order = assert_handled(route('军火库订单', user_id='534612161', scene='group', group_id='1072756612'), '只支持私聊')
             assert '待处理订单' not in group_order, group_order
+            manual_recorded = assert_handled(route('记录礼品卡比价 100 91.8 淘宝人工确认', user_id='534612161', scene='group', group_id='1072756612'), '已记录礼品卡人工报价')
+            assert '候选 1' in manual_recorded, manual_recorded
+            manual_report = assert_handled(route('礼品卡比价', user_id='534612161', scene='group', group_id='1072756612'), '淘宝人工确认｜App Store｜面值¥100｜候选¥91.8')
+            assert '只给 master 做采购成本参考' in manual_report, manual_report
 
         menu = ironblood_arsenal.private_main_menu_reply()
         assert '礼品卡' not in menu, menu

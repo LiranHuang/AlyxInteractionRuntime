@@ -10,7 +10,7 @@ from qq_agent_service.app.outbound_service import send_private_file, send_privat
 from qq_agent_service.skills import merit_system
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
-GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
+GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源', '记录礼品卡比价', '设置礼品卡比价', '录入礼品卡比价')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', *GIFTCARD_COMMANDS)
 QQMA_KNOWLEDGE_BASE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base')
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
@@ -501,6 +501,20 @@ def _handle_giftcard_market(text: str, ctx: dict[str, Any], user_id: str) -> dic
         return None
     if not is_system_master(user_id):
         return {'handled': True, 'reply': '礼品卡联网比价仅限 system master 使用喵。', 'action': 'arsenal_giftcard_denied'}
+    manual_match = re.match(r'^(?:记录|设置|录入)礼品卡比价\s+([0-9]+(?:\.[0-9]{1,2})?)\s+([0-9]+(?:\.[0-9]{1,2})?)(?:\s+(.+))?$', text)
+    if manual_match:
+        face, price, note = manual_match.group(1), manual_match.group(2), (manual_match.group(3) or '').strip()
+        row = arsenal_giftcard_market.upsert_manual_quote(face_value_cny=float(face), market_price_cny=float(price), platform=note or 'master手动录入')
+        market = arsenal_giftcard_market.refresh_market(include_network=False)
+        return {
+            'handled': True,
+            'reply': (
+                f"已记录礼品卡人工报价：{row.get('card_type')} 面值¥{arsenal_giftcard_market._money(row.get('face_value_cny'))} "
+                f"候选¥{arsenal_giftcard_market._money(row.get('static_price_cny'))}\n"
+                f"刷新结果：候选 {len(market.get('candidates') or [])}，阻塞 {len(market.get('blocked_sources') or [])}"
+            ),
+            'action': 'arsenal_giftcard_manual_quote_recorded',
+        }
     if text.startswith('刷新礼品卡比价'):
         market = arsenal_giftcard_market.refresh_market()
         return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report() + f"\n刷新结果：候选 {len(market.get('candidates') or [])}，阻塞 {len(market.get('blocked_sources') or [])}", 'action': 'arsenal_giftcard_refreshed'}
