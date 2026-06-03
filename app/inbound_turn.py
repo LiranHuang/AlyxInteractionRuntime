@@ -113,8 +113,17 @@ def build_inbound_turn(envelope: dict[str, Any], body: dict[str, Any], bridge_cf
     mentioned = bool(scene == 'private' or qq_at_segment_hit or textual_bot_mention_hit)
     media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
     has_inbound_image = bool(media.get('images') or [])
+    has_inbound_file = bool(media.get('files') or []) or any(isinstance(seg, dict) and seg.get('type') == 'file' for seg in message_segments)
+    has_inbound_audio = bool(media.get('audio') or []) or any(isinstance(seg, dict) and seg.get('type') in {'record', 'voice', 'audio'} for seg in message_segments)
     if mentioned and not str(clean_content or '').strip():
-        clean_content = '请看这张图片' if scene == 'private' and has_inbound_image else 'help'
+        if scene == 'private' and has_inbound_image:
+            clean_content = '请看这张图片'
+        elif scene == 'private' and has_inbound_file:
+            clean_content = '请看这个文件'
+        elif scene == 'private' and has_inbound_audio:
+            clean_content = '请听这段语音'
+        else:
+            clean_content = ''
 
     user_id = str(user_ref.get('id') or '')
     group_id = str(conversation_ref.get('id') or '') if scene == 'group' else ''

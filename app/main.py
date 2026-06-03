@@ -358,7 +358,7 @@ def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: 
     has_audio = bool(media_obj.get('audio')) or any(isinstance(seg, dict) and seg.get('type') in {'record', 'voice', 'audio'} for seg in segments)
     if has_audio:
         return '请听这段语音'
-    return 'help'
+    return ''
 
 
 def _today_in_tz(tz_name: str) -> str:
@@ -1574,6 +1574,15 @@ async def napcat_webhook(request: Request):
         'current_text': str(clean_content or '')[:300],
         'current_text_chars': len(str(clean_content or '')),
     })
+    if mentioned and not str(clean_content or '').strip():
+        audit('empty_mentioned_message_suppressed', {
+            'scene': scene,
+            'message_id': str(envelope.get('message_id', '') or ''),
+            'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
+            'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
+            'mention_source': mention_source,
+        })
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'empty_mentioned_message'})
     user_id = envelope.get('user_ref', {}).get('id') or ''
     group_id = envelope.get('conversation_ref', {}).get('id') if scene == 'group' else ''
     display_name = ((envelope.get('user_ref') or {}).get('display_name') if isinstance(envelope.get('user_ref'), dict) else '') or user_id

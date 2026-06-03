@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.main import _mentioned_empty_message_prompt
+from app.inbound_turn import build_inbound_turn
 from qq_agent_service.app import router
 
 
@@ -10,8 +11,27 @@ def test_empty_mentioned_image_message_gets_image_prompt() -> None:
     assert _mentioned_empty_message_prompt(segments, media) == '请看这张图片'
 
 
-def test_empty_mentioned_textless_message_still_gets_help() -> None:
-    assert _mentioned_empty_message_prompt([], {'images': [], 'audio': [], 'files': []}) == 'help'
+def test_empty_mentioned_textless_message_stays_silent() -> None:
+    assert _mentioned_empty_message_prompt([], {'images': [], 'audio': [], 'files': []}) == ''
+
+
+def test_inbound_turn_empty_text_does_not_create_help_request() -> None:
+    turn = build_inbound_turn(
+        {
+            'channel': {'scene': 'private'},
+            'content': {'text': ''},
+            'account_ref': {'self_id': '2267236706'},
+            'user_ref': {'id': '10001'},
+            'conversation_ref': {'id': '10001'},
+            'media': {'images': [], 'audio': [], 'files': []},
+            'message_segments': [],
+            'message_id': 'empty-private',
+        },
+        {},
+        {'trigger': {'self_id': '2267236706'}},
+    )
+    assert turn['clean_content'] == ''
+    assert turn['clean_content'] != 'help'
 
 
 def test_private_rate_limit_uses_composition_interval() -> None:
@@ -40,6 +60,7 @@ def test_private_rate_limit_uses_composition_interval() -> None:
 
 if __name__ == '__main__':
     test_empty_mentioned_image_message_gets_image_prompt()
-    test_empty_mentioned_textless_message_still_gets_help()
+    test_empty_mentioned_textless_message_stays_silent()
+    test_inbound_turn_empty_text_does_not_create_help_request()
     test_private_rate_limit_uses_composition_interval()
     print('OK: multi-message image normalization verified')
