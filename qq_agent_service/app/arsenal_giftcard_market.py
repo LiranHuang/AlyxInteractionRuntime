@@ -193,71 +193,12 @@ def _candidate_row(source: dict[str, Any], price: float, checked_at: str) -> dic
     }
 
 
-def _is_manual_source(source: dict[str, Any]) -> bool:
-    return str(source.get('source_type') or source.get('platform') or '').strip().lower() in {'manual', 'manual_quote'}
-
-
-def upsert_manual_quote(*, face_value_cny: float, market_price_cny: float, card_type: str = 'App Store', platform: str = 'manual', notes: str = '') -> dict[str, Any]:
-    face = round(float(face_value_cny or 0), 2)
-    price = round(float(market_price_cny or 0), 2)
-    if face <= 0 or price <= 0:
-        raise ValueError('face_value_cny and market_price_cny must be positive')
-    source_id = f'manual_{re.sub(r"[^a-z0-9]+", "_", str(card_type or "card").lower()).strip("_")}_{_money(face)}'
-    row = {
-        'source_id': source_id,
-        'source_type': 'manual_quote',
-        'platform': str(platform or 'manual').strip() or 'manual',
-        'card_type': str(card_type or 'App Store').strip() or 'App Store',
-        'face_value_cny': face,
-        'static_price_cny': price,
-        'seller_name_masked': str(platform or 'master手动录入').strip() or 'master手动录入',
-        'seller_risk_level': 'medium',
-        'usable_for_pricing': False,
-        'enabled': True,
-        'notes': str(notes or 'master 手动登录/人工确认后录入；仅供成本参考，不自动采购。'),
-        'updated_at': beijing_iso(),
-    }
-    with GiftcardMarketLock():
-        data = _read_json(SOURCES_PATH, _default_sources_payload())
-        sources = data.get('sources') if isinstance(data.get('sources'), list) else []
-        replaced = False
-        next_sources: list[dict[str, Any]] = []
-        for item in sources:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get('source_id') or '').strip() == source_id:
-                next_sources.append(row)
-                replaced = True
-            else:
-                next_sources.append(item)
-        if not replaced:
-            next_sources.append(row)
-        data['version'] = 1
-        data['sources'] = next_sources
-        data['updated_at'] = beijing_iso()
-        _write_json(SOURCES_PATH, data)
-    audit('arsenal_giftcard_manual_quote_upserted', source_id=source_id, face_value_cny=face, market_price_cny=price)
-    return row
-
-
-def refresh_market(*, fetcher=None, timeout_seconds: int = 6, include_network: bool = True) -> dict[str, Any]:
+def refresh_market(*, fetcher=None, timeout_seconds: int = 6) -> dict[str, Any]:
     checked_at = beijing_iso()
     candidates: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
     fetch = fetcher or _fetch_text
     for source in load_sources(enabled_only=True):
-        if _is_manual_source(source):
-            try:
-                price = float(source.get('static_price_cny') or source.get('market_price_cny') or 0)
-            except Exception:
-                price = 0
-            if price <= 0:
-                blocked.append(_blocked_row(source, 'manual_price_missing', checked_at))
-                continue
-            candidates.append(_candidate_row(source, price, checked_at))
-            continue
-        if not include_network:
-            continue
         url = str(source.get('source_url') or '').strip()
         if not url:
             blocked.append(_blocked_row(source, 'missing_source_url', checked_at))
@@ -328,10 +269,7 @@ def render_sources_report() -> str:
         return '\n'.join(lines)
     for idx, row in enumerate(sources, start=1):
         enabled = '启用' if bool(row.get('enabled', True)) else '停用'
-        price = ''
-        if _is_manual_source(row):
-            price = f"｜手动价¥{_money(row.get('static_price_cny') or row.get('market_price_cny'))}"
-        lines.append(f"{idx}. {row.get('source_id')}｜{row.get('platform')}｜{row.get('card_type')}｜面值¥{_money(row.get('face_value_cny'))}{price}｜{enabled}")
+        lines.append(f"{idx}. {row.get('source_id')}｜{row.get('platform')}｜{row.get('card_type')}｜面值¥{_money(row.get('face_value_cny'))}｜{enabled}")
     lines.append(f'配置文件：{SOURCES_PATH}')
     return '\n'.join(lines)
 
