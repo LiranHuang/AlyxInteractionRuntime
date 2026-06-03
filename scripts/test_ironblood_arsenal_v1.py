@@ -10,7 +10,7 @@ SERVICE_ROOT = ROOT / 'qq_agent_service'
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
-from qq_agent_service.app import arsenal_catalog, arsenal_orders
+from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders
 from qq_agent_service.skills import ironblood_arsenal
 
 
@@ -33,6 +33,9 @@ def reset_paths(root: Path) -> None:
     arsenal_catalog.ARSENAL_DIR = root
     arsenal_catalog.CATALOG_PATH = root / 'catalog.json'
     arsenal_catalog.PAYMENT_QR_PATH = root / 'payment_qr.json'
+    arsenal_giftcard_market.MARKET_PATH = root / 'giftcard_market.json'
+    arsenal_giftcard_market.SOURCES_PATH = root / 'giftcard_sources.json'
+    arsenal_giftcard_market.LOCK_PATH = root / 'giftcard_market.lock'
     arsenal_orders.ARSENAL_DIR = root
     arsenal_orders.ORDERS_PATH = root / 'orders.json'
     arsenal_orders.SESSIONS_PATH = root / 'user_sessions.json'
@@ -132,6 +135,7 @@ def test_master_notice_includes_next_order_commands():
             arsenal_orders.set_account_field(oid, '10001', 'server', 'asia')
             arsenal_orders.set_account_field(oid, '10001', 'nickname', 'LeonYellow')
             arsenal_orders.set_account_field(oid, '10001', 'login_account', 'leon@example.com')
+            arsenal_orders.set_session('10001', {'step': 'collect_password', 'order_id': oid})
             result = route('secret-password', dry_run=False)
             assert result.get('action') == 'arsenal_credentials_submitted'
             assert calls['private'], calls
@@ -150,7 +154,82 @@ def test_non_master_order_detail_does_not_show_master_commands():
         order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
         detail = ironblood_arsenal._order_detail(order)
         assert 'master可用指令：' not in detail, detail
+        assert '礼品卡参考成本' not in detail, detail
         assert '完成订单' not in detail, detail
+
+
+def test_giftcard_market_is_master_only_and_not_main_menu():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        reset_paths(root)
+        sources = {
+            'version': 1,
+            'updated_at': '2026-06-03T00:00:00+08:00',
+            'sources': [
+                {
+                    'source_id': 'unit_appstore_100',
+                    'platform': 'unit',
+                    'card_type': 'App Store',
+                    'face_value_cny': 100,
+                    'source_url': 'https://example.test/card',
+                    'seller_name_masked': '单测源',
+                    'seller_risk_level': 'medium',
+                    'usable_for_pricing': False,
+                    'enabled': True,
+                    'notes': 'unit test',
+                }
+            ],
+        }
+        arsenal_giftcard_market.SOURCES_PATH.write_text(json.dumps(sources, ensure_ascii=False), encoding='utf-8')
+
+        def fetch(url, *, timeout_seconds=6):
+            assert url == 'https://example.test/card'
+            return '<html>App Store 100 礼品卡 ￥92.50</html>'
+
+        with Patch(arsenal_giftcard_market, '_fetch_text', fetch), \
+             Patch(ironblood_arsenal, 'is_system_master', lambda user_id: str(user_id or '') == '534612161'):
+            denied = assert_handled(route('礼品卡比价', user_id='10001'), '仅限 system master')
+            assert '候选价' not in denied, denied
+            assert_handled(route('刷新礼品卡比价', user_id='534612161'), '候选 1，阻塞 0')
+            report = assert_handled(route('礼品卡比价', user_id='534612161'), '【礼品卡联网比价｜master】')
+            assert 'unit｜App Store｜面值¥100｜候选¥92.50'.replace('92.50', '92.5') in report, report
+            assert '只给 master 做采购成本参考' in report, report
+            sources_reply = assert_handled(route('礼品卡比价源', user_id='534612161'), 'unit_appstore_100')
+            assert str(arsenal_giftcard_market.SOURCES_PATH) in sources_reply, sources_reply
+
+        menu = ironblood_arsenal.private_main_menu_reply()
+        assert '礼品卡' not in menu, menu
+        assert '比价' not in menu, menu
+
+
+def test_master_order_detail_includes_giftcard_cost_hint():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        market = {
+            'version': 1,
+            'updated_at': '2026-06-03T00:00:00+08:00',
+            'candidates': [
+                {
+                    'source_id': 'unit_appstore_100',
+                    'platform': 'unit',
+                    'card_type': 'App Store',
+                    'face_value_cny': 100,
+                    'market_price_cny': 92.5,
+                    'discount_rate': 0.925,
+                    'seller_risk_level': 'medium',
+                    'usable_for_pricing': False,
+                    'checked_at': '2026-06-03T00:00:00+08:00',
+                    'status': 'ok',
+                }
+            ],
+            'blocked_sources': [],
+        }
+        arsenal_giftcard_market.MARKET_PATH.write_text(json.dumps(market, ensure_ascii=False), encoding='utf-8')
+        order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
+        detail = ironblood_arsenal._order_detail(order, include_master_actions=True)
+        assert '礼品卡参考成本：' in detail, detail
+        assert 'unit App Store 面值¥100 候选¥92.5 风险medium' in detail, detail
+        assert 'master可用指令：' in detail, detail
 
 
 def test_payment_reply_uses_configured_qr_image_paths():
@@ -174,7 +253,7 @@ def test_payment_reply_uses_configured_qr_image_paths():
         }, ensure_ascii=False), encoding='utf-8')
         wallet_patch, deduct_patch, send_patch = install_test_wallet_and_notices(calls)
         with wallet_patch, deduct_patch, send_patch:
-            assert_handled(route('3'), '铁血军火库')
+            assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('1'), '请选择商品分类')
             assert_handled(route('1'), '金币商品')
             assert_handled(route('1'), '最多可抵扣')
@@ -182,7 +261,10 @@ def test_payment_reply_uses_configured_qr_image_paths():
             assert payment.count('MEDIA:') == 2, payment
             assert 'MEDIA:/tmp/alipay.jpg' in payment, payment
             assert 'MEDIA:/tmp/wechat.jpg' in payment, payment
-            assert 'image_path' not in arsenal_catalog.PAYMENT_QR_PATH.read_text(encoding='utf-8')
+            payment_qr = json.loads(arsenal_catalog.PAYMENT_QR_PATH.read_text(encoding='utf-8'))
+            default_qr = payment_qr['payment_qr']['default']
+            assert 'image_paths' in default_qr, default_qr
+            assert 'image_path' not in default_qr, default_qr
 
 
 def test_master_confirm_complete_clears_credentials_and_deducts_merit():
@@ -316,14 +398,14 @@ def test_private_qa_menu_sends_creed_and_latest_chronicle_files():
             assert '0. 返回主菜单' in menu, menu
             assert calls.get('docs') is None
 
-            reply = assert_handled(route('1'), '已发送：铁血信条 一 总篇')
+            reply = assert_handled(route('1', dry_run=False), '已发送：铁血信条 一 总篇')
             assert reply.count('已发送') == 1, reply
             assert calls['docs'][0][0] == '10001'
             assert calls['docs'][0][1].name == '铁血信条_一_总篇.md'
             assert calls['docs'][0][2]['name'] == '铁血信条_一_总篇.md'
 
             assert_handled(route('#'), '军团服务')
-            chronicle = assert_handled(route('8'), '已发送：铁血编年史 2015-2025版')
+            chronicle = assert_handled(route('8', dry_run=False), '已发送：铁血编年史 2015-2025版')
             assert '2015-2024版' not in chronicle, chronicle
             assert calls['docs'][1][1].name == '铁血编年史_2015-2025版.md'
             assert calls['docs'][1][2]['name'] == '铁血编年史_2015-2025版.md'
@@ -424,9 +506,16 @@ def test_private_qqma_master_bypasses_daily_access_charge():
 
 if __name__ == '__main__':
     test_private_menu_and_full_order_flow()
+    test_master_notice_includes_next_order_commands()
+    test_non_master_order_detail_does_not_show_master_commands()
+    test_giftcard_market_is_master_only_and_not_main_menu()
+    test_master_order_detail_includes_giftcard_cost_hint()
+    test_payment_reply_uses_configured_qr_image_paths()
     test_master_confirm_complete_clears_credentials_and_deducts_merit()
     test_group_intent_only_prompts_private_chat()
     test_private_default_menu_and_qqma_passthrough()
+    test_private_qa_menu_sends_creed_and_latest_chronicle_files()
+    test_private_merit_menu_is_fixed_three_item_list()
     test_private_qqma_passthrough_charges_daily_access()
     test_private_qqma_master_bypasses_daily_access_charge()
     print('ok')

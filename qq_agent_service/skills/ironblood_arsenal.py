@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, wotb_binding
+from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, asset_service, wotb_binding
 from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
 from qq_agent_service.skills import merit_system
 
 TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '金币', '高级账号', '通行证')
-MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
+MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', '礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
 QQMA_KNOWLEDGE_BASE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base')
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
 CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
@@ -344,6 +344,7 @@ def _order_detail(order: dict[str, Any], *, include_secret: bool = False, includ
     if note:
         lines.append(f'备注：{note}')
     if include_master_actions:
+        lines.append(arsenal_giftcard_market.render_order_hint(order))
         hint = _master_action_hint(order)
         if hint:
             lines.append(hint)
@@ -497,6 +498,15 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
 def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, Any] | None:
     if not any(text.startswith(cmd) for cmd in MASTER_COMMANDS):
         return None
+    if text.startswith('礼品卡比价') or text.startswith('刷新礼品卡比价'):
+        if not is_system_master(user_id):
+            return {'handled': True, 'reply': '礼品卡联网比价仅限 system master 使用喵。', 'action': 'arsenal_giftcard_denied'}
+        if text.startswith('刷新礼品卡比价'):
+            market = arsenal_giftcard_market.refresh_market()
+            return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report() + f"\n刷新结果：候选 {len(market.get('candidates') or [])}，阻塞 {len(market.get('blocked_sources') or [])}", 'action': 'arsenal_giftcard_refreshed'}
+        if text.startswith('礼品卡比价源'):
+            return {'handled': True, 'reply': arsenal_giftcard_market.render_sources_report(), 'action': 'arsenal_giftcard_sources'}
+        return {'handled': True, 'reply': arsenal_giftcard_market.render_market_report(), 'action': 'arsenal_giftcard_report'}
     if not is_deputy_or_above(user_id):
         return {'handled': True, 'reply': '铁血军火库订单管理仅限副团长及以上使用喵。', 'action': 'arsenal_master_denied'}
     if text == '军火库订单':
