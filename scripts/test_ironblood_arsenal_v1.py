@@ -257,20 +257,19 @@ def test_private_default_menu_and_qqma_passthrough():
             assert reply.count('【军团小游戏】') == 1
             assert reply.count('【军团QA】') == 1
             assert '————————' not in reply
-            assert '3. 铁血农场\n4. 牛牛决斗' in reply
-            assert '5. 军团信条\n6. 军团编年史\n7. 军团功勋系统\n\n回复数字使用服务' in reply
+            assert '3. 铁血农场\n4. 牛牛决斗\n5. 末日生存' in reply
+            assert '6. 军团信条\n7. 军团编年史\n8. 军团功勋系统\n\n回复数字使用服务' in reply
             assert '铁血军火库代充' not in reply
             assert 'Alyx基础功能' not in reply
-            assert '8. 军团功勋系统' not in reply
             assert '9. 军团功勋系统' not in reply
-            assert '7. 末日生存' not in reply
             assert '回复数字使用服务\n回复#返回当前主菜单' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
 
             assert_handled(route('2'), 'WOTB 查询')
             assert_handled(route('3', user_id='20001'), '铁血农场')
+            assert_handled(route('5'), '末日生存')
             assert_handled(route('军火库', user_id='20001'), '铁血军火库')
-            assert_handled(route('7'), '【军团功勋说明】')
+            assert_handled(route('8'), '【军团功勋说明】')
             assert_handled(route('#'), '军团服务')
             assert_handled(route('1'), '需要先绑定 WOTB 账号')
             with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \

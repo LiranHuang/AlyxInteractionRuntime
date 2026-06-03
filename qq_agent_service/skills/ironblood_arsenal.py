@@ -38,11 +38,12 @@ def private_main_menu_reply() -> str:
         '2. WOTB战绩查询\n\n'
         '【军团小游戏】\n'
         '3. 铁血农场\n'
-        '4. 牛牛决斗\n\n'
+        '4. 牛牛决斗\n'
+        '5. 末日生存\n\n'
         '【军团QA】\n'
-        '5. 军团信条\n'
-        '6. 军团编年史\n'
-        '7. 军团功勋系统\n\n'
+        '6. 军团信条\n'
+        '7. 军团编年史\n'
+        '8. 军团功勋系统\n\n'
         '回复数字使用服务\n'
         '回复#返回当前主菜单'
     )
@@ -572,14 +573,14 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
     if text == '4':
         return {'handled': True, 'reply': '牛牛决斗请发送“牛牛帮助”。', 'action': 'main_menu_niuniu'}
-    if text in {'末日', '末日生存'}:
+    if text == '5' or text in {'末日', '末日生存'}:
         return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
-    if text == '5':
+    if text == '6':
         _set_session(user_id, 'creed_menu')
         return {'handled': True, 'reply': _creed_menu_reply(), 'action': 'main_menu_creed'}
-    if text == '6':
-        return _file_reply(user_id, _latest_chronicle_document(), ctx, source='main_menu_chronicle_file')
     if text == '7':
+        return _file_reply(user_id, _latest_chronicle_document(), ctx, source='main_menu_chronicle_file')
+    if text == '8':
         _set_session(user_id, 'merit_qa_menu')
         return {'handled': True, 'reply': _merit_qa_menu_reply(), 'action': 'main_menu_merit'}
     return None
