@@ -35,15 +35,14 @@ def private_main_menu_reply() -> str:
         '有什么需要帮助喵？\n\n'
         '【军团服务】\n'
         '1. Alyx对话/养成\n'
-        '2. WOTB战绩查询\n'
-        '3. 铁血军火库代充\n\n'
+        '2. WOTB战绩查询\n\n'
         '【军团小游戏】\n'
-        '4. 铁血农场\n'
-        '5. 牛牛决斗\n\n'
+        '3. 铁血农场\n'
+        '4. 牛牛决斗\n\n'
         '【军团QA】\n'
-        '6. 军团信条\n'
-        '7. 军团编年史\n'
-        '8. 军团功勋系统\n\n'
+        '5. 军团信条\n'
+        '6. 军团编年史\n'
+        '7. 军团功勋系统\n\n'
         '回复数字使用服务\n'
         '回复#返回当前主菜单'
     )
@@ -60,7 +59,7 @@ def _group_safety_reply() -> str:
 def _help_reply() -> str:
     return (
         '【铁血军火库帮助】\n'
-        '1. 私聊回复 3 进入军火库。\n'
+        '1. 私聊发送“军火库”进入军火库。\n'
         '2. 按数字选择分类、商品和功勋抵扣。\n'
         '3. 付款后回复“我已付款”，再按提示提交服务器、昵称、登录账号、登录密码。\n'
         '4. master 人工核验收款并代充；订单完成/取消后会清除账号凭据。\n'
@@ -562,25 +561,25 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'#', '菜单', '主菜单', '0'}:
         _clear_session(user_id)
         return {'handled': True, 'reply': private_main_menu_reply(), 'action': 'arsenal_main_menu'}
-    if text in {'3', '铁血军火库', '军火库', '代充', '充值'}:
+    if text in {'铁血军火库', '军火库', '代充', '充值'}:
         _set_session(user_id, 'arsenal_menu')
         return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
     if text == '2':
         return {'handled': True, 'reply': 'WOTB 查询请直接发送：战绩 <游戏昵称>，或发送“绑定WOTB账号 <游戏昵称>”。', 'action': 'main_menu_wotb'}
     if text == '1':
         return _enter_qqma_chat(ctx, user_id)
-    if text == '4':
+    if text == '3':
         return {'handled': True, 'reply': '铁血农场请发送“农场”或“农场帮助”。', 'action': 'main_menu_farm'}
-    if text == '5':
+    if text == '4':
         return {'handled': True, 'reply': '牛牛决斗请发送“牛牛帮助”。', 'action': 'main_menu_niuniu'}
     if text in {'末日', '末日生存'}:
         return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
-    if text == '6':
+    if text == '5':
         _set_session(user_id, 'creed_menu')
         return {'handled': True, 'reply': _creed_menu_reply(), 'action': 'main_menu_creed'}
-    if text == '7':
+    if text == '6':
         return _file_reply(user_id, _latest_chronicle_document(), ctx, source='main_menu_chronicle_file')
-    if text == '8':
+    if text == '7':
         _set_session(user_id, 'merit_qa_menu')
         return {'handled': True, 'reply': _merit_qa_menu_reply(), 'action': 'main_menu_merit'}
     return None
