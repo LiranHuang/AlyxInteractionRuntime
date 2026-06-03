@@ -230,7 +230,7 @@ def _enter_qqma_chat(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
             'action': 'main_menu_qqma_merit_required',
         }
     _set_session(user_id, 'qqma_chat')
-    return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】', 'action': 'main_menu_qqma'}
+    return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n可发送 我的好感度 查看关系进度。\n【回复 # 返回主菜单】', 'action': 'main_menu_qqma'}
 
 
 def _display_name(ctx: dict[str, Any], user_id: str) -> str:

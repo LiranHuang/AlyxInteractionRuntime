@@ -277,7 +277,7 @@ def test_private_default_menu_and_qqma_passthrough():
                 assert_handled(route('1'), '需要先有功勋账户')
             with Patch(ironblood_arsenal, '_has_wotb_binding', lambda *args, **kwargs: True), \
                  Patch(ironblood_arsenal, '_has_merit_account', lambda *args, **kwargs: True):
-                assert_handled(route('1'), '已进入 Alyx 对话模式。\n【回复 # 返回主菜单】')
+                assert_handled(route('1'), '已进入 Alyx 对话模式。\n可发送 我的好感度 查看关系进度。\n【回复 # 返回主菜单】')
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
             assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
