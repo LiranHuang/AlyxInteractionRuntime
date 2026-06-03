@@ -37,7 +37,7 @@ class FakeNapcat:
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed', 'data': {'message_id': 123}}}
 
 
-def test_private_file_upload_uses_napcat_file_uri():
+def test_private_file_upload_uses_napcat_base64_resource():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         fake = FakeNapcat()
@@ -49,7 +49,12 @@ def test_private_file_upload_uses_napcat_file_uri():
         finally:
             outbound.get_napcat_client = old_client
         assert result['success'] is True
-        assert fake.private_calls == [('534612161', f'file://{doc.resolve()}', doc.name)]
+        assert len(fake.private_calls) == 1
+        uid, file_ref, name = fake.private_calls[0]
+        assert uid == '534612161'
+        assert name == doc.name
+        assert str(file_ref).startswith('base64://')
+        assert str(doc.resolve()) not in str(file_ref)
 
 
 def test_private_forward_text_sends_chunked_nodes():
@@ -222,7 +227,7 @@ if __name__ == '__main__':
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
     test_group_media_caption_is_dropped_for_pure_image_format()
     test_private_media_directives_are_sent_as_image_segments()
-    test_private_file_upload_uses_napcat_file_uri()
+    test_private_file_upload_uses_napcat_base64_resource()
     test_private_forward_text_sends_chunked_nodes()
     print('OK: outbound MEDIA directives verified')
 

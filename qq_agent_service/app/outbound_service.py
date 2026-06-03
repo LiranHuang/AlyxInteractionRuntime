@@ -505,9 +505,10 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
         return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
     upload_name = str(name or candidate.name).strip() or candidate.name
-    file_uri = f'file://{candidate}'
-    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(candidate.stat().st_size))
-    res = get_napcat_client().upload_private_file(user_id, file_uri, upload_name)
+    raw = candidate.read_bytes()
+    file_ref = f"base64://{base64.b64encode(raw).decode('ascii')}"
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(candidate.stat().st_size), file_payload_type='base64')
+    res = get_napcat_client().upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context)
