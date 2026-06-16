@@ -28,18 +28,20 @@ QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 if str(QQ_SERVICE_BASE) not in sys.path:
     sys.path.insert(0, str(QQ_SERVICE_BASE))
 
-from qq_agent_service.app.router import handle_message  # type: ignore
+from qq_agent_service.app.router import handle_message, _prepare_image_tool_sources  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
 from qq_agent_service.app.group_memory_service import append_group_memory  # type: ignore
+from qq_agent_service.app.group_recent_context_service import record_group_recent_context  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
 from qq_agent_service.skills.wotb_stats import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
 from qq_agent_service.skills import team_match  # type: ignore
+from qq_agent_service.skills import niuniu_duel  # type: ignore
 from qq_agent_service.skills import wotb_stats  # type: ignore
 from qq_agent_service.skills.non_at_group_commands import route as non_at_group_route  # type: ignore
 from qq_agent_service.skills import join_request_review, join_card_rename, join_welcome  # type: ignore
@@ -47,8 +49,10 @@ from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
-from qq_agent_service.app.observed_forward_policy import OBSERVED_IDLE_FORWARD_MIN_CHARS, OBSERVED_IDLE_FORWARD_SECONDS  # type: ignore
+from qq_agent_service.app.observed_forward_policy import is_arsenal_recharge_keyword_message  # type: ignore
+from qq_agent_service.app import qqma_proactive_scheduler  # type: ignore
 from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
+from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news_once  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -65,11 +69,80 @@ OBSERVED_IMAGE_HOLD_TTL_SECONDS = 300
 OBSERVED_IMAGE_HOLD_MAX = 200
 OBSERVED_IMAGE_HOLD_LOCK = threading.Lock()
 OBSERVED_IMAGE_HOLD: dict[tuple[str, str], dict[str, Any]] = {}
-OBSERVED_IDLE_FORWARD_SCAN_SECONDS = 5
-OBSERVED_IDLE_FORWARD_LOCK = threading.Lock()
-OBSERVED_IDLE_FORWARD_LAST_BY_GROUP: dict[str, dict[str, Any]] = {}
-OBSERVED_IDLE_FORWARD_THREAD: threading.Thread | None = None
-OBSERVED_IDLE_FORWARD_STOP = threading.Event()
+QQMA_EXECUTED_MESSAGE_TTL_SECONDS = 30 * 60
+QQMA_EXECUTED_MESSAGE_MAX = 2000
+QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
+QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
+WOTB_NEWS_THREAD: threading.Thread | None = None
+WOTB_NEWS_STOP = threading.Event()
+
+
+def _wotb_news_cfg() -> dict[str, Any]:
+    cfg = CFG.get('wotb_news', {}) if isinstance(CFG, dict) else {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _wotb_news_loop() -> None:
+    cfg = _wotb_news_cfg()
+    if not bool(cfg.get('enabled', False)):
+        audit('wotb_news_watch_disabled', {'enabled': False})
+        return
+    initial_delay = max(0, int(cfg.get('initial_delay_seconds') or 30))
+    interval = max(60, int(cfg.get('poll_interval_seconds') or 300))
+    audit('wotb_news_watch_started', {'enabled': True, 'initial_delay_seconds': initial_delay, 'poll_interval_seconds': interval})
+    if WOTB_NEWS_STOP.wait(initial_delay):
+        audit('wotb_news_watch_stopped', {'reason': 'shutdown_before_first_run'})
+        return
+    while not WOTB_NEWS_STOP.is_set():
+        try:
+            result = check_wotb_news_once()
+            audit('wotb_news_watch_checked', {
+                'ok': bool(result.get('ok')),
+                'new_items': int(result.get('new_items') or 0),
+                'sent': int(result.get('sent') or 0),
+                'processed_count': len(result.get('processed') or []),
+            })
+        except Exception as exc:
+            audit('wotb_news_watch_failed', {'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
+        if WOTB_NEWS_STOP.wait(interval):
+            break
+    audit('wotb_news_watch_stopped', {'reason': 'shutdown'})
+
+
+def _prune_qqma_executed_message_ids(now: float | None = None) -> None:
+    ts = float(now if now is not None else time.time())
+    expired = [mid for mid, seen_at in QQMA_EXECUTED_MESSAGE_IDS.items() if ts - float(seen_at or 0) > QQMA_EXECUTED_MESSAGE_TTL_SECONDS]
+    for mid in expired:
+        QQMA_EXECUTED_MESSAGE_IDS.pop(mid, None)
+    if len(QQMA_EXECUTED_MESSAGE_IDS) > QQMA_EXECUTED_MESSAGE_MAX:
+        overflow = len(QQMA_EXECUTED_MESSAGE_IDS) - QQMA_EXECUTED_MESSAGE_MAX
+        for mid, _seen_at in sorted(QQMA_EXECUTED_MESSAGE_IDS.items(), key=lambda item: item[1])[:overflow]:
+            QQMA_EXECUTED_MESSAGE_IDS.pop(mid, None)
+
+
+def _mark_qqma_message_executing_once(message_id: str, *, group_id: str, user_id: str, reason: str) -> bool:
+    mid = str(message_id or '').strip()
+    if not mid:
+        return True
+    with QQMA_EXECUTED_MESSAGE_LOCK:
+        now = time.time()
+        _prune_qqma_executed_message_ids(now)
+        if mid in QQMA_EXECUTED_MESSAGE_IDS:
+            audit('qqma_message_execution_duplicate_skipped', {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': mid,
+                'reason': str(reason or ''),
+            })
+            return False
+        QQMA_EXECUTED_MESSAGE_IDS[mid] = now
+    audit('qqma_message_execution_marked', {
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': mid,
+        'reason': str(reason or ''),
+    })
+    return True
 
 
 def _has_observed_image(media: dict[str, Any] | None, message_segments: list[dict] | None) -> bool:
@@ -164,111 +237,9 @@ def _merge_observed_image_with_text(text_envelope: dict[str, Any], text_body: di
     return merged_envelope, merged_body, raw, clean, merged_segments, memory_recorded
 
 
-def _remember_observed_idle_last_message(group_id: str, envelope: dict[str, Any], body: dict[str, Any], raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str) -> None:
-    gid = str(group_id or '').strip()
-    if not gid:
-        return
-    cleaned = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
-    if not cleaned:
-        return
-    item = {
-        'group_id': gid,
-        'envelope': dict(envelope or {}),
-        'body': dict(body or {}),
-        'raw_text': str(raw_text or ''),
-        'clean_content': str(clean_content or ''),
-        'message_segments': list(message_segments or []),
-        'scene': str(scene or 'group'),
-        'user_id': str(user_id or ''),
-        'display_name': str(display_name or ''),
-        'sender_card': str(sender_card or ''),
-        'nickname': str(nickname or ''),
-        'sender_title': str(sender_title or ''),
-        'sender_role': str(sender_role or ''),
-        'last_seen_at': time.time(),
-        'last_forwarded_message_id': '',
-    }
-    with OBSERVED_IDLE_FORWARD_LOCK:
-        prev = OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.get(gid)
-        if isinstance(prev, dict):
-            item['last_forwarded_message_id'] = str(prev.get('last_forwarded_message_id') or '')
-        OBSERVED_IDLE_FORWARD_LAST_BY_GROUP[gid] = item
-
-
-def _observed_idle_forward_loop() -> None:
-    while not OBSERVED_IDLE_FORWARD_STOP.is_set():
-        now_ts = time.time()
-        due_items: list[dict[str, Any]] = []
-        with OBSERVED_IDLE_FORWARD_LOCK:
-            for gid, item in list(OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.items()):
-                if not isinstance(item, dict):
-                    continue
-                last_seen = float(item.get('last_seen_at', 0) or 0)
-                age_seconds = now_ts - last_seen if last_seen else 0
-                if not last_seen or age_seconds < OBSERVED_IDLE_FORWARD_SECONDS:
-                    continue
-                message_id = str((item.get('envelope') or {}).get('message_id') or '')
-                if not message_id:
-                    OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.pop(gid, None)
-                    continue
-                cleaned = re.sub(r'\s+', ' ', str(item.get('clean_content') or '')).strip()
-                if len(cleaned) <= OBSERVED_IDLE_FORWARD_MIN_CHARS:
-                    OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.pop(gid, None)
-                    audit('observed_non_at_idle_forward_skipped_short', {
-                        'group_id': str(item.get('group_id') or ''),
-                        'user_id': str(item.get('user_id') or ''),
-                        'message_id': message_id,
-                        'chars': len(cleaned),
-                        'threshold': OBSERVED_IDLE_FORWARD_MIN_CHARS,
-                        'operator': '>',
-                    })
-                    continue
-                if str(item.get('last_forwarded_message_id') or '') == message_id:
-                    continue
-                item['last_forwarded_message_id'] = message_id
-                OBSERVED_IDLE_FORWARD_LAST_BY_GROUP[gid] = item
-                due_items.append(dict(item))
-        for item in due_items:
-            envelope = item.get('envelope') if isinstance(item.get('envelope'), dict) else {}
-            body = item.get('body') if isinstance(item.get('body'), dict) else {}
-            force_body = dict(body)
-            force_body['observed_force_submit'] = True
-            force_body['observed_force_submit_idle_seconds'] = OBSERVED_IDLE_FORWARD_SECONDS
-            audit('observed_non_at_idle_forward_triggered', {
-                'group_id': str(item.get('group_id') or ''),
-                'user_id': str(item.get('user_id') or ''),
-                'message_id': str(envelope.get('message_id') or ''),
-                'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS,
-            })
-            threading.Thread(
-                target=_process_napcat_message_async,
-                args=(
-                    envelope,
-                    force_body,
-                    False,
-                    str(item.get('raw_text') or ''),
-                    str(item.get('clean_content') or ''),
-                    list(item.get('message_segments') or []),
-                    str(item.get('scene') or 'group'),
-                    str(item.get('user_id') or ''),
-                    str(item.get('group_id') or ''),
-                    str(item.get('display_name') or ''),
-                    str(item.get('sender_card') or ''),
-                    str(item.get('nickname') or ''),
-                    str(item.get('sender_title') or ''),
-                    str(item.get('sender_role') or ''),
-                    time.time(),
-                    True,
-                    True,
-                ),
-                daemon=True,
-            ).start()
-        OBSERVED_IDLE_FORWARD_STOP.wait(OBSERVED_IDLE_FORWARD_SCAN_SECONDS)
-
-
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
-    global WEEKLY_AUTO_THREAD, OBSERVED_IDLE_FORWARD_THREAD
+    global WEEKLY_AUTO_THREAD, WOTB_NEWS_THREAD
     if WEEKLY_AUTO_THREAD and WEEKLY_AUTO_THREAD.is_alive():
         return
     WEEKLY_AUTO_STOP.clear()
@@ -283,13 +254,15 @@ async def _startup_weekly_auto_finalize() -> None:
             worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
             interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
+            max_workers=int(mirror_cfg.get('max_workers') or 1),
         )
+    qqma_proactive_scheduler.start()
     _start_join_request_system_poll_thread()
-    if not (OBSERVED_IDLE_FORWARD_THREAD and OBSERVED_IDLE_FORWARD_THREAD.is_alive()):
-        OBSERVED_IDLE_FORWARD_STOP.clear()
-        OBSERVED_IDLE_FORWARD_THREAD = threading.Thread(target=_observed_idle_forward_loop, name='observed-idle-forward', daemon=True)
-        OBSERVED_IDLE_FORWARD_THREAD.start()
-        audit('observed_non_at_idle_forward_started', {'enabled': True, 'idle_seconds': OBSERVED_IDLE_FORWARD_SECONDS})
+    _start_friend_request_system_poll_thread()
+    if bool(_wotb_news_cfg().get('enabled', False)) and not (WOTB_NEWS_THREAD and WOTB_NEWS_THREAD.is_alive()):
+        WOTB_NEWS_STOP.clear()
+        WOTB_NEWS_THREAD = threading.Thread(target=_wotb_news_loop, name='wotb-news-watch', daemon=True)
+        WOTB_NEWS_THREAD.start()
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -298,9 +271,11 @@ async def _startup_weekly_auto_finalize() -> None:
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
     WEEKLY_AUTO_STOP.set()
-    OBSERVED_IDLE_FORWARD_STOP.set()
     JOIN_REQ_SYSTEM_POLL_STOP.set()
+    FRIEND_REQ_SYSTEM_POLL_STOP.set()
+    WOTB_NEWS_STOP.set()
     stop_qqma_mirror_listener()
+    qqma_proactive_scheduler.stop()
     audit('weekly_auto_finalize_stopped', {})
 WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
@@ -313,6 +288,11 @@ WEEKLY_AUTO_LAST_RUN: dict[str, float] = {}
 JOIN_REQ_SYSTEM_POLL_THREAD: threading.Thread | None = None
 JOIN_REQ_SYSTEM_POLL_STOP = threading.Event()
 JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS = 15
+JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS = 60
+FRIEND_REQ_SYSTEM_POLL_THREAD: threading.Thread | None = None
+FRIEND_REQ_SYSTEM_POLL_STOP = threading.Event()
+FRIEND_REQ_SYSTEM_POLL_INTERVAL_SECONDS = 15
+FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS = 60
 JOIN_REQ_STATE_DIR = (BASE / 'qq_agent_service/state/join_request').resolve()
 JOIN_REQ_PROCESSED_PATH = JOIN_REQ_STATE_DIR / 'processed_requests.json'
 JOIN_REQ_PENDING_CARD_PATH = JOIN_REQ_STATE_DIR / 'pending_card_updates.json'
@@ -327,6 +307,13 @@ def now_iso() -> str:
 
 def staging_outbound_dry_run() -> bool:
     return bool((CFG.get('staging', {}) or {}).get('outbound_dry_run', False) or (CFG.get('outbound', {}) or {}).get('dry_run', False))
+
+
+def _system_poll_wait_seconds(result: dict[str, Any] | None, *, active_seconds: int, idle_seconds: int) -> int:
+    payload = result if isinstance(result, dict) else {}
+    if bool(payload.get('ok')) and (int(payload.get('polled') or 0) > 0 or int(payload.get('handled') or 0) > 0):
+        return max(1, int(active_seconds or 1))
+    return max(1, int(idle_seconds or active_seconds or 1))
 
 
 def _startup_notice_cfg() -> dict[str, Any]:
@@ -502,6 +489,108 @@ def _system_join_request_to_event(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _friend_request_event_from_payload(payload: dict[str, Any], source: str) -> dict[str, str] | None:
+    flag = str(payload.get('flag') or payload.get('request_id') or '').strip()
+    user_id = str(payload.get('user_id') or payload.get('requester_uin') or '').strip()
+    verification = str(payload.get('comment') or payload.get('reason') or payload.get('answer') or payload.get('message') or '').strip()
+    nickname = str(payload.get('nickname') or payload.get('requester_nick') or '').strip()
+    if not flag:
+        return None
+    return {
+        'flag': flag,
+        'user_id': user_id,
+        'verification': verification,
+        'nickname': nickname,
+        'source': source,
+    }
+
+
+def _approve_friend_request_event(event: dict[str, str], *, use_doubt_api: bool = False) -> dict[str, Any]:
+    flag = str(event.get('flag') or '').strip()
+    user_id = str(event.get('user_id') or '').strip()
+    verification = str(event.get('verification') or '')
+    source = str(event.get('source') or ('doubt_poll' if use_doubt_api else 'webhook'))
+    audit('friend_request_auto_approve_started', {
+        'source': source,
+        'user_id': user_id,
+        'flag': flag,
+        'verification_preview': verification[:120],
+        'verification_empty': not bool(verification),
+    })
+    if not flag:
+        audit('friend_request_auto_approve_failed', {'source': source, 'user_id': user_id, 'reason': 'missing_flag'})
+        return {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}
+    client = get_napcat_client()
+    if use_doubt_api:
+        result = client.set_doubt_friends_add_request(flag, approve=True)
+    else:
+        result = client.set_friend_add_request(flag, approve=True, remark='')
+    audit('friend_request_auto_approve_response', {
+        'source': source,
+        'user_id': user_id,
+        'flag': flag,
+        'ok': bool(result.get('ok')),
+        'status_code': result.get('status_code'),
+        'error': str(result.get('error') or '')[:160],
+    })
+    return {'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result}
+
+
+def _napcat_doubt_friend_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+    data = body.get('data') if isinstance(body, dict) else []
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    if isinstance(data, dict):
+        rows = data.get('requests') or data.get('friend_requests') or data.get('items') or []
+        return [row for row in list(rows or []) if isinstance(row, dict)]
+    return []
+
+
+def poll_napcat_doubt_friend_requests_once() -> dict[str, Any]:
+    client = get_napcat_client()
+    res = client.get_doubt_friends_add_request(count=20)
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    if not bool(res.get('ok', False)):
+        audit('friend_request_system_poll_failed', {'status_code': int(res.get('status_code') or 0), 'message': str(body.get('message') or body.get('wording') or '')[:160]})
+        return {'ok': False, 'polled': 0, 'handled': 0, 'skipped': 0}
+
+    handled = 0
+    skipped = 0
+    rows = _napcat_doubt_friend_rows(body)
+    for row in rows:
+        event = _friend_request_event_from_payload(row, 'doubt_poll')
+        if event is None:
+            skipped += 1
+            audit('friend_request_system_poll_row_skipped', {'reason': 'missing_flag', 'row_keys': sorted([str(k) for k in row.keys()])[:20]})
+            continue
+        _approve_friend_request_event(event, use_doubt_api=True)
+        handled += 1
+    if rows:
+        audit('friend_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
+    return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
+
+
+def _friend_request_system_poll_loop() -> None:
+    while not FRIEND_REQ_SYSTEM_POLL_STOP.is_set():
+        wait_seconds = FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS
+        try:
+            result = poll_napcat_doubt_friend_requests_once()
+            wait_seconds = _system_poll_wait_seconds(result, active_seconds=FRIEND_REQ_SYSTEM_POLL_INTERVAL_SECONDS, idle_seconds=FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS)
+        except Exception as exc:
+            audit('friend_request_system_poll_error', {'error': str(exc)[:200]})
+        FRIEND_REQ_SYSTEM_POLL_STOP.wait(wait_seconds)
+
+
+def _start_friend_request_system_poll_thread() -> None:
+    global FRIEND_REQ_SYSTEM_POLL_THREAD
+    if FRIEND_REQ_SYSTEM_POLL_THREAD and FRIEND_REQ_SYSTEM_POLL_THREAD.is_alive():
+        return
+    FRIEND_REQ_SYSTEM_POLL_STOP.clear()
+    FRIEND_REQ_SYSTEM_POLL_THREAD = threading.Thread(target=_friend_request_system_poll_loop, name='friend-request-system-poll', daemon=True)
+    FRIEND_REQ_SYSTEM_POLL_THREAD.start()
+    audit('friend_request_system_poll_started', {'interval_seconds': FRIEND_REQ_SYSTEM_POLL_INTERVAL_SECONDS, 'idle_interval_seconds': FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS})
+
+
 def poll_napcat_system_join_requests_once() -> dict[str, Any]:
     client = get_napcat_client()
     res = client.call_api('get_group_system_msg', {}, timeout=12)
@@ -541,11 +630,13 @@ def poll_napcat_system_join_requests_once() -> dict[str, Any]:
 
 def _join_request_system_poll_loop() -> None:
     while not JOIN_REQ_SYSTEM_POLL_STOP.is_set():
+        wait_seconds = JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS
         try:
-            poll_napcat_system_join_requests_once()
+            result = poll_napcat_system_join_requests_once()
+            wait_seconds = _system_poll_wait_seconds(result, active_seconds=JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS, idle_seconds=JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS)
         except Exception as exc:
             audit('join_request_system_poll_error', {'error': str(exc)[:200]})
-        JOIN_REQ_SYSTEM_POLL_STOP.wait(JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS)
+        JOIN_REQ_SYSTEM_POLL_STOP.wait(wait_seconds)
 
 
 def _start_join_request_system_poll_thread() -> None:
@@ -558,7 +649,7 @@ def _start_join_request_system_poll_thread() -> None:
     JOIN_REQ_SYSTEM_POLL_STOP.clear()
     JOIN_REQ_SYSTEM_POLL_THREAD = threading.Thread(target=_join_request_system_poll_loop, name='join-request-system-poll', daemon=True)
     JOIN_REQ_SYSTEM_POLL_THREAD.start()
-    audit('join_request_system_poll_started', {'interval_seconds': JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS})
+    audit('join_request_system_poll_started', {'interval_seconds': JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS, 'idle_interval_seconds': JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS})
 
 
 def audit(event_type: str, payload: dict[str, Any]) -> None:
@@ -724,6 +815,30 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     return extract_textual_bot_mention(content)
 
 
+
+def _message_has_bot_mention(raw_text: str, clean_content: str, message_segments: list[dict] | None, self_id: str) -> bool:
+    sid = str(self_id or '').strip()
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        if sid and str(data.get('qq') or '').strip() == sid:
+            return True
+    for text in (raw_text, clean_content):
+        value = str(text or '')
+        if not value:
+            continue
+        try:
+            hit, _, _, _ = _extract_textual_bot_mention(value)
+            if hit:
+                return True
+        except Exception:
+            pass
+        if re.search(r'@\s*alyx\b', value, flags=re.I):
+            return True
+    return False
+
+
 def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | None, self_id: str) -> str:
     result = str(text or '')
     for seg in message_segments or []:
@@ -742,6 +857,41 @@ def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | Non
     return re.sub(r'\s+', ' ', result).strip()
 
 
+QQ_STICKER_SEGMENT_TYPES = {'face', 'mface', 'marketface', 'market_face'}
+QQ_IMAGE_PLACEHOLDER_TEXTS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
+
+
+def _has_sticker_segment(message_segments: list[dict] | None) -> bool:
+    for seg in message_segments or []:
+        if not isinstance(seg, dict):
+            continue
+        if str(seg.get('type') or '').strip().lower() in QQ_STICKER_SEGMENT_TYPES:
+            return True
+    return False
+
+
+def _group_image_reference_text(image_sources: list[dict] | None) -> str:
+    refs: list[str] = []
+    sources = [item for item in list(image_sources or []) if isinstance(item, dict) and str(item.get('path') or '').strip()]
+    for idx, item in enumerate(sources, start=1):
+        path = str(item.get('path') or '').strip()
+        label = '图片' if len(sources) == 1 else f'图片{idx}'
+        refs.append(f'{label}:{path}')
+    return ' '.join(refs)
+
+
+def _group_context_text_for_message(text: str, message_segments: list[dict] | None, self_id: str, *, image_sources: list[dict] | None = None, include_stickers: bool = False) -> str:
+    clean = _strip_all_mentions_for_memory(text, message_segments, self_id)
+    if clean in QQ_IMAGE_PLACEHOLDER_TEXTS:
+        clean = ''
+    if include_stickers and _has_sticker_segment(message_segments):
+        clean = (clean + ' {sticker}').strip()
+    image_refs = _group_image_reference_text(image_sources)
+    if image_refs:
+        clean = (clean + ' ' + image_refs).strip()
+    return re.sub(r'\s+', ' ', clean).strip()
+
+
 def _has_sensitive_for_memory(text: str) -> bool:
     value = str(text or '').lower()
     words = ['token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥']
@@ -752,27 +902,64 @@ def _has_sensitive_for_memory(text: str) -> bool:
     return False
 
 
-def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '') -> bool:
-    clean = _strip_all_mentions_for_memory(raw_text, message_segments, self_id)
+def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:
+    image_sources, image_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='group_context_memory')
+    if image_audit:
+        audit('group_memory_image_sources_collected', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'image_source_count': len(image_sources),
+            'items': image_audit[:4],
+        })
+    clean = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=False)
+    recent_text = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=True)
     audit('group_memory_capture_started', {
         'group_id': str(group_id or ''),
         'user_id': str(user_id or ''),
         'message_id': str(message_id or ''),
-        'clean_chars': len(clean),
+        'clean_chars': len(recent_text),
         'source': 'group_observed_chat',
-        'preview': clean[:80],
+        'preview': recent_text[:80],
     })
-    if len(clean) <= 4:
-        audit('group_memory_capture_skipped_short', {
+    if not recent_text:
+        audit('group_memory_capture_skipped_empty', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
-            'clean_chars': len(clean),
+            'clean_chars': 0,
             'source': 'group_observed_chat',
         })
         return False
-    if _has_sensitive_for_memory(clean):
+    if _has_sensitive_for_memory(recent_text):
         audit('group_memory_capture_skipped_sensitive', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(recent_text),
+            'source': 'group_observed_chat',
+        })
+        return False
+    try:
+        record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''))
+        audit('group_recent_context_capture_written', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(recent_text),
+            'source': 'group_observed_chat',
+        })
+    except Exception as exc:
+        audit('group_recent_context_capture_failed', {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'clean_chars': len(recent_text),
+            'source': 'group_observed_chat',
+            'error': str(exc)[:300],
+        })
+    if len(clean) <= 4:
+        audit('group_memory_capture_skipped_short', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
@@ -808,6 +995,12 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             'source': 'group_observed_chat',
         })
     return bool(wrote)
+
+
+def _napcat_raw_message_id(envelope: dict[str, Any]) -> str:
+    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
+    value = str(metadata.get('raw_message_id') or '').strip()
+    return value if value.isdigit() else ''
 
 
 def _cleanup_join_state() -> None:
@@ -984,17 +1177,56 @@ def _events_allow_group_media_caption(audit_events: list[dict]) -> bool:
     return False
 
 
-
-def _local_group_reply_context(local: dict[str, Any], *, envelope: dict[str, Any], user_id: str, handler_name: str) -> dict[str, Any]:
+def _local_group_reply_context(
+    local: dict[str, Any],
+    *,
+    envelope: dict[str, Any],
+    user_id: str,
+    handler_name: str,
+    ingress_started_at: float = 0.0,
+    display_name: str = '',
+    sender_card: str = '',
+    nickname: str = '',
+) -> dict[str, Any]:
     context = {
         'inbound_message_id': str(envelope.get('message_id', '') or ''),
         'sender_user_id': str(user_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
         'non_at_handler': str(handler_name or ''),
         'media_first': str(handler_name or '') == 'ironblood_farm',
+        '_ingress_started_at': float(ingress_started_at or 0.0),
+        '_handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0) if isinstance(local, dict) else 0,
     }
     if bool(local.get('allow_group_media_caption')):
         context['allow_group_media_caption'] = True
     return context
+
+
+def _observed_quote_reply_context(
+    envelope: dict[str, Any],
+    *,
+    user_id: str,
+    display_name: str = '',
+    sender_card: str = '',
+    nickname: str = '',
+    ingress_started_at: float = 0.0,
+    source: str = '',
+) -> dict[str, Any]:
+    inbound_message_id = str(envelope.get('message_id', '') or '')
+    quote_message_id = _napcat_raw_message_id(envelope)
+    return {
+        'inbound_message_id': inbound_message_id,
+        'quote_message_id': quote_message_id,
+        'sender_user_id': str(user_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
+        'observed_reply_delivery': 'napcat_quote_no_at',
+        'source': str(source or ''),
+        '_ingress_started_at': float(ingress_started_at or 0.0),
+    }
 
 
 def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
@@ -1103,10 +1335,13 @@ def _tail_runtime_from_log() -> dict[str, Any]:
     return runtime
 
 
-def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, observed_force_submit: bool = False) -> None:
+def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
     audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+    if observed_non_at and not _mark_qqma_message_executing_once(inbound_message_id, group_id=group_id, user_id=user_id, reason='observed_non_at'):
+        audit('perf_marker', {'stage': 'qqma_duplicate_suppressed', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+        return
     reply, audit_events = handle_message(
         scene,
         user_id,
@@ -1128,8 +1363,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         debug_skip_rate_limit=allow_debug_skip_rate_limit,
         dry_run=staging_outbound_dry_run(),
         observed_non_at=observed_non_at,
-        observed_force_submit=observed_force_submit or bool((body or {}).get('observed_force_submit', False)),
-        observed_force_submit_idle_seconds=int((body or {}).get('observed_force_submit_idle_seconds') or 0),
+        raw_message_id=str(metadata.get('raw_message_id') or ''),
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:
@@ -1217,12 +1451,26 @@ def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str 
     text = str(reply or '').strip()
     if scene != 'group':
         return text
+    if re.match(r'^\s*MEDIA\s*:', text, flags=re.IGNORECASE):
+        return text
     mention = str(display_name or '').strip() or str(user_id or '').strip()
     if not mention:
         return text
     if text.startswith(f'@{mention} '):
         return text
     return f'@{mention} {text}'
+
+
+def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+    group_id = str(context.get('group_id') or '').strip()
+    if not group_id or not is_feature_enabled(group_id, 'chat_gate'):
+        return None
+    if not niuniu_duel.is_injection_command_text(clean_content, context):
+        return None
+    gate = wotb_stats.chat_gate_wotb_identity_check(context, clean_content)
+    if not bool(gate.get('allowed', False)):
+        return {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}
+    return {'handled': False, 'reason': 'wotb_chat_gate_before_non_at_injection'}
 
 
 def _guess_task_type(content: str) -> str:
@@ -1368,6 +1616,18 @@ def _is_system_event_ignored_for_chat(body: dict[str, Any]) -> tuple[bool, str]:
     return False, ''
 
 
+def _group_message_reception_gate(group_id: str | int | None) -> tuple[bool, str]:
+    gid = str(group_id or '').strip()
+    if not gid:
+        return False, 'missing_group_id'
+    cfg = load_runtime_config()
+    acl = cfg.get('acl') if isinstance(cfg.get('acl'), dict) else {}
+    allowed_groups = {str(item).strip() for item in (acl.get('allowed_groups') or []) if str(item).strip()}
+    if gid not in allowed_groups:
+        return False, 'group_not_allowed'
+    return True, ''
+
+
 @app.post('/api/v1/messages/send')
 async def send_message(request: Request):
     body = await request.json()
@@ -1417,25 +1677,13 @@ async def napcat_webhook(request: Request):
             'comment_preview': str(body.get('comment') or body.get('answer') or body.get('message') or '')[:120],
         })
         if request_type == 'friend':
-            flag = str(body.get('flag') or body.get('request_id') or '').strip()
-            user_id = str(body.get('user_id') or body.get('requester_uin') or '').strip()
-            audit('friend_request_auto_approve_started', {
-                'user_id': user_id,
-                'flag': flag,
-                'comment_preview': str(body.get('comment') or body.get('message') or '')[:120],
-            })
-            if not flag:
-                audit('friend_request_auto_approve_failed', {'user_id': user_id, 'reason': 'missing_flag'})
-                return JSONResponse({'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'})
-            result = get_napcat_client().set_friend_add_request(flag, approve=True, remark='')
-            audit('friend_request_auto_approve_response', {
-                'user_id': user_id,
-                'flag': flag,
-                'ok': bool(result.get('ok')),
-                'status_code': result.get('status_code'),
-                'error': str(result.get('error') or '')[:160],
-            })
-            return JSONResponse({'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result})
+            event = _friend_request_event_from_payload(body, 'webhook')
+            if event is None:
+                user_id = str(body.get('user_id') or body.get('requester_uin') or '').strip()
+                result = _approve_friend_request_event({'flag': '', 'user_id': user_id, 'verification': '', 'nickname': '', 'source': 'webhook'})
+            else:
+                result = _approve_friend_request_event(event, use_doubt_api=False)
+            return JSONResponse(result)
         if request_type == 'group' and sub_type in {'add', 'invite', ''}:
             event = dict(body or {})
             if not event.get('user_id'):
@@ -1470,6 +1718,17 @@ async def napcat_webhook(request: Request):
         })
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': ignore_reason})
 
+    if post_type == 'message' and str(body.get('message_type', '') or '') == 'group':
+        allowed, deny_reason = _group_message_reception_gate(body.get('group_id'))
+        if not allowed:
+            audit('inbound_group_message_reception_denied', {
+                'reason': deny_reason,
+                'group_id': str(body.get('group_id', '') or ''),
+                'user_id': str(body.get('user_id', '') or ''),
+                'message_id': str(body.get('message_id', '') or ''),
+            })
+            return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
+
     route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
     envelope = normalize_napcat_event(body, route_key)
     audit('inbound_napcat_raw', {
@@ -1495,6 +1754,7 @@ async def napcat_webhook(request: Request):
     scene = envelope.get('channel', {}).get('scene', 'private')
     raw_text = envelope.get('content', {}).get('text', '')
     message_segments = envelope.get('message_segments', [])
+    media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
     self_id = str(envelope.get('account_ref', {}).get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', ''))
     qq_at_segment_hit = bool(scene == 'private')
     textual_bot_mention_hit = False
@@ -1609,16 +1869,18 @@ async def napcat_webhook(request: Request):
     if scene == 'group':
         try:
             if str(user_id or '') != str(self_id or ''):
+                group_context_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
                 group_memory_recorded = _capture_group_memory(
                     str(group_id or ''),
                     str(user_id or ''),
-                    str(envelope.get('message_id', '') or ''),
+                    group_context_message_id,
                     str(raw_text or ''),
                     message_segments,
                     str(self_id or ''),
                     sender_card=str(sender_card or ''),
                     display_name=str(display_name or ''),
                     nickname=str(nickname or ''),
+                    media=media,
                 )
         except Exception as exc:
             group_memory_recorded = False
@@ -1638,6 +1900,7 @@ async def napcat_webhook(request: Request):
             'raw_text': raw_text,
             'content': clean_content,
             'dry_run': staging_outbound_dry_run(),
+            '_ingress_started_at': float(ingress_started_at or 0.0),
         }
     if not mentioned:
         if scene == 'group':
@@ -1652,8 +1915,16 @@ async def napcat_webhook(request: Request):
                     })
                     reply_text = str(auto_bind_confirm.get('reply') or '').strip()
                     if reply_text:
-                        final_reply = _format_group_reply(reply_text, str(user_id or ''), 'group', str(display_name or ''))
-                        send_group_text(str(group_id or ''), final_reply, source='wotb_auto_bind_confirm_non_at', context={'inbound_message_id': str(envelope.get('message_id', '') or ''), 'sender_user_id': str(user_id or '')}, mention_sender=True)
+                        reply_context = _observed_quote_reply_context(
+                            envelope,
+                            user_id=str(user_id or ''),
+                            display_name=str(display_name or ''),
+                            sender_card=str(sender_card or ''),
+                            nickname=str(nickname or ''),
+                            ingress_started_at=ingress_started_at,
+                            source='wotb_auto_bind_confirm_non_at',
+                        )
+                        send_group_text(str(group_id or ''), reply_text, source='wotb_auto_bind_confirm_non_at', context=reply_context, mention_sender=False)
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_auto_bind_confirm_non_at'})
             except Exception as exc:
                 audit('wotb_auto_bind_confirm_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
@@ -1662,18 +1933,48 @@ async def napcat_webhook(request: Request):
             except Exception as exc:
                 audit('team_match_due_task_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
+                injection_gate = _wotb_gate_for_non_at_injection_command(clean_content, tm_ctx)
+                if isinstance(injection_gate, dict):
+                    audit('wotb_chat_gate_before_non_at_injection_checked', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'handled': bool(injection_gate.get('handled'))})
+                    if injection_gate.get('handled'):
+                        reply_text = str(injection_gate.get('reply') or '').strip()
+                        if reply_text:
+                            reply_context = _observed_quote_reply_context(
+                                envelope,
+                                user_id=str(user_id or ''),
+                                display_name=str(display_name or ''),
+                                sender_card=str(sender_card or ''),
+                                nickname=str(nickname or ''),
+                                ingress_started_at=ingress_started_at,
+                                source='wotb_chat_gate_before_non_at_injection',
+                            )
+                            send_group_text(str(group_id or ''), reply_text, source='wotb_chat_gate_before_non_at_injection', context=reply_context, mention_sender=False)
+                        return JSONResponse({'accepted': True, 'handled': True, 'reason': str(injection_gate.get('reason') or 'wotb_chat_gate_before_non_at_injection')})
+            except Exception as exc:
+                audit('wotb_chat_gate_before_non_at_injection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'error': str(exc)[:300]})
+            try:
                 local = non_at_group_route(clean_content, tm_ctx)
                 if isinstance(local, dict) and local.get('handled'):
                     reply_text = str(local.get('reply') or '').strip()
                     source = str(local.get('source') or 'non_at_group_command')
                     reason = str(local.get('reason') or local.get('action') or local.get('non_at_handler') or source)
                     if reply_text:
-                        mention_sender = bool(local.get('mention_sender'))
-                        mention_user_ids = _leading_plain_qq_mentions(reply_text) if bool(local.get('extract_leading_mentions')) else []
-                        final_reply = _format_group_reply(reply_text, str(user_id or ''), 'group', str(display_name or '')) if mention_sender else reply_text
                         handler_name = str(local.get('non_at_handler') or '')
-                        reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name)
-                        send_group_reply(str(group_id or ''), final_reply, source=source, context=reply_context, mention_sender=mention_sender, mention_user_ids=mention_user_ids)
+                        reply_context = _local_group_reply_context(
+                            local,
+                            envelope=envelope,
+                            user_id=str(user_id or ''),
+                            handler_name=handler_name,
+                            ingress_started_at=ingress_started_at,
+                            display_name=str(display_name or ''),
+                            sender_card=str(sender_card or ''),
+                            nickname=str(nickname or ''),
+                        )
+                        reply_context['quote_message_id'] = _napcat_raw_message_id(envelope)
+                        reply_context['observed_reply_delivery'] = 'napcat_quote_no_at'
+                        if handler_name == 'wotb':
+                            audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
+                        send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
                     audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
             except Exception as exc:
@@ -1745,10 +2046,15 @@ async def napcat_webhook(request: Request):
 def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
     if scene != 'group':
         return False
-    text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+    self_id = str(envelope.get('account_ref', {}).get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', ''))
+    if _message_has_bot_mention(raw_text, clean_content, message_segments, self_id):
+        audit('observed_non_at_queue_skipped_bot_mention', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or '')})
+        return False
+    text_with_mentions = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+    text = _strip_all_mentions_for_memory(text_with_mentions, message_segments, '')
     media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
     has_image = _has_observed_image(media, message_segments)
-    image_placeholder_only = has_image and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
+    image_placeholder_only = has_image and text_with_mentions in {'[图片]', '[CQ:image]', '【图片】', '图片'}
     if has_image and (not text or image_placeholder_only):
         return _hold_observed_image_message(
             envelope,
@@ -1773,7 +2079,8 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             envelope, body, raw_text, clean_content, message_segments, paired_image_memory_recorded = _merge_observed_image_with_text(envelope, body, raw_text, clean_content, message_segments, held)
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             has_image = _has_observed_image(media, message_segments)
-            text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+            text_with_mentions = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
+            text = _strip_all_mentions_for_memory(text_with_mentions, message_segments, '')
             audit('observed_non_at_image_paired_with_text', {
                 'group_id': str(group_id or ''),
                 'user_id': str(user_id or ''),
@@ -1781,7 +2088,6 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
                 'text_message_id': str(envelope.get('message_id', '') or ''),
                 'chars': len(text),
             })
-    _remember_observed_idle_last_message(group_id, envelope, body, raw_text, clean_content, message_segments, scene, user_id, display_name, sender_card, nickname, sender_title, sender_role)
     if not text:
         audit('non_at_group_observed_queue_skipped_empty', {
             'group_id': str(group_id or ''),
@@ -1804,19 +2110,19 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
     except Exception as exc:
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
-    if not newcomer_active and len(text) <= 10 and not team_match_keyword_hit and not has_image and not has_forward_card:
-        audit('non_at_group_observed_queue_skipped_short', {
+    arsenal_recharge_keyword_hit = is_arsenal_recharge_keyword_message(text)
+    effective_group_memory_recorded = bool(group_memory_recorded or paired_image_memory_recorded)
+    if not (newcomer_active or team_match_keyword_hit or arsenal_recharge_keyword_hit or has_image or has_forward_card):
+        audit('non_at_group_observed_queue_skipped_tick_owned', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
             'chars': len(text),
-            'threshold': 10,
-            'operator': '>',
-            'has_image': bool(has_image),
+            'reason': 'ordinary_non_at_replaced_by_proactive_scheduler',
+            'group_memory_recorded': bool(effective_group_memory_recorded),
         })
         return False
-    effective_group_memory_recorded = bool(group_memory_recorded or paired_image_memory_recorded)
-    if not effective_group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not has_image:
+    if not effective_group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not arsenal_recharge_keyword_hit and not has_image:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -1835,11 +2141,13 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'user_id': str(user_id or ''),
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
-        'reason': 'team_match_keyword' if team_match_keyword_hit else ('observed_non_at_text_with_image' if has_image else 'observed_non_at_text'),
+        'reason': 'team_match_keyword' if team_match_keyword_hit else ('arsenal_recharge_keyword' if arsenal_recharge_keyword_hit else ('observed_non_at_text_with_image' if has_image else 'observed_non_at_forward_card')),
         'group_memory_recorded': bool(effective_group_memory_recorded),
         'newcomer_active': bool(newcomer_active),
         'team_match_keyword_hit': bool(team_match_keyword_hit),
+        'arsenal_recharge_keyword_hit': bool(arsenal_recharge_keyword_hit),
         'has_image': bool(has_image),
+        'has_forward_card': bool(has_forward_card),
     })
     return True
 

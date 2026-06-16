@@ -25,23 +25,37 @@ from qq_agent_service.app.group_level_quota import check_group_level_quota, incr
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.napcat_client import get_napcat_client
-from qq_agent_service.app.manager_core import build_memory_context, classify_task_type, get_help_reply, is_persona_question, parse_help_command
+from qq_agent_service.app.manager_core import classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup, submit_newcomer_non_at_message
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
-from qq_agent_service.app.observed_forward_policy import OBSERVED_IDLE_FORWARD_SECONDS
-from qq_agent_service.app.quota_overage import charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
+from qq_agent_service.app.observed_forward_policy import is_arsenal_recharge_keyword_message
+from qq_agent_service.app.outbound_service import send_private_reply
+from qq_agent_service.app.quota_overage import QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, apply_user_impression_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_impression_path, user_profile_path
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
+from qq_agent_service.app.group_recent_context_service import get_group_recent_context, record_group_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
+from qq_agent_service.app.qqma_proactive_scheduler import USER_FOLLOWUP_SECONDS, record_group_activity as record_qqma_group_activity, schedule_user_followup_after_main_path
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
 from qq_agent_service.skills import all_members_counter, ironblood_arsenal, team_match, wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
+
+
+def active_newcomer_followup(group_id: str | int | None, user_id: str | int | None) -> dict[str, Any] | None:
+    from qq_agent_service.app.newcomer_followup import active_item
+    return active_item(group_id, user_id)
+
+
+def submit_newcomer_non_at_message(**kwargs: Any) -> dict[str, Any]:
+    from qq_agent_service.app.newcomer_followup import submit_newcomer_non_at_message as submit
+    return submit(**kwargs)
+
+
 _MENTION_PARSE_PATH = QQAGENT_ROOT / 'app' / 'mention_parse.py'
 _MENTION_PARSE_SPEC = importlib.util.spec_from_file_location('qqagent_shared_mention_parse', _MENTION_PARSE_PATH)
 if _MENTION_PARSE_SPEC is None or _MENTION_PARSE_SPEC.loader is None:
@@ -51,11 +65,32 @@ _MENTION_PARSE_SPEC.loader.exec_module(_MENTION_PARSE_MODULE)
 _shared_extract_textual_bot_mention = _MENTION_PARSE_MODULE.extract_textual_bot_mention
 NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
 OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
+QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
+OBSERVED_INBOUND_IMAGE_TTL_SECONDS = 24 * 60 * 60
+OBSERVED_INBOUND_IMAGE_PREFIX = 'qqagent-observed-'
+HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS = 60
+HIGH_FREQUENCY_OBSERVED_THRESHOLD = 10
+_HIGH_FREQUENCY_OBSERVED_WINDOWS: dict[str, list[float]] = {}
+TEXT_FILE_EXTENSIONS = {'.txt', '.md', '.csv', '.tsv', '.json', '.yaml', '.yml', '.log'}
+TEXT_FILE_MIME_TYPES = {'application/json', 'application/x-yaml', 'application/yaml', 'text/yaml'}
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
 OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
-CUTSCENE_TIMEOUT_MS = 90000
+CUTSCENE_TIMEOUT_MS = 240000
+PRIVATE_MENU_PROACTIVE_QQMA_PROMPT = (
+    '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
+    '请以 Alyx 的身份主动发起一句简短自然的开场，不要复述主菜单，不要编造用户已经说过的话。'
+    '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用菜单服务，发送 # 返回主菜单。'
+)
+ALYX_CUTSCENE_IDENTITY_PROMPT = (
+    'Alyx character identity lock, must follow exactly: young adult British Shorthair silver shaded catgirl, '
+    'short silver-gray / silver-white fluffy bob hair, green eyes, white/silver cat ears with pink inner ears, '
+    'silver gradient fluffy cat tail, petite mature proportions, soft elegant anime semi-realistic style. '
+    'She wears a black lace choker or red collar with small gold bell; no brown hair, no purple eyes, no human-only girl, '
+    'no dog/wolf ears, no text/watermark/signage. '
+)
 
 
 def _chapter_by_progress(progress: int) -> dict[str, Any]:
@@ -70,7 +105,7 @@ def _chapter_by_progress(progress: int) -> dict[str, Any]:
 
 
 def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, Any], apply_ret: dict[str, Any], group_id: str, message_id: str, audit_events: list[dict]) -> str:
-    scene_id = str(affinity_meta.get('scene_id', '') or '').strip()
+    scene_id = str(affinity_meta.get('scene_id', '') or apply_ret.get('scene_id', '') or '').strip()
     evt = str(affinity_meta.get('event_type', 'casual') or 'casual')
     if evt not in {'relationship_positive', 'relationship_negative'} or not scene_id:
         return ''
@@ -87,7 +122,8 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
         animation_prompt = str(chapter.get('animation_prompt') or storyline.get('animation_prompt') or '').strip()
         if not animation_node or scene_id != animation_node:
             return ''
-        prompt = animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
+        scene_prompt = animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
+        prompt = f"{ALYX_CUTSCENE_IDENTITY_PROMPT}\nScene: {scene_prompt}"
         audit_events.append({'event_type': 'cutscene_generation_started', 'payload': {
             'group_id': str(group_id or ''),
             'user_id': str(target_user_id or ''),
@@ -100,12 +136,13 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
         cmd = [
             OPENCLAW_BIN, 'capability', 'image', 'generate',
             '--json',
+            '--model', 'openai/gpt-image-2',
             '--size', '1024x1024',
             '--output-format', 'png',
             '--timeout-ms', str(CUTSCENE_TIMEOUT_MS),
             '--prompt', prompt,
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(30, int(CUTSCENE_TIMEOUT_MS / 1000) + 30))
         if proc.returncode != 0:
             audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
                 'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
@@ -161,6 +198,12 @@ def _append_conversation_turn(user_id: str | None, group_id: str | None, role: s
         record_user_recent_context(user_id, group_id=group_id, scene=scene or ('group' if str(group_id or '').strip() else 'private'), role=role, text=text)
     except Exception:
         pass
+    if str(role or '').strip().lower() != 'assistant':
+        return
+    try:
+        record_group_recent_context(group_id, user_id, role=role, text=text)
+    except Exception:
+        pass
 
 
 def is_textual_bot_mention(content: str) -> bool:
@@ -170,6 +213,20 @@ def is_textual_bot_mention(content: str) -> bool:
 
 def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     return _shared_extract_textual_bot_mention(content)
+
+
+def _affinity_target_display_name(target_user_id: str, message_segments: list[dict] | None, fallback: str = '') -> str:
+    target = str(target_user_id or '').strip()
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'at':
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        if str(data.get('qq') or '').strip() != target:
+            continue
+        name = ' '.join(str(data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or '').strip().split())[:80]
+        if name:
+            return name
+    return ' '.join(str(fallback or target).strip().split())[:80]
 
 
 def _parse_affinity_command(text: str, message_segments: list[dict] | None) -> dict:
@@ -357,8 +414,8 @@ def _build_qqma_prompt_payload(
     profile_summary = summarize_user_profile(user_profile, include_private=True)
     recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
     affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
-    persona_memory = build_memory_context(str(user_id or ''), str(group_id or ''))
     user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
+    group_recent_ctx = get_group_recent_context(str(group_id or ''), limit=12)
     cat_feeding_ctx = cat_feeding.injection_context(str(user_id or ''))
     group_memory_ctx = {
         'enabled': bool(str(group_id or '').strip()),
@@ -368,29 +425,14 @@ def _build_qqma_prompt_payload(
         'status': 'available' if str(group_id or '').strip() else 'absent_for_private_turn',
     }
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
-    long_openclaw_mode = bool(task_type in {'search', 'analysis', 'explain'} or len(current_text) > 60 or any(term in current_text for term in ['查', '搜', '最新', '下载', '测试版', '资格', '开放', 'iOS']))
-    compact_profile_summary = profile_summary[:800] if long_openclaw_mode else profile_summary
-    compact_groups_seen = (list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else []) if long_openclaw_mode else (list((user_profile.get('groups_seen') or {}).keys())[:8] if isinstance(user_profile.get('groups_seen'), dict) else [])
-    compact_recent = recent_list[-1:] if long_openclaw_mode else recent_list[-3:]
-    compact_quoted_context_obj = {
-        'present': bool(quoted_context_obj.get('present')),
-        'text': str(quoted_context_obj.get('text') or '')[:300],
-    } if long_openclaw_mode else quoted_context_obj
-    compact_quoted_text = str(quoted_context or '')[:300] if long_openclaw_mode else quoted_context
-    before_chars_est = len(str(current_text or '')) + len(str(profile_summary or '')) + len(str(quoted_context or '')) + sum(len(str(x)) for x in recent_list[-3:])
-    hard_compact = bool(long_openclaw_mode and (before_chars_est > 6000 or len(current_text) > 200 or 'iOS' in current_text))
-    if hard_compact:
-        compact_profile_summary = profile_summary[:500]
-        compact_recent = recent_list[-1:] if recent_list else []
-        compact_quoted_context_obj = {'present': bool(quoted_context_obj.get('present')), 'text': str(quoted_context_obj.get('text') or '')[:500]}
-        compact_quoted_text = str(quoted_context or '')[:500]
+    groups_seen = list((user_profile.get('groups_seen') or {}).keys()) if isinstance(user_profile.get('groups_seen'), dict) else []
 
     effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
     payload.update({
         '_ingress_started_at': time.time(),
         'task_type': effective_task_type,
         'content': str(payload.get('content') or current_text),
-        'raw_content': current_text if long_openclaw_mode else str(raw_content or current_text),
+        'raw_content': str(raw_content or current_text),
         'user_profile': {
             'user_id': str(user_id or ''),
             'display_name': str(display_name or ''),
@@ -406,27 +448,27 @@ def _build_qqma_prompt_payload(
             'user_id': str(user_id or ''),
             'profile_path': str(user_profile_path(str(user_id or ''))),
             'profile_impression_path': str(user_profile_impression_path(str(user_id or ''))),
-            'profile_summary': compact_profile_summary,
+            'profile_summary': profile_summary,
             'recent_context_path': str(user_recent_ctx.get('path') or ''),
             'recent_context_entries': list(user_recent_ctx.get('entries') or []),
             'recent_user_memory_count': recent_user_memory_count,
-            'groups_seen': compact_groups_seen,
+            'groups_seen': groups_seen,
             'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
             'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
             'affinity': affinity_ctx,
         },
         'current_speaker': current_speaker,
-        'user_input_with_ids': '' if hard_compact else (composed_user_input[:1200] if long_openclaw_mode else composed_user_input),
+        'user_input_with_ids': composed_user_input,
         'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
         'current_user_message': current_text,
-        'quoted_context': compact_quoted_context_obj,
-        'quoted_context_text': compact_quoted_text,
-        'debug_backend': '' if hard_compact else (debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent'),
-        'debug_force_persistent_fail': False if hard_compact else bool(debug_force_persistent_fail),
-        'conversation_context': {'recent': compact_recent, 'summary': ''},
-        'recent': compact_recent,
-        'memory': {'persona_context': str(persona_memory.get('persona_context', '') or '')},
+        'quoted_context': quoted_context_obj,
+        'quoted_context_text': quoted_context,
+        'debug_backend': debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent',
+        'debug_force_persistent_fail': bool(debug_force_persistent_fail),
+        'conversation_context': {'recent': recent_list, 'summary': ''},
+        'recent': recent_list,
         'user_recent_context': user_recent_ctx,
+        'group_recent_context': group_recent_ctx,
         'cat_feeding_inventory': cat_feeding_ctx,
         'group_memory_context': group_memory_ctx,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
@@ -444,14 +486,6 @@ def _build_qqma_prompt_payload(
             'no_external_homonym': bool(effective_task_type == 'knowledge_native'),
         },
     })
-    if hard_compact:
-        after_chars_est = len(str(current_text[:4000] or '')) + len(str(compact_profile_summary or '')) + len(str(compact_quoted_text or '')) + sum(len(str(x)) for x in compact_recent)
-        payload['long_hard_compact_applied'] = True
-        payload['long_hard_compact_before_chars'] = before_chars_est
-        payload['long_hard_compact_after_chars'] = after_chars_est
-        if audit_events is not None:
-            audit_events.append({'event_type': 'qqagent_long_hard_compact_applied', 'payload': {'before_chars': before_chars_est, 'after_chars': after_chars_est, 'recent_before': len(recent_list[-3:]), 'recent_after': len(compact_recent)}})
-
     return payload, {
         'profile_summary': profile_summary,
         'recent_user_memory_count': recent_user_memory_count,
@@ -460,7 +494,7 @@ def _build_qqma_prompt_payload(
         'profile_match': profile_match,
         'direct_reply': direct_reply,
         'direct_fact': direct_fact,
-        'compact_recent': compact_recent,
+        'recent': recent_list,
         'quoted_context_obj': quoted_context_obj,
         'quoted_context': quoted_context,
     }
@@ -495,16 +529,119 @@ def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, i
     payload['image_tool_required'] = bool(current_image_sources)
     payload['quoted_image_tool_available'] = bool(quoted_image_sources)
     payload['forward_record_image_tool_available'] = bool(forward_record_image_sources)
+    payload['image_content_review_required'] = True
+    payload['image_content_review_scope'] = {
+        'current': bool(current_image_sources),
+        'quoted': bool(quoted_image_sources),
+        'forward_record': bool(forward_record_image_sources),
+    }
     return payload
 
 
-def _observed_sample_hit(*, group_id: str | None, user_id: str | None, message_id: str, text: str, percent: int = 10) -> bool:
-    clean = str(text or '').strip()
-    if len(clean) <= 10:
-        return False
-    seed = f"{str(group_id or '').strip()}|{str(user_id or '').strip()}|{str(message_id or '').strip()}|{clean}"
-    bucket = int(hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8], 16) % 100
-    return bucket < max(0, min(100, int(percent or 0)))
+def _attach_text_file_sources_to_payload(payload: dict, *, current_text: str, text_file_sources: list[dict]) -> dict:
+    if not text_file_sources:
+        return payload
+    source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+    source_facts.extend(text_file_sources)
+    payload['source_facts'] = source_facts
+    file_lines = ['本轮用户发送了文本文件附件；以下是已读取的文件内容，请直接基于这些内容回答，不要说无法处理附件：']
+    for item in text_file_sources:
+        name = str(item.get('name') or f"file-{int(item.get('index', 0) or 0)}").strip()
+        text = str(item.get('text') or '').strip()
+        file_lines.append(f"\n[附件:{name}]\n{text[:12000]}")
+    base_text = str(payload.get('current_user_message') or current_text or '').strip()
+    payload['current_user_message'] = f"{base_text}\n\n" + '\n'.join(file_lines)
+    payload['content'] = str(payload.get('current_user_message') or current_text)
+    payload['raw_content'] = str(payload.get('current_user_message') or current_text)
+    payload['text_file_context_available'] = True
+    return payload
+
+
+def _observed_high_frequency_key(group_id: str | None, user_id: str | None) -> str:
+    return f"{str(group_id or '').strip()}:{str(user_id or '').strip()}"
+
+
+def _record_observed_user_message_for_high_frequency(
+    *,
+    scene: str,
+    group_id: str | None,
+    user_id: str | None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    if scene != 'group' or not str(group_id or '').strip() or not str(user_id or '').strip():
+        return {'triggered': False, 'count': 0, 'window_seconds': HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS, 'threshold': HIGH_FREQUENCY_OBSERVED_THRESHOLD}
+    ts = float(now if now is not None else time.monotonic())
+    key = _observed_high_frequency_key(group_id, user_id)
+    cutoff = ts - HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS
+    window = [item for item in _HIGH_FREQUENCY_OBSERVED_WINDOWS.get(key, []) if float(item) >= cutoff]
+    window.append(ts)
+    _HIGH_FREQUENCY_OBSERVED_WINDOWS[key] = window
+    count = len(window)
+    return {
+        'triggered': count == HIGH_FREQUENCY_OBSERVED_THRESHOLD + 1,
+        'count': count,
+        'window_seconds': HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS,
+        'threshold': HIGH_FREQUENCY_OBSERVED_THRESHOLD,
+    }
+
+
+def _reset_observed_high_frequency_state_for_tests() -> None:
+    _HIGH_FREQUENCY_OBSERVED_WINDOWS.clear()
+
+
+def _observed_message_summary_for_high_frequency(content: str, raw_text: str, media: dict | None, message_segments: list[dict] | None) -> str:
+    text = _text_with_at_mentions(str(raw_text or content or ''), message_segments) or _segments_to_text(message_segments)
+    text = re.sub(r'\s+', ' ', str(text or '')).strip()
+    markers: list[str] = []
+    for seg in message_segments or []:
+        if not isinstance(seg, dict):
+            continue
+        seg_type = str(seg.get('type') or '').strip().lower()
+        if seg_type == 'image':
+            markers.append('[图片]')
+        elif seg_type in {'face', 'mface', 'marketface', 'market_face'}:
+            markers.append('[表情]')
+        elif seg_type == 'record':
+            markers.append('[语音]')
+        elif seg_type == 'file':
+            markers.append('[文件]')
+        elif seg_type == 'forward':
+            markers.append('[合并转发]')
+    if media and isinstance(media, dict):
+        if (media.get('images') or []) and '[图片]' not in markers:
+            markers.append('[图片]')
+        if (media.get('audio') or []) and '[语音]' not in markers:
+            markers.append('[语音]')
+        if (media.get('files') or []) and '[文件]' not in markers:
+            markers.append('[文件]')
+    if text and markers:
+        return f"{text} {' '.join(markers)}".strip()
+    if text:
+        return text
+    return ' '.join(markers) or '[非文本消息]'
+
+
+
+def _observed_subsession_lane(
+    *,
+    message_id: str,
+    raw_message_id: str = '',
+    force_team_match_tool: bool,
+    has_current_image: bool,
+    has_quoted_image: bool,
+    has_forward_record: bool,
+) -> str:
+    seed = str(raw_message_id or message_id or int(time.time() * 1000))
+    digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
+    if force_team_match_tool:
+        kind = 'team_match'
+    elif has_current_image or has_quoted_image:
+        kind = 'media'
+    elif has_forward_record:
+        kind = 'forward'
+    else:
+        kind = 'chat'
+    return f'observed_{kind}_{digest}'
 
 
 def _submit_observed_non_at_to_qqma(
@@ -523,7 +660,10 @@ def _submit_observed_non_at_to_qqma(
     media: dict | None = None,
     message_segments: list[dict] | None = None,
     force_team_match_tool: bool = False,
+    arsenal_recharge_keyword_hit: bool = False,
     forward_image_segments: list[dict] | None = None,
+    high_frequency_context: dict[str, Any] | None = None,
+    raw_message_id: str = '',
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
@@ -553,12 +693,19 @@ def _submit_observed_non_at_to_qqma(
         'group': {'group_id': str(group_id or ''), 'allowed': True},
         'observed_group_chat': {
             'decision_mode': 'autonomous_reply_or_silent',
-            'source': 'qqa_observed_non_at_text',
+            'source': 'qqa_observed_non_at_special',
             'team_match_keyword_hit': bool(force_team_match_tool),
+            'arsenal_recharge_keyword_hit': bool(arsenal_recharge_keyword_hit),
         },
         'team_match_tool': team_tool_context,
+        'reply_delivery': {
+            'observed_group_chat': True,
+            'mention_sender': False,
+            'mention_user_ids': [],
+            'quote_message_id': str(raw_message_id or '').strip(),
+        },
     }
-    quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, message_id)
+    quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, _observed_cache_message_id(message_id))
     quoted_context, quoted_context_obj = _build_quoted_context_views(quoted_message)
     if _extract_quoted_message_id(message_segments):
         events.append({'event_type': 'quoted_message_detected', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'route': 'observed_non_at'}})
@@ -582,12 +729,39 @@ def _submit_observed_non_at_to_qqma(
         quoted_context=quoted_context,
         audit_events=events,
     )
-    inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
-    forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments or [], f'{message_id}-forward', image_context='forward_record_image')
+    observed_message_id = _observed_cache_message_id(message_id)
+    inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, observed_message_id, image_context='current_user_message')
+    forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments or [], f'{observed_message_id}-forward', image_context='forward_record_image')
+    text_file_sources, text_file_audit = _prepare_text_file_sources(media, message_segments, observed_message_id)
     if attachment_audit or quoted_attachment_audit or forward_attachment_audit:
         events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(quoted_attachments) + len(forward_attachments), 'items': (attachment_audit + quoted_attachment_audit + forward_attachment_audit)[:4], 'route': 'observed_non_at'}})
+    if text_file_audit:
+        events.append({'event_type': 'text_file_source_collected', 'payload': {'text_file_source_count': len(text_file_sources), 'items': text_file_audit[:4], 'route': 'observed_non_at'}})
     image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
-    payload = _attach_image_tool_sources_to_payload(payload, current_text=text, image_tool_sources=image_tool_sources)
+    payload = _attach_image_tool_sources_to_payload(payload, current_text=forwarded_text, image_tool_sources=image_tool_sources)
+    payload = _attach_text_file_sources_to_payload(payload, current_text=forwarded_text, text_file_sources=text_file_sources)
+    observed_lane = _observed_subsession_lane(
+        message_id=str(message_id or ''),
+        raw_message_id=str(raw_message_id or ''),
+        force_team_match_tool=bool(force_team_match_tool),
+        has_current_image=bool(inbound_attachments),
+        has_quoted_image=bool(quoted_attachments),
+        has_forward_record=bool(forward_attachments) or any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or [])),
+    )
+    payload['observed_subsession_lane'] = observed_lane
+    payload['observed_group_chat']['subsession_lane'] = observed_lane
+    payload['observed_group_chat']['short_lifecycle'] = {'enabled': True, 'ttl_seconds': 180, 'writeback': 'group_memory_and_turn_correlation_only'}
+    if arsenal_recharge_keyword_hit:
+        payload['observed_group_chat']['arsenal_recharge_hint'] = '该旁路消息触及氪金/代充/购买/充值相关意图；如果自然合适，可提示用户发送“军火库”指令，查看军团提供的代充服务。不要代替用户下单，不要要求付款或索要账号信息。'
+    if isinstance(high_frequency_context, dict) and bool(high_frequency_context.get('triggered')):
+        payload['observed_group_chat']['high_frequency_user_notice'] = {
+            'enabled': True,
+            'message': '该用户近期发言频繁，请结合最近上下文判断是否需要回应；低信息量刷屏或表情连发可保持沉默。',
+            'count': int(high_frequency_context.get('count') or 0),
+            'threshold': int(high_frequency_context.get('threshold') or HIGH_FREQUENCY_OBSERVED_THRESHOLD),
+            'window_seconds': int(high_frequency_context.get('window_seconds') or HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS),
+            'includes_media_messages': True,
+        }
     try:
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
@@ -597,6 +771,98 @@ def _submit_observed_non_at_to_qqma(
     except Exception as exc:
         events.append({'event_type': 'observed_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
     return events
+
+
+def _audit_main_qqma_payload_context(
+    audit_events: list[dict],
+    *,
+    group_id: str | None,
+    user_id: str | None,
+    current_speaker: dict[str, Any],
+    quoted_context_obj: dict[str, Any],
+    current_text: str,
+    recent_user_memory_count: int,
+    affinity_ctx: dict[str, Any],
+    loaded_profile_user_id: str,
+    profile_match: bool,
+) -> None:
+    audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
+    audit_events.append({'event_type': 'user_profile_context_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'operation': 'read', 'recent_user_memory_count': recent_user_memory_count}})
+    audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
+    audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'has_wotb_binding': bool((current_speaker.get('wotb_binding') or {}).get('nickname'))}})
+    audit_events.append({'event_type': 'persistent_payload_user_profile_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'profile_user_id_loaded': loaded_profile_user_id, 'match': profile_match}})
+    audit_events.append({'event_type': 'affinity_context_attached', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'score': int(affinity_ctx.get('score', 50) or 50), 'level': str(affinity_ctx.get('level', 'neutral') or 'neutral')}})
+    audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
+    audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': str(current_text or '')[:300], 'current_text_chars': len(str(current_text or ''))}})
+
+
+def _submit_selected_observed_non_at(
+    *,
+    audit_events: list[dict],
+    content: str,
+    cleaned: str,
+    raw_text: str,
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str,
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    current_speaker: dict[str, Any],
+    recent: list[dict],
+    media: dict | None,
+    message_segments: list[dict] | None,
+    team_match_keyword_hit: bool,
+    arsenal_recharge_keyword_hit: bool,
+    has_group_image: bool,
+    has_forward_card: bool,
+    forward_image_segments: list[dict] | None,
+    raw_message_id: str = '',
+    submit_reason: str = 'observed_non_at',
+    high_frequency_context: dict[str, Any] | None = None,
+) -> None:
+    if submit_reason == 'high_frequency':
+        hf = high_frequency_context if isinstance(high_frequency_context, dict) else {}
+        audit_events.append({'event_type': 'observed_non_at_high_frequency_selected', 'payload': {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'chars': len(cleaned),
+            'count': int(hf.get('count') or 0),
+            'threshold': int(hf.get('threshold') or HIGH_FREQUENCY_OBSERVED_THRESHOLD),
+            'window_seconds': int(hf.get('window_seconds') or HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS),
+            'includes_media_messages': True,
+        }})
+    elif has_group_image and not team_match_keyword_hit:
+        audit_events.append({'event_type': 'observed_non_at_image_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
+    if team_match_keyword_hit:
+        audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
+    if arsenal_recharge_keyword_hit:
+        audit_events.append({'event_type': 'arsenal_recharge_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
+    elif submit_reason != 'high_frequency':
+        audit_events.append({'event_type': 'observed_non_at_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': submit_reason, 'forward_card': bool(has_forward_card), 'has_image': bool(has_group_image)}})
+    observed_forward_text = _text_with_at_mentions(str(raw_text or content or ''), message_segments) or str(content or cleaned or '')
+    audit_events.extend(_submit_observed_non_at_to_qqma(
+        content=observed_forward_text,
+        cleaned=cleaned,
+        scene=scene,
+        user_id=user_id,
+        group_id=group_id,
+        message_id=str(message_id or ''),
+        raw_message_id=str(raw_message_id or ''),
+        display_name=display_name,
+        sender_card=sender_card,
+        nickname=nickname,
+        current_speaker=current_speaker,
+        recent=recent,
+        media=media,
+        message_segments=message_segments,
+        force_team_match_tool=team_match_keyword_hit,
+        arsenal_recharge_keyword_hit=arsenal_recharge_keyword_hit,
+        forward_image_segments=forward_image_segments,
+        high_frequency_context=high_frequency_context,
+    ))
 
 def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
     current = str(current_text or '')
@@ -642,6 +908,24 @@ def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
     return task_type in {'unsafe', 'knowledge_rebuild_command'}
 
 
+def _is_active_newcomer_direct_qqma_chat(scene: str | None, group_id: str | None, user_id: str | None, has_bot_mention: bool) -> bool:
+    if str(scene or '') != 'group' or not has_bot_mention:
+        return False
+    return bool(active_newcomer_followup(group_id, user_id))
+
+
+def _mark_payload_as_newcomer_direct_chat(payload: dict[str, Any], *, group_id: str | None, user_id: str | None, message_id: str | None) -> None:
+    payload['task_type'] = 'newcomer_group_chat'
+    payload['newcomer_followup'] = {
+        'enabled': True,
+        'route': 'direct_mention_newcomer_session',
+        'quota_bypass': 'active_newcomer_followup',
+    }
+    payload['observed_subsession_lane'] = 'observed_newcomer_' + hashlib.sha256(
+        str(message_id or f'{group_id}:{user_id}:{int(time.time() * 1000)}').encode('utf-8')
+    ).hexdigest()[:8]
+
+
 def _quota_exceeded_reply(info: dict[str, Any]) -> str:
     ctx = info.get('access_context') if isinstance(info, dict) and isinstance(info.get('access_context'), dict) else None
     return daily_access_insufficient_text(ctx)
@@ -679,7 +963,7 @@ def _handle_private_qqma_access(user_id: str | None, content: str, message_id: s
         quota_info = {'access_context': get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})}
         audit_events.append({'event_type': 'private_qqma_master_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
         return True, None, quota_info
-    charge = charge_daily_qqma_access(str(user_id or ''), '', 1, quota_info={})
+    charge = charge_daily_qqma_access(str(user_id or ''), '', 1, quota_info={}, free_accesses=QQMA_PRIVATE_DAILY_FREE_ACCESSES)
     quota_info: dict[str, Any] = {
         'access_context': charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})
     }
@@ -690,7 +974,103 @@ def _handle_private_qqma_access(user_id: str | None, content: str, message_id: s
             quota_info['billing_note'] = daily_access_charge_text(int(charge.get('amount') or 0), charge.get('wallet_available'), charge.get('access_index'), charged_user_id=str(user_id or ''))
         return True, None, quota_info
     audit_events.append({'event_type': 'private_qqma_daily_access_charge_failed', 'payload': {'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or '')}})
-    return False, daily_access_insufficient_text(quota_info.get('access_context')), quota_info
+    return False, daily_access_insufficient_text(quota_info.get('access_context'), include_private_menu_return=True), quota_info
+
+
+def _submit_private_main_menu_proactive_qqma(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str | None,
+    recent: list[dict],
+    current_speaker: dict[str, Any],
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    dry_run: bool,
+    debug_backend: str,
+    debug_force_persistent_fail: bool,
+    audit_events: list[dict],
+    cfg: dict,
+) -> dict[str, Any]:
+    uid = str(user_id or '').strip()
+    if not uid:
+        ret = {'submitted': False, 'reason': 'missing_user_id'}
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
+        return ret
+    content = PRIVATE_MENU_PROACTIVE_QQMA_PROMPT
+    payload = build_manager_payload(content=content, recent=recent, user_id=uid, role='user', group_id='', allowed=True)
+    payload['private_main_menu_auto_greeting'] = {
+        'enabled': True,
+        'source_message_id': str(message_id or ''),
+        'menu_already_sent': True,
+        'digits_are_qqa_owned': True,
+    }
+    payload['qqma_access_context'] = get_daily_qqma_access_context(uid, '', quota_info={})
+    payload['billing_note'] = ''
+    payload, _payload_context = _build_qqma_prompt_payload(
+        base_payload=payload,
+        task_type=str(payload.get('task_type') or 'chat'),
+        current_text=content,
+        raw_content=content,
+        user_id=uid,
+        group_id='',
+        display_name=display_name,
+        sender_card=sender_card,
+        nickname=nickname,
+        current_speaker=current_speaker,
+        recent=recent,
+        quoted_context_obj={},
+        quoted_context='',
+        debug_backend=debug_backend,
+        debug_force_persistent_fail=debug_force_persistent_fail,
+        audit_events=audit_events,
+    )
+    payload['private_main_menu_auto_greeting'] = {
+        'enabled': True,
+        'source_message_id': str(message_id or ''),
+        'menu_already_sent': True,
+        'digits_are_qqa_owned': True,
+    }
+    if dry_run:
+        ret = {'submitted': False, 'dry_run': True, 'content_preview': content[:120]}
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_dry_run', 'payload': ret})
+        return ret
+    try:
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_submit_started', 'payload': {'user_id': uid, 'message_id': str(message_id or '')}})
+        result = generate_model_reply(payload, int((cfg.get('manager') or {}).get('timeout_seconds', 45) or 45))
+        if not isinstance(result, dict):
+            ret = {'submitted': False, 'reason': 'non_dict_result'}
+            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_failed', 'payload': ret})
+            return ret
+        if bool(result.get('reply_suppressed', False)):
+            ret = {
+                'submitted': True,
+                'reply_suppressed': True,
+                'session_key': str(result.get('session_key') or ''),
+                'run_id': str(result.get('run_id') or ''),
+            }
+            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_submitted', 'payload': ret})
+            return ret
+        reply = final_outbound_text_guard(str(result.get('reply') or '').strip())
+        if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
+            sent = send_private_reply(uid, reply, source='private_main_menu_proactive_qqma', context={'message_id': str(message_id or ''), 'run_id': str(result.get('run_id') or '')})
+            ret = {
+                'submitted': True,
+                'reply_suppressed': False,
+                'sent': bool(sent.get('success')),
+                'run_id': str(result.get('run_id') or ''),
+            }
+            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_sent', 'payload': ret})
+            return ret
+        ret = {'submitted': True, 'reply_suppressed': False, 'empty_reply': True, 'run_id': str(result.get('run_id') or '')}
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_empty', 'payload': ret})
+        return ret
+    except Exception as exc:
+        ret = {'submitted': False, 'reason': exc.__class__.__name__, 'error': str(exc)[:240]}
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_failed', 'payload': ret})
+        return ret
+
 
 def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
     result = str(text or '')
@@ -703,6 +1083,25 @@ def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
             if token:
                 result = result.replace(f'@{token}', ' ')
     return re.sub(r'\s+', ' ', result).strip()
+
+
+def _text_with_at_mentions(text: str, message_segments: list[dict] | None) -> str:
+    parts: list[str] = []
+    for seg in message_segments or []:
+        if not isinstance(seg, dict):
+            continue
+        seg_type = str(seg.get('type') or '')
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        if seg_type == 'text':
+            parts.append(str(data.get('text') or ''))
+        elif seg_type == 'at':
+            qq = str(data.get('qq') or '').strip()
+            name = str(data.get('name') or data.get('display') or '').strip()
+            label = name or qq
+            if label:
+                parts.append(f' @{label} ')
+    rendered = ''.join(parts).strip()
+    return re.sub(r'\s+', ' ', rendered or str(text or '')).strip()
 
 
 def _is_leader_or_above(user_id: str | None) -> bool:
@@ -788,6 +1187,27 @@ def _iter_image_candidates(media: dict | None, message_segments: list[dict] | No
     return candidates
 
 
+def _iter_file_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
+    candidates: list[dict] = []
+    seen: set[str] = set()
+    for item in list((media or {}).get('files', []) or []):
+        if not isinstance(item, dict):
+            continue
+        key = str(sorted(item.items()))
+        if key not in seen:
+            seen.add(key)
+            candidates.append(dict(item))
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or seg.get('type') != 'file':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        key = str(sorted(data.items()))
+        if key not in seen:
+            seen.add(key)
+            candidates.append(dict(data))
+    return candidates
+
+
 def _parse_cq_message_segments(raw_message: str) -> list[dict]:
     text = str(raw_message or '')
     if not text:
@@ -833,6 +1253,39 @@ def _guess_image_mime(name: str) -> str:
     if isinstance(mime, str) and mime.startswith('image/'):
         return mime
     return 'image/jpeg'
+
+
+def _file_name_from_candidate(item: dict | None) -> str:
+    if not isinstance(item, dict):
+        return ''
+    for key in ('name', 'file_name', 'filename', 'fileName'):
+        value = str(item.get(key) or '').strip()
+        if value:
+            return Path(value).name
+    for key in ('path', 'file', 'url'):
+        value = str(item.get(key) or '').strip()
+        if value:
+            return Path(value.split('?', 1)[0]).name
+    return ''
+
+
+def _file_mime_from_candidate(item: dict | None) -> str:
+    if not isinstance(item, dict):
+        return ''
+    for key in ('mime_type', 'mimeType', 'mime', 'content_type', 'contentType'):
+        value = str(item.get(key) or '').strip().lower()
+        if value:
+            return value.split(';', 1)[0].strip()
+    name = _file_name_from_candidate(item)
+    guessed, _ = mimetypes.guess_type(name)
+    return str(guessed or '').lower()
+
+
+def _is_text_file_candidate(item: dict | None) -> bool:
+    name = _file_name_from_candidate(item)
+    mime = _file_mime_from_candidate(item)
+    suffix = Path(name).suffix.lower()
+    return bool(mime.startswith('text/') or mime in TEXT_FILE_MIME_TYPES or suffix in TEXT_FILE_EXTENSIONS)
 
 
 def _segments_to_text(segments: list[dict] | None) -> str:
@@ -956,29 +1409,64 @@ def _build_quoted_context_views(quoted: dict[str, Any] | None) -> tuple[str, dic
     text = str(quoted.get('text') or '').strip()
     image_count = int(quoted.get('image_count', 0) or 0)
     prompt_lines = ['[quoted_message]']
+    quoted_message_id = str(quoted.get('quoted_message_id') or '').strip()
+    if quoted_message_id:
+        prompt_lines.append(f'message_id={quoted_message_id}')
+    if sender_user_id:
+        prompt_lines.append(f'user_id={sender_user_id}')
     if author:
         prompt_lines.append(f'sender={author}')
     if text:
         prompt_lines.append(f'text={text[:500]}')
     if image_count:
         prompt_lines.append(f'images={image_count}')
-    payload = {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count}
+    payload = {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count, 'quoted_message_id': quoted_message_id, 'user_id': sender_user_id}
     return '\n'.join(prompt_lines), payload
+
+
+def _observed_cache_message_id(message_id: str) -> str:
+    return f'observed-{str(message_id or "").strip()}'
 
 
 def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:
     stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(message_id or '').strip())[:80].strip('.-')
+    observed_cache = stem.startswith('observed-')
+    if observed_cache:
+        stem = stem[len('observed-'):].strip('.-')
     if not stem:
         stem = f'img-{uuid.uuid4().hex[:8]}'
     suffix = suffix.lower() if suffix else '.jpg'
     if suffix not in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif'}:
         suffix = '.jpg'
-    return f'qqagent-{stem}---image-{index}{suffix}'
+    prefix = OBSERVED_INBOUND_IMAGE_PREFIX if observed_cache else 'qqagent-'
+    return f'{prefix}{stem}---image-{index}{suffix}'
 
 
 def _openclaw_inbound_image_path(message_id: str, index: int, suffix: str) -> Path:
     OPENCLAW_INBOUND_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     return OPENCLAW_INBOUND_MEDIA_DIR / _safe_inbound_image_name(message_id, index, suffix)
+
+
+def _prune_observed_inbound_images(now: float | None = None) -> tuple[int, int]:
+    base = OPENCLAW_INBOUND_MEDIA_DIR
+    if not base.exists() or not base.is_dir():
+        return 0, 0
+    cutoff = float(now if now is not None else time.time()) - OBSERVED_INBOUND_IMAGE_TTL_SECONDS
+    removed = 0
+    removed_bytes = 0
+    for path in base.glob(f'{OBSERVED_INBOUND_IMAGE_PREFIX}*'):
+        try:
+            if not path.is_file() or path.stat().st_mtime >= cutoff:
+                continue
+            size = path.stat().st_size
+            path.unlink()
+            removed += 1
+            removed_bytes += size
+        except FileNotFoundError:
+            continue
+        except OSError:
+            continue
+    return removed, removed_bytes
 
 
 def _materialize_openclaw_inbound_image(source_path: Path, message_id: str, index: int) -> tuple[str, str]:
@@ -1007,9 +1495,119 @@ def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str,
     return str(out_path.resolve()), out_path.name
 
 
+def _safe_downloaded_text_file_name(name: str, message_id: str, index: int) -> str:
+    suffix = Path(str(name or '')).suffix.lower()
+    if suffix not in TEXT_FILE_EXTENSIONS:
+        suffix = '.txt'
+    stem_source = Path(str(name or '')).stem or str(message_id or '') or f'file-{uuid.uuid4().hex[:8]}'
+    stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', stem_source)[:80].strip('.-') or f'file-{uuid.uuid4().hex[:8]}'
+    return f'qqagent-{stem}---file-{index}{suffix}'
+
+
+def _read_limited_text_file(path: Path) -> tuple[str, int]:
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(str(path))
+    size = path.stat().st_size
+    if size > MAX_INBOUND_TEXT_FILE_BYTES:
+        raise ValueError('text_file_too_large')
+    data = path.read_bytes()
+    if len(data) > MAX_INBOUND_TEXT_FILE_BYTES:
+        raise ValueError('text_file_too_large')
+    return data.decode('utf-8-sig', errors='replace'), len(data)
+
+
+def _download_inbound_text_file(url: str, name: str, message_id: str, index: int) -> tuple[Path, int]:
+    QQ_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(name or url, message_id, index)
+    req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent/1.0'})
+    total = 0
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        with out_path.open('wb') as f:
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_INBOUND_TEXT_FILE_BYTES:
+                    raise ValueError('text_file_too_large')
+                f.write(chunk)
+    return out_path.resolve(), total
+
+
+def _napcat_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
+    res = get_napcat_client().get_file(file_id)
+    if not bool(res.get('ok')):
+        raise ValueError('napcat_get_file_failed')
+    data = ((res.get('body') or {}) if isinstance(res.get('body'), dict) else {}).get('data', {})
+    data = data if isinstance(data, dict) else {}
+    source = str(data.get('file') or data.get('url') or '').strip()
+    file_name = str(data.get('file_name') or name or Path(source).name or f'file-{index}.txt').strip()
+    if not source:
+        raise ValueError('napcat_get_file_empty')
+    if source.startswith(('http://', 'https://')):
+        path, _ = _download_inbound_text_file(source, file_name, message_id, index)
+        return path
+    local_source = Path(source)
+    if local_source.exists() and local_source.is_file():
+        return local_source.resolve()
+    QQ_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(file_name, message_id, index)
+    result = subprocess.run(
+        ['docker', 'cp', f'napcat:{source}', str(out_path)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if result.returncode != 0:
+        raise ValueError('docker_cp_failed')
+    return out_path.resolve()
+
+
+def _prepare_text_file_sources(media: dict | None, message_segments: list[dict] | None, message_id: str) -> tuple[list[dict], list[dict]]:
+    sources: list[dict] = []
+    audit: list[dict] = []
+    for idx, item in enumerate(_iter_file_candidates(media, message_segments)):
+        if not _is_text_file_candidate(item):
+            audit.append({'source': 'skipped', 'name': _file_name_from_candidate(item)[:120], 'mime_type': _file_mime_from_candidate(item), 'note': 'non_text_file'})
+            continue
+        name = _file_name_from_candidate(item) or f'file-{idx}.txt'
+        mime_type = _file_mime_from_candidate(item) or 'text/plain'
+        raw_path = str(item.get('path', '') or item.get('file', '') or '').strip()
+        raw_url = str(item.get('url', '') or '').strip()
+        raw_file_id = str(item.get('file_id', '') or item.get('fileId', '') or '').strip()
+        try:
+            source_path = Path(raw_path).resolve() if raw_path and Path(raw_path).exists() else None
+            if source_path is None and raw_url.startswith(('http://', 'https://')):
+                source_path, _ = _download_inbound_text_file(raw_url, name, message_id, idx)
+            if source_path is None and raw_file_id:
+                source_path = _napcat_file_to_host_path(raw_file_id, name, message_id, idx)
+            if source_path is None:
+                raise FileNotFoundError('no_readable_text_file_source')
+            text, byte_count = _read_limited_text_file(source_path)
+        except Exception as exc:
+            audit.append({'source': 'unresolved', 'name': name[:120], 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'note': str(exc)[:120]})
+            continue
+        sources.append({
+            'type': 'qq_chat_text_file',
+            'index': idx,
+            'name': name,
+            'path': str(source_path),
+            'mimeType': mime_type,
+            'mime_type': mime_type,
+            'text': text[:12000],
+            'bytes': byte_count,
+        })
+        audit.append({'source': 'text_file', 'name': name[:120], 'mime_type': mime_type, 'bytes': byte_count, 'file_id_present': bool(raw_file_id)})
+    return sources[:4], audit
+
+
 def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]:
     image_sources: list[dict] = []
     audit: list[dict] = []
+    if str(message_id or '').startswith('observed-'):
+        removed_count, removed_bytes = _prune_observed_inbound_images()
+        if removed_count:
+            audit.append({'source': 'ttl_cleanup', 'name': OBSERVED_INBOUND_IMAGE_PREFIX, 'mime_type': '', 'file_id_present': False, 'note': 'observed_inbound_image_ttl_24h', 'removed_count': removed_count, 'removed_bytes': removed_bytes, 'image_context': image_context})
     for idx, item in enumerate(_iter_image_candidates(media, message_segments)):
         raw_url = str(item.get('url', '') or '').strip()
         raw_path = str(item.get('path', '') or item.get('file', '') or '').strip()
@@ -1082,7 +1680,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=3)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, observed_force_submit: bool = False, observed_force_submit_idle_seconds: int = 0) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '') -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
@@ -1161,6 +1759,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     cfg = load_config()
     _forward_image_segments: list[dict] = []
+    _forward_records_text = ''
     input_cfg = (cfg.get('input_policy', {}) or {}) if isinstance(cfg, dict) else {}
     inbound_text_max_chars = int(input_cfg.get('inbound_text_max_chars', 300) or 300)
     if inbound_text_max_chars > 0:
@@ -1234,7 +1833,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
         except Exception:
             pass
-        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname)
+        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role)
         if not str(current_speaker.get('user_id') or '').strip():
             audit_events.append({'event_type': 'current_speaker_missing_blocked', 'payload': {'sender_user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'route': 'observed_non_at'}})
             return '__NO_REPLY__', audit_events
@@ -1261,12 +1860,24 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 message_id=str(message_id or ''),
             )
         has_group_image = _has_qq_image(media, message_segments)
+        high_frequency_context = _record_observed_user_message_for_high_frequency(scene=scene, group_id=group_id, user_id=user_id)
+        high_frequency_triggered = bool(high_frequency_context.get('triggered'))
+        if high_frequency_triggered:
+            audit_events.append({'event_type': 'observed_non_at_high_frequency_detected', 'payload': {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(message_id or ''),
+                'count': int(high_frequency_context.get('count') or 0),
+                'threshold': int(high_frequency_context.get('threshold') or HIGH_FREQUENCY_OBSERVED_THRESHOLD),
+                'window_seconds': int(high_frequency_context.get('window_seconds') or HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS),
+                'includes_media_messages': True,
+            }})
         image_placeholder_only = has_group_image and cleaned in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-        if has_group_image and (not cleaned or image_placeholder_only):
+        if has_group_image and (not cleaned or image_placeholder_only) and not high_frequency_triggered:
             audit_events.append({'event_type': 'observed_non_at_image_waiting_for_same_user_text', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
             return '__NO_REPLY__', audit_events
-        if not cleaned:
-            audit_events.append({'event_type': 'observed_non_at_sampling_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})
+        if not cleaned and not high_frequency_triggered:
+            audit_events.append({'event_type': 'observed_non_at_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})
             return '__NO_REPLY__', audit_events
         team_match_keyword_hit = team_match.is_team_match_keyword_message(cleaned, {
             'scene': scene,
@@ -1274,13 +1885,72 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
         })
-        has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
-        newcomer_active = bool(active_newcomer_followup(group_id, user_id))
-        if len(cleaned) <= 10 and not has_group_image and not team_match_keyword_hit and not newcomer_active and not has_forward_card:
-            event_type = 'observed_non_at_idle_force_skipped_short' if observed_force_submit else 'observed_non_at_sampling_skipped_short'
-            audit_events.append({'event_type': event_type, 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'threshold': 10, 'operator': '>'}})
+        if team_match_keyword_hit:
+            direct_team_match = team_match.try_handle(cleaned, {
+                'recent': recent,
+                'scene': scene,
+                'user_id': str(user_id or ''),
+                'group_id': str(group_id or ''),
+                'display_name': display_name,
+                'sender_card': sender_card,
+                'nickname': nickname,
+                'sender_title': sender_title,
+                'sender_role': sender_role,
+                'raw_text': raw_text,
+                'media': media or {},
+                'message_segments': message_segments or [],
+                'message_id': str(message_id or ''),
+                'timestamp': timestamp,
+                'content': cleaned,
+                'dry_run': dry_run,
+            })
+            if isinstance(direct_team_match, dict) and direct_team_match.get('handled'):
+                reply_text = str(direct_team_match.get('reply') or '')
+                audit_events.append({'event_type': 'observed_non_at_team_match_direct_handled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'action': str(direct_team_match.get('action') or ''), 'has_reply': bool(reply_text)}})
+                if reply_text:
+                    _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+                return reply_text or '__NO_REPLY__', audit_events
+            if isinstance(direct_team_match, str) and direct_team_match.strip():
+                audit_events.append({'event_type': 'observed_non_at_team_match_direct_handled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'action': 'team_match', 'has_reply': True}})
+                _append_conversation_turn(user_id, group_id, 'assistant', direct_team_match)
+                return direct_team_match, audit_events
+        arsenal_recharge_keyword_hit = is_arsenal_recharge_keyword_message(cleaned)
+        if high_frequency_triggered:
+            group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_high_frequency')
+            current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
+            high_frequency_text = cleaned or _observed_message_summary_for_high_frequency(content, raw_text, media, message_segments)
+            _submit_selected_observed_non_at(
+                audit_events=audit_events,
+                content=high_frequency_text,
+                cleaned=high_frequency_text,
+                raw_text=raw_text,
+                scene=scene,
+                user_id=user_id,
+                group_id=group_id,
+                message_id=str(message_id or ''),
+                display_name=display_name,
+                sender_card=sender_card,
+                nickname=nickname,
+                current_speaker=current_speaker,
+                recent=recent,
+                media=media,
+                message_segments=message_segments,
+                team_match_keyword_hit=team_match_keyword_hit,
+                arsenal_recharge_keyword_hit=arsenal_recharge_keyword_hit,
+                has_group_image=has_group_image,
+                has_forward_card=any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or [])),
+                forward_image_segments=_forward_image_segments,
+                raw_message_id=str(raw_message_id or ''),
+                submit_reason='high_frequency',
+                high_frequency_context=high_frequency_context,
+            )
             return '__NO_REPLY__', audit_events
+        has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
+        has_forward_context = bool(has_forward_card or _forward_records_text or _forward_image_segments)
+        newcomer_active = bool(active_newcomer_followup(group_id, user_id))
         if newcomer_active:
+            group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_newcomer')
+            current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
             try:
                 result = submit_newcomer_non_at_message(
                     group_id=str(group_id or ''),
@@ -1294,21 +1964,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
-        if not observed_force_submit and not team_match_keyword_hit and not has_group_image and not has_forward_card and not _observed_sample_hit(group_id=group_id, user_id=user_id, message_id=str(message_id or ''), text=cleaned, percent=10):
-            audit_events.append({'event_type': 'observed_non_at_sampling_skipped_probability', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 10}})
+        if not (team_match_keyword_hit or arsenal_recharge_keyword_hit or has_group_image or has_forward_context):
+            audit_events.append({'event_type': 'observed_non_at_skipped_tick_owned', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': 'ordinary_non_at_replaced_by_proactive_scheduler'}})
             return '__NO_REPLY__', audit_events
-        if has_group_image and not team_match_keyword_hit:
-            audit_events.append({'event_type': 'observed_non_at_image_bypassed_sampling', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
-        if team_match_keyword_hit:
-            audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
-        else:
-            audit_events.append({'event_type': 'observed_non_at_sampling_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'sample_rate_percent': 100 if has_forward_card else 10, 'forward_card': bool(has_forward_card)}})
-        if observed_force_submit:
-            idle_seconds = int(observed_force_submit_idle_seconds or OBSERVED_IDLE_FORWARD_SECONDS)
-            audit_events.append({'event_type': 'observed_non_at_idle_force_submit', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'idle_seconds': idle_seconds}})
-        audit_events.extend(_submit_observed_non_at_to_qqma(
-            content=cleaned,
+        group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_non_at')
+        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
+        _submit_selected_observed_non_at(
+            audit_events=audit_events,
+            content=content,
             cleaned=cleaned,
+            raw_text=raw_text,
             scene=scene,
             user_id=user_id,
             group_id=group_id,
@@ -1320,11 +1985,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             recent=recent,
             media=media,
             message_segments=message_segments,
-            force_team_match_tool=team_match_keyword_hit,
+            team_match_keyword_hit=team_match_keyword_hit,
+            arsenal_recharge_keyword_hit=arsenal_recharge_keyword_hit,
+            has_group_image=has_group_image,
+            has_forward_card=has_forward_context,
             forward_image_segments=_forward_image_segments,
-        ))
-        return '__NO_REPLY__', audit_events
-
+            raw_message_id=str(raw_message_id or ''),
+        )
         return '__NO_REPLY__', audit_events
 
     if not has_access(user_id):
@@ -1352,7 +2019,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if not target_uid:
                 return '请先 @目标用户喵。', audit_events
             if action == 'view_user':
-                reply_text = get_affinity_status_text(target_uid, include_score=True)
+                reply_text = get_affinity_status_text(target_uid, include_score=True, display_name=_affinity_target_display_name(target_uid, message_segments))
                 _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
             if action == 'adjust_user':
@@ -1378,6 +2045,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     weekly_report_control = _is_weekly_report_control(content, raw_text, group_id)
     if debug_skip_rate_limit:
         audit_events.append({'event_type': 'debug_skip_rate_limit_used', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
+    if scene == 'group' and str(user_id or '').strip() and str(group_id or '').strip():
+        try:
+            record_qqma_group_activity(
+                group_id=group_id,
+                user_id=user_id,
+                message_id=str(message_id or ''),
+                text=str(raw_text or content or ''),
+            )
+        except Exception as exc:
+            audit_events.append({'event_type': 'qqma_proactive_activity_record_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
     rate_limit_interval = 0.1 if scene == 'private' else 0.9
     if not weekly_report_control and not check_rate_limit(user_id, group_id, skip=debug_skip_rate_limit, min_interval_seconds=rate_limit_interval):
         audit_events.append({'event_type': 'rate_limit_rejected', 'payload': {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'min_interval_seconds': rate_limit_interval, 'message_id': str(message_id or '')}})
@@ -1521,6 +2198,23 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'skill_group_media_caption_allowed', 'payload': {'message_id': str(message_id or ''), 'skill_reply_media_caption': True}})
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+        if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
+            proactive_ret = _submit_private_main_menu_proactive_qqma(
+                user_id=user_id,
+                group_id=group_id,
+                message_id=message_id,
+                recent=recent,
+                current_speaker=current_speaker,
+                display_name=display_name,
+                sender_card=sender_card,
+                nickname=nickname,
+                dry_run=dry_run,
+                debug_backend=debug_backend,
+                debug_force_persistent_fail=debug_force_persistent_fail,
+                audit_events=audit_events,
+                cfg=cfg,
+            )
+            audit_events.append({'event_type': 'private_main_menu_return_proactive_qqma_result', 'payload': proactive_ret})
         return reply_text, audit_events
     if skill_reply:
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
@@ -1528,20 +2222,41 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     if scene == 'private' and not ironblood_arsenal.is_passthrough_chat(user_id):
         menu_reply = ironblood_arsenal.private_main_menu_reply()
-        audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or '')}})
+        auto_chat = ironblood_arsenal.activate_private_main_menu_chat(user_id)
+        audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
         _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
+        proactive_ret = _submit_private_main_menu_proactive_qqma(
+            user_id=user_id,
+            group_id=group_id,
+            message_id=message_id,
+            recent=recent,
+            current_speaker=current_speaker,
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            dry_run=dry_run,
+            debug_backend=debug_backend,
+            debug_force_persistent_fail=debug_force_persistent_fail,
+            audit_events=audit_events,
+            cfg=cfg,
+        )
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_result', 'payload': proactive_ret})
         return menu_reply, audit_events
 
 
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
-    image_route_needs_sync = bool(_iter_image_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
+    image_route_needs_sync = bool(_iter_image_candidates(media, message_segments) or _iter_file_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
     if async_enabled and image_route_needs_sync:
         async_enabled = False
-        audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(_iter_image_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
+        audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(_iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
     quota_checked = False
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    newcomer_direct_qqma_chat = _is_active_newcomer_direct_qqma_chat(scene, group_id, user_id, has_bot_mention)
+    if newcomer_direct_qqma_chat:
+        _mark_payload_as_newcomer_direct_chat(payload_preview, group_id=group_id, user_id=user_id, message_id=message_id)
+        audit_events.append({'event_type': 'newcomer_direct_qqma_quota_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'task_type': 'newcomer_group_chat'}})
     if scene == 'private' and ironblood_arsenal.is_passthrough_chat(user_id) and not dry_run:
         private_allowed, private_reply, private_quota_info = _handle_private_qqma_access(user_id, content, message_id, audit_events)
         qqma_quota_info = private_quota_info
@@ -1566,7 +2281,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not try_acquire(conversation_id):
             audit_events.append({'event_type': 'async_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
             return str(async_cfg.get('busy_reply', '上一条还在想喵，等我一下。')), audit_events
-        if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
+        if scene == 'group' and not newcomer_direct_qqma_chat and not _quota_exempt(classify_task_type(content), weekly_report_control):
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
             qqma_quota_info = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
@@ -1594,7 +2309,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     acquired_sync_lock = True
     qqma_direct_reply = False
     try:
-        if scene == 'group' and not _quota_exempt(classify_task_type(content), weekly_report_control):
+        if scene == 'group' and not newcomer_direct_qqma_chat and not _quota_exempt(classify_task_type(content), weekly_report_control):
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
             qqma_quota_info = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
@@ -1645,14 +2360,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         profile_match = bool(payload_context.get('profile_match'))
         direct_reply = str(payload_context.get('direct_reply') or '')
         direct_fact = str(payload_context.get('direct_fact') or '')
-        audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
-        audit_events.append({'event_type': 'user_profile_context_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'operation': 'read', 'recent_user_memory_count': recent_user_memory_count}})
-        audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
-        audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'has_wotb_binding': bool((current_speaker.get('wotb_binding') or {}).get('nickname'))}})
-        audit_events.append({'event_type': 'persistent_payload_user_profile_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'profile_user_id_loaded': loaded_profile_user_id, 'match': profile_match}})
-        audit_events.append({'event_type': 'affinity_context_attached', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'score': int(affinity_ctx.get('score', 50) or 50), 'level': str(affinity_ctx.get('level', 'neutral') or 'neutral')}})
-        audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
-        audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': current_text[:300], 'current_text_chars': len(current_text)}})
+        _audit_main_qqma_payload_context(
+            audit_events,
+            group_id=group_id,
+            user_id=user_id,
+            current_speaker=current_speaker,
+            quoted_context_obj=quoted_context_obj,
+            current_text=current_text,
+            recent_user_memory_count=recent_user_memory_count,
+            affinity_ctx=affinity_ctx,
+            loaded_profile_user_id=loaded_profile_user_id,
+            profile_match=profile_match,
+        )
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
             payload['quoted_message'] = {
@@ -1665,8 +2384,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             }
         inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
         forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
+        text_file_sources, text_file_audit = _prepare_text_file_sources(media, message_segments, message_id)
         if attachment_audit or forward_attachment_audit:
             audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(forward_attachments), 'items': (attachment_audit + forward_attachment_audit)[:4]}})
+        if text_file_audit:
+            audit_events.append({'event_type': 'text_file_source_collected', 'payload': {'text_file_source_count': len(text_file_sources), 'items': text_file_audit[:4]}})
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_resolved', 'payload': {
                 'quoted_message_id': quoted_message.get('quoted_message_id', ''),
@@ -1679,18 +2401,20 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'direct_memory_fact_found', 'payload': {'fact_preview': direct_fact[:120], 'current_text': current_text[:120]}})
             audit_events.append({'event_type': 'fuzzy_inference_suppressed_by_direct_fact', 'payload': {'current_text': current_text[:120]}})
             return direct_reply, audit_events
-        if '水母陆战队' in current_text:
-            corpus = '\n'.join([str(x or '') for x in user_memories[:5]] + [str(profile_summary or '')])
-            if '水母陆战队' not in corpus:
-                audit_events.append({'event_type': 'local_memory_no_direct_match', 'payload': {'current_text': current_text[:120]}})
-                audit_events.append({'event_type': 'answer_no_direct_record', 'payload': {'current_text': current_text[:120]}})
-                return '我目前没有找到“水母陆战队”来源的明确记录喵。你可以补充一条来源，我可以帮你记下来。', audit_events
         image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
         payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
+        payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
+        if scene == 'group' and has_bot_mention and str(user_id or '').strip():
+            payload['reply_delivery'] = {
+                'direct_bot_mention': True,
+                'mention_source': mention_source,
+                'mention_user_ids': [str(user_id or '').strip()],
+                'mention_sender': True,
+            }
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events
-        audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'image_source_count': len(image_tool_sources), 'quoted_message_attached': bool(quoted_message)}})
+        audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'image_source_count': len(image_tool_sources), 'quoted_message_attached': bool(quoted_message), 'direct_bot_mention': bool((payload.get('reply_delivery') or {}).get('direct_bot_mention'))}})
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
@@ -1699,6 +2423,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             reply = '__NO_REPLY__'
             audit_events.append({'event_type': 'qqma_submit_suppressed_for_mirror_delivery', 'payload': {'message_id': str(message_id or ''), 'session_key': str(result.get('session_key') or ''), 'run_id': str(result.get('run_id') or ''), 'reason': str(result.get('reason', '') or '')}})
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
+            if scene == 'group' and has_bot_mention:
+                try:
+                    schedule_user_followup_after_main_path(
+                        group_id=group_id,
+                        user_id=user_id,
+                        message_id=str(message_id or ''),
+                        current_text=current_text,
+                        current_speaker=current_speaker,
+                    )
+                    audit_events.append({'event_type': 'qqma_user_followup_scheduled_after_main_path', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'delay_seconds': USER_FOLLOWUP_SECONDS, 'delivery': 'mirror'}})
+                except Exception as exc:
+                    audit_events.append({'event_type': 'qqma_user_followup_schedule_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'delivery': 'mirror'}})
             return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
         qqma_direct_reply = True
@@ -1721,6 +2457,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
         affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
         if isinstance(affinity_meta, dict):
+            item_targets = cat_feeding.item_story_targets_from_changes(metadata.get('item_changes'))
+            if item_targets and (affinity_meta.get('chapter_progress_delta') is not None or affinity_meta.get('progress_delta') is not None):
+                try:
+                    current_profile = load_user_profile(qqma_target_user_id)
+                    current_aff = current_profile.get('affinity') if isinstance(current_profile.get('affinity'), dict) else {}
+                    current_chapter = int(current_aff.get('chapter', 1) or 1)
+                    current_progress = int(current_aff.get('chapter_progress', 0) or 0)
+                except Exception:
+                    current_chapter = 1
+                    current_progress = 0
+                story_decision = cat_feeding.item_story_progress_decision(metadata.get('item_changes'), current_progress=current_progress)
+                if not bool(story_decision.get('allowed')):
+                    affinity_meta['chapter_progress_delta'] = None
+                    affinity_meta['progress_delta'] = None
+                    affinity_meta['scene_id'] = ''
+                    audit_events.append({'event_type': 'affinity_item_story_progress_suppressed', 'payload': {'user_id': str(qqma_target_user_id or ''), 'current_chapter': current_chapter, 'current_progress': current_progress, 'reason': str(story_decision.get('reason') or ''), 'item_targets': story_decision.get('targets')}})
             audit_events.append({'event_type': 'affinity_delta_received', 'payload': {
                 'user_id': str(user_id or ''),
                 'group_id': str(group_id or ''),
@@ -1738,10 +2490,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                     event_type=str(affinity_meta.get('event_type', 'casual') or 'casual'),
                     scene_id=str(affinity_meta.get('scene_id', '') or ''),
                     branch_flag=str(affinity_meta.get('branch_flag', '') or ''),
-                    chapter_progress=affinity_meta.get('chapter_progress', None),
+                    chapter_progress_delta=affinity_meta.get('chapter_progress_delta', affinity_meta.get('progress_delta', None)),
                     confidence=affinity_meta.get('confidence', 0.5),
                     reason_tag=str(affinity_meta.get('reason_tag', 'unclear') or 'unclear'),
                     reason=str(affinity_meta.get('reason', '') or ''),
+                    key_memory=str(affinity_meta.get('key_memory', '') or ''),
+                    key_memories=affinity_meta.get('key_memories') if isinstance(affinity_meta.get('key_memories'), list) else [],
                     group_id=str(group_id or ''),
                     message_id=str(message_id or ''),
                 )
@@ -1790,5 +2544,17 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     reply = _append_billing_note(final_outbound_text_guard(reply), qqma_quota_info)
     if qqma_direct_reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
         audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'reply_user_id': qqma_reply_user_id, 'message_id': str(message_id or '')}})
+    if scene == 'group' and has_bot_mention and qqma_direct_reply:
+        try:
+            schedule_user_followup_after_main_path(
+                group_id=group_id,
+                user_id=user_id,
+                message_id=str(message_id or ''),
+                current_text=str(content or ''),
+                current_speaker=current_speaker,
+            )
+            audit_events.append({'event_type': 'qqma_user_followup_scheduled_after_main_path', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'delay_seconds': USER_FOLLOWUP_SECONDS, 'delivery': 'direct'}})
+        except Exception as exc:
+            audit_events.append({'event_type': 'qqma_user_followup_schedule_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
     _append_conversation_turn(user_id, group_id, 'assistant', reply)
     return reply, audit_events

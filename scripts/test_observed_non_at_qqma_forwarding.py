@@ -35,60 +35,60 @@ def _base_patches(calls: list[dict]):
         Patch(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}}),
         Patch(router, 'summarize_user_profile', lambda *a, **k: ''),
         Patch(router, 'get_user_recent_context', lambda *a, **k: {'path': '', 'entries': []}),
+        Patch(router, 'get_group_recent_context', lambda *a, **k: {'path': '', 'entries': []}),
         Patch(router, 'get_affinity_context', lambda *a, **k: {'level': 'neutral'}),
         Patch(router, 'skill_route', lambda *a, **k: None),
         Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
-        Patch(router, '_observed_sample_hit', lambda *a, **k: True),
+        Patch(router, 'record_user_recent_context', lambda *a, **k: None),
         Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': True}}) or (True, None, {'allowed': True}))),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
     ]
 
 
-def test_observed_non_at_uses_bound_group_session():
+def test_observed_non_at_uses_short_lived_isolated_group_session():
     normal_route = route_key_for('group', '1072756612', '')
-    observed_route = route_key_for('group', '1072756612', '', 'observed')
+    observed_route = route_key_for('group', '1072756612', '', 'observed_chat_abc123')
+    observed_media_route = route_key_for('group', '1072756612', '', 'observed_media')
     assert normal_route == 'group:1072756612'
-    assert observed_route == 'group:1072756612'
-    assert session_key_for_route(normal_route) == session_key_for_route(observed_route)
+    assert observed_route == 'group:1072756612:observed_chat_abc123'
+    assert observed_media_route == 'group:1072756612:observed_media'
+    assert session_key_for_route(normal_route) != session_key_for_route(observed_route)
+    assert session_key_for_route(normal_route) != session_key_for_route(observed_media_route)
 
     normal_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1')
-    observed_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat'}))
+    observed_lane = openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat', 'message_id': 'observed-msg-1'})
+    observed_media_lane = openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat', 'message_id': 'observed-img-1', 'image_tool_required': True})
+    observed_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', observed_lane)
+    observed_media_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', observed_media_lane)
     assert normal_conversation == normal_route
-    assert observed_conversation == normal_route
+    assert observed_lane.startswith('observed_chat_')
+    assert observed_media_lane.startswith('observed_media_')
+    assert observed_conversation.startswith('group:1072756612:observed_chat_')
+    assert observed_media_conversation.startswith('group:1072756612:observed_media_')
 
 
-def test_group_non_at_text_is_submitted_to_qqma_and_returns_silence():
+def test_qqma_recharge_dispatch_uses_isolated_private_lane():
+    lane = openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'qqma_recharge_dispatch'})
+    assert lane == 'recharge'
+    assert openclaw_persistent_backend.build_conversation_id('', '534612161', lane) == 'private:534612161:recharge'
+    assert openclaw_persistent_backend.build_conversation_id('', '534612161') == 'private:534612161'
+
+
+def test_group_non_at_text_is_tick_owned_and_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
-            message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
+            message_id='observed-msg-1', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息', raw_message_id='123456789',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    payload = calls[0]['payload']
-    assert payload['task_type'] == 'observed_group_chat'
-    assert payload['observed_group_chat']['decision_mode'] == 'autonomous_reply_or_silent'
-    assert payload['current_user_message'] == '这是一条超过十五个字的普通群聊测试消息'
-    assert payload['memory']['persona_context']
-    assert payload['user_input_with_ids'].startswith('[user_id:534612161]')
-    assert payload['user_input_with_user_id'] == '[user_id:534612161] 当前用户消息：这是一条超过十五个字的普通群聊测试消息'
-    assert payload['answer_constraints']['no_external_homonym'] is False
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert calls == []
+    skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
+    assert skipped['payload']['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
     assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
-    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
-    assert 'group_memory_path' in prompt
-    assert 'search or read the provided group_memory_path' in prompt
-    assert 'Default to silence' in prompt
-    assert 'Reply when the message explicitly mentions/calls Alyx by name or is genuinely high-value' in prompt
-    assert 'Narrow social exception' in prompt
-    assert 'do not reply to ordinary gossip, memes, banter, jokes, reactions, or lively chat just to be social' in prompt
-    assert 'Only use the social exception when Alyx is explicitly named/referenced' in prompt
-    assert 'Ordinary open questions, routine user-to-user chat' in prompt
-    assert 'WOTB/UE5/game troubleshooting statements not addressed to Alyx' in prompt
-    assert 'do not answer "UE5版本找不到这车" unless Alyx is called or a tool-intent exception is marked' in prompt
-    assert 'When uncertain, be silent' in prompt
 
 
 def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
@@ -100,10 +100,10 @@ def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
             message_id='observed-msg-acl', display_name='a7v', raw_text='饭鸡最喜欢的玩家be like啊',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
+    assert calls == []
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
     assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 def test_group_message_at_other_user_stays_observed_not_acl():
@@ -120,15 +120,48 @@ def test_group_message_at_other_user_stays_observed_not_acl():
             message_id='observed-msg-at-other', display_name='a7v', raw_text='[CQ:at,qq=123456789] 这是一条@别人的普通群聊长消息', message_segments=segments,
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    assert calls[0]['payload']['task_type'] == 'observed_group_chat'
-    assert calls[0]['payload']['current_user_message'] == '@123456789 这是一条@别人的普通群聊长消息'
-    assert calls[0]['payload']['raw_content'] == '@123456789 这是一条@别人的普通群聊长消息'
-    assert calls[0]['payload']['content'] == '@123456789 这是一条@别人的普通群聊长消息'
-    assert memory_calls == ['[CQ:at,qq=123456789] 这是一条@别人的普通群聊长消息']
+    assert calls == []
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
+
+
+def test_observed_non_at_short_text_is_tick_owned():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    segments = [
+        {'type': 'text', 'data': {'text': '谁的'}},
+        {'type': 'at', 'data': {'qq': '2598066179', 'name': 'V团 Red-Bright-Star'}},
+    ]
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '谁的 @2598066179',
+            message_id='observed-at-short', display_name='Leon', raw_text='谁的 @2598066179', message_segments=segments,
+            observed_non_at=True,
+        )
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
+    assert skipped['payload']['chars'] == 2
+
+
+def test_observed_non_at_plain_at_mentions_are_tick_owned():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    segments = [
+        {'type': 'text', 'data': {'text': '谁的理想型 '}},
+        {'type': 'at', 'data': {'qq': '2598066179', 'name': 'V团 Red-Bright-Star'}},
+        {'type': 'text', 'data': {'text': ' 啊啊啊啊啊啊啊啊啊啊啊'}},
+    ]
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '谁的理想型 @2598066179 啊啊啊啊啊啊啊啊啊啊啊',
+            message_id='observed-at-forward', display_name='Leon', raw_text='谁的理想型 @2598066179 啊啊啊啊啊啊啊啊啊啊啊', message_segments=segments,
+            observed_non_at=True,
+        )
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 def test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it():
@@ -149,12 +182,12 @@ def test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it():
             'group', '534612161', '1072756612', '这是一条超过十五个字的普通群聊测试消息',
             message_id='observed-msg-chat-gate', display_name='Leon', raw_text='这是一条超过十五个字的普通群聊测试消息',
             observed_non_at=True,
-        )
+    )
     assert reply == '__NO_REPLY__'
     assert gate_calls == []
-    assert len(calls) == 1
+    assert calls == []
     assert any(e.get('event_type') == 'chat_gate_identity_skipped_for_observed_non_at' for e in events)
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
     calls.clear()
     gate_calls.clear()
@@ -191,7 +224,7 @@ def test_non_at_wotb_command_still_keeps_identity_gate():
     assert result == {'handled': True, 'reply': '身份校验未通过喵。'}
     assert gate_calls == [{'group_id': '1072756612', 'user_id': '534612161', 'text': '我的战绩', 'explicit_query': False}]
 
-def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
+def test_group_non_at_ten_chars_is_tick_owned_and_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
@@ -200,47 +233,8 @@ def test_group_non_at_ten_chars_is_not_submitted_to_qqma():
             message_id='observed-msg-2', display_name='Leon', raw_text='一二三四五六七八九十',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 0
-    skip = next(e for e in events if e.get('event_type') in {'non_at_qqma_skipped_short', 'observed_non_at_sampling_skipped_short'})
-    assert skip['payload']['threshold'] == 10
-    assert skip['payload']['operator'] == '>'
-
-
-
-def test_group_non_at_idle_force_submit_keeps_short_gate():
-    calls: list[dict] = []
-    patches = _base_patches(calls)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15],          Patch(router, '_observed_sample_hit', lambda *a, **k: False):
-        reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '看',
-            message_id='observed-idle-force-short', display_name='Leon', raw_text='看',
-            observed_non_at=True,
-            observed_force_submit=True,
-        )
-    assert reply == '__NO_REPLY__'
-    assert len(calls) == 0
-    skip = next(e for e in events if e.get('event_type') == 'observed_non_at_idle_force_skipped_short')
-    assert skip['payload']['threshold'] == 10
-    assert skip['payload']['operator'] == '>'
-
-
-def test_group_non_at_idle_force_submit_audits_source_idle_seconds():
-    calls: list[dict] = []
-    patches = _base_patches(calls)
-    with contextlib.ExitStack() as stack:
-        for patch in patches:
-            stack.enter_context(patch)
-        reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '一二三四五六七八九十一',
-            message_id='observed-idle-force-audit', display_name='Leon', raw_text='一二三四五六七八九十一',
-            observed_non_at=True,
-            observed_force_submit=True,
-            observed_force_submit_idle_seconds=180,
-        )
-    assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    evt = next(e for e in events if e.get('event_type') == 'observed_non_at_idle_force_submit')
-    assert evt['payload']['idle_seconds'] == 180
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
@@ -255,12 +249,11 @@ def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
-    selected = next(e for e in events if e.get('event_type') == 'observed_non_at_sampling_selected')
-    assert selected['payload']['sample_rate_percent'] == 100
+    selected = next(e for e in events if e.get('event_type') == 'observed_non_at_selected')
     assert selected['payload']['forward_card'] is True
 
 
-def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
+def test_group_non_at_low_value_game_troubleshooting_is_tick_owned():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
@@ -269,8 +262,8 @@ def test_group_non_at_low_value_game_troubleshooting_is_suppressed():
             message_id='observed-msg-low-value', display_name='Leon', raw_text='UE5版本找不到这车',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 0
-    assert any(e.get('event_type') == 'observed_non_at_qqma_suppressed_low_value_game_troubleshooting' for e in events)
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 def test_group_non_at_pure_image_waits_for_same_user_text():
@@ -306,7 +299,8 @@ def test_observed_non_at_current_image_uses_image_tool_injection():
     old_download = router._download_inbound_image
     try:
         router._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
+             Patch(router, '_record_observed_user_message_for_high_frequency', lambda **_k: {'triggered': False, 'count': 1}):
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '看看这张图怎么样细说',
                 message_id='observed-image', display_name='Leon', raw_text='看看这张图怎么样细说',
@@ -326,7 +320,35 @@ def test_observed_non_at_current_image_uses_image_tool_injection():
     assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
 
 
-def test_observed_non_at_quoted_image_uses_reference_image_injection():
+
+def test_observed_non_at_current_image_uses_observed_media_lane():
+    image = Path('/tmp/qqagent-observed-media-lane.jpg')
+    image.write_bytes(b'fake image bytes')
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    old_download = router._download_inbound_image
+    try:
+        router._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+            reply, events = router.handle_message(
+                'group', '534612161', '1072756612', '这是一条带图片的旁路长消息',
+                message_id='observed-image-lane', display_name='Leon', raw_text='这是一条带图片的旁路长消息',
+                media={'images': [{'url': 'https://example.invalid/lane.jpg'}], 'audio': [], 'files': []},
+                message_segments=[{'type': 'text', 'data': {'text': '这是一条带图片的旁路长消息'}}, {'type': 'image', 'data': {'url': 'https://example.invalid/lane.jpg'}}],
+                observed_non_at=True,
+            )
+    finally:
+        router._download_inbound_image = old_download
+        image.unlink(missing_ok=True)
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['image_tool_required'] is True
+    assert openclaw_persistent_backend._conversation_lane_for_payload(payload).startswith('observed_media_')
+    assert openclaw_persistent_backend.build_conversation_id('1072756612', '534612161', openclaw_persistent_backend._conversation_lane_for_payload(payload)).startswith('group:1072756612:observed_media_')
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+def test_observed_non_at_quoted_image_is_not_a_standalone_trigger():
     image = Path('/tmp/qqagent-observed-quoted-image.jpg')
     image.write_bytes(b'fake quoted image bytes')
     calls: list[dict] = []
@@ -336,7 +358,10 @@ def test_observed_non_at_quoted_image_uses_reference_image_injection():
     quoted_source = {'type': 'qq_chat_image_path', 'index': 0, 'path': str(image), 'name': image.name, 'mime_type': 'image/jpeg', 'source': 'local_path', 'image_context': 'quoted_message', 'is_quoted_image': True}
     try:
         router._resolve_quoted_message = lambda _segments, _message_id: (quoted, [quoted_source], [{'source': 'local_path', 'name': image.name, 'mime_type': 'image/jpeg', 'image_context': 'quoted_message', 'is_quoted_image': True}])
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(Patch(router, '_record_observed_user_message_for_high_frequency', lambda **_k: {'triggered': False, 'count': 1}))
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '评价一下引用图细说',
                 message_id='observed-quoted-image', display_name='Leon', raw_text='[CQ:reply,id=9988]评价一下引用图细说',
@@ -347,15 +372,8 @@ def test_observed_non_at_quoted_image_uses_reference_image_injection():
         router._resolve_quoted_message = old_resolve
         image.unlink(missing_ok=True)
     assert reply == '__NO_REPLY__'
-    payload = calls[0]['payload']
-    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
-    assert len(image_facts) == 1
-    assert image_facts[0]['image_context'] == 'quoted_message'
-    assert image_facts[0]['is_quoted_image'] is True
-    assert payload['image_tool_required'] is False
-    assert payload['quoted_image_tool_available'] is True
-    assert '引用内容中包含图片' in payload['current_user_message']
-    assert any(e.get('event_type') == 'quoted_message_resolved' for e in events)
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 
@@ -380,7 +398,7 @@ def test_router_attaches_only_first_three_forward_record_images():
             Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): [图片]'):
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '[合并转发聊天记录卡片:id=7643185700378512830]',
-                message_id='observed-forward-card-images', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[],
+                message_id='observed-forward-card-images', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
             )
     finally:
         for path in image_paths:
@@ -393,7 +411,7 @@ def test_router_attaches_only_first_three_forward_record_images():
     assert 'forward_record_image_0' in payload['current_user_message']
     assert '合并转发聊天记录中包含图片；这里只附前 3 张代表图片' in payload['current_user_message']
 
-def test_observed_non_at_quoted_forward_records_expand_into_qqma_payload():
+def test_observed_non_at_quoted_forward_records_are_not_a_standalone_trigger():
     calls: list[dict] = []
     patches = _base_patches(calls)
     image_paths = [Path(f'/tmp/qqagent-quoted-forward-image-{idx}.jpg') for idx in range(4)]
@@ -417,10 +435,13 @@ def test_observed_non_at_quoted_forward_records_expand_into_qqma_payload():
             }
         }
     try:
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
-            Patch(router, '_call_napcat', fake_call), \
-            Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []), \
-            Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 引用转发里的真实聊天内容' if records else ''):
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(Patch(router, '_record_observed_user_message_for_high_frequency', lambda **_k: {'triggered': False, 'count': 1}))
+            stack.enter_context(Patch(router, '_call_napcat', fake_call))
+            stack.enter_context(Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []))
+            stack.enter_context(Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 引用转发里的真实聊天内容' if records else ''))
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '现在看不得得了',
                 message_id='observed-quoted-forward', display_name='Leon', raw_text='[CQ:reply,id=9988]现在看不得得了',
@@ -431,18 +452,10 @@ def test_observed_non_at_quoted_forward_records_expand_into_qqma_payload():
         for path in image_paths:
             path.unlink(missing_ok=True)
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    payload = calls[0]['payload']
-    assert payload['quoted_context']['present'] is True
-    assert '【合并转发聊天记录内容】7643185700378512830' in payload['quoted_context_text']
-    assert '引用转发里的真实聊天内容' in payload['quoted_context_text']
-    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
-    assert len(image_facts) == 3
-    assert all(x.get('is_forward_record_image') is True for x in image_facts)
-    assert '合并转发聊天记录中包含图片；这里只附前 3 张代表图片' in payload['current_user_message']
-    assert any(e.get('event_type') == 'quoted_message_resolved' for e in events)
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
-def test_group_non_at_eleven_chars_is_submitted_to_qqma():
+def test_group_non_at_eleven_chars_is_tick_owned_and_not_submitted_to_qqma():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15]:
@@ -451,8 +464,8 @@ def test_group_non_at_eleven_chars_is_submitted_to_qqma():
             message_id='observed-msg-2b', display_name='Leon', raw_text='一二三四五六七八九十一',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 
@@ -499,7 +512,7 @@ def test_team_match_negative_join_guard_does_not_consume_observed_path():
     assert any(name == 'team_match_join_rejected_negative' for name, _ in logs)
 
 
-def test_napcat_non_at_group_path_queues_observed_router_worker():
+def test_napcat_non_at_group_path_skips_ordinary_text_for_tick():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -518,9 +531,10 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
     old_thread = main.threading.Thread
     old_audit = main.audit
     old_active = main.active_newcomer_followup
+    events: list[tuple[str, dict]] = []
     try:
         main.threading.Thread = FakeThread
-        main.audit = lambda *a, **k: None
+        main.audit = lambda event_type, payload: events.append((event_type, payload))
         main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'napcat-observed-test'},
@@ -544,11 +558,119 @@ def test_napcat_non_at_group_path_queues_observed_router_worker():
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
-    assert queued is True
-    assert len(started) == 1
-    assert started[0]['target'] is main._process_napcat_message_async
-    assert started[0]['args'][8] == '894271601'
-    assert started[0]['args'][-1] is True
+    assert queued is False
+    assert started == []
+    skipped = next(payload for name, payload in events if name == 'non_at_group_observed_queue_skipped_tick_owned')
+    assert skipped['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
+
+
+def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_webhook_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    capture_calls: list[dict] = []
+    queue_calls: list[dict] = []
+
+    def fake_capture(group_id, user_id, message_id, raw_text, message_segments, self_id, **kwargs):
+        capture_calls.append({
+            'group_id': str(group_id),
+            'user_id': str(user_id),
+            'message_id': str(message_id),
+            'raw_text': str(raw_text),
+            'media': kwargs.get('media'),
+        })
+        assert isinstance(kwargs.get('media'), dict)
+        return True
+
+    def fake_queue(*args, **kwargs):
+        queue_calls.append({'args': args, 'kwargs': kwargs})
+        return True
+
+    patches = [
+        Patch(main, 'audit', lambda *args, **kwargs: None),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
+        Patch(main, '_capture_group_memory', fake_capture),
+        Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, 'is_arsenal_recharge_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, '_queue_observed_non_at_group_message', fake_queue),
+    ]
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8]:
+        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10001,
+            'self_id': 2267236706,
+            'message_id': 15989001,
+            'message_format': 'array',
+            'raw_message': '这是一条超过十五个字的普通主群消息',
+            'message': [{'type': 'text', 'data': {'text': '这是一条超过十五个字的普通主群消息'}}],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+
+    assert response.status_code == 200, response.text
+    assert response.json().get('reason') == 'observed_non_at_qqma', response.text
+    assert capture_calls and capture_calls[0]['group_id'] == '1072756612'
+    assert capture_calls[0]['media'] == {'images': [], 'audio': [], 'files': []}
+    assert queue_calls and queue_calls[0]['kwargs']['group_memory_recorded'] is True
+
+
+def test_napcat_at_bot_message_is_not_queued_as_observed_non_at():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_at_skip_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda event, payload=None: events.append((event, payload or {}))
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'napcat-at-observed-skip', 'account_ref': {'self_id': '3889001743'}},
+            {'message_type': 'group'},
+            False,
+            '@Alyx 这是一条超过十个字的直接对话消息',
+            '这是一条超过十个字的直接对话消息',
+            [{'type': 'at', 'data': {'qq': '3889001743', 'name': 'Alyx'}}, {'type': 'text', 'data': {'text': ' 这是一条超过十个字的直接对话消息'}}],
+            'group',
+            '1174708123',
+            '894271601',
+            'Tester',
+            '',
+            '',
+            '',
+            '',
+            0.0,
+            group_memory_recorded=True,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is False
+    assert started == []
+    assert any(name == 'observed_non_at_queue_skipped_bot_mention' for name, _ in events)
+
 
 
 def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
@@ -591,9 +713,8 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
             'group', 'other-user', '894271601', 'Other', '', '', '', '', 0.0,
             group_memory_recorded=True,
         )
-        assert queued_other is True
-        assert len(started) == 1
-        assert not main._has_observed_image(started[0]['args'][0].get('media'), started[0]['args'][5])
+        assert queued_other is False
+        assert len(started) == 0
 
         queued_text = main._queue_observed_non_at_group_message(
             {'message_id': 'same-user-text'}, {}, False,
@@ -602,11 +723,11 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
             group_memory_recorded=True,
         )
         assert queued_text is True
-        assert len(started) == 2
-        assert started[1]['target'] is main._process_napcat_message_async
-        assert started[1]['args'][3] == '这是同一个用户补充的配图说明文字'
-        assert started[1]['args'][4] == '这是同一个用户补充的配图说明文字'
-        assert main._has_observed_image(started[1]['args'][0].get('media'), started[1]['args'][5])
+        assert len(started) == 1
+        assert started[0]['target'] is main._process_napcat_message_async
+        assert started[0]['args'][3] == '这是同一个用户补充的配图说明文字'
+        assert started[0]['args'][4] == '这是同一个用户补充的配图说明文字'
+        assert main._has_observed_image(started[0]['args'][0].get('media'), started[0]['args'][5])
         paired_event = next(payload for name, payload in events if name == 'observed_non_at_image_paired_with_text')
         assert paired_event['image_message_id'] == 'pure-image'
         queued_event = [payload for name, payload in events if name == 'non_at_group_observed_queued'][-1]
@@ -618,7 +739,7 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
         main.active_newcomer_followup = old_active
 
 
-def test_napcat_non_at_group_path_skips_ten_chars_text():
+def test_napcat_non_at_group_path_skips_ten_chars_text_for_tick():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -682,7 +803,44 @@ def test_napcat_non_at_group_path_queues_forward_card_short_text():
     assert len(started) == 1
 
 
-def test_napcat_non_at_group_path_queues_eleven_chars():
+def test_napcat_non_at_group_path_skips_reply_only_short_text():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_reply_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda name, payload=None: events.append((name, payload or {}))
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'reply-short', 'media': {'images': [], 'audio': [], 'files': []}},
+            {}, False, '[reply 123] 看', '看', [{'type': 'reply', 'data': {'id': '123'}}],
+            'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is False
+    assert len(started) == 0
+    assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _ in events)
+
+
+def test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_ten', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -709,12 +867,12 @@ def test_napcat_non_at_group_path_queues_eleven_chars():
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
-    assert queued is True
-    assert len(started) == 1
+    assert queued is False
+    assert len(started) == 0
 
 
-def test_observed_idle_forward_loop_requires_more_than_180_seconds_and_long_text():
-    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_idle_gate_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+def test_observed_image_text_queues_immediately():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_image_idle_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(main)
@@ -729,62 +887,31 @@ def test_observed_idle_forward_loop_requires_more_than_180_seconds_and_long_text
         def start(self):
             started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
 
-    class StopAfterOneScan:
-        def is_set(self):
-            return False
-        def wait(self, seconds):
-            raise StopIteration
-
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_stop = main.OBSERVED_IDLE_FORWARD_STOP
-    old_time = main.time.time
+    old_active = main.active_newcomer_followup
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.OBSERVED_IDLE_FORWARD_STOP = StopAfterOneScan()
-        main.time.time = lambda: 1000.0
-        main.OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.clear()
-        main.OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.update({
-            'short': {
-                'group_id': 'short', 'user_id': 'u', 'envelope': {'message_id': 'short-msg'}, 'body': {},
-                'raw_text': '一二三四五六七八九十', 'clean_content': '一二三四五六七八九十', 'message_segments': [],
-                'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
-                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS - 1, 'last_forwarded_message_id': '',
-            },
-            'too_fresh': {
-                'group_id': 'too_fresh', 'user_id': 'u', 'envelope': {'message_id': 'too-fresh-msg'}, 'body': {},
-                'raw_text': '一二三四五六七八九十一', 'clean_content': '一二三四五六七八九十一', 'message_segments': [],
-                'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
-                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS + 1, 'last_forwarded_message_id': '',
-            },
-            'eligible': {
-                'group_id': 'eligible', 'user_id': 'u', 'envelope': {'message_id': 'eligible-msg'}, 'body': {},
-                'raw_text': '一二三四五六七八九十一', 'clean_content': '一二三四五六七八九十一', 'message_segments': [],
-                'scene': 'group', 'display_name': '', 'sender_card': '', 'nickname': '', 'sender_title': '', 'sender_role': '',
-                'last_seen_at': 1000.0 - main.OBSERVED_IDLE_FORWARD_SECONDS - 1, 'last_forwarded_message_id': '',
-            },
-        })
-        try:
-            main._observed_idle_forward_loop()
-        except StopIteration:
-            pass
+        main.active_newcomer_followup = lambda *a, **k: None
+        envelope = {
+            'message_id': 'image-text-msg',
+            'account_ref': {'self_id': '2267236706'},
+            'media': {'images': [{'url': 'https://example.invalid/a.jpg'}]},
+        }
+        segments = [
+            {'type': 'text', 'data': {'text': '看这个安全提醒怎么回事'}},
+            {'type': 'image', 'data': {'url': 'https://example.invalid/a.jpg'}},
+        ]
+        queued = main._queue_observed_non_at_group_message(envelope, {}, False, '看这个安全提醒怎么回事', '看这个安全提醒怎么回事', segments, 'group', 'u', '111', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.OBSERVED_IDLE_FORWARD_STOP = old_stop
-        main.time.time = old_time
-        main.OBSERVED_IDLE_FORWARD_LAST_BY_GROUP.clear()
+        main.active_newcomer_followup = old_active
+    assert queued is True
     assert len(started) == 1
-    assert started[0]['args'][0]['message_id'] == 'eligible-msg'
-    assert started[0]['args'][1]['observed_force_submit'] is True
-    assert started[0]['args'][1]['observed_force_submit_idle_seconds'] == 180
-    assert started[0]['args'][-2:] == (True, True)
-    assert any(name == 'observed_non_at_idle_forward_skipped_short' for name, _ in events)
-    assert not any(item['args'][0]['message_id'] == 'too-fresh-msg' for item in started)
-    triggered = next(payload for name, payload in events if name == 'observed_non_at_idle_forward_triggered')
-    assert triggered['message_id'] == 'eligible-msg'
-    assert triggered['idle_seconds'] == 180
+    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
+    assert queued_event['reason'] == 'observed_non_at_text_with_image'
 
 
 
@@ -802,7 +929,7 @@ def test_router_expands_forward_card_text_before_qqma_payload():
         Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 转发记录里的真实聊天内容'):
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '[合并转发聊天记录卡片:id=7643185700378512830]',
-            message_id='observed-forward-card', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[],
+            message_id='observed-forward-card', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
         )
     assert reply == '__NO_REPLY__'
     assert len(calls) == 1
@@ -841,7 +968,7 @@ def test_napcat_newcomer_non_at_group_path_queues_short_text():
     assert len(started) == 1
 
 
-def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
+def test_napcat_non_at_group_path_skips_ordinary_text_before_memory_gate():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_memory_missing', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -874,9 +1001,9 @@ def test_napcat_non_at_group_path_blocks_when_memory_not_recorded():
         main.active_newcomer_followup = old_active
     assert queued is False
     assert started == []
-    assert any(name == 'non_at_group_observed_queue_blocked_memory_missing' for name, _ in events)
+    assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _ in events)
 
-def test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma():
+def test_passive_game_troubleshooting_statement_is_tick_owned():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with contextlib.ExitStack() as stack:
@@ -888,8 +1015,7 @@ def test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma():
         )
     assert reply == '__NO_REPLY__'
     assert calls == []
-    assert any(e.get('event_type') in {'observed_non_at_qqma_suppressed_low_value_game_troubleshooting', 'observed_non_at_sampling_skipped_short'} for e in events)
-    assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
@@ -914,6 +1040,38 @@ def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
     assert 'python3 scripts/qqma_team_match_tool.py' in prompt
     assert any(e.get('event_type') == 'team_match_keyword_forwarded_to_qqma' for e in events)
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
+def test_arsenal_recharge_keyword_short_text_forwards_to_qqma_with_arsenal_hint():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '充值',
+            message_id='observed-recharge-keyword', display_name='Leon', raw_text='充值',
+        )
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['task_type'] == 'observed_group_chat'
+    assert payload['observed_group_chat']['arsenal_recharge_keyword_hit'] is True
+    assert '军火库' in payload['observed_group_chat']['arsenal_recharge_hint']
+    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
+    assert 'send “军火库”' in prompt
+    assert '代充服务' in prompt
+    assert any(e.get('event_type') == 'arsenal_recharge_keyword_forwarded_to_qqma' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
+def test_qqma_prompt_knows_arsenal_auto_recharge_capability():
+    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload({})
+    assert prompt.count('automated QQMA recharge runner') == 1
+    assert 'Never say Alyx cannot auto-recharge' in prompt
+    assert '铁血军火库/军火库/充值' in prompt
+    assert 'master payment confirmation is required' in prompt
+    assert 'final Steam authorization remains a gated runner/QQMA verification boundary' in prompt
 
 
 def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record():
@@ -955,31 +1113,78 @@ def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record(
     assert queued_event['team_match_keyword_hit'] is True
 
 
+def test_napcat_arsenal_recharge_keyword_short_text_queues_even_without_memory_record():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_recharge_keyword_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    old_thread = main.threading.Thread
+    old_audit = main.audit
+    old_active = main.active_newcomer_followup
+    try:
+        main.threading.Thread = FakeThread
+        main.audit = lambda event_type, payload: events.append((event_type, payload))
+        main.active_newcomer_followup = lambda *a, **k: None
+        queued = main._queue_observed_non_at_group_message(
+            {'message_id': 'recharge-keyword-short'}, {}, False,
+            '充值', '充值', [], 'group', '534612161', '1072756612', 'Leon', '', '', '', '', 0.0,
+            group_memory_recorded=False,
+        )
+    finally:
+        main.threading.Thread = old_thread
+        main.audit = old_audit
+        main.active_newcomer_followup = old_active
+    assert queued is True
+    assert len(started) == 1
+    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
+    assert queued_event['reason'] == 'arsenal_recharge_keyword'
+    assert queued_event['arsenal_recharge_keyword_hit'] is True
+
+
 if __name__ == '__main__':
-    test_observed_non_at_uses_bound_group_session()
-    test_group_non_at_text_is_submitted_to_qqma_and_returns_silence()
+    test_observed_non_at_uses_short_lived_isolated_group_session()
+    test_group_non_at_text_is_tick_owned_and_not_submitted_to_qqma()
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
+    test_group_message_at_other_user_stays_observed_not_acl()
+    test_observed_non_at_short_text_is_tick_owned()
+    test_observed_non_at_plain_at_mentions_are_tick_owned()
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
     test_non_at_wotb_command_still_keeps_identity_gate()
-    test_group_non_at_ten_chars_is_not_submitted_to_qqma()
+    test_group_non_at_ten_chars_is_tick_owned_and_not_submitted_to_qqma()
     test_group_non_at_forward_card_short_text_is_submitted_to_qqma()
-    test_group_non_at_idle_force_submit_audits_source_idle_seconds()
     test_group_non_at_pure_image_waits_for_same_user_text()
     test_observed_non_at_current_image_uses_image_tool_injection()
-    test_observed_non_at_quoted_image_uses_reference_image_injection()
-    test_observed_non_at_quoted_forward_records_expand_into_qqma_payload()
-    test_group_non_at_eleven_chars_is_submitted_to_qqma()
+    test_observed_non_at_current_image_uses_observed_media_lane()
+    test_observed_non_at_quoted_image_is_not_a_standalone_trigger()
+    test_observed_non_at_quoted_forward_records_are_not_a_standalone_trigger()
+    test_group_non_at_eleven_chars_is_tick_owned_and_not_submitted_to_qqma()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
-    test_napcat_non_at_group_path_queues_observed_router_worker()
+    test_napcat_non_at_group_path_skips_ordinary_text_for_tick()
+    test_napcat_non_at_webhook_records_group_memory_before_observed_queue()
+    test_napcat_at_bot_message_is_not_queued_as_observed_non_at()
     test_napcat_non_at_group_path_holds_pure_image_until_same_user_text()
-    test_napcat_non_at_group_path_skips_ten_chars_text()
+    test_napcat_non_at_group_path_skips_ten_chars_text_for_tick()
     test_napcat_non_at_group_path_queues_forward_card_short_text()
-    test_napcat_non_at_group_path_queues_eleven_chars()
+    test_napcat_non_at_group_path_skips_reply_only_short_text()
+    test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
-    test_napcat_non_at_group_path_blocks_when_memory_not_recorded()
+    test_napcat_non_at_group_path_skips_ordinary_text_before_memory_gate()
     test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()
-    test_passive_game_troubleshooting_statement_is_not_submitted_to_qqma()
+    test_arsenal_recharge_keyword_short_text_forwards_to_qqma_with_arsenal_hint()
+    test_passive_game_troubleshooting_statement_is_tick_owned()
     test_napcat_team_match_keyword_short_text_queues_even_without_memory_record()
+    test_napcat_arsenal_recharge_keyword_short_text_queues_even_without_memory_record()
     print('OK: observed non-at QQMA forwarding verified')
