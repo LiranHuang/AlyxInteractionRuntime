@@ -5,6 +5,9 @@ import json
 import sys
 import types
 import tempfile
+import inspect
+import asyncio
+import threading
 from pathlib import Path
 
 if 'httpx' not in sys.modules:
@@ -15,6 +18,7 @@ if 'httpx' not in sys.modules:
     fake.Timeout = _DummyTimeout
     sys.modules['httpx'] = fake
 
+from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.skills import join_request_review as m
 
 
@@ -50,6 +54,8 @@ def run() -> dict:
             'qqma_assist_enabled': True,
             'core_strict_groups': ['111840729'],
             'qqma_min_confidence_auto_approve': 0.78,
+            'qqma_min_confidence_auto_reject': 0.85,
+            'qqma_min_confidence_auto_reject_non_core': 0.80,
             'qqma_min_confidence_candidate_retry': 0.70,
             'qqma_fail_policy': 'manual_review',
             'allow_qqma_assisted_approve_non_core': True,
@@ -65,14 +71,20 @@ def run() -> dict:
         class Client:
             def __init__(self):
                 self.approves = []
+                self.rejects = []
             def call_api(self, path, payload, timeout=12):
                 if path == '/set_group_add_request' and payload.get('approve'):
                     self.approves.append(dict(payload))
+                if path == '/set_group_add_request' and payload.get('approve') is False:
+                    self.rejects.append(dict(payload))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
         client = Client()
         m.get_napcat_client = lambda: client
         m.wotb_stats._join_wotb_identity_cfg = lambda: ({'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}, {'HHC-V': 'V团', 'HHC-M': 'M团', 'HHC-A': 'A团'})
+        m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
+        send_calls = []
+        m.send_group_reply = lambda group_id, text, **kwargs: send_calls.append((str(group_id), str(text), dict(kwargs))) or {'success': True}
 
         def test_case(name, fn):
             try:
@@ -84,35 +96,51 @@ def run() -> dict:
 
         # 1 core strict success
         def t1():
-            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'HHC-V', 'region': 'asia'}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'OTHER', 'region': 'asia', 'browser_profile': {'clan': {'tag': 'HHC-V'}}}}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.88, 'parsed': {'division_hint': 'V团', 'game_id': 'CN_BlackOrWhite'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 CN_BlackOrWhite'}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u1', 'flag': 'f1', 'comment': 'V团 CN_BlackOrWhite'}, audit=audit)
             assert r.get('status') == 'approved'
 
         # 2 core missing game id
         def t2():
+            send_calls.clear()
             m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': '', 'clan_tag': '', 'region': 'asia'}}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'manual_review', 'confidence': 0.82, 'parsed': {'division_hint': 'V团', 'game_id': ''}, 'risk_flags': ['missing_game_id'], 'reason': '缺ID', 'recommended_card': ''}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u2', 'flag': 'f2', 'comment': 'V团'}, audit=audit)
             assert r.get('status') == 'manual_review'
+            assert r.get('qqma_review', {}).get('suggested_decision') == 'manual_review'
+            assert r.get('manual_review_notice', {}).get('sent') is True
+            assert send_calls and send_calls[0][0] == '469117293'
+            notice = send_calls[0][1]
+            assert '入群审核：需要人工确认' in notice
+            assert '申请：群 111840729 / QQ u2 / flag f2' in notice
+            assert '回答：V团' in notice
+            assert '风险：missing_game_id；缺口：游戏ID未识别、WOTB未验证' in notice
+            assert '理由：缺ID' in notice
+            for stale in ('QQMA 返回 manual_review', '申请内容：', '解析：', '管理军团=', 'QQMA结论：', 'QQMA理由：', '最终原因：'):
+                assert stale not in notice, stale
 
-        # 3 core high conf but wotb not verified
+        # 3 QQMA approve controls the action; local WOTB risk is context, not a
+        # separate QQA veto.
         def t3():
+            send_calls.clear()
             m.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.95, 'parsed': {'division_hint': 'V团', 'game_id': 'X'}, 'risk_flags': ['wotb_not_verified'], 'reason': 'not verified', 'recommended_card': ''}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u3', 'flag': 'f3', 'comment': '我是V团成员'}, audit=audit)
-            assert r.get('status') == 'manual_review'
+            assert r.get('status') == 'approved'
+            assert client.approves and client.approves[-1]['flag'] == 'f3'
+            assert not send_calls
 
         # 4 non-core typo division but verified
         def t4():
-            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'HHC-V', 'region': 'asia'}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'HHC-V', 'region': 'asia', 'browser_profile': {'clan': {'tag': 'HHC-V'}}}}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.86, 'parsed': {'division_hint': 'HHV-V', 'game_id': 'CN_BlackOrWhite'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 CN_BlackOrWhite'}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '222222222', 'user_id': 'u4', 'flag': 'f4', 'comment': 'HHV-V CN_BlackOrWhite'}, audit=audit)
             assert r.get('status') == 'approved'
 
         # 5 non-core game id only
         def t5():
-            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'HHC-V', 'region': 'asia'}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'HHC-V', 'region': 'asia', 'browser_profile': {'clan': {'tag': 'HHC-V'}}}}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.81, 'parsed': {'division_hint': '', 'game_id': 'CN_BlackOrWhite'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 CN_BlackOrWhite'}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '222222223', 'user_id': 'u5', 'flag': 'f5', 'comment': 'CN_BlackOrWhite'}, audit=audit)
             assert r.get('status') == 'approved'
@@ -123,7 +151,7 @@ def run() -> dict:
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': '这不是json'}
             r = m.handle_group_add_request({'group_id': '222222224', 'user_id': 'u6', 'flag': 'f6', 'comment': 'V团 ???'}, audit=audit)
             assert r.get('status') == 'manual_review'
-            assert any(e == 'join_request_qqma_review_parse_failed' for e, _ in logs)
+            assert any(e in {'join_request_qqma_review_parse_failed', 'join_request_qqma_review_failed'} for e, _ in logs)
 
         # 7 qqma call failure
         def t7():
@@ -137,19 +165,283 @@ def run() -> dict:
 
         # 8 non-managed clan
         def t8():
-            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'SomeExternalPlayer', 'clan_tag': 'OTHER', 'region': 'asia'}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'SomeExternalPlayer', 'clan_tag': 'HHC-V', 'region': 'asia', 'browser_profile': {'clan': {'tag': 'OTHER'}}}}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.9, 'parsed': {'division_hint': 'A团', 'game_id': 'SomeExternalPlayer'}, 'risk_flags': ['not_managed_clan'], 'reason': 'external clan', 'recommended_card': ''}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '222222226', 'user_id': 'u8', 'flag': 'f8', 'comment': 'A团 SomeExternalPlayer'}, audit=audit)
-            assert r.get('status') == 'manual_review'
+            assert r.get('status') == 'approved'
 
         # 9 current WOTB resolver shape: clan tag lives under selected.clan.tag
         def t9():
-            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'goddeity', 'region': 'asia', 'clan': {'name': 'HHC_中国铁血军团', 'tag': 'HHC'}}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'goddeity', 'region': 'asia', 'clan': {'name': 'Wrong API clan', 'tag': 'OTHER'}, 'browser_profile': {'clan': {'tag': 'HHC'}}}}
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.9, 'parsed': {'division_hint': 'HHC', 'game_id': 'goddeity'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'M团 goddeity'}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u9', 'flag': 'f9', 'comment': 'hhc goddeity'}, audit=audit)
             assert r.get('status') == 'approved'
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9)]
+
+        # 10 QQA must not override a QQMA approve with its own clan verdict.
+        def t10():
+            client.rejects.clear()
+            client.approves.clear()
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'ApiOnlyPlayer', 'clan_tag': 'HHC-V', 'region': 'asia', 'clan': {'tag': 'HHC-V'}}}
+            m.wotb_stats._fetch_player_profile_with_browser = lambda *a, **k: None
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.95, 'parsed': {'division_hint': 'V团', 'game_id': 'ApiOnlyPlayer'}, 'risk_flags': [], 'reason': 'api says ok', 'recommended_card': 'V团 ApiOnlyPlayer'}, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u10', 'flag': 'f10', 'comment': 'V团 ApiOnlyPlayer'}, audit=audit)
+            assert r.get('status') == 'approved'
+            assert client.approves and client.approves[-1]['flag'] == 'f10'
+            assert not client.rejects
+
+        # 11 non-core external group may approve when WOTB finds the ID and QQMA approves,
+        # even if the rendered clan tag is absent/unmanaged.
+        def t11():
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'ExternalApiOnly', 'clan_tag': 'HHC-V', 'region': 'asia', 'clan': {'tag': 'HHC-V'}}}
+            m.wotb_stats._fetch_player_profile_with_browser = lambda *a, **k: None
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.84, 'parsed': {'division_hint': '', 'game_id': 'ExternalApiOnly'}, 'risk_flags': [], 'reason': 'api says ok', 'recommended_card': 'ExternalApiOnly'}, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '894271601', 'user_id': 'u11', 'flag': 'f11', 'comment': 'ExternalApiOnly 找队友'}, audit=audit)
+            assert r.get('status') == 'approved'
+
+        # 12 WOTB nicknames may legally start/end with underscores; parser must preserve them.
+        def t12():
+            parsed = m.parse_join_request_comment('问题：所在分团+游戏昵称\n答案：A团 _BA_Ushio_Noa_')
+            assert parsed['division_hint'] == 'A团'
+            assert parsed['selected_game_id'] == '_BA_Ushio_Noa_'
+            assert parsed['game_id_candidates'][0] == '_BA_Ushio_Noa_'
+
+
+
+        # 13 duplicate webhook/poll dispatch must be claimed before QQMA call
+        def t13():
+            calls = {'qqma': 0, 'duplicate_status': ''}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'CN_BlackOrWhite', 'clan_tag': 'HHC-V', 'region': 'asia', 'browser_profile': {'clan': {'tag': 'HHC-V'}}}}
+            def qqma(*a, **k):
+                calls['qqma'] += 1
+                if calls['qqma'] == 1:
+                    dup = m.handle_group_add_request({'group_id': '894271601', 'user_id': 'u13', 'flag': 'f13', 'comment': 'CN_BlackOrWhite'}, audit=audit)
+                    calls['duplicate_status'] = str(dup.get('status') or '')
+                return {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.86, 'parsed': {'division_hint': '', 'game_id': 'CN_BlackOrWhite'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 CN_BlackOrWhite'}, ensure_ascii=False)}
+            m.generate_reply_via_persistent_session = qqma
+            r = m.handle_group_add_request({'group_id': '894271601', 'user_id': 'u13', 'flag': 'f13', 'comment': 'CN_BlackOrWhite'}, audit=audit)
+            assert r.get('status') == 'approved'
+            assert calls['duplicate_status'] == 'duplicate', calls
+            assert calls['qqma'] == 1, calls
+            assert any(e == 'join_request_review_claimed' and p.get('flag') == 'f13' for e, p in logs), logs
+            assert any(e == 'join_request_review_duplicate_skipped' and p.get('flag') == 'f13' and p.get('existing_status') == 'processing' for e, p in logs), logs
+
+        # 14 core review must actively fetch the rendered page when resolver selected
+        # a player but did not hydrate browser_profile.
+        def t14():
+            calls = {'fetch': 0}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': '__BHWH__', 'region': 'asia', 'clan_tag': ''}}
+            def fetch(url, nickname, server):
+                calls['fetch'] += 1
+                assert nickname == '__BHWH__'
+                assert server == 'asia'
+                return {'nickname': '__BHWH__', 'region': 'asia', 'clan': {'tag': 'HHC-L'}}
+            m.wotb_stats._fetch_player_profile_with_browser = fetch
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.9, 'parsed': {'division_hint': 'L团', 'game_id': '__BHWH__'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'L团 __BHWH__'}, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u14', 'flag': 'f14', 'comment': '问题：所在分团+游戏昵称\n答案：L团 __BHWH__'}, audit=audit)
+            assert r.get('status') == 'approved'
+            assert calls['fetch'] == 1
+            lookup_logs = [p for e, p in logs if e == 'join_request_wotb_lookup_completed' and p.get('flag') == 'f14']
+            assert lookup_logs and lookup_logs[-1].get('clan_tag') == 'HHC-L', lookup_logs
+            assert lookup_logs[-1].get('rendered_profile_attempted') is True, lookup_logs
+
+        # 15 high-confidence QQMA reject must actively reject the join request,
+        # not park it as an invisible manual-review item.
+        def t15():
+            client.rejects.clear()
+            send_calls.clear()
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({
+                'suggested_decision': 'reject',
+                'confidence': 0.94,
+                'parsed': {'division_hint': '', 'game_id': ''},
+                'risk_flags': ['missing_division', 'missing_game_id', 'core_group_requires_division_and_verified_game_id', 'wotb_lookup_not_attempted', 'unreasonable_answer'],
+                'reason': '核心群要求填写所在分团和游戏昵称',
+                'recommended_card': '',
+            }, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u15', 'flag': 'f15', 'comment': '问题：所在分团+游戏昵称\n答案：ai踢了'}, audit=audit)
+            assert r.get('status') == 'rejected'
+            assert client.rejects and client.rejects[-1]['flag'] == 'f15'
+            assert client.rejects[-1]['approve'] is False
+            assert '核心群要求填写所在分团和游戏昵称' in client.rejects[-1]['reason']
+            assert not send_calls
+            processed = json.loads(m.PROCESSED_PATH.read_text(encoding='utf-8'))
+            assert processed['f15']['status'] == 'rejected'
+            assert processed['f15']['final_decision'] == 'auto_reject'
+
+        # 16 local strict failures do not reject when QQMA chooses manual review.
+        def t16():
+            client.rejects.clear()
+            send_calls.clear()
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'Void_Orbit', 'region': 'asia', 'browser_profile': {'clan': {'tag': ''}}}}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({
+                'suggested_decision': 'manual_review',
+                'confidence': 0.66,
+                'parsed': {'division_hint': 'L团', 'game_id': 'void_orbit'},
+                'risk_flags': ['clan_tag_missing', 'wotb_clan_unconfirmed_or_not_managed'],
+                'reason': '需人工复核',
+                'recommended_card': 'L团 Void_Orbit',
+            }, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u16', 'flag': 'f16', 'comment': '问题：所在分团+游戏昵称\n答案：l团 void_orbit'}, audit=audit)
+            assert r.get('status') == 'manual_review'
+            assert r.get('final_reason') == 'qqma_manual_review'
+            assert not client.rejects
+            assert r.get('manual_review_notice', {}).get('sent') is True
+            assert send_calls and send_calls[-1][0] == '469117293'
+
+        # 17 duplicate-binding facts are passed to QQMA, but QQA does not reject
+        # on that local finding by itself.
+        def t17():
+            client.rejects.clear()
+            client.approves.clear()
+            send_calls.clear()
+            m.wotb_stats._load_bindings = lambda: {
+                m.wotb_stats.GLOBAL_BINDINGS_KEY: {
+                    'bound-qq': {
+                        'user_id': 'bound-qq',
+                        'qq_display_name': 'V团 ExistingPlayer',
+                        'nickname': 'ExistingPlayer',
+                        'region': 'asia',
+                        'account_id': 200000017,
+                        'player_id': '200000017',
+                    }
+                }
+            }
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'ExistingPlayer', 'region': 'asia', 'account_id': 200000017, 'browser_profile': {'clan': {'tag': 'HHC-V'}}}}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({
+                'suggested_decision': 'approve',
+                'confidence': 0.92,
+                'parsed': {'division_hint': 'V团', 'game_id': 'ExistingPlayer'},
+                'risk_flags': [],
+                'reason': 'ok',
+                'recommended_card': 'V团 ExistingPlayer',
+            }, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'new-qq', 'flag': 'f17', 'comment': '问题：所在分团+游戏昵称\n答案：V团 ExistingPlayer'}, audit=audit)
+            assert r.get('status') == 'approved'
+            assert client.approves and client.approves[-1]['flag'] == 'f17'
+            assert not client.rejects
+            controlled = [p for e, p in logs if e == 'join_request_final_decision_qqma_controlled' and p.get('flag') == 'f17']
+            assert controlled and controlled[-1].get('local_duplicate_detected') is True
+            assert not send_calls
+
+        # 18 the same QQ user reusing their own existing binding is not treated
+        # as a duplicate account theft.
+        def t18():
+            m.wotb_stats._load_bindings = lambda: {
+                m.wotb_stats.GLOBAL_BINDINGS_KEY: {
+                    'same-qq': {
+                        'user_id': 'same-qq',
+                        'qq_display_name': 'V团 ExistingPlayer',
+                        'nickname': 'ExistingPlayer',
+                        'region': 'asia',
+                        'account_id': 200000018,
+                        'player_id': '200000018',
+                    }
+                }
+            }
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'ExistingPlayer', 'region': 'asia', 'account_id': 200000018, 'browser_profile': {'clan': {'tag': 'HHC-V'}}}}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({
+                'suggested_decision': 'approve',
+                'confidence': 0.92,
+                'parsed': {'division_hint': 'V团', 'game_id': 'ExistingPlayer'},
+                'risk_flags': [],
+                'reason': 'ok',
+                'recommended_card': 'V团 ExistingPlayer',
+            }, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'same-qq', 'flag': 'f18', 'comment': '问题：所在分团+游戏昵称\n答案：V团 ExistingPlayer'}, audit=audit)
+            assert r.get('status') == 'approved'
+
+        def t19():
+            prompt_source = inspect.getsource(m._call_qqma_review)
+            assert '已绑定到其他QQ' in prompt_source
+            assert prompt_source.count('已绑定到其他QQ') == 1
+
+        # 20 external group QQMA reject at the non-core threshold must be
+        # executed, not turned into an invisible manual review.
+        def t20():
+            client.rejects.clear()
+            send_calls.clear()
+            m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({
+                'suggested_decision': 'reject',
+                'confidence': 0.80,
+                'parsed': {'division_hint': '', 'game_id': ''},
+                'risk_flags': ['claims_removed_from_main_group', 'missing_game_id', 'wotb_lookup_not_attempted'],
+                'reason': '未提供游戏昵称，且申请理由为被主群移除，不符合外部群自动入群要求。',
+                'recommended_card': '',
+            }, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '894271601', 'user_id': 'u20', 'flag': 'f20', 'comment': '问题：游戏昵称+进群原因\n答案：被主群踢了'}, audit=audit)
+            assert r.get('status') == 'rejected'
+            assert r.get('final_reason') == 'qqma_high_confidence_reject'
+            assert client.rejects and client.rejects[-1]['flag'] == 'f20'
+            assert client.rejects[-1]['approve'] is False
+            assert '被主群移除' in client.rejects[-1]['reason']
+            assert not send_calls
+
+        def t21():
+            prompt_source = inspect.getsource(m._call_qqma_review)
+            assert '被主群移除/不符合主群要求' in prompt_source
+            assert prompt_source.count('被主群移除/不符合主群要求') == 1
+
+        # 22 external group reject is allowed when QQMA explicitly makes that
+        # decision with sufficient confidence, even if a game ID was parsed.
+        def t22():
+            client.rejects.clear()
+            send_calls.clear()
+            m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': 'zhifeng60', 'region': 'asia', 'account_id': 2034064524}}
+            m.wotb_stats._fetch_player_profile_with_browser = lambda *a, **k: None
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({
+                'suggested_decision': 'reject',
+                'confidence': 0.84,
+                'parsed': {'division_hint': '', 'game_id': 'zhifeng60'},
+                'risk_flags': ['claims_removed_from_main_group', 'wotb_lookup_incomplete'],
+                'reason': '已提供游戏ID zhifeng60，但来自主群移除场景。',
+                'recommended_card': 'zhifeng60',
+            }, ensure_ascii=False)}
+            r = m.handle_group_add_request({'group_id': '894271601', 'user_id': 'u22', 'flag': 'f22', 'comment': '问题：游戏昵称+进群原因\n答案：zhifeng60 被主群优化了'}, audit=audit)
+            assert r.get('status') == 'rejected'
+            assert r.get('final_reason') == 'qqma_high_confidence_reject'
+            assert client.rejects and client.rejects[-1]['flag'] == 'f22'
+            assert not send_calls
+
+        # 23 worker disconnect wording seen in production must be retried by the
+        # persistent backend instead of being treated as a permanent QQMA miss.
+        def t23():
+            transient, signal = backend._is_transient_connection_error(RuntimeError('Remote end closed connection without response'))
+            assert transient is True
+            assert signal == 'remote end closed connection without response'
+
+        # 24 async webhook context must not call Playwright's sync API on the
+        # event-loop thread. The rendered profile fetch is isolated to a worker
+        # thread while preserving the synchronous review API.
+        def t24():
+            main_thread = threading.current_thread()
+            calls = {'main_thread': None, 'thread_name': ''}
+
+            def fetch(url, nickname, server):
+                calls['main_thread'] = threading.current_thread() is main_thread
+                calls['thread_name'] = threading.current_thread().name
+                assert nickname == 'ZCWei'
+                assert server == 'asia'
+                return {'nickname': 'ZCWei', 'region': 'asia', 'clan': {'tag': 'HHC-L'}}
+
+            m.wotb_stats._fetch_player_profile_with_browser = fetch
+
+            async def run_inside_event_loop():
+                selected = {'canonical_nickname': 'ZCWei', 'region': 'asia'}
+                profile = m._rendered_profile_for_selected(selected, 'ZCWei', audit=audit)
+                return profile, selected
+
+            profile, selected = asyncio.run(run_inside_event_loop())
+            assert profile and profile['clan']['tag'] == 'HHC-L'
+            assert selected['browser_profile']['clan']['tag'] == 'HHC-L'
+            assert calls['main_thread'] is False, calls
+            assert calls['thread_name'] == 'join-request-rendered-profile-fetch', calls
+            assert any(e == 'join_request_rendered_profile_thread_offload_started' and p.get('nickname') == 'ZCWei' for e, p in logs)
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24)]
         for n, fn in tests:
             test_case(n, fn)
 

@@ -25,7 +25,7 @@ import httpx
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.merit_economy import EconomyError, settle_weekly_economy
+from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 
@@ -41,7 +41,7 @@ MASTER_USER_ID = '534612161'
 ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 WEEKLY_FORWARD_COMMANDS = {'转发到主群', '转发周报到主群'}
-WEEKLY_SETTLE_COMMANDS = {'结算本周功勋奖励', '结算功勋奖励', '结算本周功勋', '按进度结算功勋'}
+WEEKLY_SETTLE_COMMANDS = {'结算本周功勋奖励', '结算每周功勋奖励', '结算功勋奖励', '结算本周功勋', '结算每周功勋', '按进度结算功勋'}
 WEEKLY_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报', '生成周报', '自动生成本周汇报', '转发到主群', '转发周报到主群', *tuple(sorted(WEEKLY_SETTLE_COMMANDS)))
 WEEKLY_GENERATE_COMMANDS = {'生成本周汇报', '生成周报'}
 WEEKLY_TRIGGER_KEYWORDS = ('本周汇报', '本周进度', '任务截图', '汇报截图', 'HHC总部汇报', 'HHC总部进度')
@@ -124,10 +124,9 @@ def _weekly_target_group_id() -> str:
 def _weekly_main_group_id() -> str:
     root = _load_qqagent_cfg()
     cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
-    for key in ('main_group_id', 'target_main_group_id', 'forward_main_group_id'):
-        target = str(cfg.get(key, '') or '').strip()
-        if target:
-            return target
+    target = str(cfg.get('main_group_id', '') or '').strip()
+    if target:
+        return target
     weekly_groups = _weekly_allowed_group_ids()
     official_candidates: list[str] = []
     named_candidates: list[str] = []
@@ -1717,10 +1716,10 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'user': {'user_id': MASTER_USER_ID, 'role': 'master'},
         'group': {'group_id': _weekly_target_group_id(), 'allowed': True},
         'conversation_context': {'recent': [], 'summary': ''},
-        'memory': {'persona_context': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
         'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
+        'disable_route_polling': True,
         'source_facts': [{'type': 'weekly_report_raw_image_path', 'path': str(candidate), 'name': candidate.name}],
         'knowledge_context': [],
     }
@@ -2162,6 +2161,10 @@ def _top_member_reply_text(top_member: dict | None) -> str:
     return f'本周贡献榜：{name}' + (f'（{score}）' if score else '')
 
 
+def _weekly_submission_order_value(item: dict) -> str:
+    return str(item.get('received_at', '') or item.get('uploaded_at', '') or '')
+
+
 def _status_text(week_id: str | None = None, group_id: str | None = None, resolved_items: list[dict] | None = None, pending_download_count: int | None = None) -> str:
     started = time.time()
     wid = week_id or current_week_id()
@@ -2188,7 +2191,7 @@ def _status_text(week_id: str | None = None, group_id: str | None = None, resolv
                 rejected_invalid_image_count += 1
             continue
         current = received_map.get(subgroup)
-        if current is None or str(item.get('received_at', '') or '') >= str(current.get('received_at', '') or ''):
+        if current is None or _weekly_submission_order_value(item) >= _weekly_submission_order_value(current):
             received_map[subgroup] = item
     missing = [name for name in expected if name not in received_map]
     if received_map:
@@ -2456,7 +2459,7 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
             'progress': _progress_for_summary(item),
             'completed_rewards': validation.get('completed_rewards'),
             'total_rewards': validation.get('total_rewards', 10),
-            'top_contributors': list(validation.get('ranking_members', []) or [])[:3],
+            'top_contributors': _reward_eligible_top_contributors(validation.get('ranking_members')),
         }
     memory_window = _weekly_group_memory_window(week_id, group_id)
     return {
@@ -2482,13 +2485,43 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     }
 
 
+def _weekly_contribution_score(value: Any) -> int | None:
+    if isinstance(value, (int, float)):
+        return int(value)
+    match = re.search(r'-?\d+', str(value or ''))
+    return int(match.group(0)) if match else None
+
+
+def _reward_eligible_top_contributors(value: Any) -> list[dict]:
+    members = value if isinstance(value, list) else []
+    out: list[dict] = []
+    for item in members[:3]:
+        if not isinstance(item, dict):
+            continue
+        score = _weekly_contribution_score(item.get('score'))
+        if score is None or score <= CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE:
+            continue
+        row = dict(item)
+        row['score'] = score
+        out.append(row)
+    return out
+
+
 def _qqma_weekly_summary_text(reply: str) -> str:
-    parsed = _parse_qqma_weekly_json(reply)
+    raw_reply = str(reply or '').strip()
+    if raw_reply in {'', 'NO_REPLY'}:
+        return ''
+    parsed = _parse_qqma_weekly_json(raw_reply)
     if not parsed:
-        return str(reply or '').strip()
+        return raw_reply
+    nested_reply = str(parsed.get('reply') or '').strip()
+    if nested_reply and nested_reply != raw_reply:
+        nested_text = _qqma_weekly_summary_text(nested_reply)
+        if nested_text:
+            return nested_text
     for key in ('report_text', 'weekly_report_text', 'summary_text', 'message'):
         text = str(parsed.get(key) or '').strip()
-        if text:
+        if text and text != 'NO_REPLY':
             return text
     lines: list[str] = []
     overview = str(parsed.get('overview') or parsed.get('summary') or '').strip()
@@ -2544,7 +2577,7 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
         'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；必须覆盖其中 group_ids/groups 列出的所有军团群，不要只读取 source_group_id 单一群；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
-        f'排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。第一行必须是大标题"{report_title}"，随后依次使用"一、分团进度" "二、本周贡献榜" "三、上周军团群热点"。进度行写"HHC-A： 7/10"。贡献榜行写"HHC-A： 玩家名，分数分"。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
+        f'排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。第一行必须是大标题"{report_title}"，随后依次使用"一、分团进度" "二、本周贡献榜" "三、上周军团群热点"。贡献榜只列结构数据中 top_contributors 已提供的成员；这些成员已经按贡献分数＞{CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE}过滤。贡献榜行写"HHC-A： 玩家名，分数分（奖励5功勋）"，并在第二、第三名出现时按奖励规则标注：第1名5功勋、第2名3功勋、第3名1功勋。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
         '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
         '{"report_text":"适合直接发到QQ群的完整周报文本，第一行必须是周报大标题，必须包含上周热点事件段落",'
         '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
@@ -2558,10 +2591,10 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         'user': {'user_id': MASTER_USER_ID, 'role': 'master'},
         'group': {'group_id': group_id, 'allowed': True},
         'conversation_context': {'recent': [], 'summary': ''},
-        'memory': {'persona_context': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
         'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
+        'disable_route_polling': True,
         'source_facts': [
             {'type': 'weekly_report_structured_payload', 'data': structured},
             {'type': 'group_memory_topic_request', 'data': memory_window},
@@ -2893,14 +2926,14 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 result['image_send_success'] = bool(image_ok)
                 result['image_sent'] = bool(image_ok)
                 if image_ok:
-                    send_group_text(_normalized_group_id(group_id), f"@{requested_by} 本周汇报发送完成喵。", source='weekly_report_generate_finished', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+                    send_group_text(_normalized_group_id(group_id), "本周汇报发送完成喵。", source='weekly_report_generate_finished', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                 else:
                     if str(image_err or '') == 'no_image_outputs':
                         _log('weekly_report_no_image_outputs', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                         _log('weekly_report_generation_blocked_no_images', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                        send_group_text(_normalized_group_id(group_id), f"@{requested_by} 本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。", source='weekly_report_generate_blocked_no_images', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+                        send_group_text(_normalized_group_id(group_id), "本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。", source='weekly_report_generate_blocked_no_images', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                     else:
-                        send_group_text(_normalized_group_id(group_id), f"@{requested_by} 本周汇报文字版已生成，但长图发送失败喵。\n你可以稍后发送：重发本周汇报长图", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+                        send_group_text(_normalized_group_id(group_id), "本周汇报文字版已生成，但长图发送失败喵。\n你可以稍后发送：重发本周汇报长图", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                 final_ok = bool(collage_ok) and bool(image_ok)
                 business_no_images = (str(image_err or '') == 'no_image_outputs')
                 _write_generation_status(group_id, wid, {
@@ -2946,7 +2979,7 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                     'started_at': now.isoformat(), 'finished_at': datetime.now(timezone.utc).isoformat(), 'message': '', 'result_summary': '', 'output_files': [], 'error': err,
                 })
                 _log('weekly_report_generate_background_failed', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'elapsed_ms': int((time.time()-started)*1000), 'error': err})
-                send_group_text(_normalized_group_id(group_id), f"@{requested_by} 本周汇报生成失败喵。\n原因：{err}\n你可以先发送“查看本周汇报状态”确认截图状态，再重新发送“生成本周汇报”。", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+                send_group_text(_normalized_group_id(group_id), f"本周汇报生成失败喵。\n原因：{err}\n你可以先发送“查看本周汇报状态”确认截图状态，再重新发送“生成本周汇报”。", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
             finally:
                 with ASYNC_GEN_LOCK:
                     ASYNC_GEN_THREADS.pop(key, None)
@@ -3198,9 +3231,11 @@ def _settle_current_weekly_merit(group_id: str, requested_by: str) -> tuple[bool
     already = bool(result.get('already_settled'))
     production_rows = list(result.get('production_rows') or []) if isinstance(result.get('production_rows'), list) else []
     salary_rows = list(result.get('salary_rows') or []) if isinstance(result.get('salary_rows'), list) else []
+    contribution_reward_rows = list(result.get('contribution_reward_rows') or []) if isinstance(result.get('contribution_reward_rows'), list) else []
     production_total = sum(int(x.get('production') or 0) for x in production_rows if isinstance(x, dict))
     tax_total = sum(int(x.get('tax') or 0) for x in production_rows if isinstance(x, dict))
     salary_total = sum(int(x.get('amount') or 0) for x in salary_rows if isinstance(x, dict))
+    contribution_reward_total = sum(int(x.get('amount') or 0) for x in contribution_reward_rows if isinstance(x, dict))
     _log('weekly_report_merit_settlement_success', {
         'group_id': gid,
         'week_id': wid,
@@ -3208,10 +3243,11 @@ def _settle_current_weekly_merit(group_id: str, requested_by: str) -> tuple[bool
         'already_settled': already,
         'production_total': production_total,
         'tax_total': tax_total,
+        'contribution_reward_total': contribution_reward_total,
         'salary_total': salary_total,
     })
     prefix = '本周功勋奖励此前已经结算过喵。' if already else '本周功勋奖励已结算发放喵。'
-    return True, f'{prefix}\n分团生产：{production_total} 功勋；税入军团基金：{tax_total} 功勋；干部工资：{salary_total} 功勋。'
+    return True, f'{prefix}\n分团生产：{production_total} 功勋；税入军团基金：{tax_total} 功勋；周贡献奖励：{contribution_reward_total} 功勋；干部工资：{salary_total} 功勋。'
 
 
 def try_handle(content: str, context: dict | None = None) -> str | dict | None:
@@ -3294,14 +3330,14 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         _log('weekly_report_generate_requested', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'requested'})
         started, reason = _start_async_generation(group_id, req_uid, 'manual', allow_regenerate=True)
         if not started and reason == 'no_image_outputs':
-            return f"@{req_uid} 本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。"
+            return "本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。"
         if not started and reason == 'already_running':
             _log('weekly_report_generate_already_running', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid})
-            ack = f"@{req_uid} 本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
+            ack = "本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
             send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running'})
             _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running'})
             return {'handled': True, 'reply': None}
-        ack = f"@{req_uid} 正在后台生成本周汇报喵，完成后我会自动发送。"
+        ack = "正在后台生成本周汇报喵，完成后我会自动发送。"
         send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running'})
         _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running'})
         return {'handled': True, 'reply': None}
@@ -3319,14 +3355,14 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         _log('weekly_report_generate_requested', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'requested', 'mode': 'auto'})
         started, reason = _start_async_generation(group_id, req_uid, 'deadline', allow_regenerate=True)
         if not started and reason == 'no_image_outputs':
-            return f"@{req_uid} 本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。"
+            return "本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。"
         if not started and reason == 'already_running':
             _log('weekly_report_generate_already_running', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'mode': 'auto'})
-            ack = f"@{req_uid} 本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
+            ack = "本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
             send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running', 'mode': 'auto'})
             _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running', 'mode': 'auto'})
             return {'handled': True, 'reply': None}
-        ack = f"@{req_uid} 正在后台生成本周汇报喵，完成后我会自动发送。"
+        ack = "正在后台生成本周汇报喵，完成后我会自动发送。"
         send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
         _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
         return {'handled': True, 'reply': None}

@@ -62,14 +62,16 @@ def handle_group_increase(event: dict[str, Any], *, audit) -> dict[str, Any]:
     audit('join_card_rename_pending_lookup', {'group_id': group_id, 'user_id': user_id, 'matched_pending': bool(item)})
     if not item:
         audit('join_card_rename_no_pending', {'group_id': group_id, 'user_id': user_id})
-        return {'handled': True, 'matched_pending': False, 'card_update_attempted': False, 'card_update_success': False, 'new_card': '', 'error': ''}
+        return {'handled': True, 'matched_pending': False, 'card_update_attempted': False, 'card_update_success': False, 'new_card': '', 'join_request_comment': '', 'join_request_answer': '', 'error': ''}
 
     card = str(item.get('card') or '').strip()
+    join_request_comment = str(item.get('raw_comment') or '').strip()
+    join_request_answer = str(item.get('answer_text') or '').strip()
     if not bool(_cfg().get('set_card_after_join', True)) or not card:
         pending.pop(key, None)
         _save_json(PENDING_CARD_PATH, pending)
         audit('join_card_rename_pending_cleared', {'group_id': group_id, 'user_id': user_id, 'reason': 'rename_disabled_or_empty_card'})
-        return {'handled': True, 'matched_pending': True, 'card_update_attempted': False, 'card_update_success': False, 'new_card': card, 'error': ''}
+        return {'handled': True, 'matched_pending': True, 'card_update_attempted': False, 'card_update_success': False, 'new_card': card, 'join_request_comment': join_request_comment, 'join_request_answer': join_request_answer, 'error': ''}
 
     audit('join_card_rename_started', {'group_id': group_id, 'user_id': user_id, 'new_card': card})
     client = get_napcat_client()
@@ -82,4 +84,4 @@ def handle_group_increase(event: dict[str, Any], *, audit) -> dict[str, Any]:
     pending.pop(key, None)
     _save_json(PENDING_CARD_PATH, pending)
     audit('join_card_rename_pending_cleared', {'group_id': group_id, 'user_id': user_id, 'at': datetime.utcnow().isoformat()})
-    return {'handled': True, 'matched_pending': True, 'card_update_attempted': True, 'card_update_success': ok, 'new_card': card, 'error': '' if ok else f"http_{int(res.get('status_code') or 0)}"}
+    return {'handled': True, 'matched_pending': True, 'card_update_attempted': True, 'card_update_success': ok, 'new_card': card, 'join_request_comment': join_request_comment, 'join_request_answer': join_request_answer, 'error': '' if ok else f"http_{int(res.get('status_code') or 0)}"}

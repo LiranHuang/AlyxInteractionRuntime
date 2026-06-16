@@ -20,6 +20,7 @@ from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.merit_wallet import MeritError
 from qq_agent_service.app.outbound_service import send_group_segments
 from qq_agent_service.app.time_service import beijing_now
@@ -35,10 +36,12 @@ STICKER_DIR = SERVICE_ROOT / 'assets' / 'stickers'
 
 BOT_QQ_IDS = {'2267236706'}
 FEATURE_NAME = 'deer_checkin'
+GLOBAL_PRIVATE_SCOPE_ID = '__private__'
 SIGN_COMMANDS = {'🦌', '鹿', '鹿管', '签到'}
 HELP_SIGN_COMMANDS = {'帮鹿', '帮🦌'}
 CALENDAR_COMMANDS = {'看鹿', '看🦌', '看看日历', '查看日历'}
 RANK_COMMANDS = {'鹿榜', '🦌榜', '鹿管排行榜'}
+MONTH_RANK_COMMANDS = {'本月鹿榜', '本月🦌榜', '本月鹿管排行榜'}
 MAKEUP_COMMANDS = {'补🦌', '补鹿'}
 CANCEL_COMMANDS = {'戒🦌', '戒鹿', '寸止'}
 LOCK_COMMANDS = {'鹿锁', '锁鹿', '鹿管上锁'}
@@ -301,6 +304,20 @@ def _current_streak_days(user: dict[str, Any], today_date) -> int:
     return streak
 
 
+def _daily_checkin_order(data: dict[str, Any], month_key: str, day_key: str) -> int:
+    order = 0
+    for user in (data.get('users') or {}).values():
+        if not isinstance(user, dict):
+            continue
+        month = (user.get('months') or {}).get(month_key)
+        if not isinstance(month, dict):
+            continue
+        rec = (month.get('days') or {}).get(day_key)
+        if isinstance(rec, dict) and int(rec.get('count') or 0) > 0:
+            order += 1
+    return order
+
+
 def _merit_reward_for_streak(streak: int) -> tuple[int, int]:
     bonus = MERIT_STREAK_BONUS_7 if streak > 0 and streak % 7 == 0 else 0
     return MERIT_BASE_REWARD + bonus, bonus
@@ -400,6 +417,8 @@ def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
         return {'kind': 'calendar', 'mentions': mentions}
     if clean in RANK_COMMANDS:
         return {'kind': 'rank', 'mentions': mentions}
+    if clean in MONTH_RANK_COMMANDS:
+        return {'kind': 'month_rank', 'mentions': mentions}
     m = re.match(r'^(补🦌|补鹿)\s*([0-9]{1,2})$', clean)
     if m:
         return {'kind': 'makeup', 'day': int(m.group(2)), 'mentions': mentions}
@@ -777,7 +796,7 @@ def _mention(user_id: str, fallback: str = '') -> str:
 
 
 def _build_duplicate_deer_niuniu_text(group_id: str, target_id: str, name: str) -> str:
-    if not is_feature_enabled(group_id, 'niuniu_duel'):
+    if str(group_id or '').strip() != GLOBAL_PRIVATE_SCOPE_ID and not is_feature_enabled(group_id, 'niuniu_duel'):
         return ''
     try:
         from qq_agent_service.skills.niuniu_duel import build_deer_checkin_niuniu_text
@@ -830,6 +849,7 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
                 _recount_user(actor)
             today_date = _now().date()
             streak = _current_streak_days(target, today_date)
+            checkin_order = _daily_checkin_order(data, month_key, day_key)
             merit_date_key = today_date.isoformat()
             merit_already_granted = bool(target.setdefault('merit_granted', {}).get(merit_date_key))
             _save_unlocked(data)
@@ -850,20 +870,12 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
         except (MeritError, EconomyError) as exc:
             audit('deer_merit_grant_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
             merit_text = '功勋发放暂时失败，已记录待查。'
-    niuniu_text = ''
-    if is_feature_enabled(group_id, 'niuniu_duel'):
-        try:
-            from qq_agent_service.skills.niuniu_duel import build_deer_checkin_niuniu_text
-            niuniu_text = build_deer_checkin_niuniu_text(group_id, target_id, niuniu_name)
-        except Exception as exc:
-            audit('deer_niuniu_exercise_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
-            niuniu_text = '【牛牛锻炼】暂时失败，已记录待查。'
-    tips = '使用[看鹿]指令查看签到日历\n使用[鹿榜]指令查看签到排行'
+    tips = '发送[看鹿][鹿榜]查看签到日历和排行'
     if is_help:
-        base = f'{_mention(target_id, target_name)} 已帮你鹿了一下喵。连续鹿管签到 {streak} 天，{merit_text}\n{tips}'
-        return f'{base}\n\n{niuniu_text}' if niuniu_text else base
-    base = f'{_mention(actor_id, actor_name)} 今日鹿管签到成功喵。连续 {streak} 天，{merit_text}\n{tips}'
-    return f'{base}\n\n{niuniu_text}' if niuniu_text else base
+        base = f'{_mention(target_id, target_name)} 今日第{checkin_order}个鹿管签到喵。已帮你鹿了一下。连续 {streak} 天，{merit_text}\n{tips}'
+        return base
+    base = f'{_mention(actor_id, actor_name)} 今日第{checkin_order}个鹿管签到喵。连续 {streak} 天，{merit_text}\n{tips}'
+    return base
 
 
 def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
@@ -885,7 +897,7 @@ def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
             fund_receive_user(user_id, MAKEUP_MERIT_COST, f'鹿管补签：{month_key}-{day:02d}', operator_user_id=user_id, tx_type='deer_makeup')
         except EconomyError as exc:
             audit('deer_makeup_merit_deduct_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), reason=preview_text(str(exc), 120))
-            return f'补鹿需要 {MAKEUP_MERIT_COST} 功勋，余额不足或扣除失败喵。'
+            return append_merit_balance_hint(f'补鹿需要 {MAKEUP_MERIT_COST} 功勋，余额不足或扣除失败喵。')
         days[key] = {'count': 1, 'by': [user_id], 'updated_at': _iso()}
         _recount_user(user)
         _save_unlocked(data)
@@ -939,13 +951,14 @@ def _help_text() -> str:
         '怎么开始',
         '1. 发送“签到”、“鹿”或“🦌”完成今日签到。',
         '2. 发送“看鹿”查看自己的签到日历。',
-        '3. 发送“鹿榜”查看本月排行榜。',
+        '3. 发送“鹿榜”查看总次数排行榜。',
         '',
         '常用指令',
-        '• 签到 / 鹿 / 🦌 / 鹿管：今日签到；同时触发牛牛锻炼/每日道具',
+        '• 签到 / 鹿 / 🦌 / 鹿管：今日签到；重复鹿触发牛牛锻炼',
         '• 鹿 @用户 / 帮鹿 @用户：帮别人签到',
         '• 看鹿 / 看鹿 @用户：查看自己或他人的日历',
-        '• 鹿榜：查看本月排行榜',
+        '• 鹿榜：查看总次数排行榜',
+        '• 本月鹿榜：查看本月排行榜',
         '• 补鹿 15：补本月某天',
         '• 戒鹿 15 / 寸止 15：取消本月某天，每天最多一次',
         '• 鹿锁 / 鹿解锁：禁止或允许别人帮你鹿',
@@ -958,21 +971,25 @@ def _help_text() -> str:
     ])
 
 
-def _rank(group_id: str) -> str:
-    key = _month_key()
+def _rank(group_id: str, *, scope: str = 'all_time') -> str:
+    month_key = _month_key()
     with _StateLock():
         data = _load_unlocked()
         users = (_users(data) or {}).items()
         rows = []
         for uid, user in users:
-            month = ((user or {}).get('months') or {}).get(key) or {}
-            total = int(month.get('total') or 0)
+            if scope == 'month':
+                month = ((user or {}).get('months') or {}).get(month_key) or {}
+                total = int(month.get('total') or 0)
+            else:
+                total = int((user or {}).get('total_all_time') or 0)
             if total > 0:
                 rows.append((total, str((user or {}).get('name') or uid), str(uid)))
     rows.sort(key=lambda x: (-x[0], x[1]))
     if not rows:
-        return '本月还没人鹿过喵。'
-    lines = [f'鹿管排行榜 · {key}']
+        return '本月还没人鹿过喵。' if scope == 'month' else '还没人鹿过喵。'
+    title = f'鹿管本月排行榜 · {month_key}' if scope == 'month' else '鹿管总排行榜'
+    lines = [title]
     medals = ['🥇', '🥈', '🥉']
     for i, (total, name, _uid) in enumerate(rows[:LEADERBOARD_LIMIT], 1):
         prefix = medals[i - 1] if i <= 3 else f'{i}.'
@@ -994,7 +1011,7 @@ def _calendar_message_segments(target_id: str, target_name: str, image_path: str
     ]
 
 
-def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool) -> dict[str, Any]:
+def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool, private: bool = False) -> dict[str, Any]:
     with _StateLock():
         data = _load_unlocked()
         user = _user(data, target_id, target_name)
@@ -1006,6 +1023,8 @@ def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool)
     path = _render_calendar(group_id, target_id, user_copy)
     if dry_run:
         return {'handled': True, 'reply': f'[dry_run] 已生成鹿管日历：{path}\n{_calendar_makeup_hint()}'}
+    if private:
+        return {'handled': True, 'reply': f'鹿管日历喵。\nMEDIA:{path}\n{_calendar_makeup_hint()}'}
     segments = _calendar_message_segments(target_id, str(user_copy.get('name') or target_name or target_id), str(path))
     res = send_group_segments(group_id, segments, source='deer_checkin')
     audit('deer_calendar_send_result', group_id=safe_group_id(group_id), user_id=safe_user_id(target_id), success=bool(res.get('success')), result=preview_text(str(res), 300))
@@ -1016,7 +1035,8 @@ def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool)
 
 def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     ctx = context or {}
-    if str(ctx.get('scene') or '') != 'group':
+    scene = str(ctx.get('scene') or '').strip()
+    if scene not in {'group', 'private'}:
         return None
     text = str(content or '').strip()
     parsed = _parse(text, ctx)
@@ -1025,7 +1045,10 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
 
     group_id = str(ctx.get('group_id') or '').strip()
     user_id = str(ctx.get('user_id') or '').strip()
-    if not group_id or not is_feature_enabled(group_id, FEATURE_NAME):
+    is_private = scene == 'private'
+    if is_private:
+        group_id = GLOBAL_PRIVATE_SCOPE_ID
+    elif not group_id or not is_feature_enabled(group_id, FEATURE_NAME):
         return None
     if not user_id:
         return {'handled': True, 'reply': '群或用户信息不完整，鹿不了喵。'}
@@ -1064,9 +1087,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         if mentions:
             target_id = mentions[0]['user_id']
             target_name = mentions[0].get('name') or target_id
-        return _calendar(group_id, target_id, target_name, dry_run=dry_run)
+        return _calendar(group_id, target_id, target_name, dry_run=dry_run, private=is_private)
     if kind == 'rank':
         return {'handled': True, 'reply': _rank(group_id)}
+    if kind == 'month_rank':
+        return {'handled': True, 'reply': _rank(group_id, scope='month')}
     if kind == 'makeup':
         gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
         if gate:

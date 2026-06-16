@@ -33,7 +33,7 @@ CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
     {'slug': 'feather_bell', 'name': '羽毛铃铛', 'price': 6, 'section': '猫猫玩具', 'aliases': ('羽毛铃',), 'note': '羽毛和铃声双重诱惑', 'affinity_hint': '高互动玩具：气氛合适可 +1 或 +2'},
     {'slug': 'cardboard_castle', 'name': '纸箱城堡', 'price': 9, 'section': '猫猫玩具', 'aliases': ('纸箱', '猫猫城堡'), 'note': '可以占领一整晚的纸箱据点', 'affinity_hint': '高价值陪伴玩具：温柔布置/专属感强时可 +2'},
     {'slug': 'star_bell_keepsake', 'name': '星愿铃铛', 'price': 18, 'section': '猫猫玩具', 'aliases': ('星愿铃', '纪念铃铛', '专属铃铛'), 'note': '只属于特别回忆的小铃铛', 'affinity_hint': 'C5剧情道具：专属纪念互动，真心接受时推进专属回忆'},
-    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'section': '猫猫玩具', 'aliases': ('紫麦', '紫色麦克风', '震动棒', '紫色震动棒'), 'note': '神秘的紫色震动棒', 'affinity_hint': '超高价值特殊道具：若 Alyx 真正接受，通常 +2，可在强情绪/特殊纪念场景 +3；仍可因越界或语境不合拒绝'},
+    {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'section': '猫猫玩具', 'aliases': ('紫麦', '紫色麦克风', '震动棒', '紫色震动棒'), 'note': '神秘的紫色震动棒', 'affinity_hint': '菜单特殊道具：保留购买与持有，不参与剧情节点推进'},
 )
 
 
@@ -51,31 +51,32 @@ CAT_FEEDING_ITEM_IDS = {item_id(str(p['slug'])) for p in CAT_FEEDING_PRODUCTS}
 CAT_FEEDING_NAMES_BY_ID = {item_id(str(p['slug'])): str(p['name']) for p in CAT_FEEDING_PRODUCTS}
 
 
-_V3_PROGRESS_HINT_BY_SLUG = {
-    'dried_fish': 5,
-    'cat_stick': 8,
-    'cat_can': 10,
-    'freeze_dried': 12,
-    'tuna_can': 15,
-    'catnip_cookie': 18,
-    'salmon_cube': 18,
-    'cream_pudding': 20,
-    'premium_cat_meal': 25,
-    'seafood_platter': 30,
-    'milk_tea_hk': 12,
-    'lemon_tea_hk': 12,
-    'yin_yang': 14,
-    'red_bean_ice': 16,
-    'vanilla_cone': 14,
-    'chocolate_sundae': 18,
-    'strawberry_icecream': 18,
-    'teaser_wand': 8,
-    'yarn_ball': 10,
-    'laser_pointer': 12,
-    'bell_mouse': 14,
-    'feather_bell': 16,
-    'cardboard_castle': 24,
-    'purple_mood': 40,
+_V3_ITEM_STORY_NODE_BY_SLUG = {
+    # Keep item hints aligned with CHAPTER_STORYLINE absolute nodes and chapter ownership.
+    'dried_fish': (1, 'cat_feed_dried_fish', 5),
+    'cat_stick': (1, 'first_familiar_scent', 8),
+    'cat_can': (1, 'first_willing_closer', 12),
+    'freeze_dried': (1, 'first_willing_closer', 12),
+    'tuna_can': (1, 'first_remembered_habit', 15),
+    'catnip_cookie': (1, 'chapter_1_first_observe', 18),
+    'salmon_cube': (3, 'serious_listening_01', 52),
+    'cream_pudding': (3, 'quiet_accompany_01', 44),
+    'premium_cat_meal': (2, 'familiar_scent_01', 24),
+    'seafood_platter': (3, 'chapter_3_trust_bridge', 58),
+    'milk_tea_hk': (1, 'first_willing_closer', 12),
+    'lemon_tea_hk': (1, 'first_willing_closer', 12),
+    'yin_yang': (1, 'first_remembered_habit', 15),
+    'red_bean_ice': (1, 'first_remembered_habit', 15),
+    'vanilla_cone': (1, 'first_remembered_habit', 15),
+    'chocolate_sundae': (1, 'chapter_1_first_observe', 18),
+    'strawberry_icecream': (1, 'chapter_1_first_observe', 18),
+    'teaser_wand': (2, 'cat_toy_teaser_wand', 28),
+    'yarn_ball': (2, 'relaxed_reply_01', 32),
+    'laser_pointer': (2, 'relaxed_reply_01', 32),
+    'bell_mouse': (4, 'soft_preference_01', 62),
+    'feather_bell': (4, 'special_bias_01', 64),
+    'cardboard_castle': (4, 'cat_toy_cardboard_castle', 70),
+    'star_bell_keepsake': (5, 'star_bell_memory_01', 92),
 }
 
 
@@ -85,13 +86,15 @@ def v3_affinity_event(product: dict[str, Any]) -> dict[str, Any]:
     is_toy = section == '猫猫玩具'
     reason_tag = 'quality_companionship' if is_toy else 'gift_feed'
     branch_kind = 'cat_toy' if is_toy else 'cat_feed'
+    chapter, scene_id, progress_hint = _V3_ITEM_STORY_NODE_BY_SLUG.get(slug, (0, f'{branch_kind}_{slug}', 0))
     return {
         'event_type': 'relationship_positive',
         'reason_tag': reason_tag,
-        'scene_id': f'{branch_kind}_{slug}',
+        'scene_id': str(scene_id),
         'branch_flag': f'{branch_kind}_accepted',
-        'chapter_progress_hint': int(_V3_PROGRESS_HINT_BY_SLUG.get(slug, 10)),
-        'rule': '仅当确实消耗该库存道具且 Alyx 在上下文中真心接受/享受时使用；普通、敷衍、越界、刷屏或库存不匹配时保持 casual/0。',
+        'chapter': int(chapter),
+        'chapter_progress_hint': int(progress_hint),
+        'rule': '仅当确实消耗该库存道具且 Alyx 在上下文中真心接受/享受，且该道具剧情目标进度是当前进度附近的可达节点时，才可输出对应 chapter_progress_delta；若目标节点已过期或距离过远，可消耗道具/增加好感，但不要推进剧情进度。普通、敷衍、越界、刷屏或库存不匹配时保持 casual/0。',
     }
 
 
@@ -204,7 +207,7 @@ def injection_context(user_id: str) -> dict[str, Any]:
         'category': CAT_FEEDING_CATEGORY,
         'items': items,
         'total_count': sum(int(x.get('count', 0) or 0) for x in items),
-        'policy': 'Only purchased cat-feeding items in this inventory are valid evidence for a feeding attempt. Users may normally buy snacks/toys and use them for everyday Alyx feeding/play interactions. Inventory presence permits QQMA to accept feeding in context, but does not force affinity changes. V3 only governs whether an accepted interaction becomes an affinity/story event. Do not虚空投喂: if the current 【猫娘道具库存】 has no matching item, treat the feeding as not actually happened and do not invent item usage or affinity gain.',
+        'policy': 'Only purchased cat-feeding items in this inventory are valid evidence for a feeding attempt. Users may normally buy snacks/toys and use them for everyday Alyx feeding/play interactions. Inventory presence permits QQMA to accept feeding in context, but does not force affinity changes. V3 only governs whether an accepted interaction becomes an affinity/story event. Do not虚空投喂: if the current 【用户好感度】 猫猫士多店库存 field has no matching item, treat the feeding as not actually happened and do not invent item usage or affinity gain.',
     }
 
 
@@ -226,8 +229,22 @@ def normalize_item_changes(value: Any) -> list[dict[str, Any]]:
         product = _product_for_change(raw)
         if not product:
             continue
+        delta_source = raw.get('delta', raw.get('count_delta', raw.get('change', None)))
+        if delta_source is None:
+            action = str(raw.get('action') or raw.get('op') or raw.get('operation') or '').strip().lower()
+            try:
+                qty = int(raw.get('quantity', raw.get('count', raw.get('qty', raw.get('amount', 1)))) or 1)
+            except Exception:
+                qty = 1
+            qty = max(1, min(99, qty))
+            if action in {'consume', 'use', 'used', 'remove', 'deduct', 'spend'}:
+                delta_source = -qty
+            elif action in {'add', 'grant', 'give'}:
+                delta_source = qty
+            else:
+                delta_source = 0
         try:
-            delta = int(raw.get('delta', raw.get('count_delta', raw.get('change', 0))) or 0)
+            delta = int(delta_source or 0)
         except Exception:
             delta = 0
         if delta == 0:
@@ -241,6 +258,57 @@ def normalize_item_changes(value: Any) -> list[dict[str, Any]]:
             'reason': str(raw.get('reason') or raw.get('reason_tag') or 'qqma_item_change')[:120],
         })
     return out
+
+
+def item_story_chapters_from_changes(changes: Any) -> set[int]:
+    chapters: set[int] = set()
+    for row in normalize_item_changes(changes):
+        if int(row.get('delta') or 0) >= 0:
+            continue
+        product = _product_for_change(row)
+        if not product:
+            continue
+        event = v3_affinity_event(product)
+        chapter = int(event.get('chapter') or 0)
+        if chapter > 0:
+            chapters.add(chapter)
+    return chapters
+
+
+def item_story_targets_from_changes(changes: Any) -> list[dict[str, Any]]:
+    targets: list[dict[str, Any]] = []
+    for row in normalize_item_changes(changes):
+        if int(row.get('delta') or 0) >= 0:
+            continue
+        product = _product_for_change(row)
+        if not product:
+            continue
+        event = v3_affinity_event(product)
+        chapter = int(event.get('chapter') or 0)
+        progress = int(event.get('chapter_progress_hint') or 0)
+        if chapter > 0 and progress > 0:
+            targets.append({
+                'item_id': str(row.get('item_id') or ''),
+                'name': str(row.get('name') or product.get('name') or ''),
+                'chapter': chapter,
+                'scene_id': str(event.get('scene_id') or ''),
+                'progress': progress,
+            })
+    return targets
+
+
+def item_story_progress_decision(changes: Any, *, current_progress: int, max_delta: int = 10) -> dict[str, Any]:
+    targets = item_story_targets_from_changes(changes)
+    if not targets:
+        return {'allowed': True, 'reason': 'no_item_story_targets', 'targets': []}
+    cp = max(0, min(100, int(current_progress or 0)))
+    limit = min(100, cp + max(0, int(max_delta or 0)))
+    reachable = [t for t in targets if cp <= int(t.get('progress') or 0) <= limit]
+    if reachable:
+        return {'allowed': True, 'reason': 'target_reachable', 'targets': targets, 'reachable': reachable}
+    expired = [t for t in targets if int(t.get('progress') or 0) < cp]
+    reason = 'item_story_target_expired' if expired else 'item_story_target_too_far'
+    return {'allowed': False, 'reason': reason, 'targets': targets, 'reachable': []}
 
 
 def apply_item_changes_from_qqma(user_id: str, changes: Any, *, source: str = 'qqma_cat_feeding') -> dict[str, Any]:
@@ -278,33 +346,23 @@ def _v3_item_event_summary(row: dict[str, Any]) -> str:
     scene_id = str(event.get('scene_id') or '').strip()
     branch_flag = str(event.get('branch_flag') or '').strip()
     progress = int(event.get('chapter_progress_hint') or 0)
+    chapter = int(event.get('chapter') or 0)
     if not name or not scene_id or not branch_flag:
         return ''
-    return f'{name}→{scene_id}/{branch_flag}/progress≤{progress}'
+    if chapter <= 0:
+        return f'{name}→{scene_id}/{branch_flag}/无剧情推进'
+    return f'{name}→C{chapter}/{scene_id}/{branch_flag}/target@{progress}'
 
 
 def injection_lines(ctx: dict[str, Any]) -> list[str]:
     if not isinstance(ctx, dict) or not bool(ctx.get('enabled')):
         return []
-    uid = str(ctx.get('user_id') or '').strip()
     items = ctx.get('items') if isinstance(ctx.get('items'), list) else []
-    lines = [
-        '【猫娘道具库存】',
-        f'user_id: {uid}',
-        f'官方商店: {CAT_STORE_NAME}',
-    ]
+    lines = []
     if items:
-        lines.append('当前库存: ' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
+        lines.append('猫猫士多店库存: ' + '、'.join([f"{str(x.get('name') or '')}×{int(x.get('count', 0) or 0)}" for x in items if int(x.get('count', 0) or 0) > 0]))
     else:
-        lines.append('当前库存: 无')
-    lines.extend([
-        '使用说明: 只能使用当前库存里已购买且确实存在的道具；无匹配库存时不要虚空投喂、不要虚构消耗或好感变化。',
-        '使用说明: 若用户只说“喂你/投喂你”但库存为空或不匹配，应视为未实际投喂，并提示先去猫猫士多店购买对应道具。',
-        '日常互动: 已购零食/玩具可用于投喂、逗猫、陪 Alyx 玩；可正常接受、消耗库存并回复可爱互动。',
-        'V3说明: V3 只决定是否把已接受互动记录为好感/剧情事件，不是投喂权限；普通日常投喂可只消耗 item_changes，affinity 保持 casual/0。',
-        'V3说明: 确实消耗库存且 Alyx 真心接受/享受时，可同时输出 item_changes 和 affinity；投喂 reason_tag=gift_feed，玩具互动 reason_tag=quality_companionship。',
-        'V3章节进度: progress≤ 是绝对节点上限提示，不是增量；若当前 chapter_progress 已达到或超过该值，不要输出这个较低 chapter_progress。',
-    ])
+        lines.append('猫猫士多店库存: 无')
     if items:
         summaries = [summary for summary in (_v3_item_event_summary(x) for x in items[:8] if isinstance(x, dict)) if summary]
         if summaries:

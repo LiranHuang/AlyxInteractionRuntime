@@ -8,6 +8,7 @@ from typing import Any
 from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, append_jsonl
 from qq_agent_service.app.merit_products import get_product
+from qq_agent_service.app.merit_economy import EconomyError, fund_receive_frozen_user, fund_receive_user
 from qq_agent_service.app.merit_wallet import MeritError
 from qq_agent_service.app.time_service import beijing_iso
 from qq_agent_service.app.user_warehouse import item_category, item_label
@@ -125,8 +126,9 @@ def create_order(user_id: str, product_id: str, message_id: str | None = None, n
         else:
             delivery_note = deliver_auto_product(order, product)
             order['status'] = 'completed'; order['completed_at'] = beijing_iso(); order['notes'] = (notes + '\n' + delivery_note).strip()
-            order, tx = asset_service.save_order_transaction(order, merit_available_delta=-price, lifetime_spent_delta=price, item_adds=_item_adds_for_product(product), reason=f'自动完成订单：{product.get("name")}', label_fn=item_label, category_fn=item_category)
-    except asset_service.AssetError as exc:
+            fund_receive_user(uid, price, f'自动完成订单：{product.get("name")}', operator_user_id=uid, tx_type='order_auto_purchase')
+            order, tx = asset_service.save_order_transaction(order, item_adds=_item_adds_for_product(product), reason=f'自动完成订单发货：{product.get("name")}', label_fn=item_label, category_fn=item_category)
+    except (asset_service.AssetError, EconomyError) as exc:
         raise MeritError(str(exc))
     _history(order, 'order_created')
     append_audit('asset_order_created', {'order_id': order_id, 'user_id': uid, 'product_id': product_id, 'status': order['status'], 'price_merit': price})
@@ -163,8 +165,10 @@ def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict
     order['completed_at'] = beijing_iso(); order['updated_at'] = beijing_iso()
     if note: order['notes'] = (str(order.get('notes') or '') + '\n' + note).strip()
     try:
-        order, _ = asset_service.save_order_transaction(order, merit_frozen_delta=-int(order.get('price_merit') or 0), lifetime_spent_delta=int(order.get('price_merit') or 0), item_adds=item_adds, reason=f'完成订单：{order.get("product_name")}', operator_user_id=operator_user_id, label_fn=item_label, category_fn=item_category)
-    except asset_service.AssetError as exc:
+        price = int(order.get('price_merit') or 0)
+        fund_receive_frozen_user(str(order.get('user_id') or ''), price, f'完成订单：{order.get("product_name")}', operator_user_id=operator_user_id, tx_type='order_completed', order_id=str(order.get('order_id') or ''))
+        order, _ = asset_service.save_order_transaction(order, item_adds=item_adds, reason=f'完成订单发货：{order.get("product_name")}', operator_user_id=operator_user_id, label_fn=item_label, category_fn=item_category)
+    except (asset_service.AssetError, EconomyError) as exc:
         raise MeritError(str(exc))
     _history(order, 'order_completed', operator_user_id, note)
     append_audit('asset_order_completed', {'order_id': order_id, 'operator_user_id': operator_user_id})

@@ -9,37 +9,50 @@ import os
 import re
 import secrets
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_catalog
 from qq_agent_service.app.audit_logger import audit, preview_text
 from qq_agent_service.app.merit_ledger import STATE_DIR
-from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
+from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit
 from qq_agent_service.app.time_service import beijing_iso
 
 ARSENAL_DIR = STATE_DIR / 'arsenal'
 ORDERS_PATH = ARSENAL_DIR / 'orders.json'
 SESSIONS_PATH = ARSENAL_DIR / 'user_sessions.json'
 AUDIT_PATH = ARSENAL_DIR / 'audit.jsonl'
+QQMA_DISPATCHES_PATH = ARSENAL_DIR / 'qqma_dispatches.jsonl'
 LOCK_PATH = ARSENAL_DIR / 'orders.lock'
 SECRET_PATH = ARSENAL_DIR / 'secret.key'
 
 MERIT_PER_CNY = 10
-MAX_DISCOUNT_CNY = 5.0
-MAX_DISCOUNT_MERIT = 50
+MAX_DISCOUNT_CNY = 10.0
+MAX_DISCOUNT_MERIT = int(MAX_DISCOUNT_CNY * MERIT_PER_CNY)
 MIN_PAYABLE_CNY = 0.01
+MERIT_RECHARGE_PER_CNY = 10
+DEFAULT_RECHARGE_SERVER = 'asia'
 
 OPEN_STATUSES = {
     'pending_pay',
     'paid_declared',
     'collecting_server',
-    'collecting_nickname',
     'collecting_login_account',
     'collecting_password',
     'credentials_submitted',
     'paid_confirmed',
     'processing',
+}
+
+INGAME_SHOP_RAIL_CATEGORIES = {
+    'hot',
+    'discount',
+    'resource',
+    'tank',
+    'gold',
+    'premium',
+    'container',
 }
 
 
@@ -105,6 +118,34 @@ def _append_audit(event_type: str, payload: dict[str, Any]) -> None:
     with AUDIT_PATH.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event_type': event_type, 'payload': redacted, 'created_at': beijing_iso()}, ensure_ascii=False) + '\n')
     audit('arsenal_' + event_type, **redacted)
+
+
+def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + '\n')
+
+
+def _existing_qqma_recharge_dispatch(order_id: str) -> dict[str, Any] | None:
+    oid = str(order_id or '').strip()
+    if not oid or not QQMA_DISPATCHES_PATH.exists():
+        return None
+    try:
+        rows = QQMA_DISPATCHES_PATH.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return None
+    for line in reversed(rows):
+        try:
+            envelope = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if str(envelope.get('event_type') or '') != 'qqma_recharge_dispatch_ready':
+            continue
+        if str(envelope.get('order_id') or '') != oid:
+            continue
+        dispatch = envelope.get('dispatch_json')
+        return dict(dispatch) if isinstance(dispatch, dict) else None
+    return None
 
 
 def _secret() -> bytes:
@@ -249,7 +290,7 @@ def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> 
     product = arsenal_catalog.get_product(sku)
     if not uid:
         raise ArsenalOrderError('missing user_id')
-    if not product or str(product.get('status') or '') != 'available':
+    if not product or not arsenal_catalog.product_is_available(product):
         raise ArsenalOrderError('product unavailable')
     wallet = get_wallet(uid)
     pricing = calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0), int(merit_used or 0))
@@ -270,7 +311,7 @@ def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> 
         'payment_method': str(qr.get('payment_method') or 'qr_alipay'),
         'payment_qr_id': str(qr.get('payment_qr_id') or 'master_alipay_v1'),
         'status': 'pending_pay',
-        'wotb_account': {'server': '', 'nickname': '', 'login_account': '', 'account_passwords': {}},
+        'wotb_account': {'server': DEFAULT_RECHARGE_SERVER, 'login_account': '', 'account_passwords': {}},
         'created_at': now,
         'updated_at': now,
         'paid_declared_at': None,
@@ -284,6 +325,51 @@ def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> 
     with ArsenalLock():
         saved = _save_order_unlocked(order)
     _append_audit('order_created', {'order_id': saved['order_id'], 'user_id': uid, 'sku': saved['sku'], 'payable_cny': saved['payable_cny'], 'merit_used': saved['merit_used']})
+    return saved
+
+
+def create_merit_recharge_order(user_id: str, user_display: str, amount_cny: int) -> dict[str, Any]:
+    uid = str(user_id or '').strip()
+    price = int(amount_cny or 0)
+    if not uid:
+        raise ArsenalOrderError('missing user_id')
+    if price <= 0:
+        raise ArsenalOrderError('recharge amount must be positive')
+    merit_credit = price * MERIT_RECHARGE_PER_CNY
+    qr = arsenal_catalog.payment_qr()
+    now = beijing_iso()
+    order = {
+        'order_id': new_order_id(),
+        'order_type': 'merit_recharge',
+        'user_id': uid,
+        'user_display': str(user_display or uid)[:80],
+        'chat_type': 'private',
+        'sku': f'merit_recharge_{price}_cny',
+        'item_name': f'功勋充值 {price}元',
+        'price_cny': price,
+        'merit_available_snapshot': int(get_wallet(uid).get('available') or 0),
+        'merit_used': 0,
+        'discount_cny': 0.0,
+        'payable_cny': float(price),
+        'merit_credit': merit_credit,
+        'merit_credit_granted': False,
+        'payment_method': str(qr.get('payment_method') or 'qr_alipay'),
+        'payment_qr_id': str(qr.get('payment_qr_id') or 'master_alipay_v1'),
+        'status': 'pending_pay',
+        'wotb_account': {},
+        'created_at': now,
+        'updated_at': now,
+        'paid_declared_at': None,
+        'paid_confirmed_at': None,
+        'completed_at': None,
+        'cancelled_at': None,
+        'credentials_cleared_at': None,
+        'master_note': '',
+        'merit_deducted': False,
+    }
+    with ArsenalLock():
+        saved = _save_order_unlocked(order)
+    _append_audit('merit_recharge_order_created', {'order_id': saved['order_id'], 'user_id': uid, 'payable_cny': saved['payable_cny'], 'merit_credit': merit_credit})
     return saved
 
 
@@ -307,7 +393,13 @@ def declare_paid(order_id: str, user_id: str) -> dict[str, Any]:
         raise ArsenalOrderError('cannot update other user order')
     if str(order.get('status') or '') not in {'pending_pay', 'paid_declared'}:
         raise ArsenalOrderError(f'order status cannot declare paid: {order.get("status")}')
-    order['status'] = 'collecting_server'
+    if str(order.get('order_type') or '') == 'merit_recharge':
+        order['status'] = 'paid_declared'
+    else:
+        acct = dict(order.get('wotb_account') or {})
+        acct['server'] = str(acct.get('server') or DEFAULT_RECHARGE_SERVER).strip().lower() or DEFAULT_RECHARGE_SERVER
+        order['wotb_account'] = acct
+        order['status'] = 'collecting_login_account'
     order['paid_declared_at'] = beijing_iso()
     return update_order(order, 'paid_declared')
 
@@ -325,7 +417,7 @@ def set_account_field(order_id: str, user_id: str, field: str, value: str) -> di
         if server not in {'asia', 'eu', 'na'}:
             raise ArsenalOrderError('invalid server')
         acct['server'] = server
-        order['status'] = 'collecting_nickname'
+        order['status'] = 'collecting_login_account'
     elif field == 'nickname':
         if not text:
             raise ArsenalOrderError('missing nickname')
@@ -353,6 +445,33 @@ def set_account_field(order_id: str, user_id: str, field: str, value: str) -> di
     return update_order(order, 'account_field_updated', {'field': field})
 
 
+def set_login_credentials(order_id: str, user_id: str, login_account: str, password: str) -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    if str(order.get('user_id') or '') != str(user_id or ''):
+        raise ArsenalOrderError('cannot update other user order')
+    account_text = str(login_account or '').strip()
+    password_text = str(password or '').strip()
+    if not account_text:
+        raise ArsenalOrderError('missing login account')
+    if not password_text:
+        raise ArsenalOrderError('missing password')
+    acct = dict(order.get('wotb_account') or {})
+    acct['server'] = str(acct.get('server') or DEFAULT_RECHARGE_SERVER).strip().lower() or DEFAULT_RECHARGE_SERVER
+    acct['login_account'] = account_text[:160]
+    acct['account_passwords'] = {
+        'login_account': acct['login_account'],
+        'password_ciphertext': encrypt_secret(password_text),
+        'password_hint': password_hint(password_text),
+        'received_at': beijing_iso(),
+        'cleared_at': None,
+    }
+    order['wotb_account'] = acct
+    order['status'] = 'credentials_submitted'
+    return update_order(order, 'account_credentials_submitted', {'fields': ['login_account', 'password']})
+
+
 def decrypted_password(order: dict[str, Any]) -> str:
     acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
     pw = acct.get('account_passwords') if isinstance(acct.get('account_passwords'), dict) else {}
@@ -366,7 +485,7 @@ def confirm_payment(order_id: str, operator_user_id: str, note: str = '') -> dic
     order = get_order(order_id)
     if not order:
         raise ArsenalOrderError('order not found')
-    if str(order.get('status') or '') not in {'credentials_submitted', 'paid_declared', 'pending_pay', 'collecting_server', 'collecting_nickname', 'collecting_login_account', 'collecting_password'}:
+    if str(order.get('status') or '') not in {'credentials_submitted', 'paid_declared', 'pending_pay', 'collecting_server', 'collecting_login_account', 'collecting_password'}:
         raise ArsenalOrderError(f'order status cannot confirm payment: {order.get("status")}')
     if int(order.get('merit_used') or 0) > 0 and not bool(order.get('merit_deducted')):
         try:
@@ -379,6 +498,117 @@ def confirm_payment(order_id: str, operator_user_id: str, note: str = '') -> dic
     if note:
         order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
     return update_order(order, 'payment_confirmed', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
+
+
+def _iso_utc_after(hours: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+
+
+def _fmt_usd(value: Any) -> str:
+    try:
+        amount = float(value or 0)
+    except (TypeError, ValueError):
+        amount = 0.0
+    if amount <= 0:
+        raise ArsenalOrderError('product missing usd_price for QQMA dispatch')
+    return f'{amount:.2f}'
+
+
+def _ingame_shop_category_hint(product: dict[str, Any]) -> str:
+    explicit = str(product.get('ingame_shop_category_hint') or '').strip()
+    if explicit in INGAME_SHOP_RAIL_CATEGORIES:
+        return explicit
+    category = str(product.get('category') or '').strip()
+    if category in INGAME_SHOP_RAIL_CATEGORIES:
+        return category
+    return ''
+
+
+def build_qqma_recharge_dispatch(order: dict[str, Any], operator_user_id: str) -> dict[str, Any]:
+    if str(order.get('order_type') or '') == 'merit_recharge':
+        raise ArsenalOrderError('merit recharge orders do not dispatch to QQMA recharge')
+    if str(order.get('status') or '') != 'paid_confirmed':
+        raise ArsenalOrderError(f'order status cannot dispatch to QQMA: {order.get("status")}')
+    acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
+    passwords = acct.get('account_passwords') if isinstance(acct.get('account_passwords'), dict) else {}
+    if not str(acct.get('server') or '').strip():
+        raise ArsenalOrderError('missing WOTB server for QQMA dispatch')
+    if not str(acct.get('login_account') or passwords.get('login_account') or '').strip():
+        raise ArsenalOrderError('missing login account for QQMA dispatch')
+    if not str(passwords.get('password_ciphertext') or '').strip():
+        raise ArsenalOrderError('missing encrypted password for QQMA dispatch')
+
+    source_order_id = str(order.get('order_id') or '').strip()
+    product = arsenal_catalog.get_product(str(order.get('sku') or '')) or {}
+    if not product or not arsenal_catalog.product_is_available(product):
+        raise ArsenalOrderError('product unavailable')
+    usd_price = _fmt_usd(product.get('usd_price'))
+    product_category = str(product.get('category') or '').strip()
+    ingame_shop_category_hint = _ingame_shop_category_hint(product)
+    task_id = f'qqma-recharge-{source_order_id}'
+    from qq_agent_service.app import qqma_recharge_runner
+
+    return {
+        'schema_version': 'steam_wotb_qqma_task_v1',
+        'task_id': task_id,
+        'source_order_id': source_order_id,
+        'user_id': str(order.get('user_id') or ''),
+        'account_label': f"{str(acct.get('server') or '').upper()} / {str(acct.get('login_account') or passwords.get('login_account') or '').strip()}",
+        'username_secret_ref': f'arsenal_order:{source_order_id}:login_account',
+        'password_secret_ref': f'arsenal_order:{source_order_id}:password_ciphertext',
+        'target_product_name': str(order.get('item_name') or ''),
+        'product_category': product_category,
+        'ingame_shop_category_hint': ingame_shop_category_hint,
+        'store_entry_hint': 'gold_balance_plus' if product_category == 'gold' else 'top_right_shop_cart',
+        'expected_usd_price': usd_price,
+        'max_usd_price': usd_price,
+        'region': str(acct.get('server') or '').lower(),
+        'operator_user_id': str(operator_user_id or ''),
+        'payment_confirmation': {
+            'confirmed': True,
+            'confirmed_order_id': source_order_id,
+            'confirmed_at': str(order.get('paid_confirmed_at') or ''),
+            'required_master_reply': f'确认收款 {source_order_id}',
+            'operator_user_id': str(operator_user_id or ''),
+        },
+        'order_authorization': {
+            'authorized': True,
+            'expires_at': _iso_utc_after(2),
+            'whitelist_product_id': str(order.get('sku') or ''),
+        },
+        'final_purchase_execution': {
+            'authorized': True,
+            'mode': 'live',
+            'authorized_by': 'qqma_verified_final_authorize',
+            'skip_click_execution': True,
+        },
+        'credential_resolution': {
+            'owner': 'QQAgent arsenal_orders',
+            'order_id': source_order_id,
+            'password_ciphertext_present': True,
+        },
+        'qqma_runner_control': qqma_recharge_runner.build_runner_control_contract(task_id, source_order_id),
+    }
+
+
+def create_qqma_recharge_dispatch(order_id: str, operator_user_id: str) -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    existing = _existing_qqma_recharge_dispatch(str(order_id or ''))
+    if existing:
+        return existing
+    dispatch = build_qqma_recharge_dispatch(order, operator_user_id)
+    envelope = {
+        'event_type': 'qqma_recharge_dispatch_ready',
+        'order_id': str(order_id or ''),
+        'operator_user_id': str(operator_user_id or ''),
+        'dispatch_json': dispatch,
+        'created_at': beijing_iso(),
+    }
+    _append_jsonl(QQMA_DISPATCHES_PATH, envelope)
+    _append_audit('qqma_recharge_dispatch_ready', {'order_id': str(order_id or ''), 'operator_user_id': str(operator_user_id or ''), 'task_id': dispatch.get('task_id')})
+    return dispatch
 
 
 def start_processing(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
@@ -414,8 +644,23 @@ def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict
     order = get_order(order_id)
     if not order:
         raise ArsenalOrderError('order not found')
-    if str(order.get('status') or '') not in {'paid_confirmed', 'processing', 'credentials_submitted'}:
+    if str(order.get('status') or '') not in {'paid_declared', 'paid_confirmed', 'processing', 'credentials_submitted'}:
         raise ArsenalOrderError(f'order status cannot complete: {order.get("status")}')
+    if str(order.get('order_type') or '') == 'merit_recharge':
+        if str(order.get('status') or '') == 'paid_declared':
+            order = confirm_payment(order_id, operator_user_id)
+        if not bool(order.get('merit_credit_granted')):
+            merit_credit = int(order.get('merit_credit') or 0)
+            try:
+                grant_merit(str(order.get('user_id') or ''), merit_credit, f"铁血军火库功勋充值：{order.get('order_id')}", operator_user_id, tx_type='arsenal_merit_recharge')
+            except MeritError as exc:
+                raise ArsenalOrderError(f'merit grant failed: {exc}')
+            order['merit_credit_granted'] = True
+        order['status'] = 'completed'
+        order['completed_at'] = beijing_iso()
+        if note:
+            order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+        return update_order(order, 'merit_recharge_completed', {'operator_user_id': str(operator_user_id or ''), 'merit_credit': int(order.get('merit_credit') or 0), 'note': preview_text(note, 120)})
     if int(order.get('merit_used') or 0) > 0 and not bool(order.get('merit_deducted')):
         order = confirm_payment(order_id, operator_user_id)
     order['status'] = 'completed'

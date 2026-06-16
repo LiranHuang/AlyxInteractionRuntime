@@ -49,20 +49,20 @@ def main() -> None:
     }
 
     original_load = wotb_stats._load_detail_query_context
-    original_build = wotb_stats._build_profile_bundle
+    original_api_build = wotb_stats._api_build_profile
     original_pass = wotb_stats._with_wotb_stats_daily_pass
     original_log = wotb_stats._log
     events: list[str] = []
     try:
         wotb_stats._load_detail_query_context = lambda context: (pending, False)  # type: ignore[assignment]
-        wotb_stats._build_profile_bundle = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('total_timeout'))  # type: ignore[assignment]
+        wotb_stats._api_build_profile = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('total_timeout'))  # type: ignore[assignment]
         wotb_stats._with_wotb_stats_daily_pass = lambda _context, fn, feature='': fn()  # type: ignore[assignment]
         wotb_stats._log = lambda event_type, payload: events.append(event_type)  # type: ignore[assignment]
 
         reply = wotb_stats._handle_detail_stats({'group_id': '111840729', 'user_id': '3268854023'}, '详细战绩')
     finally:
         wotb_stats._load_detail_query_context = original_load  # type: ignore[assignment]
-        wotb_stats._build_profile_bundle = original_build  # type: ignore[assignment]
+        wotb_stats._api_build_profile = original_api_build  # type: ignore[assignment]
         wotb_stats._with_wotb_stats_daily_pass = original_pass  # type: ignore[assignment]
         wotb_stats._log = original_log  # type: ignore[assignment]
 

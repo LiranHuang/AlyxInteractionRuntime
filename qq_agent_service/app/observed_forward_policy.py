@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-# Passive observed-group last-message force-submit policy.
-# This is an inbound delay gate, distinct from QQMA output mirror observe TTL.
-OBSERVED_IDLE_FORWARD_SECONDS = 180
-OBSERVED_IDLE_FORWARD_MIN_CHARS = 10
+ARSENAL_RECHARGE_KEYWORDS = ('氪', '氪金', '代充', '购买', '充值')
+
+
+def is_arsenal_recharge_keyword_message(text: str) -> bool:
+    compact = str(text or '').strip().lower()
+    if not compact:
+        return False
+    return any(keyword in compact for keyword in ARSENAL_RECHARGE_KEYWORDS)

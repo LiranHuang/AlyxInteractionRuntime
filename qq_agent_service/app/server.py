@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import yaml
 import json
+from typing import Any
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -16,12 +17,29 @@ if str(BASE) not in sys.path:
 from qq_agent_service.app.router import handle_message
 from qq_agent_service.app.security import ensure_safe_path
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply
+from qq_agent_service.app.outbound_service import (
+    _filter_deliverable_media_paths,
+    _split_media_directives,
+    build_image_segment,
+)
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
+from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
+from qq_agent_service.app import qqma_proactive_scheduler
 
 CONFIG = yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8'))
 ensure_safe_path(str(BASE))
 
 app = FastAPI(title='QQAgent Isolated Service')
+
+
+@app.on_event('startup')
+async def _start_qqma_proactive_scheduler():
+    qqma_proactive_scheduler.start()
+
+
+@app.on_event('shutdown')
+async def _stop_qqma_proactive_scheduler():
+    qqma_proactive_scheduler.stop()
 
 
 def _health_backend_summary() -> dict:
@@ -101,6 +119,47 @@ def _guess_task_type(content: str) -> str:
     return 'chat'
 
 
+def _bridge_reply_payload(reply: str, *, scene: str, user_id: str, display_name: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
+    ctx = dict(context or {})
+    ctx.setdefault('user_id', str(user_id or ''))
+    ctx.setdefault('display_name', str(display_name or ''))
+    raw_reply = str(reply or '').strip()
+    text_body, media_paths = _split_media_directives(raw_reply)
+    if not media_paths:
+        final_reply = _format_group_reply(raw_reply, user_id, scene, display_name)
+        final_reply = str(final_reply).strip()
+        return {'reply': final_reply, 'segments': [final_reply] if final_reply else []}
+
+    media_paths = _filter_deliverable_media_paths(
+        media_paths,
+        source='bridge_inbound',
+        target_id=str(ctx.get('group_id') or ctx.get('user_id') or ''),
+        is_group=scene == 'group',
+    )
+    segments: list[dict] = []
+    if scene == 'group' and not bool(ctx.get('allow_group_media_caption')):
+        text_body = ''
+    if text_body:
+        if scene == 'group':
+            if str(user_id or '').strip():
+                segments.append({'type': 'at', 'data': {'qq': str(user_id or '').strip()}})
+                segments.append({'type': 'text', 'data': {'text': f' {text_body}'}})
+            else:
+                segments.append({'type': 'text', 'data': {'text': _format_group_reply(text_body, user_id, scene, display_name)}})
+        else:
+            segments.append({'type': 'text', 'data': {'text': text_body}})
+    for path in media_paths:
+        image_seg, _ = build_image_segment(
+            path,
+            source='bridge_inbound',
+            log_event='bridge_media_segment_normalized',
+            local_file_payload='file',
+        )
+        segments.append(image_seg)
+    reply_text = _format_group_reply(text_body, user_id, scene, display_name) if text_body else ''
+    return {'reply': reply_text, 'segments': segments}
+
+
 def log_event(event_type: str, payload: dict) -> None:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOG_PATH.open('a', encoding='utf-8') as f:
@@ -167,9 +226,12 @@ async def bridge_inbound(request: Request):
         debug_sync = bool(body.get('debug_sync', False))
         debug_skip_cache = bool(body.get('debug_skip_cache', False))
         debug_force_persistent_fail = bool(body.get('debug_force_persistent_fail', False)) and str(body.get('source', '') or '') == 'test'
+        message_id = str(body.get('message_id', '') or '')
+        if should_suppress_duplicate_inbound(scene=scene, user_id=user_id, group_id=group_id, message_id=message_id, content=content):
+            return JSONResponse({'reply': '', 'segments': [], 'task_type': _guess_task_type(content), 'duplicate_suppressed': True})
         if debug_backend:
-            log_event('debug_backend_requested', {'debug_backend': debug_backend, 'message_id': str(body.get('message_id', '') or ''), 'debug_sync': debug_sync, 'debug_skip_cache': debug_skip_cache, 'debug_force_persistent_fail': debug_force_persistent_fail})
-        reply, audit_events = handle_message(scene, user_id, group_id, content, str(body.get('message_id', '') or ''), debug_backend, debug_sync, debug_skip_cache, display_name=display_name, raw_text=str(body.get('raw_content', '') or ''), media=(body.get('media') if isinstance(body.get('media'), dict) else {}), message_segments=(body.get('message_segments') if isinstance(body.get('message_segments'), list) else []), timestamp=str(body.get('timestamp', '') or ''), debug_force_persistent_fail=debug_force_persistent_fail, sender_card=str(body.get('sender_card', '') or ''), nickname=str(body.get('nickname', '') or ''), sender_role=str(body.get('sender_role', '') or body.get('group_role', '') or ''))
+            log_event('debug_backend_requested', {'debug_backend': debug_backend, 'message_id': message_id, 'debug_sync': debug_sync, 'debug_skip_cache': debug_skip_cache, 'debug_force_persistent_fail': debug_force_persistent_fail})
+        reply, audit_events = handle_message(scene, user_id, group_id, content, message_id, debug_backend, debug_sync, debug_skip_cache, display_name=display_name, raw_text=str(body.get('raw_content', '') or ''), media=(body.get('media') if isinstance(body.get('media'), dict) else {}), message_segments=(body.get('message_segments') if isinstance(body.get('message_segments'), list) else []), timestamp=str(body.get('timestamp', '') or ''), debug_force_persistent_fail=debug_force_persistent_fail, sender_card=str(body.get('sender_card', '') or ''), nickname=str(body.get('nickname', '') or ''), sender_role=str(body.get('sender_role', '') or body.get('group_role', '') or ''))
         for event in audit_events:
             if isinstance(event, dict) and 'event_type' in event:
                 log_event(event.get('event_type', 'unknown'), event.get('payload', {}))
@@ -177,11 +239,28 @@ async def bridge_inbound(request: Request):
         normalized = normalize_outbound_reply(reply)
         if bool(normalized.get('no_reply', False)):
             return JSONResponse({'reply': '', 'segments': [], 'task_type': task_type})
-        final_reply = _format_group_reply(normalized.get('reply', ''), user_id, scene, display_name)
-        final_reply = str(final_reply).strip()
-        if not final_reply:
+        bridge_payload = _bridge_reply_payload(
+            str(normalized.get('reply', '') or ''),
+            scene=scene,
+            user_id=user_id,
+            display_name=display_name,
+            context={
+                'user_id': user_id,
+                'group_id': group_id,
+                'display_name': display_name,
+                'sender_card': str(body.get('sender_card', '') or ''),
+                'nickname': str(body.get('nickname', '') or ''),
+                'inbound_message_id': message_id,
+                'allow_group_media_caption': any(
+                    isinstance(event, dict)
+                    and event.get('event_type') == 'skill_group_media_caption_allowed'
+                    for event in audit_events
+                ),
+            },
+        )
+        if not bridge_payload.get('reply') and not bridge_payload.get('segments'):
             return JSONResponse({'reply': '', 'segments': [], 'task_type': task_type})
-        return JSONResponse({'reply': final_reply, 'segments': [final_reply], 'task_type': task_type})
+        return JSONResponse({'reply': bridge_payload.get('reply', ''), 'segments': bridge_payload.get('segments', []), 'task_type': task_type})
     except Exception as exc:
         log_event('qqagent_handler_exception', {'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500]})
         return JSONResponse({'reply': '这个我现在不太确定喵。'})

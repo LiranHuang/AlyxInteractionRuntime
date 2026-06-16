@@ -1,0 +1,24 @@
+{
+  "window_start": "2026-05-20T00:00:00+08:00",
+  "window_end": "2026-05-26T14:59:59+08:00",
+  "fish_baseline_per_energy": 15.1231,
+  "users_scanned": 6,
+  "users_reclaim_planned": 2,
+  "planned_excess_total": 1393.63,
+  "item_applied_count": 0,
+  "coin_applied_count": 1,
+  "unrecovered_total": 588.63,
+  "item_applied": [],
+  "coin_applied": [
+    [
+      "1239258344",
+      805,
+      1005,
+      200
+    ]
+  ],
+  "remaining_by_user": {
+    "534612161": 3.06,
+    "1239258344": 585.57
+  }
+}

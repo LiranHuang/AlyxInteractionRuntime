@@ -49,6 +49,10 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
     assert image_facts[0]['path'].endswith('qqagent-chat-image-tool-test.jpg')
     assert image_facts[0]['image_context'] == 'current_user_message'
     assert image_facts[0]['is_quoted_image'] is False
+    assert payload['image_content_review_required'] is True
+    assert payload['image_content_review_scope'] == {'current': True, 'quoted': False, 'forward_record': False}
+    assert '图片内容审核要求' not in payload['current_user_message']
+    assert '广告诈骗' not in payload['current_user_message']
     assert '用户自己发送了图片' in payload['current_user_message']
     assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
     assert any(e.get('event_type') == 'persistent_direct_dispatch' and e.get('payload', {}).get('image_source_count') == 1 for e in events)
@@ -117,6 +121,9 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
     assert image_facts[0]['is_quoted_image'] is True
     assert payload['image_tool_required'] is False
     assert payload['quoted_image_tool_available'] is True
+    assert payload['image_content_review_required'] is True
+    assert payload['image_content_review_scope'] == {'current': False, 'quoted': True, 'forward_record': False}
+    assert '图片内容审核要求' not in payload['current_user_message']
     assert '引用内容中包含图片' in payload['current_user_message']
     assert '不是当前用户自己新发送的图片' in payload['current_user_message']
     assert '用户自己发送了图片' not in payload['current_user_message']
@@ -181,18 +188,20 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
         'content': '看图',
         'current_speaker': {'user_id': '534612161'},
         'source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/a.jpg', 'name': 'a.jpg'}],
-        'memory': {'persona_context': ''},
         'knowledge_context': [],
     }
     req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
     system_prompt = backend._extra_system_prompt_for_payload(payload)
     assert 'attachments' not in req
     assert req['source_facts'][0]['path'] == '/tmp/a.jpg'
+    assert 'QQMA image content moderation requirement' in system_prompt
+    assert system_prompt.count('Keep benign image safety-review results internal') == 1
+    assert 'do not add visible "image read/safe/no risk" audit lines' in system_prompt
+    assert 'scams/ads' in system_prompt
     assert 'MUST use the image tool' in system_prompt
 
 
 def test_observed_non_at_image_without_text_waits_for_pairing() -> None:
-    original_sample = router._observed_sample_hit
     original_submit = router._submit_observed_non_at_to_qqma
     called: dict = {'count': 0}
 
@@ -201,7 +210,6 @@ def test_observed_non_at_image_without_text_waits_for_pairing() -> None:
         return [{'event_type': 'observed_non_at_qqma_submitted', 'payload': {'message_id': kwargs.get('message_id', '')}}]
 
     try:
-        router._observed_sample_hit = lambda **_kwargs: False
         router._submit_observed_non_at_to_qqma = fake_submit
         reply, events = router.handle_message(
             'group',
@@ -218,7 +226,6 @@ def test_observed_non_at_image_without_text_waits_for_pairing() -> None:
             display_name='LeonYellow',
         )
     finally:
-        router._observed_sample_hit = original_sample
         router._submit_observed_non_at_to_qqma = original_submit
 
     assert reply == '__NO_REPLY__'

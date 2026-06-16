@@ -21,7 +21,7 @@ SLUGS = {
     '军需面包':'processed_military_bread','战地炖菜':'processed_battle_stew','铁血豆罐头':'processed_ironblood_beans','补给箱':'junk_supply_crate',
     '军需饭团':'processed_rice_ball','番茄鱼汤':'processed_tomato_fish_soup','锦鲤便当':'processed_koi_bento','胡萝卜浓汤':'processed_carrot_soup',
     '甜菜糖浆':'processed_beet_syrup','草莓果酱':'processed_strawberry_jam','丰收餐包':'processed_harvest_bread_pack','突击口粮':'processed_assault_ration',
-    '旧战报':'junk_old_report','旧靴子':'junk_old_boot','螺丝':'junk_screw','破履带':'junk_broken_tread','偷牛卡':'niuniu_steal_card','护裆':'niuniu_guard','放大镜':'niuniu_magnifier',
+    '旧战报':'junk_old_report','旧靴子':'junk_old_boot','螺丝':'junk_screw','破履带':'junk_broken_tread','偷牛卡':'niuniu_steal_card','护裆':'niuniu_guard','伟哥':'niuniu_viagra',
 }
 ALIASES = {
     '优质': '', '精品': '', '极品': '',

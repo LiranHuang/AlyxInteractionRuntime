@@ -52,6 +52,26 @@ const toolImageThenFinalJson = {
   ],
 };
 
+const toolLogWithStaleInboundMediaThenFinalJson = {
+  messages: [
+    { role: 'assistant', timestamp: Date.now() - 500, content: [{ type: 'toolCall', name: 'exec', arguments: { command: 'find media' } }] },
+    { role: 'toolResult', timestamp: Date.now() - 200, content: [{ type: 'text', text: '/home/leon/.openclaw/media/inbound/stale-ui-screenshot.jpg\n/home/leon/.openclaw/media/inbound/current-question-image.jpg: PNG image data, 3839 x 2030' }] },
+    ...finalAssistantJson.messages,
+  ],
+};
+
+const gatewayInjectedAuthRefreshError = {
+  messages: [{
+    id: 'gateway-auth-timeout-1',
+    role: 'assistant',
+    timestamp: Date.now() + 4,
+    provider: 'openclaw',
+    model: 'gateway-injected',
+    api: 'openai-responses',
+    content: [{ type: 'text', text: '[[reply_to:qq-private-ping]]\n⚠️ auth refresh request timed out after 10s' }],
+  }],
+};
+
 const leaked = extractReply(interimAssistantWithToolCall);
 if (leaked !== '') {
   throw new Error(`assistant with toolCall leaked as reply: ${leaked}`);
@@ -66,27 +86,130 @@ if (!extractReply(mixedTranscript).includes('审计流失败主人')) {
 }
 
 const outputs = collectAssistantOutputs(mixedTranscript, 0);
-if (outputs.length !== 3 || !outputs[0].text.includes('好的主人，猫猫开始动工！') || outputs[1].output_type !== 'tool_activity' || !outputs[2].text.includes('审计流失败主人')) {
+if (outputs.length !== 3 || outputs[0].output_type !== 'assistant_interim' || !outputs[0].text.includes('好的主人，猫猫开始动工！') || outputs[1].output_type !== 'tool_activity' || !outputs[2].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
 }
 
-const outputsWithFallbackRun = collectAssistantOutputs(mixedTranscript, 0, { activeRunIds: ['run-submit-only-1'] });
-if (outputsWithFallbackRun.length !== 3 || outputsWithFallbackRun.some((item) => item.run_id !== 'run-submit-only-1')) {
-  throw new Error(`active run id was not preserved for assistant/tool outputs: ${JSON.stringify(outputsWithFallbackRun)}`);
+const outputsWithoutFallbackRun = collectAssistantOutputs(mixedTranscript, 0, { activeRunIds: ['run-submit-only-1'] });
+if (outputsWithoutFallbackRun.length !== 3 || outputsWithoutFallbackRun.some((item) => item.run_id)) {
+  throw new Error(`run-less outputs should not be bound by active-run fallback: ${JSON.stringify(outputsWithoutFallbackRun)}`);
+}
+
+const stalePreviousOutputTranscript = {
+  messages: [
+    {
+      id: 'previous-final',
+      role: 'assistant',
+      timestamp: Date.parse('2026-06-05T21:30:24Z'),
+      content: [{ type: 'text', text: '{"reply":"上一轮回复","safety":"ok"}' }],
+    },
+    {
+      id: 'current-final',
+      role: 'assistant',
+      timestamp: Date.parse('2026-06-05T21:31:59Z'),
+      content: [{ type: 'text', text: '{"reply":"当前轮回复","safety":"ok"}' }],
+    },
+  ],
+};
+const staleGuardOutputs = collectAssistantOutputs(stalePreviousOutputTranscript, 0, {
+  activeRunIds: ['run-current'],
+  activeRunContexts: [{ run_id: 'run-current', speaker_user_id: '534612161', group_id: '', submitted_at: '2026-06-05T21:31:46Z' }],
+});
+if (staleGuardOutputs.find((item) => item.id === 'previous-final')?.run_id) {
+  throw new Error(`stale previous output was bound to current active run: ${JSON.stringify(staleGuardOutputs)}`);
+}
+if (staleGuardOutputs.find((item) => item.id === 'current-final')?.run_id) {
+  throw new Error(`run-less current output was bound to active run fallback: ${JSON.stringify(staleGuardOutputs)}`);
 }
 
 const outputsWithAmbiguousFallbackRun = collectAssistantOutputs(mixedTranscript, 0, { activeRunIds: ['run-a', 'run-b'] });
 if (outputsWithAmbiguousFallbackRun.some((item) => item.run_id)) {
   throw new Error(`ambiguous active run ids should not be guessed: ${JSON.stringify(outputsWithAmbiguousFallbackRun)}`);
 }
-if (outputs[0].text.includes('toolCall') || outputs[0].text.includes('arguments')) {
+
+const overlappingTurnTranscript = {
+  messages: [
+    {
+      role: 'user',
+      timestamp: Date.parse('2026-06-05T15:32:56Z'),
+      content: '[Fri 2026-06-05 17:32 GMT+2] 【当前发言人】\nuser_id: 2316835012\ngroup_id: 111840729\n【当前用户消息】\n这算色情吗',
+      __openclaw: { mirrorIdentity: '019e986a-7f04-77d3-a3bb-05d1d709c5be:prompt' },
+      idempotencyKey: 'codex-app-server:agent:019e986a-7f04-77d3-a3bb-05d1d709c5be:prompt',
+    },
+    {
+      role: 'user',
+      timestamp: Date.parse('2026-06-05T15:33:21Z'),
+      content: '[Fri 2026-06-05 17:33 GMT+2] 【当前发言人】\nuser_id: 534612161\ngroup_id: 111840729\n【当前用户消息】\n记一下礼品码',
+      __openclaw: { mirrorIdentity: '019e986b-1737-7be3-ad69-08c6395b15fa:prompt' },
+      idempotencyKey: 'codex-app-server:agent:019e986b-1737-7be3-ad69-08c6395b15fa:prompt',
+    },
+    {
+      id: 'out-a',
+      role: 'assistant',
+      timestamp: Date.parse('2026-06-05T15:33:33Z'),
+      content: [{ type: 'text', text: '{"user_id":"2316835012","reply":"不算色情","safety":"ok"}' }],
+      __openclaw: { mirrorIdentity: '019e986a-7f04-77d3-a3bb-05d1d709c5be:assistant' },
+      idempotencyKey: 'codex-app-server:agent:019e986a-7f04-77d3-a3bb-05d1d709c5be:assistant',
+    },
+    {
+      id: 'out-b',
+      role: 'assistant',
+      timestamp: Date.parse('2026-06-05T15:34:09Z'),
+      content: [{ type: 'text', text: '{"user_id":"534612161","reply":"已记","safety":"ok"}' }],
+      __openclaw: { mirrorIdentity: '019e986b-1737-7be3-ad69-08c6395b15fa:assistant' },
+      idempotencyKey: 'codex-app-server:agent:019e986b-1737-7be3-ad69-08c6395b15fa:assistant',
+    },
+  ],
+};
+const overlappingOutputs = collectAssistantOutputs(overlappingTurnTranscript, 0, {
+  activeRunIds: ['qqagent-1780673575151', 'qqagent-1780673600718'],
+  activeRunContexts: [
+    { run_id: 'qqagent-1780673575151', speaker_user_id: '2316835012', group_id: '111840729', submitted_at: '2026-06-05T15:32:55Z' },
+    { run_id: 'qqagent-1780673600718', speaker_user_id: '534612161', group_id: '111840729', submitted_at: '2026-06-05T15:33:20Z' },
+  ],
+});
+if (overlappingOutputs.find((item) => item.id === 'out-a')?.run_id !== 'qqagent-1780673575151' || overlappingOutputs.find((item) => item.id === 'out-b')?.run_id !== 'qqagent-1780673600718') {
+  throw new Error(`overlapping mirrorIdentity turns were not mapped to run ids: ${JSON.stringify(overlappingOutputs)}`);
+}
+if (outputs.some((item) => item.text.includes('toolCall') || item.text.includes('arguments'))) {
   throw new Error(`mirror progress output leaked tool call internals: ${JSON.stringify(outputs)}`);
 }
 if (outputs[1].text !== 'NO_REPLY') {
-  throw new Error(`tool activity marker should be silent: ${JSON.stringify(outputs)}`);
+  throw new Error(`tool result activity marker should be silent: ${JSON.stringify(outputs)}`);
 }
 if (!outputs[2].text.includes('"affinity"')) {
   throw new Error(`mirror output lost QQMA affinity metadata: ${JSON.stringify(outputs)}`);
+}
+
+
+const assistantTextAndToolCallWithOldMedia = {
+  messages: [
+    {
+      id: 'interim-media-tool-1',
+      role: 'assistant',
+      timestamp: Date.now() + 2,
+      content: [
+        { type: 'text', text: '先生成新图喵\nMEDIA:/tmp/old-image.png' },
+        { type: 'toolCall', name: 'exec', arguments: { command: 'generate new image' } },
+      ],
+    },
+    {
+      id: 'final-media-2',
+      role: 'assistant',
+      timestamp: Date.now() + 3,
+      content: [{ type: 'text', text: '{"reply":"新图好了喵\nMEDIA:/tmp/new-image.png","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}' }],
+    },
+  ],
+};
+const noOldMediaLeakOutputs = collectAssistantOutputs(assistantTextAndToolCallWithOldMedia, 0);
+if (noOldMediaLeakOutputs.some((item) => item.text.includes('/tmp/old-image.png'))) {
+  throw new Error(`assistant tool-call MEDIA text leaked as deliverable output: ${JSON.stringify(noOldMediaLeakOutputs)}`);
+}
+if (!noOldMediaLeakOutputs.some((item) => item.output_type === 'assistant_interim' && item.text === '先生成新图喵')) {
+  throw new Error(`assistant tool-call interim text was not preserved without MEDIA: ${JSON.stringify(noOldMediaLeakOutputs)}`);
+}
+if (!noOldMediaLeakOutputs.some((item) => item.text.includes('/tmp/new-image.png'))) {
+  throw new Error(`final media reply was not delivered: ${JSON.stringify(noOldMediaLeakOutputs)}`);
 }
 
 const imageOutputs = collectAssistantOutputs(finalAssistantWithGeneratedImage, 0);
@@ -98,11 +221,21 @@ if (!imageOutputs[0].text.includes('"affinity"') || !imageOutputs[0].text.includ
 }
 
 const toolImageOutputs = collectAssistantOutputs(toolImageThenFinalJson, 0);
-if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
-  throw new Error(`tool output image was not attached to final reply: ${JSON.stringify(toolImageOutputs)}`);
+if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人')) || toolImageOutputs.some((item) => item.text.includes('/tmp/tool-output-cat.jpg'))) {
+  throw new Error(`tool output image should not be attached to final reply: ${JSON.stringify(toolImageOutputs)}`);
 }
-if (!toolImageOutputs.some((item) => item.text.includes('"affinity"') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
-  throw new Error(`tool output image path was not merged into JSON reply with affinity metadata: ${JSON.stringify(toolImageOutputs)}`);
+if (!toolImageOutputs.some((item) => item.text.includes('"affinity"'))) {
+  throw new Error(`tool output final JSON reply lost affinity metadata: ${JSON.stringify(toolImageOutputs)}`);
+}
+
+const staleToolLogOutputs = collectAssistantOutputs(toolLogWithStaleInboundMediaThenFinalJson, 0);
+if (!staleToolLogOutputs.some((item) => item.text.includes('审计流失败主人')) || staleToolLogOutputs.some((item) => item.text.includes('/home/leon/.openclaw/media/inbound/'))) {
+  throw new Error(`tool log media path leaked into final reply: ${JSON.stringify(staleToolLogOutputs)}`);
+}
+
+const gatewayErrorOutputs = collectAssistantOutputs(gatewayInjectedAuthRefreshError, 0);
+if (gatewayErrorOutputs.length !== 0) {
+  throw new Error(`gateway-injected auth refresh error leaked as QQMA reply: ${JSON.stringify(gatewayErrorOutputs)}`);
 }
 
 const calls = [];

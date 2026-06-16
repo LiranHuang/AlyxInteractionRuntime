@@ -28,20 +28,34 @@ def test_route_activation_observe_and_expiry():
             assert active['qqma_typing_until_ms'] > active['qqma_last_submit_ms']
             assert routes.active_routes()[0]['route_key'] == 'private:10001'
 
+            default_active = routes.activate_route_polling(
+                scene='private',
+                group_id='',
+                user_id='10002',
+                session_id='sess-private-default',
+                run_id='run-default',
+            )
+            default_pending_delta = default_active['qqma_poll_until_ms'] - default_active['qqma_last_submit_ms']
+            assert 3_599_000 <= default_pending_delta <= 3_601_000
+            assert default_active['qqma_response_session_id'] == 'sess-private-default'
+            assert default_active['qqma_response_group_id'] == ''
+            assert default_active['qqma_response_user_id'] == '10002'
+
             routes.extend_route_observe_window('private:10001', observe_ms=30_000)
-            observing = routes.active_routes()[0]
+            observing = next(r for r in routes.active_routes() if r['route_key'] == 'private:10001')
             assert observing['qqma_poll_state'] == 'observing'
             assert observing['qqma_observe_until_ms'] > observing['qqma_last_output_ms']
 
             data = routes._read_json(routes.ROUTES_PATH)
             data['private:10001']['qqma_observe_until_ms'] = 1
             routes._write_json(routes.ROUTES_PATH, data)
-            still_active = routes.active_routes()[0]
+            still_active = next(r for r in routes.active_routes() if r['route_key'] == 'private:10001')
             assert still_active['route_key'] == 'private:10001'
             assert still_active['active_run_ids'] == ['run-1']
 
             data = routes._read_json(routes.ROUTES_PATH)
             data['private:10001']['qqma_poll_until_ms'] = 1
+            data['private:10002']['qqma_poll_until_ms'] = 1
             routes._write_json(routes.ROUTES_PATH, data)
             assert routes.active_routes() == []
             cleaned = routes._read_json(routes.ROUTES_PATH)['private:10001']
@@ -60,14 +74,140 @@ def test_route_activation_observe_and_expiry():
             routes.complete_route_runs('private:10001', ['run-2'])
             completed = routes._read_json(routes.ROUTES_PATH)['private:10001']
             assert completed['active_run_ids'] == []
-            assert completed['qqma_poll_until_ms'] == 0
+            assert completed['qqma_poll_until_ms'] >= active['qqma_last_submit_ms']
             assert completed['qqma_typing_until_ms'] == 0
+            assert completed['qqma_poll_active'] is True
+            assert completed['qqma_poll_state'] == 'observing'
+
+            routes.extend_route_observe_window('private:10001')
+            default_observing = routes._read_json(routes.ROUTES_PATH)['private:10001']
+            default_delta = default_observing['qqma_observe_until_ms'] - default_observing['qqma_last_output_ms']
+            assert 599_000 <= default_delta <= 601_000
         finally:
             routes.ROUTES_PATH = old_routes_path
             routes.TURNS_PATH = old_turns_path
 
 
-def test_mirror_polls_multiple_active_routes_with_worker_limit():
+def test_record_turn_persists_own_run_id_for_runless_output_correlation():
+    old_turns_path = routes.TURNS_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.TURNS_PATH = Path(td) / 'turns.json'
+        try:
+            routes.record_turn(
+                run_id='run-1',
+                session_id='sess-private',
+                scene='private',
+                group_id='',
+                user_id='534612161',
+                lane='recharge',
+            )
+            turn = routes.turn_for_run('run-1')
+            assert turn['run_id'] == 'run-1'
+            assert turn['session_id'] == 'sess-private'
+            assert turn['speaker_user_id'] == '534612161'
+            assert turn['lane'] == 'recharge'
+        finally:
+            routes.TURNS_PATH = old_turns_path
+
+
+def test_expired_private_pending_route_is_claimed_for_failure_notice():
+    old_routes_path = routes.ROUTES_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            routes.activate_route_polling(
+                scene='private',
+                group_id='',
+                user_id='10001',
+                session_id='sess-private',
+                run_id='run-expired',
+                timeout_ms=60_000,
+            )
+            data = routes._read_json(routes.ROUTES_PATH)
+            data['private:10001']['qqma_poll_until_ms'] = 1
+            routes._write_json(routes.ROUTES_PATH, data)
+
+            expired = routes.expire_pending_routes_without_final(now_ms=2)
+            assert len(expired) == 1
+            assert expired[0]['route_key'] == 'private:10001'
+            assert expired[0]['active_run_ids'] == ['run-expired']
+            cleaned = routes._read_json(routes.ROUTES_PATH)['private:10001']
+            assert cleaned['qqma_poll_active'] is False
+            assert cleaned['qqma_poll_state'] == 'idle'
+            assert cleaned['active_run_ids'] == []
+            assert routes.expire_pending_routes_without_final(now_ms=2) == []
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+
+
+def test_main_route_requires_bound_session_and_group_window():
+    old_routes_path = routes.ROUTES_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            active = routes.activate_route_polling(
+                scene='group',
+                group_id='123',
+                user_id='456',
+                session_id='sess-group',
+                run_id='run-1',
+                timeout_ms=60_000,
+            )
+            assert active['qqma_response_session_id'] == 'sess-group'
+            assert active['qqma_response_group_id'] == '123'
+            assert active['qqma_response_user_id'] == ''
+            assert routes.active_routes()[0]['route_key'] == 'group:123'
+
+            data = routes._read_json(routes.ROUTES_PATH)
+            data['group:123']['session_id'] = 'other-session'
+            routes._write_json(routes.ROUTES_PATH, data)
+            assert routes.active_routes() == []
+
+            active = routes.activate_route_polling(
+                scene='group',
+                group_id='123',
+                user_id='456',
+                session_id='sess-group',
+                run_id='run-2',
+                timeout_ms=60_000,
+            )
+            assert active['route_key'] == 'group:123'
+            data = routes._read_json(routes.ROUTES_PATH)
+            data['group:123']['group_id'] = '999'
+            routes._write_json(routes.ROUTES_PATH, data)
+            assert routes.active_routes() == []
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+
+
+def test_observed_route_keeps_existing_active_window_semantics():
+    old_routes_path = routes.ROUTES_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            route = routes.upsert_route(
+                scene='group',
+                group_id='123',
+                user_id='456',
+                session_id='sess-observed',
+                lane='observed_456',
+            )
+            data = routes._read_json(routes.ROUTES_PATH)
+            data[route['route_key']].update({
+                'qqma_poll_active': True,
+                'qqma_poll_state': 'observing',
+                'qqma_poll_until_ms': 1,
+                'qqma_observe_until_ms': 9_999_999_999_999,
+            })
+            routes._write_json(routes.ROUTES_PATH, data)
+            active = routes.active_routes()
+            assert len(active) == 1
+            assert active[0]['route_key'] == 'group:123:observed_456'
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+
+
+def test_mirror_polls_multiple_routes_with_worker_limit():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_send = mirror.send_private_reply
@@ -83,6 +223,7 @@ def test_mirror_polls_multiple_active_routes_with_worker_limit():
         mirror.active_routes = lambda: routes_in
         def fake_post(_url, payload, **_kwargs):
             calls.append(payload['session_key'])
+            assert 'active_run_ids' not in payload
             return {'outputs': [{'id': f"out-{payload['session_key']}", 'timestamp_ms': 10, 'text': 'ok'}]}
         mirror._post_json = fake_post
         mirror.send_private_reply = lambda *a, **k: {'success': True}
@@ -98,6 +239,113 @@ def test_mirror_polls_multiple_active_routes_with_worker_limit():
         mirror.extend_route_observe_window = old_extend
         mirror._send_private_typing_status = old_typing
     assert sorted(calls) == ['sess-1', 'sess-2']
+
+
+def test_mirror_default_scan_uses_single_worker():
+    old_scan_route = mirror._scan_route
+    old_executor = mirror.concurrent.futures.ThreadPoolExecutor
+    calls = []
+    routes_in = [
+        {'route_key': 'private:1', 'session_id': 'sess-1', 'scene': 'private', 'user_id': '1'},
+        {'route_key': 'private:2', 'session_id': 'sess-2', 'scene': 'private', 'user_id': '2'},
+        {'route_key': 'private:3', 'session_id': 'sess-3', 'scene': 'private', 'user_id': '3'},
+    ]
+
+    class FailingExecutor:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError('default mirror scan must not create parallel route workers')
+
+    try:
+        mirror.concurrent.futures.ThreadPoolExecutor = FailingExecutor
+
+        def fake_scan_route(route, **_kwargs):
+            calls.append(route['session_id'])
+            return 1
+
+        mirror._scan_route = fake_scan_route
+        assert mirror.scan_once(worker_url='http://worker', routes=routes_in) == 3
+    finally:
+        mirror._scan_route = old_scan_route
+        mirror.concurrent.futures.ThreadPoolExecutor = old_executor
+    assert calls == ['sess-1', 'sess-2', 'sess-3']
+
+
+def test_mirror_advances_cursor_for_unknown_delivery_status():
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    cursor_calls = []
+    extend_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': [],
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{'id': 'out-unknown', 'timestamp_ms': 200, 'text': '图来了'}]}
+        mirror.send_private_reply = lambda *a, **k: {'success': False, 'delivery_status': 'unknown', 'delivery_status_unknown': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 1
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert cursor_calls == [(('private:1',), {'output_id': 'out-unknown', 'timestamp_ms': 200})]
+    assert extend_calls == [(('private:1',), {})]
+
+
+def test_private_duplicate_signature_suppresses_before_affinity_and_send():
+    old_post = mirror._post_json
+    old_claim = mirror.claim_route_delivery_signature
+    old_apply = mirror.apply_affinity_delta
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    apply_calls = []
+    send_calls = []
+    cursor_calls = []
+    extend_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': [],
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'out-dup',
+            'timestamp_ms': 200,
+            'text': '{"user_id":"1","reply":"图来了","safety":"ok","affinity":{"delta_affinity":1}}',
+        }]}
+        mirror.claim_route_delivery_signature = lambda *a, **k: False
+        mirror.apply_affinity_delta = lambda **kwargs: apply_calls.append(kwargs) or {'updated': True}
+        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 1
+    finally:
+        mirror._post_json = old_post
+        mirror.claim_route_delivery_signature = old_claim
+        mirror.apply_affinity_delta = old_apply
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert apply_calls == []
+    assert send_calls == []
+    assert cursor_calls == [(('private:1',), {'output_id': 'out-dup', 'timestamp_ms': 200})]
+    assert extend_calls == [(('private:1',), {})]
 
 
 
@@ -117,12 +365,14 @@ def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
             'session_id': 'sess-1',
             'scene': 'private',
             'user_id': '1',
+            'qqma_poll_until_ms': 9_999_999_999_999,
             'last_seen_timestamp_ms': 100,
             'last_seen_output_ids': [],
             'active_run_ids': ['run-1'],
         }]
         def fake_post(_url, payload, **_k):
-            assert payload['active_run_ids'] == ['run-1']
+            assert 'active_run_ids' not in payload
+            assert 'active_run_contexts' not in payload
             return {'outputs': [{
                 'id': 'tool-1',
                 'timestamp_ms': 200,
@@ -147,21 +397,174 @@ def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
     assert cursor_calls == [(('private:1',), {'output_id': 'tool-1', 'timestamp_ms': 0})]
     assert extend_calls == [(('private:1',), {})]
 
-def test_mirror_does_not_poll_when_no_active_routes():
+
+def test_mirror_does_not_pass_active_run_contexts_to_worker():
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    captured = []
+    try:
+        mirror.active_routes = lambda: [{
+            'route_key': 'group:111840729',
+            'session_id': 'sess-overlap',
+            'scene': 'group',
+            'group_id': '111840729',
+            'qqma_poll_until_ms': 9_999_999_999_999,
+            'last_seen_timestamp_ms': 100,
+            'last_seen_output_ids': [],
+            'active_run_ids': ['run-a', 'run-b'],
+        }]
+        turns = {
+            'run-a': {'session_id': 'sess-overlap', 'speaker_user_id': '2316835012', 'group_id': '111840729', 'submitted_at': '2026-06-05T15:32:55Z'},
+            'run-b': {'session_id': 'sess-overlap', 'speaker_user_id': '534612161', 'group_id': '111840729', 'submitted_at': '2026-06-05T15:33:20Z'},
+        }
+        mirror.turn_for_run = lambda run_id: turns.get(run_id, {})
+        def fake_post(_url, payload, **_k):
+            captured.append(payload)
+            return {'outputs': [{
+                'id': 'out-a',
+                'timestamp_ms': 200,
+                'text': '{"user_id":"2316835012","reply":"不算色情","safety":"ok"}',
+                'run_id': 'run-a',
+            }]}
+        mirror._post_json = fake_post
+        mirror.send_group_reply = lambda *a, **k: {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: None
+        mirror.extend_route_observe_window = lambda *a, **k: None
+        assert mirror.scan_once(worker_url='http://worker') == 1
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert 'active_run_ids' not in captured[0]
+    assert 'active_run_contexts' not in captured[0]
+
+
+def test_mirror_does_not_poll_inactive_main_routes():
+    old_routes_path = routes.ROUTES_PATH
+    old_post = mirror._post_json
+    calls = []
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            routes.ROUTES_PATH = Path(td) / 'routes.json'
+            routes.upsert_route(scene='private', group_id='', user_id='10001', session_id='sess-inactive')
+            mirror._post_json = lambda *a, **k: calls.append((a, k)) or {'outputs': []}
+            assert mirror.scan_once(worker_url='http://worker') == 0
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+            mirror._post_json = old_post
+    assert calls == []
+
+
+def test_mirror_does_not_poll_when_no_routes():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     try:
         mirror.active_routes = lambda: []
-        mirror._post_json = lambda *a, **k: (_ for _ in ()).throw(AssertionError('inactive routes must not be polled'))
+        mirror._post_json = lambda *a, **k: (_ for _ in ()).throw(AssertionError('empty route list must not be polled'))
         assert mirror.scan_once(worker_url='http://worker') == 0
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
 
 
+def test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes():
+    old_active = mirror.active_routes
+    old_audit = mirror.audit
+    events = []
+    try:
+        mirror.active_routes = lambda: []
+        mirror.audit = lambda event_type, **payload: events.append((event_type, payload))
+        assert mirror.scan_once(worker_url='http://worker') == 0
+    finally:
+        mirror.active_routes = old_active
+        mirror.audit = old_audit
+    assert not any(event == 'qqma_mirror_no_active_routes' for event, _payload in events)
+
+
+def test_mirror_notifies_private_pending_run_expiry_without_polling():
+    old_expire = mirror.expire_pending_routes_without_final
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_audit = mirror.audit
+    send_calls = []
+    events = []
+    try:
+        mirror.expire_pending_routes_without_final = lambda: [{
+            'route_key': 'private:10001',
+            'session_id': 'sess-private',
+            'scene': 'private',
+            'user_id': '10001',
+            'active_run_ids': ['run-expired'],
+        }]
+        mirror.active_routes = lambda: []
+        mirror._post_json = lambda *a, **k: (_ for _ in ()).throw(AssertionError('expired-only scan must not poll worker outputs'))
+        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True, 'delivery_status': 'success'}
+        mirror.audit = lambda event_type, **payload: events.append((event_type, payload))
+        assert mirror.scan_once(worker_url='http://worker') == 1
+    finally:
+        mirror.expire_pending_routes_without_final = old_expire
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.audit = old_audit
+    assert send_calls
+    assert send_calls[0][0][0] == '10001'
+    assert send_calls[0][0][1].startswith('QQMA 这次没有产出可发送回复')
+    assert any(event == 'qqma_mirror_pending_run_expired_without_reply' for event, _payload in events)
+    assert any(event == 'qqma_mirror_pending_run_expiry_notice_sent' for event, _payload in events)
+
+
+def test_polling_audit_cleanup_removes_only_expired_polling_events():
+    from qq_agent_service.app import audit_logger
+    import json
+    import tempfile
+    import time
+    from pathlib import Path
+
+    old_path = audit_logger.AUDIT_PATH
+    now_ms = int(time.time() * 1000)
+    with tempfile.TemporaryDirectory() as td:
+        audit_logger.AUDIT_PATH = Path(td) / 'audit.jsonl'
+        entries = [
+            {'event_type': 'qqma_mirror_no_active_routes', 'timestamp_ms': now_ms - 90_000_000, 'payload': {}},
+            {'event_type': 'qqma_mirror_no_active_routes', 'timestamp_ms': now_ms, 'payload': {}},
+            {'event_type': 'inbound_napcat_raw', 'timestamp_ms': now_ms - 90_000_000, 'payload': {'keep': True}},
+            {'event_type': 'qqma_mirror_no_active_routes', 'payload': {'legacy': True}},
+        ]
+        audit_logger.AUDIT_PATH.write_text('\n'.join(json.dumps(e) for e in entries) + '\n', encoding='utf-8')
+        try:
+            result = audit_logger.cleanup_audit_events({'qqma_mirror_no_active_routes'}, retention_seconds=86_400, drop_legacy_without_timestamp=True)
+            remaining = [json.loads(line) for line in audit_logger.AUDIT_PATH.read_text(encoding='utf-8').splitlines()]
+        finally:
+            audit_logger.AUDIT_PATH = old_path
+    assert result['removed'] == 2
+    assert [e['event_type'] for e in remaining].count('qqma_mirror_no_active_routes') == 1
+    assert any(e['event_type'] == 'inbound_napcat_raw' for e in remaining)
+
+
 if __name__ == '__main__':
     test_route_activation_observe_and_expiry()
-    test_mirror_polls_multiple_active_routes_with_worker_limit()
+    test_record_turn_persists_own_run_id_for_runless_output_correlation()
+    test_expired_private_pending_route_is_claimed_for_failure_notice()
+    test_main_route_requires_bound_session_and_group_window()
+    test_observed_route_keeps_existing_active_window_semantics()
+    test_mirror_polls_multiple_routes_with_worker_limit()
+    test_mirror_default_scan_uses_single_worker()
+    test_mirror_advances_cursor_for_unknown_delivery_status()
+    test_private_duplicate_signature_suppresses_before_affinity_and_send()
     test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
-    test_mirror_does_not_poll_when_no_active_routes()
+    test_mirror_does_not_pass_active_run_contexts_to_worker()
+    test_mirror_does_not_poll_inactive_main_routes()
+    test_mirror_does_not_poll_when_no_routes()
+    test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes()
+    test_mirror_notifies_private_pending_run_expiry_without_polling()
+    test_polling_audit_cleanup_removes_only_expired_polling_events()
     print('OK: QQMA active polling windows verified')

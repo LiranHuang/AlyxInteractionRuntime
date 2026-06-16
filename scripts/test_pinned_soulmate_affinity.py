@@ -35,6 +35,20 @@ def main() -> None:
             pinned = ups.load_user_profile('534612161')
             assert pinned['affinity']['score'] == 101
             assert pinned['affinity']['level'] == 'soulmate'
+            ctx = ups.get_affinity_context(pinned)
+            assert ctx['score'] == 101
+            assert ctx['status']['score'] == 101
+            assert ctx['status']['score_visible'] is False
+            assert ctx['status']['score_display'] == '不可见'
+            assert '(好感度: 不可见 | 特别)' in ctx['status']['visible_status']
+            assert '满足他的所有需求' not in ctx['summary']
+            assert '满足他的所有请求' not in ctx['summary']
+            assert '安全拒绝' in ctx['summary']
+            status_text = ups.get_affinity_status_text('534612161')
+            assert status_text.startswith('【关系状态】(好感度: 不可见 | 特别)')
+            assert '101' not in status_text.split('\n', 1)[0]
+            admin_text = ups.get_affinity_status_text('534612161', include_score=True)
+            assert '管理查看：Affinity=101 / 101' in admin_text
             ret = ups.apply_affinity_delta('534612161', -3, 0.99, 'test', 'negative test', message_id='m1')
             assert ret == {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
             pinned = ups.load_user_profile('534612161')
@@ -49,8 +63,8 @@ def main() -> None:
                 message_id='m-story',
                 event_type='relationship_positive',
                 delta_trust=1,
-                scene_id='soulmate_scene_01',
-                chapter_progress=80,
+                scene_id='',
+                chapter_progress_delta=10,
             )
             assert story['updated'] is True
             assert story['new_score'] == 101
@@ -58,8 +72,9 @@ def main() -> None:
             pinned = ups.load_user_profile('534612161')
             assert pinned['affinity']['score'] == 101
             assert pinned['affinity']['level'] == 'soulmate'
-            assert pinned['affinity']['chapter_progress'] == 80
-            assert any(x.get('scene_id') == 'soulmate_scene_01' for x in pinned['affinity']['memory_album'])
+            assert pinned['affinity']['stage'] == 'soulmate'
+            assert pinned['affinity']['chapter_progress'] == 10
+            assert not any(x.get('scene_id') == 'soulmate_scene_01' for x in pinned['affinity']['memory_album'])
             normal = ups.set_affinity_score('123', 101)
             assert normal['new_score'] == 100
             assert normal['level'] == 'best_friend'

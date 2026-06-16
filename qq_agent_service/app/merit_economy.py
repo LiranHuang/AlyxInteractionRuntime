@@ -11,7 +11,7 @@ from typing import Any
 
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit
 from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, grant_merit
+from qq_agent_service.app.merit_wallet import grant_merit
 from qq_agent_service.app.time_service import beijing_iso
 
 ECONOMY_PATH = STATE_DIR / 'economy_accounts.json'
@@ -22,6 +22,8 @@ TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP = 50
 LEGION_TAX_RATE = 0.20
 LEADER_WEEKLY_SALARY = 10
 DEPUTY_WEEKLY_SALARY = 5
+CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE = 30
+CONTRIBUTION_REWARD_AMOUNTS_BY_RANK = {1: 5, 2: 3, 3: 1}
 WEEKLY_ECONOMY_VERSION = 'weekly_economy_v1'
 WOTB_BINDINGS_PATH = STATE_DIR.parent / 'wotb' / 'bindings.json'
 
@@ -139,10 +141,24 @@ def _subgroup(data: dict[str, Any], name: str) -> dict[str, Any]:
     return acct
 
 
+def _next_economy_tx_id(txs: list[Any]) -> str:
+    max_id = 0
+    for row in txs:
+        if not isinstance(row, dict):
+            continue
+        match = re.match(r'^econ_(\d+)$', str(row.get('tx_id') or ''))
+        if match:
+            max_id = max(max_id, int(match.group(1)))
+    return f'econ_{max_id + 1:08d}'
+
+
 def _tx(data: dict[str, Any], tx_type: str, amount: int, *, source: str = '', target: str = '', reason: str = '', week_id: str = '', meta: dict[str, Any] | None = None) -> dict[str, Any]:
     txs = data.setdefault('transactions', [])
+    if not isinstance(txs, list):
+        txs = []
+        data['transactions'] = txs
     row = {
-        'tx_id': f'econ_{len(txs) + 1:08d}',
+        'tx_id': _next_economy_tx_id(txs),
         'created_at': beijing_iso(),
         'type': tx_type,
         'amount': int(amount),
@@ -153,8 +169,6 @@ def _tx(data: dict[str, Any], tx_type: str, amount: int, *, source: str = '', ta
         'meta': meta or {},
     }
     txs.append(row)
-    if len(txs) > 500:
-        del txs[:-500]
     return row
 
 
@@ -345,8 +359,8 @@ def fund_receive_user(user_id: str, amount: int, reason: str, operator_user_id: 
     if not str(reason or '').strip():
         raise EconomyError('reason required')
     try:
-        wallet, merit_tx = deduct_merit(uid, amt, str(reason).strip(), operator_user_id, tx_type=tx_type)
-    except MeritError as exc:
+        wallet, merit_tx = asset_service.change_merit(uid, available_delta=-amt, lifetime_spent_delta=amt, reason=str(reason).strip(), tx_type=tx_type, operator_user_id=operator_user_id)
+    except asset_service.AssetError as exc:
         raise EconomyError(str(exc))
     try:
         with EconomyLock():
@@ -363,6 +377,37 @@ def fund_receive_user(user_id: str, amount: int, reason: str, operator_user_id: 
         finally:
             raise
     append_audit('merit_fund_receive', {'user_id': uid, 'amount': amt, 'reason': reason, 'operator_user_id': operator_user_id, 'economy_tx_id': econ_tx.get('tx_id'), 'merit_tx_id': merit_tx.get('tx_id')})
+    return wallet, merit_tx
+
+
+def fund_receive_frozen_user(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'fund_receive_frozen', order_id: str = '') -> tuple[dict[str, Any], dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    amt = int(amount)
+    if not uid:
+        raise EconomyError('missing user_id')
+    if amt <= 0:
+        raise EconomyError('amount must be positive')
+    if not str(reason or '').strip():
+        raise EconomyError('reason required')
+    try:
+        wallet, merit_tx = asset_service.change_merit(uid, frozen_delta=-amt, lifetime_spent_delta=amt, reason=str(reason).strip(), tx_type=tx_type, operator_user_id=operator_user_id, order_id=order_id)
+    except asset_service.AssetError as exc:
+        raise EconomyError(str(exc))
+    try:
+        with EconomyLock():
+            data = load_economy_unlocked()
+            fund = data['fund']
+            fund['balance'] = _fmt_amount(fund.get('balance')) + amt
+            fund['total_in'] = _fmt_amount(fund.get('total_in')) + amt
+            fund['updated_at'] = beijing_iso()
+            econ_tx = _tx(data, tx_type, amt, source=f'user:{uid}:frozen', target='军团基金', reason=str(reason).strip(), meta={'operator_user_id': str(operator_user_id or ''), 'merit_tx_id': merit_tx.get('tx_id'), 'order_id': str(order_id or '')})
+            save_economy_unlocked(data)
+    except Exception:
+        try:
+            asset_service.change_merit(uid, frozen_delta=amt, lifetime_spent_delta=-amt, reason=f'{reason}（军团基金入账失败回滚）', tx_type=f'{tx_type}_rollback', operator_user_id=operator_user_id, order_id=order_id)
+        finally:
+            raise
+    append_audit('merit_fund_receive_frozen', {'user_id': uid, 'amount': amt, 'reason': reason, 'operator_user_id': operator_user_id, 'economy_tx_id': econ_tx.get('tx_id'), 'merit_tx_id': merit_tx.get('tx_id'), 'order_id': str(order_id or '')})
     return wallet, merit_tx
 
 
@@ -416,7 +461,7 @@ def _normalize_salary_subgroup(value: str) -> str:
     if not text:
         return ''
     if text in {'HHC', '总部', 'HHC总部'}:
-        return 'HHC-总部'
+        return 'HHC'
     m = re.search(r'HHC-?([A-Z])', text)
     if m:
         return f'HHC-{m.group(1)}'
@@ -458,6 +503,124 @@ def _build_salary_plan(leader_user_ids: list[str], deputy_user_ids: list[str]) -
         if uid and uid not in leader_set:
             rows.append({'user_id': uid, 'role': 'deputy', 'amount': DEPUTY_WEEKLY_SALARY, 'subgroup': _salary_subgroup_for_user(uid, bindings)})
     return rows
+
+
+def _normalize_contribution_player_name(value: Any) -> str:
+    return re.sub(r'[^a-z0-9_.-]+', '', str(value or '').strip().lower())
+
+
+def _contribution_score(value: Any) -> int | None:
+    if isinstance(value, (int, float)):
+        return int(value)
+    match = re.search(r'-?\d+', str(value or ''))
+    return int(match.group(0)) if match else None
+
+
+def _contribution_binding_index(bindings: dict[str, Any]) -> dict[str, str]:
+    index: dict[str, str] = {}
+    duplicates: set[str] = set()
+    for uid, row in bindings.items():
+        if not isinstance(row, dict):
+            continue
+        names = [
+            row.get('nickname'),
+            row.get('bound_nickname'),
+            row.get('account_name'),
+            row.get('player_name'),
+        ]
+        for name in names:
+            key = _normalize_contribution_player_name(name)
+            if not key:
+                continue
+            if key in index and index[key] != str(uid):
+                duplicates.add(key)
+                index.pop(key, None)
+                continue
+            if key not in duplicates:
+                index[key] = str(uid)
+    return index
+
+
+def _build_contribution_reward_plan(latest_by_subgroup: dict[str, dict[str, Any]], bindings: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    binding_index = _contribution_binding_index(bindings)
+    rows: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    seen_user_ids: set[str] = set()
+    for subgroup, item in sorted(latest_by_subgroup.items()):
+        validation = item.get('image_validation') if isinstance(item.get('image_validation'), dict) else {}
+        members = validation.get('ranking_members') if isinstance(validation.get('ranking_members'), list) else []
+        for idx, member in enumerate(members[:3], start=1):
+            if not isinstance(member, dict):
+                continue
+            rank = int(member.get('rank') or idx)
+            amount = int(CONTRIBUTION_REWARD_AMOUNTS_BY_RANK.get(rank, 0))
+            name = str(member.get('name') or '').strip()
+            score = _contribution_score(member.get('score'))
+            base = {'subgroup': subgroup, 'rank': rank, 'name': name, 'score': score, 'amount': amount}
+            if amount <= 0:
+                skipped.append(dict(base, reason='rank_not_rewarded'))
+                continue
+            if score is None:
+                skipped.append(dict(base, reason='missing_score'))
+                continue
+            if score <= CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE:
+                skipped.append(dict(base, reason='score_below_or_equal_threshold'))
+                continue
+            key = _normalize_contribution_player_name(name)
+            uid = binding_index.get(key, '')
+            if not uid:
+                skipped.append(dict(base, reason='binding_not_found'))
+                continue
+            if uid in seen_user_ids:
+                skipped.append(dict(base, user_id=uid, reason='duplicate_user'))
+                continue
+            seen_user_ids.add(uid)
+            rows.append(dict(base, user_id=uid))
+    return rows, skipped
+
+
+def _deduct_subgroup_contribution_rewards_unlocked(data: dict[str, Any], reward_plan: list[dict[str, Any]], skipped: list[dict[str, Any]], reason: str, week_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    rows: list[dict[str, Any]] = []
+    skipped_rows: list[dict[str, Any]] = list(skipped)
+    subgroups = data.get('subgroups') if isinstance(data.get('subgroups'), dict) else {}
+    for item in reward_plan:
+        subgroup = str(item.get('subgroup') or '').strip()
+        uid = str(item.get('user_id') or '').strip()
+        amount = _fmt_amount(item.get('amount'))
+        if not subgroup or not uid or amount <= 0:
+            skipped_rows.append(dict(item, reason='invalid_reward_row'))
+            continue
+        acct = subgroups.get(subgroup)
+        if not isinstance(acct, dict):
+            skipped_rows.append(dict(item, reason='missing_subgroup_account'))
+            continue
+        if _fmt_amount(acct.get('balance')) < amount:
+            skipped_rows.append(dict(item, reason='insufficient_subgroup_balance'))
+            continue
+        acct['balance'] = _fmt_amount(acct.get('balance')) - amount
+        acct['total_out'] = _fmt_amount(acct.get('total_out')) + amount
+        acct['updated_at'] = beijing_iso()
+        tx = _tx(
+            data,
+            'subgroup_contribution_reward_deduct',
+            amount,
+            source=f'分团账户:{subgroup}',
+            target=f'user:{uid}',
+            reason=reason,
+            week_id=week_id,
+            meta={
+                'rank': int(item.get('rank') or 0),
+                'name': str(item.get('name') or ''),
+                'score': item.get('score'),
+                'threshold': CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE,
+            },
+        )
+        rows.append(dict(item, amount=amount, economy_tx_id=str(tx.get('tx_id') or '')))
+    return rows, skipped_rows
+
+
+def _contribution_items_from_deduct_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(row) for row in rows if isinstance(row, dict) and str(row.get('user_id') or '').strip() and _fmt_amount(row.get('amount')) > 0]
 
 
 def _deduct_subgroup_salary_unlocked(data: dict[str, Any], salary_plan: list[dict[str, Any]], reason: str, week_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -629,6 +792,7 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         if uid and uid not in deputies and uid not in leaders:
             deputies.append(uid)
     salary_plan = _build_salary_plan(leaders, deputies)
+    contribution_plan, contribution_pre_skipped = _build_contribution_reward_plan(latest_by_subgroup, _load_wotb_global_bindings())
 
     with EconomyLock():
         data = load_economy_unlocked()
@@ -636,12 +800,19 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         existing = weeks.get(wid)
         if isinstance(existing, dict) and existing.get('settled'):
             salary_rows = existing.get('salary_rows') if isinstance(existing.get('salary_rows'), list) else []
-            if not salary_plan or salary_rows:
+            contribution_done = isinstance(existing.get('contribution_reward_rows'), list) or isinstance(existing.get('contribution_reward_skipped_rows'), list)
+            if (not salary_plan or salary_rows) and (not contribution_plan or contribution_done):
                 return dict(existing, already_settled=True)
             if not isinstance(existing.get('salary_deduct_rows'), list) or not existing.get('salary_deduct_rows'):
                 salary_deduct_rows, salary_skipped_rows = _deduct_subgroup_salary_unlocked(data, salary_plan, f'{wid} 干部工资', wid)
                 existing['salary_deduct_rows'] = salary_deduct_rows
                 existing['salary_skipped_rows'] = salary_skipped_rows
+            if contribution_plan and not contribution_done:
+                reward_deduct_rows, reward_skipped_rows = _deduct_subgroup_contribution_rewards_unlocked(data, contribution_plan, contribution_pre_skipped, f'{wid} 周贡献前三奖励', wid)
+                existing['contribution_reward_deduct_rows'] = reward_deduct_rows
+                existing['contribution_reward_skipped_rows'] = reward_skipped_rows
+                existing['contribution_reward_rows'] = []
+                existing['contribution_reward_rule'] = {'min_score_exclusive': CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, 'amounts_by_rank': dict(CONTRIBUTION_REWARD_AMOUNTS_BY_RANK)}
             existing.setdefault('leader_salary', LEADER_WEEKLY_SALARY)
             existing.setdefault('deputy_salary', DEPUTY_WEEKLY_SALARY)
             existing['salary_completion_repaired'] = True
@@ -690,6 +861,7 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
                 production_rows.append({'subgroup': subgroup, 'completed_rewards': completed, 'production': production, 'tax': tax, 'net': production - tax})
                 if tax > 0:
                     tax_rows.append({'subgroup': subgroup, 'amount': tax})
+            reward_deduct_rows, reward_skipped_rows = _deduct_subgroup_contribution_rewards_unlocked(data, contribution_plan, contribution_pre_skipped, f'{wid} 周贡献前三奖励', wid) if (contribution_plan or contribution_pre_skipped) else ([], [])
             salary_deduct_rows, salary_skipped_rows = _deduct_subgroup_salary_unlocked(data, salary_plan, f'{wid} 干部工资', wid) if salary_plan else ([], [])
             weeks[wid] = {
                 'version': WEEKLY_ECONOMY_VERSION,
@@ -697,6 +869,10 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
                 'settled_at': beijing_iso(),
                 'production_rows': production_rows,
                 'tax_rows': tax_rows,
+                'contribution_reward_deduct_rows': reward_deduct_rows,
+                'contribution_reward_skipped_rows': reward_skipped_rows,
+                'contribution_reward_rows': [],
+                'contribution_reward_rule': {'min_score_exclusive': CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, 'amounts_by_rank': dict(CONTRIBUTION_REWARD_AMOUNTS_BY_RANK)},
                 'salary_deduct_rows': salary_deduct_rows,
                 'salary_skipped_rows': salary_skipped_rows,
                 'salary_rows': [],
@@ -712,6 +888,9 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         payable_salary_items = _salary_items_from_deduct_rows(week_record.get('salary_deduct_rows') if isinstance(week_record, dict) and isinstance(week_record.get('salary_deduct_rows'), list) else [])
         recorded_salary_rows = week_record.get('salary_rows') if isinstance(week_record, dict) and isinstance(week_record.get('salary_rows'), list) else []
         recorded_user_ids = {str(row.get('user_id') or '') for row in recorded_salary_rows if isinstance(row, dict)}
+        payable_contribution_items = _contribution_items_from_deduct_rows(week_record.get('contribution_reward_deduct_rows') if isinstance(week_record, dict) and isinstance(week_record.get('contribution_reward_deduct_rows'), list) else [])
+        recorded_contribution_rows = week_record.get('contribution_reward_rows') if isinstance(week_record, dict) and isinstance(week_record.get('contribution_reward_rows'), list) else []
+        recorded_contribution_tx_ids = {str(row.get('economy_tx_id') or '') for row in recorded_contribution_rows if isinstance(row, dict)}
     granted_salary_rows: list[dict[str, Any]] = list(recorded_salary_rows)
     for item in payable_salary_items:
         uid = str(item.get('user_id') or '').strip()
@@ -723,6 +902,29 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
         wallet, tx = grant_merit(uid, amount, f'{wid} {label}工资（分团账户结算）', 'weekly_economy', tx_type='salary')
         granted_salary_rows.append({'user_id': uid, 'role': role, 'subgroup': str(item.get('subgroup') or ''), 'amount': amount, 'tx_id': str(tx.get('tx_id') or ''), 'balance': int(wallet.get('available') or 0)})
         recorded_user_ids.add(uid)
+    granted_contribution_rows: list[dict[str, Any]] = list(recorded_contribution_rows)
+    for item in payable_contribution_items:
+        economy_tx_id = str(item.get('economy_tx_id') or '')
+        if economy_tx_id and economy_tx_id in recorded_contribution_tx_ids:
+            continue
+        uid = str(item.get('user_id') or '').strip()
+        if not uid:
+            continue
+        amount = _fmt_amount(item.get('amount'))
+        wallet, tx = grant_merit(uid, amount, f'{wid} 周贡献第{int(item.get("rank") or 0)}名奖励（{item.get("score")}贡献）', 'weekly_economy', tx_type='weekly_contribution_reward')
+        granted_contribution_rows.append({
+            'user_id': uid,
+            'subgroup': str(item.get('subgroup') or ''),
+            'rank': int(item.get('rank') or 0),
+            'name': str(item.get('name') or ''),
+            'score': item.get('score'),
+            'amount': amount,
+            'tx_id': str(tx.get('tx_id') or ''),
+            'balance': int(wallet.get('available') or 0),
+            'economy_tx_id': economy_tx_id,
+        })
+        if economy_tx_id:
+            recorded_contribution_tx_ids.add(economy_tx_id)
 
     with EconomyLock():
         data = load_economy_unlocked()
@@ -739,9 +941,11 @@ def settle_weekly_economy(week_id: str, valid_submissions: list[dict[str, Any]],
                 recorded_salary_tx_ids.add(str(row.get('economy_tx_id') or ''))
             week_record['salary_rows'] = granted_salary_rows
             week_record['salary_rule'] = 'same_subgroup_all_or_nothing'
+            week_record['contribution_reward_rows'] = granted_contribution_rows
+            week_record['contribution_reward_rule'] = {'min_score_exclusive': CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, 'amounts_by_rank': dict(CONTRIBUTION_REWARD_AMOUNTS_BY_RANK)}
             save_economy_unlocked(data)
             result = dict(week_record)
         else:
-            result = {'settled': True, 'salary_rows': granted_salary_rows}
-    append_audit('weekly_economy_settled', {'week_id': wid, 'production_rows': result.get('production_rows'), 'salary_rows': result.get('salary_rows'), 'salary_skipped_rows': result.get('salary_skipped_rows')})
+            result = {'settled': True, 'salary_rows': granted_salary_rows, 'contribution_reward_rows': granted_contribution_rows}
+    append_audit('weekly_economy_settled', {'week_id': wid, 'production_rows': result.get('production_rows'), 'salary_rows': result.get('salary_rows'), 'salary_skipped_rows': result.get('salary_skipped_rows'), 'contribution_reward_rows': result.get('contribution_reward_rows'), 'contribution_reward_skipped_rows': result.get('contribution_reward_skipped_rows')})
     return result

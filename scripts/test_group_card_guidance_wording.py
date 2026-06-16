@@ -66,14 +66,47 @@ def test_wotb_card_gate_prefix_invalid_auto_bind_and_fix_card():
         wotb_stats.wotb_binding._finalize_bind_candidate = old_finalize
 
 
+
+def test_unbound_card_game_id_uses_wotb_autobind_guidance_even_when_rate_limited():
+    old_pending = wotb_stats._load_pending_auto_bindings
+    old_suggestions = wotb_stats._load_auto_bind_suggestions
+    old_save_suggestions = wotb_stats._save_auto_bind_suggestions
+    old_has_binding = wotb_stats.has_user_binding
+    try:
+        wotb_stats._load_pending_auto_bindings = lambda: {}
+        wotb_stats._load_auto_bind_suggestions = lambda: {'g1:u1': {'at': wotb_stats._utc_now().isoformat(), 'status': 'failed'}}
+        wotb_stats._save_auto_bind_suggestions = lambda data: None
+        wotb_stats.has_user_binding = lambda context, user_id: False
+        reply = wotb_stats.suggest_auto_bind_for_unbound(
+            {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'sender_card': 'M团 im_useles_noob', 'nickname': 'im_useles_noob'},
+            '鹿',
+        )
+        assert 'im_useles_noob' in reply, reply
+        assert '我从你的群名片里识别到游戏ID' in reply, reply
+        assert '你还没有绑定游戏ID喵。请先发送' not in reply, reply
+    finally:
+        wotb_stats._load_pending_auto_bindings = old_pending
+        wotb_stats._load_auto_bind_suggestions = old_suggestions
+        wotb_stats._save_auto_bind_suggestions = old_save_suggestions
+        wotb_stats.has_user_binding = old_has_binding
+
 def test_qqma_newcomer_prompt_uses_new_card_format():
     prompt = _extra_system_prompt_for_payload({'task_type': 'newcomer_joined'})
     _assert_new_without_old(prompt)
+
+
+def test_external_newcomer_prompt_uses_external_card_format():
+    payload = {'task_type': 'newcomer_joined', 'group': {'group_id': '894271601'}}
+    prompt = _extra_system_prompt_for_payload(payload)
+    assert 'remind them to set group card as “军团+游戏昵称” only' in prompt, prompt
+    assert f'Do not use the core/main-group card format “{NEW_GUIDE}”' in prompt, prompt
 
 
 if __name__ == '__main__':
     test_join_welcome_guidance_uses_new_card_format()
     test_wotb_card_gate_guidance_uses_new_card_format()
     test_wotb_card_gate_prefix_invalid_auto_bind_and_fix_card()
+    test_unbound_card_game_id_uses_wotb_autobind_guidance_even_when_rate_limited()
     test_qqma_newcomer_prompt_uses_new_card_format()
+    test_external_newcomer_prompt_uses_external_card_format()
     print('OK: group card guidance wording verified')

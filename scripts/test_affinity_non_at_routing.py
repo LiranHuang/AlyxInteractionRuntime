@@ -8,7 +8,18 @@ from qq_agent_service.skills import non_at_group_commands
 
 
 def _ctx(user_id: str = 'u-affinity') -> dict:
-    return {'scene': 'group', 'user_id': user_id, 'group_id': 'g-affinity', 'message_segments': []}
+    return {'scene': 'group', 'user_id': user_id, 'group_id': 'g-affinity', 'sender_card': 'M团 测试者', 'display_name': '测试者', 'message_segments': []}
+
+
+def _ctx_with_mention(target_user_id: str, target_name: str = '目标用户', user_id: str = 'u-affinity') -> dict:
+    return {
+        'scene': 'group',
+        'user_id': user_id,
+        'group_id': 'g-affinity',
+        'sender_card': 'M团 查询者',
+        'display_name': '查询者',
+        'message_segments': [{'type': 'at', 'data': {'qq': target_user_id, 'name': target_name}}],
+    }
 
 
 class PatchProfiles:
@@ -38,9 +49,9 @@ def main() -> None:
                 confidence=0.9,
                 reason='测试关键互动',
                 event_type='relationship_positive',
-                scene_id='test_scene',
+                scene_id='',
                 branch_flag='test_branch',
-                chapter_progress=8,
+                chapter_progress_delta=8,
                 message_id='m-affinity-1',
             )
             assert ret['updated'] is True
@@ -48,17 +59,18 @@ def main() -> None:
             status = non_at_group_commands.route('我的好感度', _ctx())
             assert status and status['handled'] is True
             assert status['non_at_handler'] == 'affinity_self_service'
-            assert status['mention_sender'] is True
-            assert '关系：' in status['reply']
-            assert '好感度 52' in status['reply']
-            assert '下一步线索：' in status['reply']
+            assert status.get('mention_sender') is False
+            assert status['reply'].splitlines()[0] == 'M团 测试者'
+            assert '【关系状态】' in status['reply']
+            assert '好感度: 52' in status['reply']
+            assert '【可推进方向】' in status['reply']
             assert status['source'] == 'affinity_self_service_non_at'
 
             album = non_at_group_commands.route('我的回忆册', _ctx())
             assert album and album['handled'] is True
             assert album['non_at_handler'] == 'affinity_self_service'
             assert '【回忆册】' in album['reply']
-            assert '测试场景' in album['reply']
+            assert '熟悉气味' in album['reply']
             assert '稀有' in album['reply']
             assert '未解锁回忆线索：' in album['reply']
 
@@ -67,9 +79,38 @@ def main() -> None:
             assert settlement['non_at_handler'] == 'affinity_self_service'
             assert '【本周章节结算】' in settlement['reply']
             assert '关系变化：好感 +2 / 信任 +1' in settlement['reply']
-            assert '关键节点：测试场景' in settlement['reply']
+            assert '关键节点：熟悉气味' in settlement['reply']
             assert '下周目标：' in settlement['reply']
             assert '下一步线索：' in settlement['reply']
+
+            ups.apply_affinity_delta(
+                'u-target',
+                delta=3,
+                delta_affinity=3,
+                delta_trust=0,
+                reason_tag='playful_banter',
+                confidence=0.9,
+                reason='被查询用户测试互动',
+                event_type='relationship_positive',
+                scene_id='',
+                branch_flag='other_query_branch',
+                chapter_progress_delta=0,
+                message_id='m-affinity-target-1',
+            )
+            other = non_at_group_commands.route('他的好感度@目标用户', _ctx_with_mention('u-target'))
+            assert other and other['handled'] is True
+            assert other['non_at_handler'] == 'affinity_self_service'
+            assert other['action'] == 'affinity_other_view'
+            assert other.get('mention_sender') is False
+            assert other['reply'].splitlines()[0] == '目标用户'
+            assert 'M团 查询者' not in other['reply']
+            assert '@' not in other['reply'].splitlines()[0]
+            assert '好感度: 53' in other['reply']
+            assert '管理查看' not in other['reply']
+
+            missing = non_at_group_commands.route('他的好感度', _ctx())
+            assert missing and missing['handled'] is True
+            assert '请 @一个要查询的用户' in missing['reply']
 
             assert non_at_group_commands.route('今天好像心情不错', _ctx()) is None
             assert non_at_group_commands.route('查看别人好感度', _ctx()) is None

@@ -68,13 +68,20 @@ def grant_merit(user_id: str, amount: int, reason: str, operator_user_id: str | 
 
 
 def deduct_merit(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'deduct') -> tuple[dict[str, Any], dict[str, Any]]:
+    """Consume user merit through the legion fund.
+
+    User-facing merit spending is a legion service payment, so the canonical
+    path is user wallet -> 军团基金. Low-level fund_receive_user performs the
+    wallet mutation directly to avoid recursion.
+    """
     amt = int(amount)
     if amt <= 0:
         raise MeritError('amount must be positive')
     try:
-        return asset_service.change_merit(user_id, available_delta=-amt, lifetime_spent_delta=amt, reason=reason, tx_type=tx_type, operator_user_id=operator_user_id)
-    except asset_service.AssetError as exc:
-        raise _convert_error(exc)
+        from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
+        return fund_receive_user(user_id, amt, reason, operator_user_id, tx_type=tx_type)
+    except EconomyError as exc:
+        raise MeritError(str(exc))
 
 
 def freeze_merit(user_id: str, amount: int, reason: str, order_id: str) -> tuple[dict[str, Any], dict[str, Any]]:

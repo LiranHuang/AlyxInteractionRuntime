@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from qq_agent_service.app import cat_feeding
 from qq_agent_service.app import user_profile_service as ups
 
 
@@ -25,13 +26,18 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
             group_id='g1',
             message_id='m1',
             event_type='relationship_positive',
+            key_memory='用户第一次认真投喂Alyx小鱼干，Alyx接受了这份善意',
         )
         assert ret['updated'] is True
         text = ups.get_affinity_status_text('10001')
         assert text.startswith('【关系状态】(好感度: 52 | 普通)')
         assert '｜今日 +2' in text
-        assert '【标签】投喂常客' in text
-        assert '【记忆】记得第一次好感提升、记得被投喂过' in text
+        assert '【标签】' not in text
+        assert '【印象】' in text
+        assert '【可推进方向】本阶段可考虑购买：投喂：小鱼干/猫条/猫罐头/冻干/金枪鱼罐头/猫薄荷饼干/港奶茶/冻柠茶/鸳鸯茶/红豆冰/香草雪糕/巧克力新地/草莓雪糕。互动程度：普通友好互动即可，先让 Alyx 熟悉你，不要连续刷道具。' in text
+        assert '逗猫棒' not in text
+        assert '下一段可能和' not in text
+        assert '【记忆】用户第一次认真投喂Alyx小鱼干，Alyx接受了这份善意' in text
         admin_text = ups.get_affinity_status_text('10001', include_score=True)
         assert '管理查看：Affinity=52 / 100' in admin_text
     finally:
@@ -127,24 +133,91 @@ def test_zero_delta_story_node_and_relationship_trust_are_persisted():
             group_id='g1',
             message_id='m-story-zero',
             event_type='relationship_positive',
-            scene_id='trust_bridge_01',
+            scene_id='',
             branch_flag='accepted_care',
-            chapter_progress=40,
+            chapter_progress_delta=40,
         )
         assert ret['updated'] is True
         assert ret['delta'] == 0
         assert ret['trust_delta'] == 1
-        assert ret['chapter_progress'] == 40
-        assert '信任之桥' in ups.get_memory_album_text('10003')
+        assert ret['chapter_progress'] == 10
+        assert ret['scene_id'] == 'first_familiar_scent'
         assert '关系变化：好感 +0 / 信任 +1' in ups.get_weekly_settlement_text('10003')
-        assert '关键节点：信任之桥' in ups.get_weekly_settlement_text('10003')
         profile = ups.load_user_profile('10003')
         aff = profile['affinity']
         assert aff['score'] == 50
         assert aff['trust_score'] == 51
-        assert aff['chapter'] == 3
-        assert aff['branch_history'][-1]['scene_id'] == 'trust_bridge_01'
-        assert any(x.get('scene_id') == 'trust_bridge_01' for x in aff['memory_album'])
+        assert aff['chapter'] == 1
+        assert aff['branch_history'][-1]['scene_id'] == 'first_familiar_scent'
+        assert any(x.get('scene_id') == 'first_familiar_scent' for x in aff['memory_album'])
+        assert not any(x.get('scene_id') == 'trust_bridge_01' for x in aff['memory_album'])
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_key_memories_are_explicit_llm_written_not_fixed_event_labels():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        without_memory = ups.apply_affinity_delta(
+            user_id='10020',
+            delta=1,
+            confidence=0.9,
+            reason_tag='gift_feed',
+            reason='用户投喂小鱼干',
+            group_id='g1',
+            message_id='m20a',
+            event_type='relationship_positive',
+        )
+        assert without_memory['updated'] is True
+        text = ups.get_affinity_status_text('10020')
+        assert '【记忆】' not in text
+        assert '记得第一次好感提升' not in text
+        assert '记得被投喂过' not in text
+
+        with_memory = ups.apply_affinity_delta(
+            user_id='10020',
+            delta=0,
+            confidence=0.9,
+            reason_tag='care_support',
+            reason='用户认真安抚Alyx',
+            group_id='g1',
+            message_id='m20b',
+            event_type='relationship_positive',
+            key_memory='用户在一次关系波动后认真安抚Alyx，让Alyx重新安心',
+        )
+        assert with_memory['updated'] is True
+        text = ups.get_affinity_status_text('10020')
+        assert '【记忆】用户在一次关系波动后认真安抚Alyx，让Alyx重新安心' in text
+        ctx = ups.get_affinity_context(ups.load_user_profile('10020'))
+        assert ctx['key_memories'] == ['用户在一次关系波动后认真安抚Alyx，让Alyx重新安心']
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_key_memories_render_top_three_by_confidence():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10021')
+        aff = ups._ensure_affinity(profile)
+        aff['key_memories'] = [
+            {'text': '低置信记忆不应显示', 'confidence': 0.2, 'created_at': '2026-06-01T00:00:00'},
+            {'text': '第三高置信记忆', 'confidence': 0.8, 'created_at': '2026-06-02T00:00:00'},
+            {'text': '最高置信记忆', 'confidence': 0.95, 'created_at': '2026-06-03T00:00:00'},
+            {'text': '第二高置信记忆', 'confidence': 0.9, 'created_at': '2026-06-04T00:00:00'},
+            {'text': '第四高置信记忆不应显示', 'confidence': 0.7, 'created_at': '2026-06-05T00:00:00'},
+        ]
+        ups.save_user_profile(profile)
+
+        ctx = ups.get_affinity_context(ups.load_user_profile('10021'))
+        assert ctx['key_memories'] == ['最高置信记忆', '第二高置信记忆', '第三高置信记忆']
+        text = ups.get_affinity_status_text('10021')
+        assert '【记忆】最高置信记忆、第二高置信记忆、第三高置信记忆' in text
+        assert '低置信记忆不应显示' not in text
+        assert '第四高置信记忆不应显示' not in text
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -164,9 +237,10 @@ def test_cat_store_v3_event_updates_story_album():
             group_id='g1',
             message_id='m-cat-feed-v3',
             event_type='relationship_positive',
-            scene_id='cat_feed_dried_fish',
+            scene_id='',
             branch_flag='cat_feed_accepted',
-            chapter_progress=5,
+            chapter_progress_delta=5,
+            key_memory='用户通过猫猫士多店投喂小鱼干，Alyx真心接受了这次投喂',
         )
         assert ret['updated'] is True
         assert ret['delta'] == 1
@@ -180,16 +254,17 @@ def test_cat_store_v3_event_updates_story_album():
         album_text = ups.get_memory_album_text('10004')
         assert '投喂小鱼干' in album_text
         assert 'cat feed dried fish' not in album_text
+        assert '稀有' in album_text
         assert ups._display_scene_id('cat_feed_milk_tea_hk') == '投喂港式奶茶'
         assert 'cat feed milk tea hk' not in ups.get_memory_album_text('10004')
-        assert '稀有' in album_text
         ctx = ups.get_affinity_context(profile)
-        assert '投喂常客' in ctx['tags']
-        assert '记得被投喂过' in ctx['events']
+        assert isinstance(ctx['tags'], list)
+        assert '用户通过猫猫士多店投喂小鱼干，Alyx真心接受了这次投喂' in ctx['key_memories']
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
         tmp.cleanup()
+
 
 
 def test_memory_album_display_localizes_unknown_english_scene_ids():
@@ -203,20 +278,20 @@ def test_affinity_context_injects_route_tags_events_and_boundaries():
     aff['score'] = 91
     aff['affinity_score'] = 91
     aff['level'] = 'best_friend'
-    aff['relationship_events'] = {'purple_mood_seen': True, 'battle_bond': True, 'first_positive': True}
-    aff['history'] = [{'delta': 1, 'reason_tag': 'purple_gift'}]
-    aff['last_reason'] = '送过紫色心情'
+    aff['relationship_events'] = {'star_bell_seen': True, 'battle_bond': True, 'first_positive': True}
+    aff['key_memories'] = [{'text': '用户送过星愿铃铛，Alyx记住了这次心意'}]
+    aff['history'] = [{'delta': 1, 'reason_tag': 'star_bell_gift'}]
+    aff['last_reason'] = '送过星愿铃铛'
     ctx = ups.get_affinity_context(profile)
     assert ctx['stage'] == '亲密'
     assert ctx['route'] == '亲密线'
-    assert '战友' in ctx['tags']
-    assert '特别在意的人' in ctx['tags']
-    assert '紫色心情已留下印象' in ctx['events']
+    assert isinstance(ctx['tags'], list)
+    assert '用户送过星愿铃铛，Alyx记住了这次心意' in ctx['key_memories']
     assert '普通聊天里主动展示' in ctx['summary']
     assert '所有需求' not in ctx['summary']
     assert ctx['status']['visible_status'].startswith('(好感度: 91 | 亲密)')
     assert ctx['status']['score'] == 91
-    assert ctx['status']['events'] == ctx['events']
+    assert ctx['status']['key_memories'] == ctx['key_memories']
 
 
 def test_storyline_catalog_exposes_chapter_animation_nodes():
@@ -234,7 +309,8 @@ def test_storyline_catalog_exposes_chapter_animation_nodes():
     assert storyline['animation_node'] == 'chapter_4_special_bias'
     assert storyline['animation_title'] == '只给你的反应'
     assert storyline['eligible'] is True
-    assert any(node['scene_id'] == 'cat_toy_cardboard_castle' for node in storyline['next_nodes'])
+    assert any(node['scene_id'] == 'chapter_4_special_bias' for node in storyline['next_nodes'])
+    assert all(int(node['progress']) > 70 for node in storyline['next_nodes'])
     assert '下一段可能和' in storyline['next_hint']
     assert '未解锁回忆线索' in storyline['memory_hint']
     assert storyline['weekly_goal']
@@ -244,9 +320,9 @@ def test_storyline_catalog_exposes_chapter_animation_nodes():
 def test_storyline_next_hint_stays_actionable_after_animation_unlock():
     profile = ups._default_profile('20004-actionable')
     aff = ups._ensure_affinity(profile)
-    aff['score'] = 65
-    aff['affinity_score'] = 65
-    aff['trust_score'] = 60
+    aff['score'] = 75
+    aff['affinity_score'] = 75
+    aff['trust_score'] = 70
     aff['chapter_progress'] = 38
     aff['chapter'] = 2
     aff['memory_album'] = [
@@ -256,8 +332,253 @@ def test_storyline_next_hint_stays_actionable_after_animation_unlock():
     storyline = ups.get_affinity_context(profile)['storyline']
     assert storyline['animation_unlocked'] is True
     assert '可以继续推进下一段更深的关系节点' not in storyline['next_hint']
-    assert '下一步：' in storyline['next_hint']
-    assert any(token in storyline['next_hint'] for token in ('投喂', '陪玩', '认真聊', '逗猫棒', '陪伴'))
+    assert '候选推进方向' in storyline['next_hint']
+    assert '自主评估' not in storyline['next_hint']
+    assert '自主评估' in storyline['internal_next_hint']
+    assert any(node['scene_id'] == 'trust_bridge_01' for node in storyline['next_nodes'])
+    assert all(int(node['progress']) > 38 for node in storyline['next_nodes'])
+    assert any(token in storyline['next_hint'] for token in ('安慰', '陪伴', '信任', '可靠'))
+
+
+def test_all_chapters_have_smooth_lightweight_nodes():
+    for chapter in ups.CHAPTER_STORYLINE:
+        nodes = sorted(list(chapter.get('nodes') or []), key=lambda n: int(n.get('progress', 0) or 0))
+        assert len(nodes) >= 5
+        assert str(nodes[-1].get('scene_id') or '') == str(chapter.get('animation_node') or '')
+        previous = int(chapter.get('progress_range', (0, 100))[0] or 0)
+        for node in nodes:
+            current = int(node.get('progress', 0) or 0)
+            assert current >= previous
+            assert current - previous <= 8
+            previous = current
+
+
+def test_chapter_one_has_smooth_intermediate_nodes_before_animation():
+    chapter = next(ch for ch in ups.CHAPTER_STORYLINE if int(ch.get('chapter', 0) or 0) == 1)
+    nodes = list(chapter.get('nodes') or [])
+    by_id = {str(n.get('scene_id') or ''): int(n.get('progress', 0) or 0) for n in nodes}
+    assert by_id['cat_feed_dried_fish'] == 5
+    assert by_id['first_familiar_scent'] == 8
+    assert by_id['first_willing_closer'] == 12
+    assert by_id['first_remembered_habit'] == 15
+    assert by_id['chapter_1_first_observe'] == 18
+
+    profile = ups._default_profile('20004-ch1-smooth')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 66
+    aff['affinity_score'] = 66
+    aff['trust_score'] = 60
+    aff['chapter_progress'] = 5
+    aff['chapter'] = 1
+    aff['relationship_events'] = {'accepted_feeding': True, 'tag:gift_feed': True}
+    aff['memory_album'] = [{'scene_id': 'cat_feed_dried_fish', 'title': '投喂小鱼干'}]
+    storyline = ups.get_affinity_context(profile)['storyline']
+    assert [n['scene_id'] for n in storyline['next_nodes'][:3]] == ['first_familiar_scent', 'first_willing_closer', 'first_remembered_habit']
+    assert all(5 < int(n['progress']) < 18 for n in storyline['next_nodes'][:3])
+
+
+def test_storyline_hint_does_not_repeat_feeding_after_accepted_feed():
+    profile = ups._default_profile('20004-fed')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 66
+    aff['affinity_score'] = 66
+    aff['trust_score'] = 60
+    aff['chapter_progress'] = 5
+    aff['chapter'] = 1
+    aff['relationship_events'] = {'accepted_feeding': True, 'tag:gift_feed': True}
+    aff['memory_album'] = [{'scene_id': 'cat_feed_dried_fish', 'title': '投喂小鱼干'}]
+    storyline = ups.get_affinity_context(profile)['storyline']
+    assert '认真投喂' not in storyline['next_hint']
+    assert any(token in storyline['next_hint'] for token in ('可靠', '真诚', '信任', '陪伴', '稳定', '熟悉'))
+
+
+def test_storyline_skips_repair_node_after_conflict_already_repaired():
+    profile = ups._default_profile('20004-repaired')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 101
+    aff['affinity_score'] = 101
+    aff['trust_score'] = 100
+    aff['chapter_progress'] = 40
+    aff['chapter'] = 3
+    aff['relationship_events'] = {'first_hurt': True, 'repaired_after_conflict': True}
+    aff['memory_album'] = [{'scene_id': 'trust_bridge_01', 'title': '信任之桥'}]
+    storyline = ups.get_affinity_context(profile)['storyline']
+    assert all(node['scene_id'] != 'conflict_repair_01' for node in storyline['next_nodes'])
+    assert [node['scene_id'] for node in storyline['next_nodes'][:3]] == ['quiet_accompany_01', 'serious_listening_01', 'guard_lowering_01']
+    assert '关系修复' not in storyline['next_hint']
+    assert '安静陪伴' in storyline['next_hint']
+
+
+def test_chapter3_animation_title_does_not_duplicate_unlocked_memory_node():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups._default_profile('20004-ch3-title')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 101
+        aff['affinity_score'] = 101
+        aff['trust_score'] = 100
+        aff['chapter_progress'] = 40
+        aff['chapter'] = 3
+        aff['memory_album'] = [{'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'chapter': 3}]
+        ups.save_user_profile(profile)
+
+        storyline = ups.get_affinity_context(profile)['storyline']
+        assert storyline['animation_node'] == 'chapter_3_trust_bridge'
+        assert storyline['animation_title'] == '建立羁绊'
+        assert storyline['animation_unlocked'] is False
+
+        status = ups.get_affinity_status_text('20004-ch3-title')
+        album = ups.get_memory_album_text('20004-ch3-title')
+        assert '【动画】建立羁绊（待解锁）' in status
+        assert '【可推进方向】本阶段可考虑购买：投喂：三文鱼小方/奶油布丁/深海拼盘。互动程度：需要更真诚的陪伴、安慰和认真回应，重点是建立信任，不是刷数量。' in status
+        assert '逗猫棒' not in status
+        assert '信任之桥' in album
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_stage_item_status_uses_v3_item_chapter_mapping_only():
+    for chapter in range(1, 6):
+        status = ups._stage_advance_hint_for_status(chapter)
+        for product in cat_feeding.CAT_FEEDING_PRODUCTS:
+            name = str(product.get('name') or '')
+            if not name or name not in status:
+                continue
+            event = cat_feeding.v3_affinity_event(product)
+            assert int(event.get('chapter') or 0) == chapter, f'{name} leaked into chapter {chapter} status'
+
+
+def test_chapter3_stage_items_match_inventory_v3_injection():
+    mapped = {
+        str(product.get('name') or ''): cat_feeding.v3_affinity_event(product)
+        for product in cat_feeding.CAT_FEEDING_PRODUCTS
+    }
+    assert mapped['三文鱼小方']['chapter'] == 3
+    assert mapped['奶油布丁']['chapter'] == 3
+    assert mapped['深海拼盘']['chapter'] == 3
+    assert mapped['铃铛小鼠']['chapter'] == 4
+    assert mapped['羽毛铃铛']['chapter'] == 4
+    assert mapped['铃铛小鼠']['scene_id'] == 'soft_preference_01'
+
+    status = ups._stage_advance_hint_for_status(3)
+    assert '三文鱼小方/奶油布丁/深海拼盘' in status
+    assert '铃铛小鼠/羽毛铃铛' not in status
+    assert '无匹配剧情道具' not in status
+
+
+def test_boundary_status_uses_next_reachable_story_item_chapter():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups._default_profile('20004-ch3-boundary')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 101
+        aff['affinity_score'] = 101
+        aff['trust_score'] = 100
+        aff['chapter_progress'] = 59
+        aff['chapter'] = 3
+        aff['memory_album'] = [{'scene_id': 'chapter_3_trust_bridge', 'title': '建立羁绊', 'chapter': 3}]
+        ups.save_user_profile(profile)
+
+        status = ups.get_affinity_status_text('20004-ch3-boundary')
+        assert '【剧情】第 3 章《信任建立》｜进度 59%' in status
+        assert '玩具：铃铛小鼠/羽毛铃铛/纸箱城堡' in status
+        assert '三文鱼小方/奶油布丁/深海拼盘' not in status
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_progress_delta_crosses_storyline_boundary():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups._default_profile('20004-ch3-cross')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 101
+        aff['affinity_score'] = 101
+        aff['trust_score'] = 100
+        aff['chapter_progress'] = 59
+        aff['chapter'] = 3
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            '20004-ch3-cross',
+            delta=0,
+            delta_affinity=1,
+            delta_trust=1,
+            event_type='relationship_positive',
+            scene_id='',
+            branch_flag='cat_toy_accepted',
+            chapter_progress_delta=2,
+            confidence=0.8,
+            reason_tag='quality_companionship',
+            reason='boundary crossing regression',
+        )
+        assert ret['chapter_progress'] == 61
+        assert ret['chapter_progress_delta'] == 2
+        assert ret['chapter'] == 4
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_item_story_progress_decision_uses_target_progress_window():
+    reachable = cat_feeding.item_story_progress_decision(
+        [{'action': 'consume', 'item': '铃铛小鼠', 'quantity': 1}],
+        current_progress=59,
+    )
+    assert reachable['allowed'] is True
+    assert reachable['reachable'][0]['scene_id'] == 'soft_preference_01'
+
+    expired = cat_feeding.item_story_progress_decision(
+        [{'action': 'consume', 'item': '深海拼盘', 'quantity': 1}],
+        current_progress=59,
+    )
+    assert expired['allowed'] is False
+    assert expired['reason'] == 'item_story_target_expired'
+
+
+
+def test_storyline_node_hints_are_stage_specific_for_same_trigger_tag():
+    chapter1 = next(ch for ch in ups.CHAPTER_STORYLINE if int(ch.get('chapter', 0) or 0) == 1)
+    chapter3 = next(ch for ch in ups.CHAPTER_STORYLINE if int(ch.get('chapter', 0) or 0) == 3)
+    first = next(n for n in chapter1['nodes'] if n['scene_id'] == 'first_normal_interaction')
+    guard = next(n for n in chapter3['nodes'] if n['scene_id'] == 'guard_lowering_01')
+
+    first_hint = ups._node_hint(first, chapter1, {})
+    guard_hint = ups._node_hint(guard, chapter3, {})
+
+    assert first_hint != guard_hint
+    assert '先确认你是稳定友好的存在' in first_hint
+    assert '愿意稍微放下戒备' in guard_hint
+
+
+def test_all_story_nodes_with_shared_tags_have_distinct_public_hints():
+    seen = {}
+    duplicates = []
+    for chapter in ups.CHAPTER_STORYLINE:
+        for node in chapter.get('nodes') or []:
+            hint = ups._node_hint(node, chapter, {})
+            previous = seen.setdefault(hint, str(node.get('scene_id') or ''))
+            if previous != str(node.get('scene_id') or ''):
+                duplicates.append((previous, str(node.get('scene_id') or ''), hint))
+    assert not duplicates
+
+def test_storyline_keeps_repair_node_when_conflict_is_unrepaired():
+    profile = ups._default_profile('20004-unrepaired')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 75
+    aff['affinity_score'] = 75
+    aff['trust_score'] = 70
+    aff['chapter_progress'] = 40
+    aff['chapter'] = 3
+    aff['relationship_events'] = {'first_hurt': True}
+    aff['memory_album'] = [{'scene_id': 'trust_bridge_01', 'title': '信任之桥'}]
+    storyline = ups.get_affinity_context(profile)['storyline']
+    assert any(node['scene_id'] == 'conflict_repair_01' for node in storyline['next_nodes'])
 
 
 def test_storyline_memory_hint_skips_unlocked_node():
@@ -274,6 +595,69 @@ def test_storyline_memory_hint_skips_unlocked_node():
     assert '投喂小鱼干' not in storyline['memory_hint']
 
 
+def test_chapter_delta_uses_profile_chapter_at_boundary_gap():
+    with TemporaryDirectory() as td:
+        old_root = ups.PROFILE_ROOT
+        old_log = ups.LOG_PATH
+        ups.PROFILE_ROOT = Path(td)
+        ups.LOG_PATH = Path(td) / 'profile.log'
+        try:
+            uid = '20003-delta-c2-boundary'
+            profile = ups._default_profile(uid)
+            aff = ups._ensure_affinity(profile)
+            aff['score'] = 72
+            aff['affinity_score'] = 72
+            aff['trust_score'] = 70
+            aff['chapter_progress'] = 18
+            aff['chapter'] = 2
+            aff['memory_album'] = [{'scene_id': 'chapter_1_first_observe'}]
+            ups.save_user_profile(profile)
+            ret = ups.apply_affinity_delta(uid, 0, 0.9, 'trust_build', '进入第二章', event_type='relationship_positive', chapter_progress_delta=4)
+            assert ret['chapter'] == 2
+            assert ret['chapter_progress'] == 22
+            assert ret['scene_id'] == 'noticed_regular_presence'
+        finally:
+            ups.PROFILE_ROOT = old_root
+            ups.LOG_PATH = old_log
+
+
+def test_chapter_delta_accumulates_inside_current_chapter_and_matches_nodes():
+    with TemporaryDirectory() as td:
+        old_root = ups.PROFILE_ROOT
+        old_log = ups.LOG_PATH
+        ups.PROFILE_ROOT = Path(td)
+        ups.LOG_PATH = Path(td) / 'profile.log'
+        try:
+            uid = '20004-delta-ch3'
+            profile = ups._default_profile(uid)
+            aff = ups._ensure_affinity(profile)
+            aff['score'] = 80
+            aff['affinity_score'] = 80
+            aff['trust_score'] = 80
+            aff['chapter_progress'] = 40
+            aff['chapter'] = 3
+            aff['memory_album'] = [{'scene_id': 'trust_bridge_01'}]
+            ups.save_user_profile(profile)
+            first = ups.apply_affinity_delta(uid, 0, 0.9, 'care_support', '陪伴', event_type='relationship_positive', chapter_progress_delta=4)
+            assert first['chapter_progress'] == 44
+            assert first['chapter_progress_delta'] == 4
+            assert first['scene_id'] == 'quiet_accompany_01'
+            second = ups.apply_affinity_delta(uid, 0, 0.9, 'care_support', '继续陪伴', event_type='relationship_positive', chapter_progress_delta=3)
+            assert second['chapter_progress'] == 47
+            assert second['scene_id'] == ''
+            third = ups.apply_affinity_delta(uid, 0, 0.9, 'care_support', '认真倾听', event_type='relationship_positive', chapter_progress_delta=5, scene_id='cat_feed_dried_fish')
+            assert third['chapter_progress'] == 52
+            assert third['scene_id'] == 'serious_listening_01'
+            profile = ups.load_user_profile(uid)
+            album_ids = [x.get('scene_id') for x in ups._ensure_affinity(profile).get('memory_album', [])]
+            assert 'quiet_accompany_01' in album_ids
+            assert 'serious_listening_01' in album_ids
+            assert 'cat_feed_dried_fish' not in album_ids
+        finally:
+            ups.PROFILE_ROOT = old_root
+            ups.LOG_PATH = old_log
+
+
 def test_chapter_progress_never_regresses_on_later_low_hint_event():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
@@ -286,13 +670,13 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
             group_id='g1',
             message_id='m-progress-high',
             event_type='relationship_positive',
-            scene_id='cat_feed_cream_pudding',
+            scene_id='',
             branch_flag='cat_feed_accepted',
-            chapter_progress=12,
+            chapter_progress_delta=12,
         )
         assert first['updated'] is True
         profile = ups.load_user_profile('20005')
-        assert int(profile['affinity']['chapter_progress']) == 12
+        assert int(profile['affinity']['chapter_progress']) == 10
 
         second = ups.apply_affinity_delta(
             user_id='20005',
@@ -303,13 +687,13 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
             group_id='g1',
             message_id='m-progress-low',
             event_type='relationship_positive',
-            scene_id='cat_feed_dried_fish',
+            scene_id='',
             branch_flag='cat_feed_accepted',
-            chapter_progress=5,
+            chapter_progress_delta=5,
         )
         assert second['updated'] is True
         profile = ups.load_user_profile('20005')
-        assert int(profile['affinity']['chapter_progress']) == 12
+        assert int(profile['affinity']['chapter_progress']) == 15
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -319,10 +703,28 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags()
+    test_key_memories_are_explicit_llm_written_not_fixed_event_labels()
+    test_key_memories_render_top_three_by_confidence()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     test_storyline_catalog_exposes_chapter_animation_nodes()
+    test_all_chapters_have_smooth_lightweight_nodes()
     test_storyline_memory_hint_skips_unlocked_node()
+    test_chapter_one_has_smooth_intermediate_nodes_before_animation()
+    test_storyline_hint_does_not_repeat_feeding_after_accepted_feed()
+    test_storyline_skips_repair_node_after_conflict_already_repaired()
+    test_chapter3_animation_title_does_not_duplicate_unlocked_memory_node()
+    test_stage_item_status_uses_v3_item_chapter_mapping_only()
+    test_chapter3_stage_items_match_inventory_v3_injection()
+    test_boundary_status_uses_next_reachable_story_item_chapter()
+    test_chapter_progress_delta_crosses_storyline_boundary()
+    test_item_story_progress_decision_uses_target_progress_window()
+    test_storyline_node_hints_are_stage_specific_for_same_trigger_tag()
+    test_all_story_nodes_with_shared_tags_have_distinct_public_hints()
+    test_storyline_keeps_repair_node_when_conflict_is_unrepaired()
+    test_storyline_next_hint_stays_actionable_after_animation_unlock()
+    test_chapter_delta_uses_profile_chapter_at_boundary_gap()
+    test_chapter_delta_accumulates_inside_current_chapter_and_matches_nodes()
     test_chapter_progress_never_regresses_on_later_low_hint_event()
     print('OK: affinity galgame relationship status verified')

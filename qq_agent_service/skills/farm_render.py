@@ -111,7 +111,7 @@ _SHOP_ICON_CACHE: dict[str, Any] = {}
 
 
 RENDER_VERSION = 'v59'
-LIST_TEMPLATE_VERSION = 'v4'
+LIST_TEMPLATE_VERSION = 'v5'
 
 
 def _avatar_cache_path(user_id: str) -> Path:
@@ -282,7 +282,8 @@ def _draw_shop_icon(img, d, icon_path: str, box: tuple[int, int, int, int]) -> N
     if icon is None:
         return
     tile = icon.copy()
-    tile.thumbnail((box[2] - box[0] - 8, box[3] - box[1] - 8), _RESAMPLE_LANCZOS)
+    resampling = getattr(Image, 'Resampling', Image)
+    tile.thumbnail((box[2] - box[0] - 8, box[3] - box[1] - 8), resampling.LANCZOS)
     d.rounded_rectangle(box, radius=8, fill=(255, 221, 159), outline=(198, 112, 28), width=1)
     img.paste(tile, (box[0] + (box[2] - box[0] - tile.width) // 2, box[1] + (box[3] - box[1] - tile.height) // 2), tile)
 

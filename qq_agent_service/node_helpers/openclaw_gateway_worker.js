@@ -149,28 +149,28 @@ function mediaPathFromValue(value) {
   return '';
 }
 
-function collectMediaDirectivesFromValue(node, out = [], depth = 0) {
-  if (depth > 6 || node == null) return out;
-  if (typeof node === 'string') {
-    const p = mediaPathFromValue(node);
-    if (p) out.push(p);
-    const parsed = parseEmbeddedJsonString(node);
-    if (parsed) collectMediaDirectivesFromValue(parsed, out, depth + 1);
-    return out;
-  }
-  if (Array.isArray(node)) {
-    for (const item of node) collectMediaDirectivesFromValue(item, out, depth + 1);
-    return out;
-  }
-  if (typeof node !== 'object') return out;
-  for (const key of ['path', 'filePath', 'filepath', 'file_path', 'localPath', 'local_path', 'url', 'image', 'media', 'output', 'href']) {
-    const p = mediaPathFromValue(node[key]);
-    if (p) out.push(p);
-  }
-  for (const key of ['images', 'files', 'attachments', 'media', 'result', 'results', 'payload', 'payloads', 'content', 'data']) {
-    if (key in node) collectMediaDirectivesFromValue(node[key], out, depth + 1);
+function collectAssistantAttachedMediaDirectives(msg, out = []) {
+  if (!msg || typeof msg !== 'object') return out;
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    const type = String(item.type || '').toLowerCase();
+    if (!['image', 'media', 'attachment', 'file'].includes(type)) continue;
+    for (const key of ['path', 'filePath', 'filepath', 'file_path', 'localPath', 'local_path', 'url']) {
+      const p = mediaPathFromValue(item[key]);
+      if (p) out.push(p);
+    }
   }
   return out;
+}
+
+function stripMediaDirectives(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\bMEDIA\s*:\s*(?:"[^"]+"|'[^']+'|\S+)/gi, '').trim())
+    .filter((line) => line.length > 0)
+    .join('\n')
+    .trim();
 }
 
 function appendMediaDirectives(text, mediaPaths) {
@@ -195,7 +195,7 @@ function appendMediaDirectives(text, mediaPaths) {
 
 function extractAssistantRawText(msg) {
   if (!msg || typeof msg !== 'object') return '';
-  const mediaPaths = collectMediaDirectivesFromValue(msg, []);
+  const mediaPaths = collectAssistantAttachedMediaDirectives(msg, []);
   if (typeof msg.reply === 'string' && !looksUserEcho(msg.reply)) return appendMediaDirectives(msg.reply, mediaPaths);
   if (typeof msg.text === 'string' && !looksUserEcho(msg.text)) return appendMediaDirectives(msg.text, mediaPaths);
   if (typeof msg.content === 'string') return appendMediaDirectives(looksUserEcho(msg.content) ? '' : msg.content, mediaPaths);
@@ -214,7 +214,7 @@ function extractAssistantRawText(msg) {
 
 function extractAssistantVisibleText(msg) {
   if (!msg || typeof msg !== 'object') return '';
-  const mediaPaths = collectMediaDirectivesFromValue(msg, []);
+  const mediaPaths = collectAssistantAttachedMediaDirectives(msg, []);
   const direct = extractAssistantTextFromValue(msg);
   if (direct) return appendMediaDirectives(direct, mediaPaths);
   if (typeof msg.content === 'string') return appendMediaDirectives(looksUserEcho(msg.content) ? '' : msg.content, mediaPaths);
@@ -269,6 +269,15 @@ function stableOutputId(msg, text, timestampMs, index) {
   return createHash('sha256').update(JSON.stringify({ text, timestampMs })).digest('hex').slice(0, 24);
 }
 
+function messageLooksGatewayInjectedRuntimeError(msg, text) {
+  const provider = String(msg?.provider || '').trim().toLowerCase();
+  const model = String(msg?.model || '').trim().toLowerCase();
+  const api = String(msg?.api || '').trim().toLowerCase();
+  const clean = String(text || '').replace(/^\[\[reply_to:[^\]]+\]\]\s*/i, '').trim().toLowerCase();
+  if (!clean.includes('auth refresh request timed out after')) return false;
+  return provider === 'openclaw' || model === 'gateway-injected' || api.includes('openclaw');
+}
+
 function roleLooksToolResult(value) {
   return /^(tool|toolresult|tool_result|function|functionresult|function_result)$/i.test(String(value || '').trim());
 }
@@ -278,29 +287,122 @@ function messageLooksToolResult(msg) {
   return roleLooksToolResult(msg.role) || roleLooksToolResult(msg.author) || roleLooksToolResult(msg.sender) || roleLooksToolResult(msg.type);
 }
 
-function fallbackRunIdForOutput(msg, fallbackRunIds = []) {
+function mirrorIdentityForMessage(msg) {
+  return String(msg?.__openclaw?.mirrorIdentity || msg?.mirrorIdentity || msg?.mirror_identity || '').trim();
+}
+
+function turnIdFromMirrorIdentity(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  const first = text.split(':')[0] || '';
+  return first.includes('-') ? first : '';
+}
+
+function turnIdFromMessage(msg) {
+  const fromMirror = turnIdFromMirrorIdentity(mirrorIdentityForMessage(msg));
+  if (fromMirror) return fromMirror;
+  const idem = String(msg?.idempotencyKey || msg?.idempotency_key || '').trim();
+  if (!idem) return '';
+  const parts = idem.split(':').filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (parts[i] && parts[i].includes('-')) return parts[i];
+  }
+  return '';
+}
+
+function submittedAtMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return normalizeOutputTimestamp(value);
+  const text = String(value || '').trim();
+  if (!text) return 0;
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function promptTextFromMessage(msg) {
+  if (!msg || typeof msg !== 'object') return '';
+  if (typeof msg.content === 'string') return msg.content;
+  if (typeof msg.text === 'string') return msg.text;
+  return '';
+}
+
+function promptIdentityFromText(text) {
+  const value = String(text || '');
+  const userMatch = value.match(/(?:^|\n)\s*user_id\s*:\s*([^\s\r\n]+)/i);
+  const groupMatch = value.match(/(?:^|\n)\s*group_id\s*:\s*([^\s\r\n]+)/i);
+  return {
+    userId: userMatch ? String(userMatch[1] || '').trim() : '',
+    groupId: groupMatch ? String(groupMatch[1] || '').trim() : '',
+  };
+}
+
+function buildTurnRunIdMap(messages, activeRunContexts = []) {
+  const contexts = Array.isArray(activeRunContexts)
+    ? activeRunContexts.map((ctx) => ({
+        runId: String(ctx?.run_id || ctx?.runId || '').trim(),
+        speakerUserId: String(ctx?.speaker_user_id || ctx?.speakerUserId || ctx?.user_id || '').trim(),
+        groupId: String(ctx?.group_id || ctx?.groupId || '').trim(),
+        submittedMs: submittedAtMs(ctx?.submitted_at_ms || ctx?.submittedAtMs || ctx?.submitted_at || ctx?.submittedAt),
+      })).filter((ctx) => ctx.runId)
+    : [];
+  if (!contexts.length || !Array.isArray(messages) || !messages.length) return new Map();
+  const prompts = [];
+  for (const msg of messages) {
+    const turnId = turnIdFromMessage(msg);
+    if (!turnId) continue;
+    const mirror = mirrorIdentityForMessage(msg);
+    if (mirror && !mirror.endsWith(':prompt')) continue;
+    const role = String(msg?.role || msg?.author || msg?.sender || '').toLowerCase();
+    if (role && role !== 'user') continue;
+    const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
+    const identity = promptIdentityFromText(promptTextFromMessage(msg));
+    prompts.push({ turnId, timestampMs, ...identity });
+  }
+  const usedTurns = new Set();
+  const map = new Map();
+  for (const ctx of contexts.sort((a, b) => a.submittedMs - b.submittedMs)) {
+    let best = null;
+    for (const prompt of prompts) {
+      if (usedTurns.has(prompt.turnId)) continue;
+      if (ctx.speakerUserId && prompt.userId && ctx.speakerUserId !== prompt.userId) continue;
+      if (ctx.groupId && prompt.groupId && ctx.groupId !== prompt.groupId) continue;
+      const delta = ctx.submittedMs && prompt.timestampMs ? Math.abs(prompt.timestampMs - ctx.submittedMs) : 0;
+      if (ctx.submittedMs && prompt.timestampMs && delta > 180_000) continue;
+      if (!best || delta < best.delta) best = { ...prompt, delta };
+    }
+    if (best) {
+      map.set(best.turnId, ctx.runId);
+      usedTurns.add(best.turnId);
+    }
+  }
+  return map;
+}
+
+function fallbackRunIdForOutput(msg, timestampMs = 0, fallbackRunIds = [], turnRunIds = new Map(), activeRunContexts = []) {
   const explicit = String(msg?.runId || msg?.run_id || '').trim();
   if (explicit) return explicit;
-  const ids = Array.isArray(fallbackRunIds) ? fallbackRunIds.map((value) => String(value || '').trim()).filter(Boolean) : [];
-  return ids.length === 1 ? ids[0] : '';
+  const turnId = turnIdFromMessage(msg);
+  if (turnId && turnRunIds && typeof turnRunIds.get === 'function') {
+    const mapped = String(turnRunIds.get(turnId) || '').trim();
+    if (mapped) return mapped;
+  }
+  return '';
 }
 
 export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   const messages = Array.isArray(sess?.messages) ? sess.messages : [];
   const fallbackRunIds = Array.isArray(opts?.activeRunIds) ? opts.activeRunIds : [];
+  const turnRunIds = buildTurnRunIdMap(messages, opts?.activeRunContexts);
   const out = [];
-  let pendingToolMedia = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
     if (messageLooksToolResult(msg)) {
-      pendingToolMedia.push(...collectMediaDirectivesFromValue(msg, []));
       if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
         out.push({
           id: stableOutputId(msg, '__tool_activity__', timestampMs, i),
           text: 'NO_REPLY',
           timestamp_ms: timestampMs,
-          run_id: fallbackRunIdForOutput(msg, fallbackRunIds),
+          run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
           output_type: 'tool_activity',
         });
@@ -309,17 +411,34 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
     }
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
     if (!authorOk) continue;
+    if (messageHasToolCall(msg)) {
+      const rawInterimText = stripMediaDirectives(extractAssistantRawText(msg));
+      if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
+        out.push({
+          id: stableOutputId(msg, rawInterimText || '__assistant_tool_activity__', timestampMs, i),
+          text: rawInterimText || 'NO_REPLY',
+          timestamp_ms: timestampMs,
+          run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
+          role: String(msg?.role || msg?.author || msg?.sender || ''),
+          output_type: rawInterimText ? 'assistant_interim' : 'tool_activity',
+        });
+      }
+      continue;
+    }
     const rawText = extractAssistantRawText(msg).trim();
-    const text = appendMediaDirectives(rawText, pendingToolMedia).trim();
-    pendingToolMedia = [];
+    const text = rawText.trim();
     if (!text) continue;
+    if (messageLooksGatewayInjectedRuntimeError(msg, text)) continue;
     if (!timestampMs || timestampMs <= Number(afterTimestampMs || 0)) continue;
     out.push({
       id: stableOutputId(msg, text, timestampMs, i),
       text,
       timestamp_ms: timestampMs,
-      run_id: fallbackRunIdForOutput(msg, fallbackRunIds),
+      run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
       role: String(msg?.role || msg?.author || msg?.sender || ''),
+      provider: String(msg?.provider || ''),
+      model: String(msg?.model || ''),
+      api: String(msg?.api || ''),
     });
   }
   out.sort((a, b) => (a.timestamp_ms - b.timestamp_ms) || String(a.id).localeCompare(String(b.id)));
@@ -722,25 +841,14 @@ export async function runFlow(caller, req) {
   if (String(req.model || '').trim()) {
     emitPhase('worker_model_override_ignored', { reason: 'session_gateway_owns_model_selection' });
   }
-  let finalMessage = String(req.message || 'ping');
-  if (finalMessage.length > 6000) {
-    const marker = '【当前用户消息】';
-    const idx = finalMessage.indexOf(marker);
-    if (idx > 0) {
-      const head = finalMessage.slice(0, 3200).replace(/\s+$/u, '');
-      const tail = finalMessage.slice(idx).slice(0, 2400).replace(/^\s+/u, '');
-      finalMessage = `${head}\n\n[中间上下文已由 worker 压缩；保留画像开头和当前用户消息]\n${tail}`;
-    } else {
-      finalMessage = `${finalMessage.slice(0, 3200).replace(/\s+$/u, '')}\n\n[中间上下文已由 worker 压缩]\n${finalMessage.slice(-2200).replace(/^\s+/u, '')}`;
-    }
-    emitPhase('worker_final_prompt_compacted', { final_message_chars: finalMessage.length, preserve_current_user_message: idx > 0 });
-  }
+  const finalMessage = String(req.message || 'ping');
   const agentParams = { sessionKey, message: finalMessage, deliver: false, idempotencyKey: `qqagent-${Date.now()}` };
   try {
     const msg = String(req.message || '');
     process.stderr.write(`${JSON.stringify({ event_type: 'qqma_transcript_user_turn_preview', payload: {
       has_current_speaker_block: msg.includes('【当前发言人】'),
-      has_profile_context_block: msg.includes('【用户画像上下文】'),
+      has_user_profile_block: msg.includes('【用户画像】'),
+      has_user_affinity_block: msg.includes('【用户好感度】'),
       has_current_user_message_block: msg.includes('【当前用户消息】'),
       preview: msg.slice(0, 220),
     } })}\n`);
@@ -762,19 +870,52 @@ export async function runFlow(caller, req) {
       process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')) })) } })}\n`);
     } catch {}
   }
+  const submitOnly = req.submit_only !== false;
   const agentSubmitStartedAt = Date.now();
   t0 = agentSubmitStartedAt;
   let agentResp;
   try {
-    emitPhase('worker_agent_submit_started');
-    agentResp = await caller('agent', agentParams, false, timeoutMs);
+    emitPhase(submitOnly ? 'worker_agent_submit_started' : 'worker_agent_sync_started');
+    agentResp = await caller('agent', agentParams, !submitOnly, timeoutMs);
     timings.agent_submit_ms = Date.now() - t0;
-    emitPhase('worker_agent_submit_success', { agent_submit_ms: timings.agent_submit_ms });
+    emitPhase(submitOnly ? 'worker_agent_submit_success' : 'worker_agent_sync_success', { agent_submit_ms: timings.agent_submit_ms });
   } catch (err) {
     throw phaseError('agent_submit', err);
   }
-  const runId = agentResp?.runId || agentResp?.result?.runId || agentResp?.payload?.runId;
-  if (!runId) throw phaseError('agent_submit', new Error('missing_run_id'));
+  const runId = agentResp?.runId || agentResp?.result?.runId || agentResp?.payload?.runId || agentResp?.run_id || '';
+  if (submitOnly && !runId) throw phaseError('agent_submit', new Error('missing_run_id'));
+  if (!submitOnly) {
+    let reply = extractReply(agentResp);
+    let latestAssistantTimestamp = Date.now();
+    if (!reply) {
+      try {
+        emitPhase('worker_sync_session_fetch_started', { run_id: String(runId || '') });
+        const sess = await caller('sessions.get', { key: sessionKey, limit: 12 }, false, 15000);
+        sessionsGetUsed = true;
+        const outputs = collectAssistantOutputs(sess, agentSubmitStartedAt - 1000, { activeRunIds: runId ? [runId] : [] });
+        const selected = outputs.filter((item) => !runId || !item.run_id || item.run_id === String(runId)).pop() || outputs.pop();
+        reply = selected ? String(selected.text || '').trim() : '';
+        latestAssistantTimestamp = selected ? Number(selected.timestamp_ms || Date.now()) : latestAssistantTimestampInSession(sess, latestAssistantTimestamp);
+        emitPhase('worker_sync_session_fetch_finished', { run_id: String(runId || ''), output_count: outputs.length, reply_chars: reply.length });
+      } catch (err) {
+        emitPhase('worker_sync_session_fetch_failed', { run_id: String(runId || ''), error_message: safeErr(err) });
+      }
+    }
+    if (!reply) throw phaseError('agent_sync_reply', new Error('missing_sync_reply'));
+    emitPhase('worker_sync_reply_success', { run_id: String(runId || ''), session_key: sessionKey, reply_chars: reply.length });
+    return {
+      reply,
+      reply_raw: reply,
+      replySuppressed: false,
+      latestAssistantTimestamp,
+      runId,
+      sessionKey,
+      sessionVisible,
+      sessionsGetUsed,
+      agentWaitPayloadUsed: true,
+      profile: { rpc_timings: timings },
+    };
+  }
   emitPhase('worker_submit_only_success', { run_id: String(runId || ''), session_key: sessionKey });
   return {
     reply: '',

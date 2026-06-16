@@ -82,7 +82,7 @@ def test_leader_help_lists_legion_economy_commands():
 
     expanded, expanded_kind = manager_core.get_help_reply('help 团长 展开', '534612161')
     assert expanded_kind == 'help_leader'
-    assert expanded and '8. 军团经济' in expanded
+    assert expanded and '军团经济' in expanded
     assert '查看军团基金' in expanded
 
 

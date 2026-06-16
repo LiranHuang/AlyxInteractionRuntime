@@ -68,6 +68,7 @@ def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_
         'scene': 'group',
         'group_id': '111840729',
         'active_run_ids': ['newcomer-run'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
         'qqma_last_submit_ms': 1_779_980_500_000,
         'last_seen_timestamp_ms': 1_779_980_400_000,
         'last_seen_output_ids': [],
@@ -93,7 +94,50 @@ def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_
     assert suppressed and suppressed[-1]['suppress_reason'] == 'join_review_schema'
 
 
+def test_mirror_suppresses_qqma_recharge_dispatch_machine_output():
+    output = {
+        'id': 'recharge-output-1',
+        'text': 'qqma_task_accepted_runner_owned：runner event_path=/tmp/e; allowed_commands=continue_to_shop',
+        'timestamp_ms': 1_779_980_512_345,
+        'run_id': 'recharge-run',
+    }
+    route = {
+        'route_key': 'private:534612161',
+        'session_id': 'agent:qqmanageragent:recharge',
+        'scene': 'private',
+        'user_id': '534612161',
+        'active_run_ids': ['recharge-run'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'qqma_last_submit_ms': 1_779_980_500_000,
+        'last_seen_timestamp_ms': 1_779_980_400_000,
+        'last_seen_output_ids': [],
+    }
+    cursor_updates: list[dict] = []
+    completed_runs: list[list[str]] = []
+    audits: list[tuple[str, dict]] = []
+
+    def fail_send(*_args, **_kwargs):
+        raise AssertionError('QQMA recharge machine output must not be sent to QQ')
+
+    with Patch(mirror, '_post_json', lambda *_a, **_k: {'outputs': [output]}), \
+         Patch(mirror, '_turn_context_for_output', lambda *_a, **_k: {'task_type': 'qqma_recharge_dispatch'}), \
+         Patch(mirror, 'send_private_reply', fail_send), \
+         Patch(mirror, 'update_route_cursor', lambda route_key, **kwargs: cursor_updates.append({'route_key': route_key, **kwargs})), \
+         Patch(mirror, 'complete_route_runs', lambda _route_key, run_ids: completed_runs.append(list(run_ids))), \
+         Patch(mirror, 'extend_route_observe_window', lambda *_a, **_k: None), \
+         Patch(mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
+        delivered = mirror._scan_route(route, worker_url='http://127.0.0.1:18916', dry_run=False)
+
+    assert delivered == 0
+    assert cursor_updates == [{'route_key': 'private:534612161', 'output_id': 'recharge-output-1', 'timestamp_ms': 1_779_980_512_345}]
+    assert completed_runs == [['recharge-run']]
+    suppressed = [payload for event, payload in audits if event == 'qqma_mirror_machine_review_output_suppressed']
+    assert suppressed and suppressed[-1]['task_type'] == 'qqma_recharge_dispatch'
+    assert suppressed[-1]['suppress_reason'] == 'turn_task_type'
+
+
 if __name__ == '__main__':
     test_join_request_review_schema_detection()
     test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_wrong()
+    test_mirror_suppresses_qqma_recharge_dispatch_machine_output()
     print('OK: QQMA machine review JSON is suppressed before QQ outbound')

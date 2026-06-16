@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import ast
+import asyncio
 import contextlib
 import json
 import re
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
+from qq_agent_service.app.outbound_service import send_group_reply
 from qq_agent_service.skills import wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +24,8 @@ STATE_DIR = SERVICE_ROOT / 'state/join_request'
 PROCESSED_PATH = STATE_DIR / 'processed_requests.json'
 PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
 HISTORY_PATH = STATE_DIR / 'join_request_history.jsonl'
+PROCESSED_CLAIM_LOCK = threading.Lock()
+MANUAL_REVIEW_NOTIFY_GROUP_ID = '469117293'
 
 
 def _log(audit, event_type: str, payload: dict[str, Any]) -> None:
@@ -63,6 +70,8 @@ def _cfg() -> dict[str, Any]:
     out.setdefault('qqma_assist_enabled', True)
     out.setdefault('core_strict_groups', ['111840729'])
     out.setdefault('qqma_min_confidence_auto_approve', 0.78)
+    out.setdefault('qqma_min_confidence_auto_reject', 0.85)
+    out.setdefault('qqma_min_confidence_auto_reject_non_core', 0.80)
     out.setdefault('qqma_min_confidence_candidate_retry', 0.70)
     out.setdefault('qqma_fail_policy', 'manual_review')
     out.setdefault('allow_qqma_assisted_approve_non_core', True)
@@ -156,18 +165,28 @@ def _is_division_like_candidate(token: str, managed_tags: set[str], tag_to_div: 
     return norm in {'HHC总部', '总部', 'A团', 'B团', 'C团', 'K团', 'L团', 'M团', 'V团'}
 
 
+def _extract_game_id_candidates_from_join_answer(answer_text: str) -> list[str]:
+    text = _normalize_join_text(answer_text)
+    slash_candidates: list[str] = []
+    # Applicants often write "游戏昵称/QQ号 原因".  The game nickname is the token
+    # immediately before the slash; the numeric token after it is the QQ/account note.
+    for m in re.finditer(r'(?<![A-Za-z0-9_.-])([A-Za-z0-9_][A-Za-z0-9_.-]{2,31})\s*/\s*\d{5,12}(?![A-Za-z0-9_.-])', text):
+        slash_candidates.append(str(m.group(1) or '').strip())
+    return slash_candidates + list(wotb_stats.extract_game_id_candidates_from_card(text) or [])
+
+
 def parse_join_request_comment(text: str) -> dict[str, Any]:
     raw_comment = _normalize_join_text(text)
     answer_text, has_answer_label = _extract_answer_text(raw_comment)
     managed_tags, tag_to_div = _join_wotb_identity_cfg()
     division_hint = _extract_division_hint(answer_text)
-    candidates_raw = wotb_stats.extract_game_id_candidates_from_card(answer_text)
+    candidates_raw = _extract_game_id_candidates_from_join_answer(answer_text)
     candidates: list[str] = []
     for cand in candidates_raw:
         value = str(cand or '').strip()
         if not value:
             continue
-        if not re.fullmatch(r'[A-Za-z0-9_-]{3,32}', value):
+        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}', value):
             continue
         if _is_division_like_candidate(value, managed_tags, tag_to_div):
             continue
@@ -215,23 +234,29 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, group_id: str, user_id:
         'content': (
             '你是入群审核辅助器。只输出JSON对象，不要markdown，不要代码块，不要前后缀。\n'
             'schema={suggested_decision:"approve|manual_review|reject",confidence:0..1,parsed:{division_hint:"",game_id:"",likely_standard_division:"",likely_clan_tag:""},risk_flags:[],reason:"",recommended_card:""}\n'
-            '审核规则：HHC分团名单=A团/总部/R团/K团/L团/B团/M团/V团/C团/S团/U团。不在名单的是外团。外部群(894271601)：WOTB能搜到ID且来意合理即可approve。主群(111840729)：必须分团+ID都符合。无法验证时manual_review，不要编造game_id。'
+            '审核规则：HHC分团名单=A团/总部/R团/K团/L团/B团/M团/V团/C团/S团/U团。不在名单的是外团。外部群(894271601)：WOTB能搜到ID且来意合理即可approve；未提供游戏昵称且理由为被主群移除/不符合主群要求等异常来意时可reject，并在reason里写给申请人的拒绝原因；已提供游戏昵称但仍有这类异常来意时应manual_review，不要只因无分团或非管理军团拒绝外部群申请。主群(111840729)：必须分团+ID都符合；已解析游戏ID但WOTB显示无军团/非受管理军团，或该WOTB账号已绑定到其他QQ时可reject，并在reason里写给申请人的拒绝原因；临时查询失败且无法判断时manual_review；不要编造game_id。'
         ),
         'current_user_message': '请按schema输出审核建议JSON。payload中join_request_review_payload包含申请信息、解析结果、WOTB查询等上下文。',
         'quoted_context': {'present': False, 'author': '', 'text': ''},
         'current_speaker': {'user_id': 'system', 'group_id': group_id, 'display_name': 'join_request_review', 'card': '', 'nickname': 'join_request_review', 'roles': ['system']},
+        'group': {'group_id': group_id},
+        'user': {'user_id': user_id},
         'user_profile_context': {'enabled': False, 'user_id': 'system', 'profile_summary': '', 'recent_user_memories': []},
-        'memory': {'persona_context': ''},
         'knowledge_context': [],
         'source_facts': [],
         'attachments': [],
         'join_request_review_payload': payload,
+        'persistent_submit_only': False,
+        'disable_route_polling': True,
         '_ingress_started_at': time.time(),
     }
     try:
         result = generate_reply_via_persistent_session(ask, 45)
         text = str(result.get('reply') or '').strip()
-        parsed = json.loads(text)
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = ast.literal_eval(text)
         if not isinstance(parsed, dict):
             raise ValueError('qqma_not_object')
         _log(audit, 'join_request_qqma_review_success', {
@@ -249,35 +274,247 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, group_id: str, user_id:
         return {}
 
 
+def _qqma_manual_review_notice_required(qqma_review: dict[str, Any], *, final_reason: str = '') -> bool:
+    if not isinstance(qqma_review, dict) or 'suggested_decision' not in qqma_review:
+        return True
+    return str(qqma_review.get('suggested_decision') or '').strip() == 'manual_review'
+
+
+def _manual_review_notice_text(*, group_id: str, user_id: str, flag: str, comment: str, parsed: dict[str, Any], wotb: dict[str, Any], qqma_review: dict[str, Any], final_reason: str) -> str:
+    q_parsed = qqma_review.get('parsed') if isinstance(qqma_review.get('parsed'), dict) else {}
+    q_risks = [str(x).strip() for x in (qqma_review.get('risk_flags') if isinstance(qqma_review.get('risk_flags'), list) else []) if str(x).strip()]
+    parsed_division = str(parsed.get('division_hint') or q_parsed.get('division_hint') or '').strip()
+    parsed_game_id = str(parsed.get('selected_game_id') or q_parsed.get('game_id') or '').strip()
+    wotb_player = str(wotb.get('canonical_nickname') or '').strip()
+    wotb_clan = str(wotb.get('clan_tag') or '').strip()
+    reason = str(qqma_review.get('reason') or '').strip()
+    card = str(qqma_review.get('recommended_card') or '').strip()
+    answer, _ = _extract_answer_text(comment)
+    gaps: list[str] = []
+    if not parsed_game_id:
+        gaps.append('游戏ID未识别')
+    if not parsed_division:
+        gaps.append('分团未识别')
+    if not bool(wotb.get('success')):
+        gaps.append('WOTB未验证')
+    risk_text = '、'.join(q_risks[:5]) if q_risks else '无'
+    if gaps:
+        risk_text = f'{risk_text}；缺口：{"、".join(gaps)}' if risk_text != '无' else f'缺口：{"、".join(gaps)}'
+    wotb_text = f'已验证：{wotb_player or "未知玩家"}' + (f' / {wotb_clan}' if wotb_clan else '') if bool(wotb.get('success')) else '未验证'
+    lines = [
+        '入群审核：需要人工确认',
+        f'申请：群 {group_id} / QQ {user_id} / flag {flag}',
+        f'回答：{answer[:120] or "无"}',
+        f'WOTB：{wotb_text}',
+        f'风险：{risk_text}',
+        f'理由：{reason or final_reason or "无"}',
+    ]
+    if parsed_game_id or parsed_division:
+        lines.insert(3, f'识别：{parsed_division or "分团未识别"} / {parsed_game_id or "游戏ID未识别"}')
+    if card:
+        lines.append(f'建议名片：{card}')
+    return '\n'.join(lines)
+
+
+def _notify_qqma_manual_review(*, audit, group_id: str, user_id: str, flag: str, comment: str, parsed: dict[str, Any], wotb: dict[str, Any], qqma_review: dict[str, Any], final_reason: str) -> dict[str, Any]:
+    if not _qqma_manual_review_notice_required(qqma_review, final_reason=final_reason):
+        return {'sent': False, 'reason': 'qqma_decision_not_manual_review'}
+    text = _manual_review_notice_text(
+        group_id=group_id,
+        user_id=user_id,
+        flag=flag,
+        comment=comment,
+        parsed=parsed,
+        wotb=wotb,
+        qqma_review=qqma_review,
+        final_reason=final_reason,
+    )
+    sent = send_group_reply(
+        MANUAL_REVIEW_NOTIFY_GROUP_ID,
+        text,
+        source='join_request_qqma_manual_review',
+        context={'source_group_id': group_id, 'join_user_id': user_id, 'flag': flag, 'final_reason': final_reason},
+        dedupe_ttl_seconds=6 * 60 * 60,
+    )
+    result = {'sent': bool(sent.get('success')), 'group_id': MANUAL_REVIEW_NOTIFY_GROUP_ID, 'send_result': sent}
+    _log(audit, 'join_request_qqma_manual_review_notice_sent', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'notify_group_id': MANUAL_REVIEW_NOTIFY_GROUP_ID, 'sent': bool(result.get('sent')), 'final_reason': final_reason})
+    return result
+
+
 def _selected_clan_tag(selected: dict[str, Any]) -> str:
-    browser_clan = (selected.get('browser_profile') or {}).get('clan') if isinstance(selected.get('browser_profile'), dict) else {}
-    selected_clan = selected.get('clan') if isinstance(selected.get('clan'), dict) else {}
-    return str(
-        (browser_clan or {}).get('tag')
-        or selected.get('clan_tag')
-        or (selected_clan or {}).get('tag')
-        or ''
-    ).upper().strip()
+    # Admission review must use the same trusted clan authority as WOTB display:
+    # rendered page only. API/search clan_tag and selected.clan are intentionally
+    # ignored because they can lag after clan changes.
+    rendered = wotb_stats.wotb_resolver.rendered_clan_from_profile(selected.get('browser_profile') if isinstance(selected.get('browser_profile'), dict) else None)
+    return str(rendered.get('tag') or '').upper().strip()
 
 
-def _managed_lookup(candidates: list[str], managed_tags: set[str]) -> dict[str, Any]:
-    out = {'attempted': False, 'success': False, 'canonical_nickname': '', 'server': '', 'clan_tag': '', 'managed_clan': False, 'error': ''}
+def _inside_running_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+def _fetch_player_profile_with_browser_from_safe_thread(url: str, nickname: str, server: str, *, audit=None) -> dict[str, Any] | None:
+    if not _inside_running_event_loop():
+        return wotb_stats._fetch_player_profile_with_browser(url, nickname, server)
+
+    result: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            result['profile'] = wotb_stats._fetch_player_profile_with_browser(url, nickname, server)
+        except BaseException as exc:
+            result['exception'] = exc
+
+    _log(audit, 'join_request_rendered_profile_thread_offload_started', {'server': server, 'nickname': nickname, 'url': url[:220]})
+    thread = threading.Thread(target=_target, name='join-request-rendered-profile-fetch', daemon=True)
+    thread.start()
+    thread.join()
+    if isinstance(result.get('exception'), BaseException):
+        raise result['exception']
+    profile = result.get('profile')
+    return profile if isinstance(profile, dict) else None
+
+
+def _rendered_profile_for_selected(selected: dict[str, Any], query: str, *, audit=None) -> dict[str, Any] | None:
+    if isinstance(selected.get('browser_profile'), dict):
+        selected['_rendered_profile_attempted'] = False
+        selected['_rendered_profile_source'] = 'resolver_selected_browser_profile'
+        return selected.get('browser_profile')
+    nickname = str(selected.get('canonical_nickname') or selected.get('nickname') or query or '').strip()
+    server = str(selected.get('region') or selected.get('server') or 'asia').strip().lower() or 'asia'
+    if not nickname:
+        selected['_rendered_profile_attempted'] = False
+        selected['_rendered_profile_error'] = 'missing_nickname'
+        return None
+    selected['_rendered_profile_attempted'] = True
+    selected['_rendered_profile_source'] = 'join_review_browser_fetch'
+    selected['_rendered_profile_query'] = nickname
+    try:
+        url = f'https://www.blitzstars.com/player/{server}/{quote(nickname)}'
+        profile = _fetch_player_profile_with_browser_from_safe_thread(url, nickname, server, audit=audit)
+        if isinstance(profile, dict):
+            selected['browser_profile'] = profile
+            return profile
+        selected['_rendered_profile_error'] = 'browser_profile_empty'
+    except Exception as exc:
+        selected['_rendered_profile_error'] = f'{exc.__class__.__name__}: {str(exc)[:120]}'
+    return None
+
+
+def _managed_lookup(candidates: list[str], managed_tags: set[str], *, require_rendered_clan: bool = False, audit=None) -> dict[str, Any]:
+    out = {'attempted': False, 'success': False, 'canonical_nickname': '', 'server': '', 'account_id': '', 'clan_tag': '', 'managed_clan': False, 'error': '', 'clan_source': '', 'rendered_clan_required': bool(require_rendered_clan), 'rendered_profile_attempted': False, 'rendered_profile_source': '', 'rendered_profile_error': ''}
     for c in candidates[:6]:
         out['attempted'] = True
         with contextlib.suppress(Exception):
             resolved = wotb_stats.resolve_wotb_player(c, server='asia', force_refresh=False, broad_search=True)
             sel = resolved.get('selected') if isinstance(resolved, dict) else None
             if isinstance(sel, dict):
+                if require_rendered_clan:
+                    _rendered_profile_for_selected(sel, c, audit=audit)
                 clan = _selected_clan_tag(sel)
                 canonical = str(sel.get('canonical_nickname') or sel.get('nickname') or c)
-                out.update({'success': True, 'canonical_nickname': canonical, 'server': str(sel.get('region') or sel.get('server') or 'asia').lower(), 'clan_tag': clan, 'managed_clan': clan in managed_tags, 'error': ''})
+                clan_source = 'browser_rendered_profile' if clan else 'player_resolved_clan_unconfirmed'
+                out.update({
+                    'canonical_nickname': canonical,
+                    'server': str(sel.get('region') or sel.get('server') or 'asia').lower(),
+                    'account_id': str(sel.get('account_id') or sel.get('_id') or sel.get('player_id') or ''),
+                    'clan_tag': clan,
+                    'managed_clan': clan in managed_tags,
+                    'clan_source': clan_source,
+                    'rendered_profile_attempted': bool(sel.get('_rendered_profile_attempted')),
+                    'rendered_profile_source': str(sel.get('_rendered_profile_source') or ''),
+                    'rendered_profile_error': str(sel.get('_rendered_profile_error') or ''),
+                })
+                if require_rendered_clan and not clan:
+                    out.update({'success': False, 'error': 'rendered_clan_unconfirmed_or_not_managed'})
+                    continue
+                out.update({'success': True, 'error': ''})
                 if clan in managed_tags:
                     return out
-    if out['attempted'] and not out['success']:
+    if out['attempted'] and not out['success'] and not out.get('error'):
         out['error'] = 'lookup_failed'
     elif out['attempted'] and out['success'] and not out['managed_clan']:
-        out['error'] = 'not_managed_clan'
+        out['error'] = 'rendered_clan_unconfirmed_or_not_managed' if require_rendered_clan else 'not_managed_clan'
     return out
+
+
+def _normalize_wotb_identity(value: Any) -> str:
+    return re.sub(r'\s+', '', str(value or '')).strip().lower()
+
+
+def _bound_wotb_duplicate(*, applicant_user_id: str, game_id: str, wotb: dict[str, Any]) -> dict[str, Any]:
+    if not str(game_id or '').strip():
+        return {'found': False}
+    account_ids = {
+        str(v).strip()
+        for v in (wotb.get('account_id'), wotb.get('player_id'), wotb.get('_id'))
+        if str(v or '').strip()
+    }
+    nickname = _normalize_wotb_identity(wotb.get('canonical_nickname') or game_id)
+    server = str(wotb.get('server') or wotb.get('region') or 'asia').strip().lower() or 'asia'
+    if not account_ids and not nickname:
+        return {'found': False}
+    try:
+        bindings = wotb_stats._load_bindings()
+    except Exception:
+        return {'found': False, 'error': 'binding_load_failed'}
+    bucket = bindings.get(getattr(wotb_stats, 'GLOBAL_BINDINGS_KEY', 'global'), {}) if isinstance(bindings, dict) else {}
+    if not isinstance(bucket, dict):
+        return {'found': False}
+    applicant = str(applicant_user_id or '').strip()
+    for bound_user_id, raw in bucket.items():
+        if str(bound_user_id or '').strip() == applicant:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        bound_ids = {
+            str(v).strip()
+            for v in (raw.get('account_id'), raw.get('player_id'), raw.get('_id'))
+            if str(v or '').strip()
+        }
+        bound_server = str(raw.get('region') or raw.get('server') or 'asia').strip().lower() or 'asia'
+        bound_nickname = _normalize_wotb_identity(raw.get('nickname') or raw.get('canonical_nickname'))
+        if (account_ids and account_ids.intersection(bound_ids)) or (not account_ids and nickname and nickname == bound_nickname and server == bound_server):
+            return {
+                'found': True,
+                'bound_user_id': str(bound_user_id or '').strip(),
+                'bound_display_name': str(raw.get('qq_display_name') or '').strip(),
+                'nickname': str(raw.get('nickname') or wotb.get('canonical_nickname') or game_id).strip(),
+                'server': bound_server,
+                'account_id': next(iter(account_ids.intersection(bound_ids) or bound_ids or account_ids), ''),
+            }
+    return {'found': False}
+
+
+def _core_bound_duplicate_reject_reason(*, is_core: bool, duplicate: dict[str, Any]) -> str:
+    if not is_core or not bool(duplicate.get('found')):
+        return ''
+    nickname = str(duplicate.get('nickname') or '该游戏ID').strip()
+    bound_user_id = str(duplicate.get('bound_user_id') or '').strip()
+    if bound_user_id:
+        return f'主群申请游戏ID需与申请人本人一致；{nickname} 已绑定到 QQ {bound_user_id}，请使用本人账号申请，或先联系管理员处理换绑。'
+    return f'主群申请游戏ID需与申请人本人一致；{nickname} 已存在绑定记录，请使用本人账号申请，或先联系管理员处理换绑。'
+
+
+def _core_unmanaged_clan_reject_reason(*, is_core: bool, division: str, game_id: str, wotb: dict[str, Any]) -> str:
+    if not is_core or not division or not game_id:
+        return ''
+    if not bool(wotb.get('attempted')) or bool(wotb.get('managed_clan')):
+        return ''
+    if not str(wotb.get('canonical_nickname') or game_id).strip():
+        return ''
+    error = str(wotb.get('error') or '')
+    if error not in {'rendered_clan_unconfirmed_or_not_managed', 'not_managed_clan'}:
+        return ''
+    nickname = str(wotb.get('canonical_nickname') or game_id).strip()
+    clan = str(wotb.get('clan_tag') or '').strip()
+    if clan:
+        return f'主群要求游戏ID在受管理军团内；{nickname} 当前军团为 {clan}，不在受管理军团名单中，请加入对应分团后再申请。'
+    return f'主群要求游戏ID在受管理军团内；{nickname} 当前未验证到军团，请先加入对应分团后再申请。'
 
 
 def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
@@ -294,10 +531,20 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
         _log(audit, 'join_request_review_manual_review', {'group_id': group_id, 'user_id': user_id, 'reason': 'missing_flag'})
         return {'accepted': True, 'handled': True, 'status': 'manual_review'}
 
-    processed = _load_json(PROCESSED_PATH, {})
-    if isinstance(processed, dict) and flag in processed:
-        _log(audit, 'join_request_review_duplicate_skipped', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-        return {'accepted': True, 'handled': True, 'status': 'duplicate'}
+    with PROCESSED_CLAIM_LOCK:
+        processed = _load_json(PROCESSED_PATH, {})
+        processed = processed if isinstance(processed, dict) else {}
+        if flag in processed:
+            _log(audit, 'join_request_review_duplicate_skipped', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'existing_status': str((processed.get(flag) or {}).get('status') or '') if isinstance(processed.get(flag), dict) else ''})
+            return {'accepted': True, 'handled': True, 'status': 'duplicate'}
+        processed[flag] = {
+            'group_id': group_id,
+            'user_id': user_id,
+            'status': 'processing',
+            'claimed_at': datetime.utcnow().isoformat(),
+        }
+        _save_json(PROCESSED_PATH, processed)
+    _log(audit, 'join_request_review_claimed', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
 
     cfg = _cfg()
     core_groups = {str(x).strip() for x in list(cfg.get('core_strict_groups') or []) if str(x).strip()}
@@ -321,7 +568,27 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
 
     managed_tags, tag_to_div = _join_wotb_identity_cfg()
     verify = bool(cfg.get('verify_game_id_with_blitzstars', True))
-    wotb = _managed_lookup(candidates, managed_tags) if verify else {'attempted': False, 'success': False, 'canonical_nickname': '', 'server': '', 'clan_tag': '', 'managed_clan': False, 'error': 'verify_disabled'}
+    wotb = _managed_lookup(candidates, managed_tags, require_rendered_clan=True, audit=audit) if verify else {'attempted': False, 'success': False, 'canonical_nickname': '', 'server': '', 'clan_tag': '', 'managed_clan': False, 'error': 'verify_disabled', 'clan_source': ''}
+    pre_qqma_game_id = str(wotb.get('canonical_nickname') or selected_game_id or '').strip()
+    pre_qqma_bound_duplicate = _bound_wotb_duplicate(applicant_user_id=user_id, game_id=pre_qqma_game_id, wotb=wotb)
+    _log(audit, 'join_request_wotb_lookup_completed', {
+        'group_id': group_id,
+        'user_id': user_id,
+        'flag': flag,
+        'attempted': bool(wotb.get('attempted')),
+        'success': bool(wotb.get('success')),
+        'canonical_nickname': str(wotb.get('canonical_nickname') or '')[:80],
+        'server': str(wotb.get('server') or ''),
+        'account_id': str(wotb.get('account_id') or ''),
+        'clan_tag': str(wotb.get('clan_tag') or ''),
+        'managed_clan': bool(wotb.get('managed_clan')),
+        'clan_source': str(wotb.get('clan_source') or ''),
+        'rendered_clan_required': bool(wotb.get('rendered_clan_required')),
+        'rendered_profile_attempted': bool(wotb.get('rendered_profile_attempted')),
+        'rendered_profile_source': str(wotb.get('rendered_profile_source') or ''),
+        'rendered_profile_error': str(wotb.get('rendered_profile_error') or ''),
+        'error': str(wotb.get('error') or ''),
+    })
 
     qqma_payload = {
         'task_type': 'join_request_review',
@@ -339,11 +606,13 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
             'parse_reason': 'ok' if parse_success else 'missing_division_or_game_id',
         },
         'wotb_lookup': wotb,
+        'wotb_binding_duplicate': pre_qqma_bound_duplicate,
         'policy': {
             'core_strict_groups': sorted(core_groups),
             'managed_clan_tags': sorted(list(managed_tags)),
             'core_requires_division_and_game_id': bool(cfg.get('require_division_and_game_id_core', True)),
             'core_requires_wotb_verified': bool(cfg.get('require_wotb_verified_core', True)),
+            'core_rejects_wotb_account_bound_to_other_qq': True,
             'non_core_allows_qqma_assisted_approve': bool(cfg.get('allow_qqma_assisted_approve_non_core', True)),
             'qqma_min_confidence_auto_approve': float(cfg.get('qqma_min_confidence_auto_approve', 0.78) or 0.78),
         },
@@ -359,7 +628,7 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
         q_gid = str(((qqma_review.get('parsed') or {}) if isinstance(qqma_review.get('parsed'), dict) else {}).get('game_id') or '').strip()
         if q_gid and q_conf >= float(cfg.get('qqma_min_confidence_candidate_retry', 0.70) or 0.70):
             _log(audit, 'join_request_qqma_candidate_retry_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid, 'qqma_confidence': q_conf})
-            retry = _managed_lookup([q_gid], managed_tags)
+            retry = _managed_lookup([q_gid], managed_tags, require_rendered_clan=True, audit=audit)
             if retry.get('success') and retry.get('managed_clan'):
                 wotb = retry
                 if q_gid not in candidates:
@@ -368,73 +637,122 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
             else:
                 _log(audit, 'join_request_qqma_candidate_retry_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid})
 
-    q_decision = str((qqma_review.get('suggested_decision') if isinstance(qqma_review, dict) else '') or 'manual_review')
+    q_raw_decision = str((qqma_review.get('suggested_decision') if isinstance(qqma_review, dict) else '') or '').strip()
+    q_decision = q_raw_decision if q_raw_decision in {'approve', 'manual_review', 'reject'} else 'manual_review'
+    qqma_has_decision = q_raw_decision in {'approve', 'manual_review', 'reject'}
     q_conf = float((qqma_review.get('confidence') if isinstance(qqma_review, dict) else 0.0) or 0.0)
     q_risks = set([str(x) for x in list((qqma_review.get('risk_flags') if isinstance(qqma_review, dict) else []) or [])])
+    approve_threshold = float(cfg.get('qqma_min_confidence_auto_approve', 0.78) or 0.78)
+    reject_threshold = float(
+        cfg.get('qqma_min_confidence_auto_reject', 0.85) if is_core
+        else cfg.get('qqma_min_confidence_auto_reject_non_core', 0.80)
+    )
 
     division = _division_from_hint_or_clan(division_hint or str(((qqma_review.get('parsed') or {}) if isinstance(qqma_review, dict) else {}).get('division_hint') or ''), str(wotb.get('clan_tag') or ''), tag_to_div)
     game_id = str(wotb.get('canonical_nickname') or selected_game_id or str(((qqma_review.get('parsed') or {}) if isinstance(qqma_review, dict) else {}).get('game_id') or '')).strip()
+    bound_duplicate = _bound_wotb_duplicate(applicant_user_id=user_id, game_id=game_id, wotb=wotb)
+    core_bound_duplicate_reject_reason = _core_bound_duplicate_reject_reason(is_core=is_core, duplicate=bound_duplicate)
+    core_unmanaged_reject_reason = _core_unmanaged_clan_reject_reason(is_core=is_core, division=division, game_id=game_id, wotb=wotb)
 
     final_decision = 'manual_review'
     final_reason = 'manual_review_default'
 
-    if is_core:
-        must_div_game = bool(cfg.get('require_division_and_game_id_core', True))
-        must_wotb = bool(cfg.get('require_wotb_verified_core', True))
-        disallow_risks = {'missing_game_id', 'ambiguous_game_id', 'not_managed_clan', 'wotb_not_verified', 'suspicious_comment'}
-        core_ok = True
-        if must_div_game and (not division or not game_id):
-            core_ok = False
-        if must_wotb and not bool(wotb.get('success')):
-            core_ok = False
-        if not bool(wotb.get('managed_clan')):
-            core_ok = False
-        if q_decision != 'approve' or q_conf < float(cfg.get('qqma_min_confidence_auto_approve', 0.78) or 0.78):
-            core_ok = False
-        if q_risks.intersection(disallow_risks):
-            core_ok = False
-        if core_ok:
-            final_decision = 'auto_approve'
-            final_reason = 'core_wotb_verified_high_confidence'
-        else:
-            final_decision = 'manual_review'
-            final_reason = 'manual_review_core_strict'
-        _log(audit, 'join_request_final_decision_core_strict', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': True, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'final_decision': final_decision, 'final_reason': final_reason})
+    if q_decision == 'approve' and q_conf >= approve_threshold:
+        final_decision = 'auto_approve'
+        final_reason = 'qqma_high_confidence_approve'
+    elif q_decision == 'reject' and q_conf >= reject_threshold:
+        final_decision = 'auto_reject'
+        final_reason = 'qqma_high_confidence_reject'
+    elif not qqma_has_decision:
+        final_reason = 'qqma_decision_unavailable'
+    elif q_decision == 'manual_review':
+        final_reason = 'qqma_manual_review'
     else:
-        if bool(wotb.get('success')) and bool(wotb.get('managed_clan')) and q_conf >= 0.70 and 'suspicious_comment' not in q_risks:
-            final_decision = 'auto_approve'
-            final_reason = 'non_core_wotb_verified'
-        elif bool(cfg.get('allow_qqma_assisted_approve_non_core', True)) and q_decision == 'approve' and q_conf >= 0.85 and not q_risks.intersection({'suspicious_comment', 'ambiguous_game_id', 'low_confidence', 'not_managed_clan', 'clan_mismatch'}):
-            if bool(cfg.get('non_core_require_wotb_verified_for_auto_approve', False)) and not bool(wotb.get('success')):
-                final_decision = 'manual_review'
-                final_reason = 'manual_review_non_core_require_wotb'
-            else:
-                final_decision = 'auto_approve'
-                final_reason = 'non_core_qqma_high_confidence'
-        else:
-            final_decision = 'manual_review'
-            final_reason = 'manual_review_non_core'
-        _log(audit, 'join_request_final_decision_non_core_assisted', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': False, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'final_decision': final_decision, 'final_reason': final_reason})
+        final_reason = f'qqma_low_confidence_{q_decision}'
+    _log(audit, 'join_request_final_decision_qqma_controlled', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'local_duplicate_detected': bool(core_bound_duplicate_reject_reason), 'local_unmanaged_detected': bool(core_unmanaged_reject_reason), 'final_decision': final_decision, 'final_reason': final_reason})
+
+    if final_decision == 'auto_reject':
+        reason = str((qqma_review.get('reason') if isinstance(qqma_review, dict) else '') or '').strip()[:180]
+        if not reason:
+            reason = '申请信息不符合入群要求'
+        _log(audit, 'join_request_review_reject_attempt', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'reason': reason[:120]})
+        client = get_napcat_client()
+        res = client.call_api('/set_group_add_request', {'flag': flag, 'sub_type': 'add', 'approve': False, 'reason': reason}, timeout=12)
+        body = res.get('body') if isinstance(res.get('body'), dict) else {}
+        _log(audit, 'join_request_review_reject_response', {
+            'group_id': group_id,
+            'user_id': user_id,
+            'flag': flag,
+            'http_status': int(res.get('status_code') or 0),
+            'retcode': body.get('retcode'),
+            'status': body.get('status'),
+            'message': str(body.get('message') or '')[:120],
+            'wording': str(body.get('wording') or '')[:120],
+            'has_data': 'data' in body and body.get('data') not in (None, '', {}, []),
+        })
+        processed = processed if isinstance(processed, dict) else {}
+        qqma_conclusion = {
+            'called': bool(cfg.get('qqma_assist_enabled', True)),
+            'suggested_decision': q_decision,
+            'confidence': q_conf,
+            'risk_flags': sorted(list(q_risks)),
+            'reason': reason[:160],
+            'recommended_card': str((qqma_review.get('recommended_card') if isinstance(qqma_review, dict) else '') or '')[:80],
+        }
+        if not bool(res.get('ok', False)):
+            _log(audit, 'join_request_review_reject_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'status_code': int(res.get('status_code') or 0)})
+            processed[flag] = {'group_id': group_id, 'user_id': user_id, 'status': 'failed', 'final_decision': 'auto_reject', 'final_reason': 'reject_api_failed', 'qqma_review': qqma_conclusion}
+            _save_json(PROCESSED_PATH, processed)
+            return {'accepted': True, 'handled': True, 'status': 'failed', 'qqma_review': qqma_conclusion, 'final_reason': 'reject_api_failed'}
+        processed[flag] = {
+            'group_id': group_id, 'user_id': user_id, 'status': 'rejected', 'is_core_strict_group': is_core,
+            'raw_comment': comment[:300],
+            'answer_text': str(parsed.get('answer_text') or '')[:300],
+            'qqma_review': qqma_conclusion,
+            'final_decision': 'auto_reject',
+            'final_reason': final_reason,
+            'rejected_at': datetime.utcnow().isoformat(),
+        }
+        _save_json(PROCESSED_PATH, processed)
+        _append_history({'event': 'rejected', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'final_reason': final_reason})
+        _log(audit, 'join_request_review_rejected', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+        return {'accepted': True, 'handled': True, 'status': 'rejected', 'qqma_review': qqma_conclusion, 'final_reason': final_reason}
 
     if final_decision != 'auto_approve':
         _log(audit, 'join_request_final_decision_manual_review', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'final_decision': 'manual_review', 'final_reason': final_reason})
+        qqma_review_for_notice = dict(qqma_review) if isinstance(qqma_review, dict) else {}
+        notice = _notify_qqma_manual_review(
+            audit=audit,
+            group_id=group_id,
+            user_id=user_id,
+            flag=flag,
+            comment=comment,
+            parsed=parsed,
+            wotb=wotb,
+            qqma_review=qqma_review_for_notice,
+            final_reason=final_reason,
+        )
         processed = processed if isinstance(processed, dict) else {}
+        qqma_conclusion = {
+            'called': bool(cfg.get('qqma_assist_enabled', True)),
+            'suggested_decision': q_decision,
+            'confidence': q_conf,
+            'risk_flags': sorted(list(q_risks)),
+            'reason': str((qqma_review.get('reason') if isinstance(qqma_review, dict) else '') or '')[:160],
+            'recommended_card': str((qqma_review.get('recommended_card') if isinstance(qqma_review, dict) else '') or '')[:80],
+        }
         processed[flag] = {
             'group_id': group_id, 'user_id': user_id, 'status': 'manual_review', 'is_core_strict_group': is_core,
-            'qqma_review': {
-                'called': bool(cfg.get('qqma_assist_enabled', True)),
-                'suggested_decision': q_decision,
-                'confidence': q_conf,
-                'risk_flags': sorted(list(q_risks)),
-                'reason': str((qqma_review.get('reason') if isinstance(qqma_review, dict) else '') or '')[:160],
-                'recommended_card': str((qqma_review.get('recommended_card') if isinstance(qqma_review, dict) else '') or '')[:80],
-            },
+            'raw_comment': comment[:300],
+            'answer_text': str(parsed.get('answer_text') or '')[:300],
+            'qqma_review': qqma_conclusion,
             'final_decision': 'manual_review',
             'final_reason': final_reason,
+            'manual_review_notice': {'sent': bool(notice.get('sent')), 'group_id': str(notice.get('group_id') or ''), 'reason': str(notice.get('reason') or '')},
         }
         _save_json(PROCESSED_PATH, processed)
         _append_history({'event': 'manual_review', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'final_reason': final_reason})
-        return {'accepted': True, 'handled': True, 'status': 'manual_review'}
+        return {'accepted': True, 'handled': True, 'status': 'manual_review', 'qqma_review': qqma_conclusion, 'manual_review_notice': notice, 'final_reason': final_reason}
 
     _log(audit, 'join_request_review_approve_attempt', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'division': division, 'game_id': game_id})
     client = get_napcat_client()
@@ -467,6 +785,8 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
         'division': division,
         'game_id': game_id,
         'card': f'{division} {game_id}'.strip(),
+        'raw_comment': comment[:300],
+        'answer_text': str(parsed.get('answer_text') or '')[:300],
         'created_at': datetime.utcnow().isoformat(),
         'expires_at': datetime.utcnow().timestamp() + 86400,
         'flag': flag,
@@ -476,6 +796,8 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
     processed = processed if isinstance(processed, dict) else {}
     processed[flag] = {
         'group_id': group_id, 'user_id': user_id, 'division': division, 'game_id': game_id, 'status': 'approved', 'approved_at': datetime.utcnow().isoformat(),
+        'raw_comment': comment[:300],
+        'answer_text': str(parsed.get('answer_text') or '')[:300],
         'qqma_review': {
             'called': bool(cfg.get('qqma_assist_enabled', True)),
             'suggested_decision': q_decision,

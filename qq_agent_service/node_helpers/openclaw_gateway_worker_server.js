@@ -172,8 +172,9 @@ const server = http.createServer(async (req, res) => {
       const afterTimestampMs = Number(body.after_timestamp_ms || 0);
       const limit = Math.max(1, Math.min(50, Number(body.limit || 20)));
       const activeRunIds = Array.isArray(body.active_run_ids) ? body.active_run_ids.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
+      const activeRunContexts = Array.isArray(body.active_run_contexts) ? body.active_run_contexts.slice(0, 20) : [];
       const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit }, false, 15000);
-      const outputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds });
+      const outputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
       return json(res, 200, { ok: true, session_key: sessionKey, outputs });
     }
     if (req.method === 'POST' && req.url === '/generate') {
@@ -190,9 +191,6 @@ const server = http.createServer(async (req, res) => {
       setPhase(traceId, 'worker_payload_parsed');
       logTrace('worker_payload_parsed', { trace_id: traceId, request_type: requestType, phase: 'worker_payload_parsed', elapsed_ms: Date.now() - started });
       logTrace('worker_payload_size_summary', { trace_id: traceId, request_type: requestType, phase: 'worker_payload_size_summary', elapsed_ms: Date.now() - started, ...summary });
-      if (body.long_hard_compact_applied) {
-        logTrace('worker_compact_mode_detected', { trace_id: traceId, request_type: requestType, phase: 'worker_compact_mode_detected', elapsed_ms: Date.now() - started, before_chars: Number(body.long_hard_compact_before_chars || 0), after_chars: Number(body.long_hard_compact_after_chars || 0) });
-      }
       try {
         logTrace('worker_payload_user_context_received', {
           trace_id: traceId,

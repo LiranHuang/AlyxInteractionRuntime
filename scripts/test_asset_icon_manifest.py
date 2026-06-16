@@ -5,7 +5,7 @@ from qq_agent_service.skills import merit_system
 
 
 def main() -> None:
-    sample_names = ['军需豆', '极品军需豆', '鲫鱼', '极品鲫鱼', '偷牛卡', '放大镜']
+    sample_names = ['军需豆', '极品军需豆', '鲫鱼', '极品鲫鱼', '偷牛卡', '伟哥']
     for name in sample_names:
         assert merit_system._asset_icon_path(name), name
     old_get_wallet = merit_system.get_wallet
@@ -16,7 +16,7 @@ def main() -> None:
         merit_system.get_warehouse = lambda uid: {'items': {
             'farm:crop:军需豆': {'name': '军需豆', 'count': 2, 'category': '农场仓库'},
             'farm:fishq:极品:鲫鱼': {'name': '极品鲫鱼', 'count': 1, 'category': '农场仓库'},
-            'niuniu:magnifier': {'name': '放大镜', 'count': 1, 'category': '牛牛决斗'},
+            'niuniu:viagra': {'name': '伟哥', 'count': 1, 'category': '牛牛决斗'},
         }}
         captured = {}
         def fake_render(title, rows, **kwargs):

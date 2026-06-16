@@ -33,11 +33,28 @@ FARM_ITEM_DESCRIPTIONS: dict[str, str] = {
     '胡萝卜浓汤': '胡萝卜熬制的香甜浓汤',
     '甜菜糖浆': '甜菜熬出的浓缩糖浆',
     '铁血豆罐头': '军需豆加工成的铁血罐头',
+    '草莓果酱': '草莓和甜菜熬成的甜品补给',
     '突击口粮': '高阶加工补给，适合长线行动',
+    '南瓜派': '南瓜和小麦烤成的甜品补给',
+    '辣椒炖鱼': '铁血辣椒和鲈鱼炖成的热辣料理',
+    '银叶菜卷': '银叶白菜卷起军需豆制成的蔬菜补给',
+    '黄金麦穗饼': '黄金麦穗和小麦烤成的高阶饼干',
+    '泥鳅豆腐汤': '泥鳅和军需豆熬成的热汤',
+    '青鱼饭盒': '青鱼和水稻制成的便携饭盒',
+    '黑鱼煲': '黑鱼和胡萝卜煲成的营养料理',
+    '鳗鱼饭': '鳗鱼和水稻制成的高能饭食',
+    '虹鳟沙拉': '虹鳟和银叶白菜制成的清爽料理',
+    '银鳞鱼排': '银鳞鱼和玉米煎成的鱼排',
+    '军港鲶锅': '军港鲶和土豆炖成的大锅料理',
+    '河豚刺身': '炮弹河豚处理成的稀有刺身',
+    '夜光鳐烧': '夜光鳐和铁血辣椒烤成的高级料理',
+    '蓝晶鲑排': '蓝晶鲑和银叶白菜制成的高级鱼排',
+    '铁血锦鲤宴': '铁血锦鲤与草莓制成的珍稀宴席',
+    '装甲鲟鱼排': '装甲鲟鱼和黄金麦穗制成的顶级鱼排',
 }
 
 ITEM_CATALOG: dict[str, dict[str, str]] = {
-    'niuniu:magnifier': {'name': '放大镜', 'category': '牛牛决斗'},
+    'niuniu:viagra': {'name': '伟哥', 'category': '牛牛决斗', 'desc': '下次决斗临场长度提升'},
     'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗'},
     'niuniu:reflect': {'name': '反弹卡', 'category': '牛牛决斗'},
     'niuniu:lock': {'name': '锁长卡', 'category': '牛牛决斗'},
@@ -78,8 +95,15 @@ for _name in ('破履带', '旧靴子', '螺丝', '旧战报', '补给箱'):
     ITEM_CATALOG[f'farm:junk:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': _desc}
 for _name in ('普通鱼饵', '高级鱼饵', '夜光鱼饵', '军需鱼饵', '丰收肥料', '幸运水桶', '温室券', '自动照料卡', '活力饮料', '金色鱼竿'):
     ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}
-for _name in ('军需面包', '番茄鱼汤', '战地炖菜', '锦鲤便当', '丰收餐包', '军需饭团', '胡萝卜浓汤', '甜菜糖浆', '铁血豆罐头', '突击口粮'):
-    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '')}
+FARM_PROCESSED_ITEM_NAMES = (
+    '军需面包', '番茄鱼汤', '军需饭团',
+    '泥鳅豆腐汤', '战地炖菜', '青鱼饭盒', '黑鱼煲', '南瓜派', '草莓果酱', '胡萝卜浓汤', '甜菜糖浆',
+    '锦鲤便当', '鳗鱼饭', '虹鳟沙拉', '铁血豆罐头', '丰收餐包',
+    '辣椒炖鱼', '银叶菜卷', '银鳞鱼排', '军港鲶锅', '河豚刺身',
+    '夜光鳐烧', '蓝晶鲑排', '铁血锦鲤宴', '装甲鲟鱼排', '黄金麦穗饼', '突击口粮',
+)
+for _name in FARM_PROCESSED_ITEM_NAMES:
+    ITEM_CATALOG[f'farm:item:{_name}'] = {'name': _name, 'category': FARM_CATEGORY, 'desc': FARM_ITEM_DESCRIPTIONS.get(_name, '铁血农场加工品，可出售或提交委托')}
 
 
 class WarehouseError(ValueError):

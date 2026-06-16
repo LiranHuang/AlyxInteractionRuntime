@@ -34,6 +34,7 @@ QQ_CARD_MAX_LENGTH = 60
 SEPARATOR_PATTERN = re.compile(r'[\s\-|｜·/]+')
 GAME_ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{3,32}$')
 SUFFIX_NOTE_PATTERN = re.compile(r'^(?P<gid>[A-Za-z0-9_-]{3,32})(?:\s*[\(（\[【].*?[\)）\]】]\s*)$')
+LEADING_GAME_ID_WITH_SUFFIX_PATTERN = re.compile(r'^(?P<gid>[A-Za-z0-9_-]{3,32})(?P<suffix>[^A-Za-z0-9_-].+)$')
 DIVISION_VALUES = tuple([f'{chr(code)}团' for code in range(ord('A'), ord('Z') + 1)] + ['HHC总部', '总部', 'HHC'])
 DIVISION_PATTERN = re.compile(r'^(?:' + '|'.join(re.escape(x) for x in sorted(DIVISION_VALUES, key=len, reverse=True)) + r')')
 MISFORMATTED_DIVISION_PATTERN = re.compile(r'^[A-Za-z0-9一二三四五六七八九十]+(?:组|团)')
@@ -42,6 +43,7 @@ SEPARATOR_EDGE_PATTERN = re.compile(r'^[\s\-|｜·/]+|[\s\-|｜·/]+$')
 AMBIGUOUS_JOINED_TITLE_PREFIXES = ('长', '副', '干部', '队长', '指挥')
 MISMATCH_REASON = '与已绑定游戏ID不一致'
 AMBIGUOUS_REASON = '分团后缺少清晰分隔，无法确认游戏ID'
+NON_CLAN_REASON = '非军团成员'
 ROLE_PREFIX_SPECS: list[tuple[str, str, str]] = []
 for _c in range(ord('A'), ord('Z') + 1):
     _div = f"{chr(_c)}团"
@@ -262,6 +264,28 @@ def parse_group_card(card: str, expected_game_id: str = '') -> dict[str, Any]:
     if not text:
         result['reason'] = '缺少游戏ID'
         return result
+    if already_marked and (text.startswith('缺少游戏ID') or text.startswith('缺少合法ID')):
+        tail = text.removeprefix('缺少游戏ID').strip()
+        if tail == text:
+            tail = text.removeprefix('缺少合法ID').strip()
+        tokens = [token for token in SEPARATOR_PATTERN.split(tail) if token]
+        game_id_candidate = next((token for token in tokens if GAME_ID_PATTERN.fullmatch(token)), '')
+        if game_id_candidate:
+            result['game_id'] = game_id_candidate
+            result['normalized_card'] = f'缺少游戏ID {game_id_candidate}'
+        result['reason'] = '缺少游戏ID'
+        return result
+    if already_marked and (text.startswith('非军团成员') or text.startswith('非军团')):
+        tail = text.removeprefix('非军团成员').strip()
+        if tail == text:
+            tail = text.removeprefix('非军团').strip()
+        tokens = [token for token in SEPARATOR_PATTERN.split(tail) if token]
+        game_id_candidate = next((token for token in tokens if GAME_ID_PATTERN.fullmatch(token)), '')
+        if game_id_candidate:
+            result['game_id'] = game_id_candidate
+            result['normalized_card'] = f'{NON_CLAN_REASON} {game_id_candidate}'
+        result['reason'] = NON_CLAN_REASON
+        return result
 
     def _split_game_id_and_suffix_note(token: str) -> tuple[str, str]:
         t = str(token or '').strip()
@@ -270,7 +294,29 @@ def parse_group_card(card: str, expected_game_id: str = '') -> dict[str, Any]:
             gid = str(m.group('gid') or '').strip()
             suffix = t[len(gid):].strip()
             return gid, suffix
+        m = LEADING_GAME_ID_WITH_SUFFIX_PATTERN.match(t)
+        if m:
+            gid = str(m.group('gid') or '').strip()
+            suffix = str(m.group('suffix') or '').strip()
+            return gid, suffix
         return t, ''
+
+    def _select_game_id_from_tokens(tokens: list[str]) -> tuple[int, str, str] | None:
+        expected_norm = _normalize_game_id_token(expected_game_id)
+        legal: list[tuple[int, str, str]] = []
+        for idx, token in enumerate(tokens):
+            gid, suffix = _split_game_id_and_suffix_note(token)
+            if GAME_ID_PATTERN.fullmatch(gid):
+                legal.append((idx, gid, suffix))
+        if not legal:
+            return None
+        if expected_norm:
+            for item in legal:
+                if _normalize_game_id_token(item[1]) == expected_norm:
+                    return item
+        if len(legal) == 1:
+            return legal[0]
+        return legal[-1]
 
     def _apply_game_id(division: str, role_prefix: str, modifier: str, game_id_candidate: str, suffix_note: str = '') -> dict[str, Any]:
         expected_norm = _normalize_game_id_token(expected_game_id)
@@ -305,12 +351,16 @@ def parse_group_card(card: str, expected_game_id: str = '') -> dict[str, Any]:
         if not tokens:
             result['reason'] = '缺少游戏ID'
             return result
-        game_id_candidate = tokens[-1]
-        game_id_candidate, suffix_note = _split_game_id_and_suffix_note(game_id_candidate)
-        if not GAME_ID_PATTERN.fullmatch(game_id_candidate):
+        selected = _select_game_id_from_tokens(tokens)
+        if not selected:
             result['reason'] = '缺少合法游戏ID'
             return result
-        return _apply_game_id(division, role_prefix, ' '.join(tokens[:-1]).strip(), game_id_candidate, suffix_note)
+        selected_idx, game_id_candidate, suffix_note = selected
+        modifier = ' '.join(tokens[:selected_idx]).strip()
+        trailing_note = ' '.join(tokens[selected_idx + 1:]).strip()
+        if trailing_note:
+            suffix_note = ' '.join(part for part in [suffix_note, trailing_note] if part)
+        return _apply_game_id(division, role_prefix, modifier, game_id_candidate, suffix_note)
 
     matched = DIVISION_PATTERN.match(text)
     if not matched:
@@ -350,13 +400,16 @@ def parse_group_card(card: str, expected_game_id: str = '') -> dict[str, Any]:
         result['reason'] = '缺少游戏ID'
         return result
 
-    game_id_candidate = tokens[-1]
-    game_id_candidate, suffix_note = _split_game_id_and_suffix_note(game_id_candidate)
-    if not GAME_ID_PATTERN.fullmatch(game_id_candidate):
+    selected = _select_game_id_from_tokens(tokens)
+    if not selected:
         result['reason'] = '缺少游戏ID'
         return result
-
-    return _apply_game_id(division, '', ' '.join(tokens[:-1]).strip(), game_id_candidate, suffix_note)
+    selected_idx, game_id_candidate, suffix_note = selected
+    modifier = ' '.join(tokens[:selected_idx]).strip()
+    trailing_note = ' '.join(tokens[selected_idx + 1:]).strip()
+    if trailing_note:
+        suffix_note = ' '.join(part for part in [suffix_note, trailing_note] if part)
+    return _apply_game_id(division, '', modifier, game_id_candidate, suffix_note)
 
 
 def _list_group_members(group_id: str, refresh: bool = False) -> tuple[list[dict[str, Any]], str]:

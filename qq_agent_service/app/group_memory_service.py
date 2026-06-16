@@ -15,6 +15,7 @@ GROUP_MEMORY_ROOT = get_qqmanager_group_memory_root()
 LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 
 SENSITIVE_WORDS = ['密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥', 'password']
+ALLOWED_FILE_PATH_ROOTS = [Path('/home/leon/.openclaw/media/inbound').resolve()]
 
 
 @dataclass
@@ -58,7 +59,16 @@ def _has_sensitive(text: str) -> bool:
     value = str(text or '').lower()
     if any(k in value for k in [x.lower() for x in SENSITIVE_WORDS]):
         return True
-    if '/home/' in value or 'c:\\' in value or 'd:\\' in value:
+    path_scrubbed = str(text or '')
+    for match in re.findall(r'/home/[^\s，,;；)）\]}]+', path_scrubbed):
+        try:
+            candidate = Path(match).resolve()
+            if any(candidate.is_relative_to(root) for root in ALLOWED_FILE_PATH_ROOTS):
+                path_scrubbed = path_scrubbed.replace(match, '')
+        except Exception:
+            pass
+    lowered_scrubbed = path_scrubbed.lower()
+    if '/home/' in lowered_scrubbed or 'c:\\' in lowered_scrubbed or 'd:\\' in lowered_scrubbed:
         return True
     if re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')):
         return True

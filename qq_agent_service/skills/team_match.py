@@ -430,6 +430,25 @@ def _clean_text(content: str) -> str:
     return ' '.join(str(content or '').strip().lower().split())
 
 
+def _legion_code_from_text(content: str) -> str:
+    text = str(content or '').strip()
+    m = re.match(r'^([A-Za-z])\s*团', text, flags=re.IGNORECASE)
+    if not m:
+        return ''
+    return f'{m.group(1).upper()}团'
+
+
+def _strip_leading_legion_prefix(content: str) -> str:
+    return re.sub(r'^[A-Za-z]\s*团\s*', '', str(content or '').strip(), count=1, flags=re.IGNORECASE).strip()
+
+
+def _is_division_prefixed_team_request(content: str) -> bool:
+    if not _legion_code_from_text(content):
+        return False
+    rest = _clean_text(_strip_leading_legion_prefix(content))
+    return rest in {'组队', '来组队', '找队友', '开黑', '双排', '三排', '匹配'}
+
+
 def is_team_match_bot_template(content: str) -> bool:
     text = str(content or '').strip()
     if not text:
@@ -479,6 +498,8 @@ def is_team_request_message(content: str) -> bool:
     text = _clean_text(content)
     if not text:
         return False
+    if _is_division_prefixed_team_request(content):
+        return True
     if any(term in text for term in NEGATIVE_TERMS):
         return False
     if any(k in text for k in ['platoon', '组队胜率', '组排胜率', '组队数据', '组排数据']):
@@ -515,6 +536,8 @@ def is_team_match_keyword_message(content: str, context: dict[str, Any] | None =
         )
     )
     if is_team_request_message(text):
+        return True
+    if _is_division_prefixed_team_request(content):
         return True
     if text in {item.lower() for item in CANCEL_COMMANDS | STATUS_COMMANDS | CLEAR_COMMANDS}:
         return True
@@ -801,6 +824,9 @@ def _extract_non_bot_mentions(context: dict[str, Any] | None, exclude_ids: set[s
 
 def _legion_code_from_context(ctx: dict[str, Any] | None) -> str:
     c = ctx or {}
+    text_legion = _legion_code_from_text(str(c.get('content') or c.get('raw_text') or ''))
+    if text_legion:
+        return text_legion
     for k in ('sender_card', 'display_name', 'nickname'):
         v = str(c.get(k) or '').strip()
         if not v:
@@ -812,6 +838,9 @@ def _legion_code_from_context(ctx: dict[str, Any] | None) -> str:
         division = str((parsed or {}).get('division') or '').strip()
         if division:
             return division
+        compact = re.match(r'^([A-Za-z])\s*团', v, flags=re.IGNORECASE)
+        if compact:
+            return f'{compact.group(1).upper()}团'
         head = v.split()[0].strip()
         if head.endswith('团') and 1 <= len(head) <= 8:
             return head
@@ -1174,7 +1203,7 @@ def observe_non_at_group_message(content: str, context: dict[str, Any] | None = 
             if accepted:
                 pending.pop(key, None)
                 _save_pending(pending)
-                legion = _legion_code_from_context(ctx)
+                legion = _legion_code_from_text(text) or _legion_code_from_context(ctx)
                 _log('team_match_parse_mode_tier', {'group_id': group_id, 'user_id': user_id, 'mode': mode, 'tier': tier, 'division': legion, 'raw_content': text[:200]})
                 now_iso = _iso()
                 active[key] = _make_active_request(group_id, user_id, mode, tier, legion, now_iso=now_iso, sender_card=_sender_card_from_context(ctx))
@@ -1297,7 +1326,7 @@ def start_matching_direct(content: str, context: dict[str, Any] | None = None) -
     raw_text = str(content or ctx.get('content') or '').strip()
     text = _clean_user_text_for_team_match(raw_text, ctx)
     mode, tier = _extract_mode_tier(text)
-    legion = _legion_code_from_context(ctx)
+    legion = _legion_code_from_text(text) or _legion_code_from_context(ctx)
     _cleanup_expired()
 
     locked, lock_fd = _acquire_team_lock()
@@ -1410,6 +1439,9 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         _remove_user_state(group_id, user_id)
         _log('team_match_cancelled', {'group_id': group_id, 'user_id': user_id, 'reason': reason})
         return {'handled': True, 'reply': '好的，已取消这次组队匹配喵。'}
+
+    if _is_division_prefixed_team_request(text):
+        return start_matching_direct(text, ctx)
 
     if text and (
         is_team_request_message(text)

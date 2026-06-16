@@ -1,7 +1,18 @@
+import base64
+import io
 from pathlib import Path
+import os
 import tempfile
 
+from PIL import Image
+
 from qq_agent_service.app import outbound_service as outbound
+from qq_agent_service.app import napcat_client
+
+
+def _decode_base64_media(file_value: str) -> bytes:
+    assert file_value.startswith('base64://')
+    return base64.b64decode(file_value.removeprefix('base64://').encode('ascii'))
 
 
 class FakeNapcat:
@@ -22,7 +33,7 @@ class FakeNapcat:
 
     def send_private_segments(self, user_id, segments):
         self.private_calls.append((user_id, segments))
-        return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+        return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
 
     def send_private_msg(self, user_id, message):
         self.private_text_calls.append((user_id, message))
@@ -37,7 +48,41 @@ class FakeNapcat:
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed', 'data': {'message_id': 123}}}
 
 
-def test_private_file_upload_uses_napcat_base64_resource():
+class UnknownStatusNapcat(FakeNapcat):
+    def send_group_segments(self, group_id, segments):
+        self.group_calls.append((group_id, segments))
+        return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
+
+    def send_private_segments(self, user_id, segments):
+        self.private_calls.append((user_id, segments))
+        return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
+
+    def send_private_msg(self, user_id, message):
+        self.private_text_calls.append((user_id, message))
+        return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
+
+
+class SendMsgTimeoutNapcat(FakeNapcat):
+    _timeout = 'Timeout: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate '
+
+    def send_group_segments(self, group_id, segments):
+        self.group_calls.append((group_id, segments))
+        return {
+            'ok': False,
+            'status_code': 200,
+            'body': {'retcode': 200, 'status': 'failed', 'message': self._timeout, 'wording': self._timeout},
+        }
+
+    def send_private_segments(self, user_id, segments):
+        self.private_calls.append((user_id, segments))
+        return {
+            'ok': False,
+            'status_code': 200,
+            'body': {'retcode': 200, 'status': 'failed', 'message': self._timeout, 'wording': self._timeout},
+        }
+
+
+def test_private_file_upload_uses_napcat_file_uri_resource():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         fake = FakeNapcat()
@@ -53,8 +98,13 @@ def test_private_file_upload_uses_napcat_base64_resource():
         uid, file_ref, name = fake.private_calls[0]
         assert uid == '534612161'
         assert name == doc.name
-        assert str(file_ref).startswith('base64://')
-        assert str(doc.resolve()) not in str(file_ref)
+        assert file_ref == doc.resolve().as_uri()
+
+
+def test_napcat_media_segments_use_longer_transport_timeout():
+    assert napcat_client.MEDIA_SEGMENT_TIMEOUT_SECONDS == 60
+    assert napcat_client._segments_timeout([{'type': 'text', 'data': {'text': 'ok'}}]) == napcat_client.DEFAULT_TIMEOUT_SECONDS
+    assert napcat_client._segments_timeout([{'type': 'text', 'data': {'text': '图'}}, {'type': 'image', 'data': {'file': 'base64://abc'}}]) == napcat_client.MEDIA_SEGMENT_TIMEOUT_SECONDS
 
 
 def test_private_forward_text_sends_chunked_nodes():
@@ -84,12 +134,14 @@ def test_group_media_directives_are_sent_as_image_segments():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
         fake = FakeNapcat()
         image = Path(td) / 'cat.jpg'
         image.write_bytes(b'fake-jpg')
         try:
             outbound.get_napcat_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             result = outbound.send_group_reply(
                 '123456',
                 f'这些猫猫给主人看看喵\nMEDIA:{image}\n1. 好奇小猫',
@@ -100,6 +152,7 @@ def test_group_media_directives_are_sent_as_image_segments():
         finally:
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert result['success'] is True
         assert len(fake.group_calls) == 1
         _gid, segments = fake.group_calls[0]
@@ -108,22 +161,52 @@ def test_group_media_directives_are_sent_as_image_segments():
         assert text == ''
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
-        assert str(images[0]['data']['file']).startswith('base64://')
+        file_value = str(images[0]['data']['file'])
+        assert _decode_base64_media(file_value) == b'fake-jpg'
+
+
+def test_group_quote_reply_uses_napcat_reply_segment_without_at_segment():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        fake = FakeNapcat()
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            result = outbound.send_group_reply(
+                '123456',
+                '这梗有点会玩喵',
+                source='test_observed_quote_delivery',
+                context={'quote_message_id': '987654', 'observed_reply_delivery': 'napcat_quote_no_at'},
+                mention_user_ids=[],
+                mention_sender=False,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result['success'] is True
+        assert len(fake.group_calls) == 1
+        _gid, segments = fake.group_calls[0]
+        assert segments[0] == {'type': 'reply', 'data': {'id': '987654'}}
+        assert not any(seg.get('type') == 'at' for seg in segments)
+        assert any(seg.get('type') == 'text' and seg.get('data', {}).get('text') == '这梗有点会玩喵' for seg in segments)
 
 
 def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
         fake = FakeNapcat()
         image = Path(td) / 'asset.jpg'
         image.write_bytes(b'fake-jpg')
         try:
             outbound.get_napcat_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             result = outbound.send_group_reply(
                 '123456',
-                f'@M团 LeonYellow MEDIA:{image}',
+                f'MEDIA:{image}',
                 source='test_inline_media_after_segment_prefix',
                 context={'display_name': 'M团 LeonYellow'},
                 mention_user_ids=['534612161'],
@@ -132,6 +215,7 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
         finally:
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert result['success'] is True
         assert len(fake.group_calls) == 1
         _gid, segments = fake.group_calls[0]
@@ -141,7 +225,30 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
         assert text == ''
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
-        assert str(images[0]['data']['file']).startswith('base64://')
+        file_value = str(images[0]['data']['file'])
+        assert _decode_base64_media(file_value) == b'fake-jpg'
+
+
+def test_inline_media_wording_is_sent_as_plain_text():
+    class PlainTextFake(FakeNapcat):
+        def send_group_msg(self, group_id, message):
+            self.group_calls.append((group_id, message))
+            return {'ok': self.group_ok, 'status_code': 200, 'body': {'retcode': 0 if self.group_ok else 200, 'status': 'ok' if self.group_ok else 'failed'}}
+
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        fake = PlainTextFake()
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            reply = '农场 `MEDIA:farm_renders/*.jpg` 会走这个路径，测试 `MEDIA:farm.jpg` 不应吞掉正文。'
+            result = outbound.send_group_reply('123456', reply, source='test_inline_media_wording_plain_text')
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result['success'] is True
+        assert fake.group_calls == [('123456', reply)]
 
 
 def test_group_media_caption_is_dropped_for_pure_image_format():
@@ -171,6 +278,7 @@ def test_group_media_caption_is_dropped_for_pure_image_format():
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
         assert text == ''
         assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
+
 
 
 def test_group_media_caption_can_be_kept_by_explicit_skill_opt_in():
@@ -219,17 +327,228 @@ def test_private_media_directives_are_sent_as_image_segments():
         assert text == '图来了'
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
-        assert str(images[0]['data']['file']).startswith('base64://')
+        assert _decode_base64_media(str(images[0]['data']['file'])) == b'fake-png'
 
 
-if __name__ == '__main__':
-    test_group_media_directives_are_sent_as_image_segments()
-    test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
-    test_group_media_caption_is_dropped_for_pure_image_format()
-    test_private_media_directives_are_sent_as_image_segments()
-    test_private_file_upload_uses_napcat_base64_resource()
-    test_private_forward_text_sends_chunked_nodes()
-    print('OK: outbound MEDIA directives verified')
+def test_private_media_directives_use_original_local_file_payload():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        fake = FakeNapcat()
+        image = Path(td) / 'cat.png'
+        Image.new('RGBA', (64, 64), (255, 0, 0, 255)).save(image)
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            result = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='test_private_media_original')
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+        assert result['success'] is True
+        _uid, segments = fake.private_calls[0]
+        images = [seg for seg in segments if seg.get('type') == 'image']
+        assert len(images) == 1
+        file_value = str(images[0]['data']['file'])
+        assert _decode_base64_media(file_value) == image.read_bytes()
+
+
+def test_group_and_private_media_use_same_original_segment_path():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        fake = FakeNapcat()
+        image = Path(td) / 'cat.png'
+        Image.new('RGB', (64, 64), (0, 255, 0)).save(image)
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            group_result = outbound.send_group_reply(
+                '111840729',
+                f'图来了\nMEDIA:{image}',
+                source='test_same_media_path_group',
+                context={'allow_group_media_caption': True},
+            )
+            private_result = outbound.send_private_reply(
+                '534612161',
+                f'图来了\nMEDIA:{image}',
+                source='test_same_media_path_private',
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+        assert group_result['success'] is True
+        assert private_result['success'] is True
+        group_file = [seg for seg in fake.group_calls[0][1] if seg.get('type') == 'image'][0]['data']['file']
+        private_file = [seg for seg in fake.private_calls[0][1] if seg.get('type') == 'image'][0]['data']['file']
+        assert str(group_file).startswith('base64://')
+        assert str(private_file).startswith('base64://')
+        assert group_file == private_file
+        assert _decode_base64_media(str(group_file)) == image.read_bytes()
+
+
+def test_local_images_are_sent_as_original_file_without_jpeg_conversion():
+    with tempfile.TemporaryDirectory() as td:
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        source = Path(td) / 'large.png'
+        original_size = (1800, 1400)
+        Image.frombytes('RGB', original_size, os.urandom(original_size[0] * original_size[1] * 3)).save(source)
+
+        try:
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            segment, meta = outbound.build_image_segment(str(source), source='test_local_image_default_jpeg')
+        finally:
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+
+        assert segment['type'] == 'image'
+        rendered = _decode_base64_media(str(segment['data']['file']))
+        assert rendered == source.read_bytes()
+        with Image.open(io.BytesIO(rendered)) as out:
+            assert out.size == original_size
+        assert meta['image_payload_type'] == 'base64'
+        assert 'image_optimized' not in meta
+
+
+def test_local_image_original_file_uses_base64_media_payload():
+    with tempfile.TemporaryDirectory() as td:
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        old_audit = outbound.audit
+        events = []
+        source = Path(td) / 'large.png'
+        Image.frombytes('RGB', (1200, 1200), os.urandom(1200 * 1200 * 3)).save(source)
+        try:
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            outbound.audit = lambda event_type, **payload: events.append((event_type, payload))
+            segment, meta = outbound.build_image_segment(str(source), source='test_local_image_jpeg_no_base64')
+        finally:
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+            outbound.audit = old_audit
+
+        assert segment['type'] == 'image'
+        assert _decode_base64_media(str(segment['data']['file'])) == source.read_bytes()
+        assert meta['image_payload_type'] == 'base64'
+        assert 'image_optimized' not in meta
+        assert any(name == 'outbound_local_media_base64_encoded' for name, _payload in events)
+        assert not any(name == 'outbound_local_image_optimized' for name, _payload in events)
+
+
+def test_existing_local_jpeg_is_sent_as_original_file_for_outbound():
+    with tempfile.TemporaryDirectory() as td:
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        old_audit = outbound.audit
+        events = []
+        source = Path(td) / 'farm.jpg'
+        Image.new('RGB', (960, 540), color=(48, 80, 120)).save(source, format='JPEG', quality=82)
+        original_size = source.stat().st_size
+        try:
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            outbound.audit = lambda event_type, **payload: events.append((event_type, payload))
+            segment, meta = outbound.build_image_segment(str(source), source='test_existing_jpeg_passthrough')
+        finally:
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+            outbound.audit = old_audit
+
+        rendered = _decode_base64_media(str(segment['data']['file']))
+        assert rendered == source.read_bytes()
+        assert len(rendered) == original_size
+        assert meta['image_payload_type'] == 'base64'
+        assert 'image_optimized' not in meta
+        assert not any(name == 'outbound_local_image_jpeg_passthrough' for name, _payload in events)
+        assert not any(name == 'outbound_local_image_optimized' for name, _payload in events)
+
+
+def test_failed_private_media_send_does_not_poison_dedupe():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        image = Path(td) / 'cat.png'
+        image.write_bytes(b'fake-png')
+        first = FakeNapcat(private_ok=False)
+        second = FakeNapcat(private_ok=True)
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.get_napcat_client = lambda: first
+            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='test_failed_media_retry')
+            outbound.get_napcat_client = lambda: second
+            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='test_failed_media_retry')
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result1['success'] is False
+        assert result2['success'] is True
+        assert len(first.private_calls) == 1
+        assert len(second.private_calls) == 1
+
+
+def test_unknown_private_media_send_preserves_claim_and_suppresses_retry():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        image = Path(td) / 'cat.png'
+        image.write_bytes(b'fake-png')
+        first = UnknownStatusNapcat()
+        second = FakeNapcat(private_ok=True)
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.get_napcat_client = lambda: first
+            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            outbound.get_napcat_client = lambda: second
+            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result1['success'] is False
+        assert result1['delivery_status'] == 'unknown'
+        assert result2['success'] is True and result2['skipped'] is True
+        assert len(first.private_calls) == 1
+        assert len(second.private_calls) == 0
+
+
+def test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        image = Path(td) / 'cat.png'
+        image.write_bytes(b'fake-png')
+        first = SendMsgTimeoutNapcat()
+        second = FakeNapcat(private_ok=True)
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.get_napcat_client = lambda: first
+            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            outbound.get_napcat_client = lambda: second
+            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result1['success'] is False
+        assert result1['delivery_status'] == 'unknown'
+        assert result2['success'] is True and result2['skipped'] is True
+        assert len(first.private_calls) == 1
+        assert len(second.private_calls) == 0
+
+
+def test_missing_private_media_path_still_delivers_caption_text():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        fake = FakeNapcat(private_ok=True)
+        missing = Path(td) / 'missing.png'
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.get_napcat_client = lambda: fake
+            result = outbound.send_private_reply('534612161', f'图没了但字要到\nMEDIA:{missing}', source='test_missing_media_text_rescue')
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+        assert result['success'] is True
+        assert len(fake.private_calls) == 0
+        assert fake.private_text_calls == [('534612161', '图没了但字要到')]
 
 
 def test_private_duplicate_text_is_claimed_before_send_and_suppressed():
@@ -249,14 +568,17 @@ def test_private_duplicate_text_is_claimed_before_send_and_suppressed():
         assert second['success'] is True and second['skipped'] is True
         assert fake.private_text_calls == [('534612161', '重复喵')]
 
+
 def test_duplicate_recall_uses_napcat_delete_msg_api():
     class RecallFake(FakeNapcat):
         def __init__(self):
             super().__init__()
             self.deleted = []
+
         def delete_msg(self, message_id):
             self.deleted.append(message_id)
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+
     fake = RecallFake()
     old_client = outbound.get_napcat_client
     try:
@@ -266,14 +588,17 @@ def test_duplicate_recall_uses_napcat_delete_msg_api():
         outbound.get_napcat_client = old_client
     assert fake.deleted == ['12345']
 
+
 def test_post_send_duplicate_detection_recalls_newer_message_id():
     class RecallFake(FakeNapcat):
         def __init__(self):
             super().__init__()
             self.deleted = []
+
         def delete_msg(self, message_id):
             self.deleted.append(message_id)
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+
     with tempfile.TemporaryDirectory() as td:
         fake = RecallFake()
         old_client = outbound.get_napcat_client
@@ -288,3 +613,156 @@ def test_post_send_duplicate_detection_recalls_newer_message_id():
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert fake.deleted == ['222']
+
+
+def test_group_sticker_reply_claims_dedupe_before_send_completes():
+    with tempfile.TemporaryDirectory() as td:
+        fake = FakeNapcat()
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            first = outbound.send_group_reply(
+                '111840729',
+                '早上好主人！什么任务喵～宝宝已经准备好啦，尽管吩咐！[sticker:alyx_bestfriend_osakaka_shy_attention]',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+            second = outbound.send_group_reply(
+                '111840729',
+                '早上好主人！什么任务喵～宝宝已经准备好啦，尽管吩咐！[sticker:alyx_bestfriend_osakaka_shy_attention]',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert first['success'] is True
+    assert second['success'] is True
+    assert second['skipped'] is True
+    assert len(fake.group_calls) == 1
+
+
+def test_group_media_reply_releases_dedupe_claim_on_send_failure():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'reply.jpg'
+        image.write_bytes(b'fake-jpg')
+        fake = FakeNapcat(group_ok=False)
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            first = outbound.send_group_reply(
+                '111840729',
+                f'MEDIA:{image}',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+            second = outbound.send_group_reply(
+                '111840729',
+                f'MEDIA:{image}',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert first['success'] is False
+    assert second['success'] is False
+    assert len(fake.group_calls) == 2
+
+
+def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'reply.jpg'
+        image.write_bytes(b'fake-jpg')
+        first = UnknownStatusNapcat()
+        second = FakeNapcat(group_ok=True)
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.get_napcat_client = lambda: first
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            result1 = outbound.send_group_reply(
+                '111840729',
+                f'MEDIA:{image}',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+            outbound.get_napcat_client = lambda: second
+            result2 = outbound.send_group_reply(
+                '111840729',
+                f'MEDIA:{image}',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert result1['success'] is False
+    assert result1['delivery_status'] == 'unknown'
+    assert result2['success'] is True and result2['skipped'] is True
+    assert len(first.group_calls) == 1
+    assert len(second.group_calls) == 0
+
+
+def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'reply.jpg'
+        image.write_bytes(b'fake-jpg')
+        first = SendMsgTimeoutNapcat()
+        second = FakeNapcat(group_ok=True)
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.get_napcat_client = lambda: first
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            result1 = outbound.send_group_reply(
+                '111840729',
+                f'MEDIA:{image}',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+            outbound.get_napcat_client = lambda: second
+            result2 = outbound.send_group_reply(
+                '111840729',
+                f'MEDIA:{image}',
+                source='qqma_session_mirror',
+                dedupe_ttl_seconds=3600,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert result1['success'] is False
+    assert result1['delivery_status'] == 'unknown'
+    assert result2['success'] is True and result2['skipped'] is True
+    assert len(first.group_calls) == 1
+    assert len(second.group_calls) == 0
+
+
+if __name__ == '__main__':
+    test_group_media_directives_are_sent_as_image_segments()
+    test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
+    test_inline_media_wording_is_sent_as_plain_text()
+    test_group_media_caption_is_dropped_for_pure_image_format()
+    test_private_media_directives_are_sent_as_image_segments()
+    test_local_images_are_sent_as_original_file_without_jpeg_conversion()
+    test_local_image_original_file_uses_base64_media_payload()
+    test_private_file_upload_uses_napcat_file_uri_resource()
+    test_private_forward_text_sends_chunked_nodes()
+    test_private_media_directives_use_original_local_file_payload()
+    test_group_and_private_media_use_same_original_segment_path()
+    test_failed_private_media_send_does_not_poison_dedupe()
+    test_unknown_private_media_send_preserves_claim_and_suppresses_retry()
+    test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry()
+    test_missing_private_media_path_still_delivers_caption_text()
+    test_private_duplicate_text_is_claimed_before_send_and_suppressed()
+    test_duplicate_recall_uses_napcat_delete_msg_api()
+    test_post_send_duplicate_detection_recalls_newer_message_id()
+    test_group_sticker_reply_claims_dedupe_before_send_completes()
+    test_group_media_reply_releases_dedupe_claim_on_send_failure()
+    test_unknown_group_media_send_preserves_claim_and_suppresses_retry()
+    test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry()
+    print('OK: outbound MEDIA directives verified')

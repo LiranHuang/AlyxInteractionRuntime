@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from qq_agent_service.app import cat_feeding
 
 BASE = Path('/home/leon/OpenClawWorkspaces')
 MEMORY_ROOT = BASE / 'QQManagerAgent/memory'
@@ -110,6 +113,8 @@ def _default_profile(user_id: str) -> dict[str, Any]:
         'interests': [],
         'facts': [],
         'impressions': {'summary': '', 'tags': [], 'notes': [], 'history': [], 'updated_at': now},
+        'profile_items': [],
+        'pending_profile_ops': [],
         'interaction': {'first_seen_at': now, 'last_seen_at': now, 'mention_count': 0, 'last_message_preview': ''},
         'privacy': {'allow_profile': True, 'allow_user_memory': True, 'visible_to_self': True, 'visible_to_leader': False, 'visible_to_system_master': True},
         'consolidation': {'last_consolidated_at': '', 'last_run_status': ''},
@@ -124,6 +129,7 @@ def _default_profile(user_id: str) -> dict[str, Any]:
             'chapter_progress': 0,
             'route_flags': [],
             'memory_album': [],
+            'key_memories': [],
             'daily_quests': [],
             'weekly_quests': [],
             'branch_history': [],
@@ -145,6 +151,8 @@ def _default_profile(user_id: str) -> dict[str, Any]:
     }
 
 
+
+
 def _sanitize_impression_text(text: Any, limit: int = 160) -> str:
     value = ' '.join(str(text or '').split())
     if not value:
@@ -153,6 +161,10 @@ def _sanitize_impression_text(text: Any, limit: int = 160) -> str:
         if token.lower() in value.lower():
             return ''
     return value[:limit]
+
+
+def _sanitize_affinity_key_memory(text: Any) -> str:
+    return _sanitize_impression_text(text, AFFINITY_KEY_MEMORY_TEXT_LIMIT)
 
 
 def _ensure_impressions(profile: dict[str, Any]) -> dict[str, Any]:
@@ -167,55 +179,765 @@ def _ensure_impressions(profile: dict[str, Any]) -> dict[str, Any]:
     return impressions
 
 
-def _merge_impression_tag(tags: list[Any], name: str, confidence: float, now: str) -> list[dict[str, Any]]:
-    clean = _sanitize_impression_text(name, 32)
-    if not clean:
-        return [x for x in tags if isinstance(x, dict)][-30:]
-    rows = [dict(x) for x in tags if isinstance(x, dict)]
-    for row in rows:
-        if str(row.get('name') or '') == clean:
-            row['confidence'] = max(float(row.get('confidence', 0.0) or 0.0), float(confidence))
-            row['evidence_count'] = int(row.get('evidence_count', 0) or 0) + 1
-            row['updated_at'] = now
-            return rows[-30:]
-    rows.append({'name': clean, 'confidence': float(confidence), 'evidence_count': 1, 'updated_at': now})
-    return rows[-30:]
 
+IMPRESSION_TAG_STORE_LIMIT = 120
+IMPRESSION_NOTE_STORE_LIMIT = 160
+
+
+def _impression_norm(text: Any) -> str:
+    value = re.sub(r'\s+', '', str(text or '').strip().lower())
+    value = re.sub(r'[，,。.!！?？;；:：、"\'“”‘’（）()\[\]【】<>《》\-_/\\]+', '', value)
+    return value
+
+
+def _rank_impression_row(row: dict[str, Any], index: int = 0) -> tuple[float, str, int]:
+    try:
+        conf = float(row.get('confidence', 0) or 0)
+    except Exception:
+        conf = 0.0
+    return (conf, str(row.get('updated_at') or row.get('ts') or ''), index)
+
+
+def _trim_impression_rows(rows: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
+    if len(rows) <= limit:
+        return rows
+    ranked = sorted(enumerate(rows), key=lambda pair: _rank_impression_row(pair[1], pair[0]), reverse=True)[:limit]
+    keep_indexes = {idx for idx, _ in ranked}
+    return [row for idx, row in enumerate(rows) if idx in keep_indexes]
+
+
+PROFILE_ITEM_STORE_LIMIT = 120
+PROFILE_ITEM_PROMPT_LIMIT = 18
+PROFILE_ITEM_TEXT_LIMIT = 160
+PROFILE_ITEM_ALIAS_LIMIT = 12
+PROFILE_MAINTENANCE_MIN_INTERVAL_DAYS = 7
+PROFILE_ITEM_POLARITIES = {'neutral', 'positive', 'negative'}
+AFFINITY_KEY_MEMORY_LIMIT = 30
+AFFINITY_KEY_MEMORY_TEXT_LIMIT = 120
+
+
+def _profile_item_polarity(raw: Any) -> str:
+    value = _sanitize_impression_text(raw, 16).lower()
+    mapping = {
+        'neutral': 'neutral',
+        '中性': 'neutral',
+        'positive': 'positive',
+        '正面': 'positive',
+        'negative': 'negative',
+        '负面': 'negative',
+    }
+    return mapping.get(value, 'neutral')
+
+
+def _profile_op_has_explicit_polarity(op: dict[str, Any]) -> bool:
+    return 'polarity' in op and bool(_sanitize_impression_text(op.get('polarity'), 16))
+
+
+def _merge_profile_item_polarity(existing: Any, incoming: Any, *, incoming_explicit: bool) -> str:
+    current = _profile_item_polarity(existing or 'neutral')
+    new_value = _profile_item_polarity(incoming or 'neutral')
+    if incoming_explicit:
+        return new_value
+    if current != 'neutral':
+        return current
+    return new_value
+
+
+def _ensure_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
+    items = profile.get('profile_items') if isinstance(profile.get('profile_items'), list) else []
+    cleaned: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        text = _sanitize_impression_text(raw.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+        if not text:
+            continue
+        category = _profile_item_category(str(raw.get('category') or 'general'))
+        polarity = _profile_item_polarity(raw.get('polarity') or 'neutral')
+        norm = _profile_item_norm(text)
+        semantic_key = str(raw.get('semantic_key') or _profile_item_semantic_key(category, text))
+        item_id = str(raw.get('id') or _profile_item_id(category, semantic_key or text)).strip()
+        duplicate = None
+        for existing in cleaned:
+            if str(existing.get('id') or '') == item_id or (semantic_key and str(existing.get('semantic_key') or '') == semantic_key):
+                duplicate = existing
+                break
+        if duplicate is not None:
+            duplicate['aliases'] = _merge_aliases(list(duplicate.get('aliases') or []), [text] + list(raw.get('aliases') or [] if isinstance(raw.get('aliases'), list) else []))
+            duplicate['evidence_count'] = int(duplicate.get('evidence_count', 0) or 0) + int(raw.get('evidence_count', 1) or 1)
+            duplicate['confidence'] = max(float(duplicate.get('confidence', 0) or 0), float(raw.get('confidence', 0.65) or 0.65))
+            duplicate['importance'] = max(int(duplicate.get('importance', 0) or 0), int(raw.get('importance', 50) or 50))
+            if str(duplicate.get('polarity') or 'neutral') == 'neutral' and polarity != 'neutral':
+                duplicate['polarity'] = polarity
+            duplicate['supersedes'] = list(dict.fromkeys([*list(duplicate.get('supersedes') or []), item_id, *list(raw.get('supersedes') or [] if isinstance(raw.get('supersedes'), list) else [])]))[-20:]
+            continue
+        if item_id in seen_ids:
+            continue
+        seen_ids.add(item_id)
+        aliases = _merge_aliases([], raw.get('aliases') if isinstance(raw.get('aliases'), list) else [])
+        status = str(raw.get('status') or 'active').strip() or 'active'
+        cleaned.append({
+            'id': item_id,
+            'category': category,
+            'polarity': polarity,
+            'text': text,
+            'aliases': aliases,
+            'norm': norm,
+            'semantic_key': semantic_key,
+            'confidence': float(raw.get('confidence', 0.65) or 0.65),
+            'importance': int(raw.get('importance', 50) or 50),
+            'stability': str(raw.get('stability') or 'long_term'),
+            'status': status,
+            'evidence_count': int(raw.get('evidence_count', 1) or 1),
+            'created_at': str(raw.get('created_at') or raw.get('updated_at') or _now_iso()),
+            'updated_at': str(raw.get('updated_at') or raw.get('created_at') or _now_iso()),
+            'last_seen': str(raw.get('last_seen') or raw.get('updated_at') or ''),
+            'evidence': list(raw.get('evidence') or [])[-8:] if isinstance(raw.get('evidence'), list) else [],
+            'supersedes': list(raw.get('supersedes') or [])[-20:] if isinstance(raw.get('supersedes'), list) else [],
+        })
+    profile['profile_items'] = cleaned[-PROFILE_ITEM_STORE_LIMIT:]
+    if not isinstance(profile.get('pending_profile_ops'), list):
+        profile['pending_profile_ops'] = []
+    return profile['profile_items']
+
+
+def _profile_item_norm(text: Any) -> str:
+    return _impression_norm(text)
+
+
+def _profile_item_id(category: str, text: str) -> str:
+    digest = hashlib.sha256(f'{str(category or "general")}:{_profile_item_norm(text)}'.encode('utf-8')).hexdigest()[:16]
+    safe_cat = re.sub(r'[^a-z0-9_]+', '_', str(category or 'general').lower()).strip('_')[:24] or 'general'
+    return f'{safe_cat}_{digest}'
+
+
+def _merge_aliases(existing: list[Any], incoming: list[Any]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in [*list(existing or []), *list(incoming or [])]:
+        alias = _sanitize_impression_text(raw, 60)
+        norm = _profile_item_norm(alias)
+        if alias and norm and norm not in seen:
+            seen.add(norm)
+            out.append(alias)
+        if len(out) >= PROFILE_ITEM_ALIAS_LIMIT:
+            break
+    return out
+
+
+PROFILE_ITEM_CATEGORY_ORDER = {
+    'identity': 100,
+    'ops_rule': 95,
+    'engineering_preference': 90,
+    'long_term_preference': 85,
+    'relationship_fact': 80,
+    'historical_event': 65,
+    'communication_preference': 60,
+    'technical_interest': 55,
+    'interest': 55,
+    'tag_index': 25,
+    'general': 40,
+}
+
+
+def _profile_item_category(raw: str) -> str:
+    value = _sanitize_impression_text(raw, 40).lower()
+    compact = _profile_item_norm(value)
+    mapping = {
+        'identity': 'identity',
+        '身份': 'identity',
+        '长期偏好': 'long_term_preference',
+        'longtermpreference': 'long_term_preference',
+        'preference': 'long_term_preference',
+        '偏好': 'long_term_preference',
+        '工程偏好': 'engineering_preference',
+        'engineeringpreference': 'engineering_preference',
+        '关系事实': 'relationship_fact',
+        'relationship': 'relationship_fact',
+        'relationshipfact': 'relationship_fact',
+        '运维规则': 'ops_rule',
+        'opsrule': 'ops_rule',
+        'operationrule': 'ops_rule',
+        '历史事件': 'historical_event',
+        'historicalevent': 'historical_event',
+        'trait': 'identity',
+        'style': 'communication_preference',
+        'communication': 'communication_preference',
+        'communicationpreference': 'communication_preference',
+        'technicalinterest': 'technical_interest',
+        'interest': 'interest',
+        '兴趣': 'interest',
+        'general': 'general',
+        'summary': 'general',
+        'tag': 'tag_index',
+        'tagindex': 'tag_index',
+    }
+    return mapping.get(value) or mapping.get(compact) or (value or 'general')
+
+
+def _profile_item_semantic_key(category: str, text: Any) -> str:
+    norm = _profile_item_norm(text)
+    if not norm:
+        return ''
+    cat = _profile_item_category(category)
+    key = norm
+    replacements = [
+        ('clean-direct-fix', 'cleandirectfix'),
+        ('clean direct fix', 'cleandirectfix'),
+        ('patchonpatch', 'patchonpatch'),
+        ('patch-on-patch', 'patchonpatch'),
+        ('fallback-heavy', 'fallbackheavy'),
+    ]
+    raw = str(text or '').lower()
+    for old, new in replacements:
+        raw = raw.replace(old, new)
+    raw_norm = _profile_item_norm(raw)
+    if any(token in raw_norm for token in ('短回复', '简短回复', '简短回答', '短句回答', '少废话', '少解释')):
+        key = 'reply_style_short'
+    elif any(token in raw_norm for token in ('cleandirectfix', 'patchonpatch', 'fallbackheavy', '兜底', '补丁叠补丁')) and any(token in raw_norm for token in ('不喜欢', '避免', '不要', '拒绝', '重视', '偏好', 'clean')):
+        key = 'engineering_clean_direct_fix'
+    elif '猫猫士多店' in raw_norm and any(token in raw_norm for token in ('唯一', '官方', '店名')):
+        key = 'cat_store_official_name'
+    elif any(token in raw_norm for token in ('当前发言人', 'currentspeaker')) and any(token in raw_norm for token in ('我我的本人', 'user_id')):
+        key = 'current_speaker_first_person_binding'
+    return f'{cat}:{key}'
+
+
+def _item_similarity_match(candidate_norm: str, candidate_text: str, item: dict[str, Any], *, category: str = '') -> bool:
+    item_norm = str(item.get('norm') or _profile_item_norm(item.get('text')))
+    if not candidate_norm or not item_norm:
+        return False
+    item_category = str(item.get('category') or 'general')
+    if category and _profile_item_category(category) != _profile_item_category(item_category):
+        return False
+    candidate_key = _profile_item_semantic_key(category or item_category, candidate_text)
+    item_key = str(item.get('semantic_key') or _profile_item_semantic_key(item_category, item.get('text')))
+    if candidate_key and item_key and candidate_key == item_key:
+        return True
+    if candidate_norm == item_norm:
+        return True
+    # Cheap semantic merge gate: only merge containment within the same category for substantial phrases.
+    if len(candidate_norm) >= 8 and (candidate_norm in item_norm or item_norm in candidate_norm):
+        return True
+    for alias in list(item.get('aliases') or []):
+        alias_norm = _profile_item_norm(alias)
+        alias_key = _profile_item_semantic_key(item_category, alias)
+        if alias_norm and (
+            candidate_norm == alias_norm
+            or (candidate_key and alias_key and candidate_key == alias_key)
+            or (len(candidate_norm) >= 8 and (candidate_norm in alias_norm or alias_norm in candidate_norm))
+        ):
+            return True
+    return False
+
+def _profile_item_evidence(now: str, group_id: str = '', message_id: str = '', source: str = 'qqma_reply', confidence: float = 0.65, op: str = '') -> dict[str, Any]:
+    evidence = {'ts': now, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': source, 'confidence': float(confidence)}
+    if op:
+        evidence['op'] = op
+    return evidence
+
+
+def _append_profile_item_evidence(item: dict[str, Any], evidence: dict[str, Any], now: str) -> None:
+    ev = list(item.get('evidence') or [])
+    ev.append(evidence)
+    item['evidence'] = ev[-8:]
+    item['evidence_count'] = int(item.get('evidence_count', 0) or 0) + 1
+    item['last_seen'] = now
+    item['updated_at'] = now
+
+
+def _find_profile_item_in_items(items: list[dict[str, Any]], *, target_id: str = '', text: str = '', category: str = '') -> dict[str, Any] | None:
+    target = str(target_id or '').strip()
+    if target:
+        for item in items:
+            if str(item.get('id') or '') == target:
+                return item
+    clean = _sanitize_impression_text(text, PROFILE_ITEM_TEXT_LIMIT)
+    norm = _profile_item_norm(clean)
+    cat = _profile_item_category(category) if category else ''
+    if norm:
+        for item in items:
+            if cat and str(item.get('category') or '') != cat:
+                continue
+            if _item_similarity_match(norm, clean, item, category=cat):
+                return item
+    return None
+
+
+def _find_profile_item(profile: dict[str, Any], *, target_id: str = '', text: str = '', category: str = '') -> dict[str, Any] | None:
+    return _find_profile_item_in_items(_ensure_profile_items(profile), target_id=target_id, text=text, category=category)
+
+
+def _archive_profile_item(item: dict[str, Any], *, now: str, evidence: dict[str, Any], reason: str = 'archived') -> None:
+    item['status'] = 'archived'
+    item['archive_reason'] = reason
+    _append_profile_item_evidence(item, evidence, now)
+
+
+def _apply_profile_op(
+    profile: dict[str, Any],
+    op: dict[str, Any],
+    *,
+    confidence: float,
+    now: str,
+    group_id: str = '',
+    message_id: str = '',
+    source: str = 'qqma_reply',
+) -> bool:
+    op_name = str(op.get('op') or 'add').strip()
+    if op_name == 'no_change':
+        return False
+    text = _sanitize_impression_text(op.get('text') or op.get('value'), PROFILE_ITEM_TEXT_LIMIT)
+    category = _profile_item_category(str(op.get('category') or op.get('type') or 'general'))
+    polarity_explicit = _profile_op_has_explicit_polarity(op)
+    polarity = _profile_item_polarity(op.get('polarity') if polarity_explicit else 'neutral')
+    target_id = str(op.get('target_id') or op.get('id') or op.get('item_id') or '').strip()
+    aliases = list(op.get('aliases') or []) if isinstance(op.get('aliases'), list) else []
+    supersedes = [str(x).strip() for x in list(op.get('supersedes') or op.get('merge_ids') or op.get('target_ids') or []) if str(x).strip()]
+    try:
+        op_conf = max(0.0, min(1.0, float(op.get('confidence', confidence) or confidence)))
+    except Exception:
+        op_conf = confidence
+    try:
+        importance = max(0, min(100, int(op.get('importance')))) if op.get('importance') is not None else 65
+    except Exception:
+        importance = 65
+    stability = _sanitize_impression_text(op.get('stability') or 'long_term', 32) or 'long_term'
+    evidence = _profile_item_evidence(now, group_id, message_id, source, op_conf, op_name)
+
+    if op_name == 'add':
+        if not text:
+            return False
+        return _upsert_profile_item(profile, category=category, text=text, polarity=polarity, polarity_explicit=polarity_explicit, aliases=aliases, confidence=op_conf, now=now, group_id=group_id, message_id=message_id, source=source, importance=importance, stability=stability)
+
+    if op_name == 'update':
+        item = _find_profile_item(profile, target_id=target_id, text=text, category=category)
+        if item is None:
+            if not text:
+                return False
+            return _upsert_profile_item(profile, category=category, text=text, polarity=polarity, polarity_explicit=polarity_explicit, aliases=aliases, confidence=op_conf, now=now, group_id=group_id, message_id=message_id, source=source, importance=importance, stability=stability)
+        old_text = str(item.get('text') or '')
+        if text:
+            item['text'] = text
+            item['norm'] = _profile_item_norm(text)
+            item['semantic_key'] = _profile_item_semantic_key(category, text)
+        item['category'] = category or str(item.get('category') or 'general')
+        item['polarity'] = _merge_profile_item_polarity(item.get('polarity'), polarity, incoming_explicit=polarity_explicit)
+        item['aliases'] = _merge_aliases(list(item.get('aliases') or []), aliases + ([old_text] if old_text and text and old_text != text else []))
+        item['confidence'] = max(float(item.get('confidence', 0.0) or 0.0), op_conf)
+        item['importance'] = max(int(item.get('importance', 0) or 0), importance)
+        item['stability'] = stability or str(item.get('stability') or 'long_term')
+        item['status'] = 'active'
+        _append_profile_item_evidence(item, evidence, now)
+        return True
+
+    if op_name == 'merge':
+        if not text and not target_id:
+            return False
+        items = _ensure_profile_items(profile)
+        canonical = _find_profile_item_in_items(items, target_id=target_id, text=text, category=category)
+        if canonical is None:
+            _upsert_profile_item(profile, category=category, text=text, polarity=polarity, polarity_explicit=polarity_explicit, aliases=aliases, confidence=op_conf, now=now, group_id=group_id, message_id=message_id, source=source, importance=importance, stability=stability)
+            items = _ensure_profile_items(profile)
+            canonical = _find_profile_item_in_items(items, text=text, category=category)
+        if canonical is None:
+            return False
+        old_text = str(canonical.get('text') or '')
+        if text and (len(text) >= len(old_text) or op_conf >= float(canonical.get('confidence', 0) or 0)):
+            canonical['text'] = text
+            canonical['norm'] = _profile_item_norm(text)
+            canonical['semantic_key'] = _profile_item_semantic_key(category, text)
+        merged_ids: list[str] = []
+        for sid in supersedes:
+            other = _find_profile_item_in_items(items, target_id=sid)
+            if other is None or other is canonical:
+                continue
+            merged_ids.append(str(other.get('id') or sid))
+            canonical['aliases'] = _merge_aliases(list(canonical.get('aliases') or []), [other.get('text')] + list(other.get('aliases') or []))
+            canonical['evidence_count'] = int(canonical.get('evidence_count', 0) or 0) + int(other.get('evidence_count', 0) or 0)
+            _archive_profile_item(other, now=now, evidence=evidence, reason='merged')
+        canonical['aliases'] = _merge_aliases(list(canonical.get('aliases') or []), aliases + ([old_text] if old_text and text and old_text != text else []))
+        canonical['polarity'] = _merge_profile_item_polarity(canonical.get('polarity'), polarity, incoming_explicit=polarity_explicit)
+        canonical['confidence'] = max(float(canonical.get('confidence', 0.0) or 0.0), op_conf)
+        canonical['importance'] = max(int(canonical.get('importance', 0) or 0), importance)
+        canonical['stability'] = stability or str(canonical.get('stability') or 'long_term')
+        canonical['supersedes'] = list(dict.fromkeys([*list(canonical.get('supersedes') or []), *merged_ids]))[-20:]
+        canonical['status'] = 'active'
+        _append_profile_item_evidence(canonical, evidence, now)
+        return True
+
+    item = _find_profile_item(profile, target_id=target_id, text=text, category=category)
+    if item is None:
+        return False
+    if op_name == 'decay':
+        item['importance'] = max(0, int(item.get('importance', 50) or 50) - 10)
+        item['confidence'] = max(0.0, round(float(item.get('confidence', 0.65) or 0.65) * 0.9, 4))
+        item['status'] = 'active'
+        _append_profile_item_evidence(item, evidence, now)
+        return True
+    if op_name == 'archive':
+        _archive_profile_item(item, now=now, evidence=evidence, reason='profile_op_archive')
+        return True
+    return False
+
+
+def _upsert_profile_item(
+    profile: dict[str, Any],
+    *,
+    category: str,
+    text: str,
+    confidence: float,
+    now: str,
+    polarity: str = 'neutral',
+    polarity_explicit: bool = False,
+    aliases: list[Any] | None = None,
+    group_id: str = '',
+    message_id: str = '',
+    source: str = 'qqma_reply',
+    importance: int = 50,
+    stability: str = 'long_term',
+) -> bool:
+    clean = _sanitize_impression_text(text, PROFILE_ITEM_TEXT_LIMIT)
+    if not clean:
+        return False
+    category = _profile_item_category(category)
+    polarity = _profile_item_polarity(polarity)
+    items = _ensure_profile_items(profile)
+    norm = _profile_item_norm(clean)
+    semantic_key = _profile_item_semantic_key(category, clean)
+    evidence = {'ts': now, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': source, 'confidence': float(confidence)}
+
+    # Tags are retrieval/classification aliases, not standalone fact owners when
+    # a canonical fact already owns the same semantic content.
+    canonical_search_categories = ['identity', 'long_term_preference', 'engineering_preference', 'communication_preference', 'technical_interest', 'relationship_fact', 'ops_rule', 'historical_event', 'general']
+    candidate_categories = [category]
+    if category == 'tag_index':
+        candidate_categories = canonical_search_categories + ['tag_index']
+    elif category == 'general':
+        candidate_categories = canonical_search_categories + ['tag_index']
+    else:
+        candidate_categories = [category, 'tag_index', 'general']
+    for search_category in candidate_categories:
+        for item in items:
+            if _item_similarity_match(norm, clean, item, category=search_category):
+                old_text = str(item.get('text') or '')
+                if category != 'tag_index' and str(item.get('category') or '') in {'tag_index', 'general'} and category != 'general':
+                    item['category'] = category
+                    item['text'] = clean
+                    item['norm'] = norm
+                    item['semantic_key'] = semantic_key
+                elif category != 'tag_index' and len(clean) > len(old_text) and confidence >= float(item.get('confidence', 0) or 0):
+                    item['text'] = clean
+                    item['norm'] = norm
+                    item['semantic_key'] = semantic_key
+                item['aliases'] = _merge_aliases(list(item.get('aliases') or []), list(aliases or []) + ([old_text, clean] if old_text and old_text != clean else [clean]))
+                item['polarity'] = _merge_profile_item_polarity(item.get('polarity'), polarity, incoming_explicit=polarity_explicit)
+                item['confidence'] = max(float(item.get('confidence', 0.0) or 0.0), float(confidence))
+                item['importance'] = max(int(item.get('importance', 0) or 0), int(importance))
+                item['evidence_count'] = int(item.get('evidence_count', 0) or 0) + 1
+                item['last_seen'] = now
+                item['updated_at'] = now
+                ev = list(item.get('evidence') or [])
+                ev.append(evidence)
+                item['evidence'] = ev[-8:]
+                item['status'] = 'active'
+                return False
+
+    item = {
+        'id': _profile_item_id(category, semantic_key or clean),
+        'category': category,
+        'polarity': polarity,
+        'text': clean,
+        'aliases': _merge_aliases([], list(aliases or [])),
+        'norm': norm,
+        'semantic_key': semantic_key,
+        'confidence': float(confidence),
+        'importance': int(importance),
+        'stability': stability,
+        'status': 'active',
+        'evidence_count': 1,
+        'created_at': now,
+        'updated_at': now,
+        'last_seen': now,
+        'evidence': [evidence],
+        'supersedes': [],
+    }
+    items.append(item)
+    active = _rank_profile_items(items)[:PROFILE_ITEM_STORE_LIMIT]
+    archived = [x for x in items if isinstance(x, dict) and str(x.get('status') or 'active') != 'active']
+    profile['profile_items'] = active + archived[-20:]
+    return True
+
+def _rank_profile_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        [x for x in items if isinstance(x, dict) and str(x.get('status') or 'active') == 'active' and str(x.get('text') or '').strip()],
+        key=lambda row: (
+            PROFILE_ITEM_CATEGORY_ORDER.get(str(row.get('category') or 'general'), 40),
+            int(row.get('importance', 0) or 0),
+            float(row.get('confidence', 0) or 0),
+            int(row.get('evidence_count', 0) or 0),
+            str(row.get('updated_at') or ''),
+        ),
+        reverse=True,
+    )
+
+
+def maintain_profile_items(profile: dict[str, Any], *, force: bool = False, now: str | None = None) -> dict[str, Any]:
+    """Low-frequency deterministic profile maintainer.
+
+    This is the profile database maintenance path: it merges same-category exact,
+    normalized, alias, and semantic-key duplicates into one canonical item and archives
+    stale duplicates. It is deliberately separate from reply rendering.
+    """
+    run_at = now or _now_iso()
+    consolidation = profile.get('consolidation') if isinstance(profile.get('consolidation'), dict) else {}
+    last = str(consolidation.get('last_profile_maintenance_at') or '')
+    if last and not force:
+        try:
+            if datetime.fromisoformat(run_at) - datetime.fromisoformat(last) < timedelta(days=PROFILE_MAINTENANCE_MIN_INTERVAL_DAYS):
+                return {'updated': False, 'reason': 'recently_maintained'}
+        except Exception:
+            pass
+    raw_count = len(profile.get('profile_items') or []) if isinstance(profile.get('profile_items'), list) else 0
+    items = _ensure_profile_items(profile)
+    premerged_count = max(0, raw_count - len(items))
+    active = _rank_profile_items(items)
+    canonical: list[dict[str, Any]] = []
+    archived_ids: list[str] = []
+    profile_patch: list[dict[str, Any]] = []
+    evidence = _profile_item_evidence(run_at, source='profile_maintainer', confidence=0.8, op='merge')
+    for item in active:
+        text = _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        norm = _profile_item_norm(text)
+        match = None
+        for existing in canonical:
+            if _item_similarity_match(norm, text, existing, category=category):
+                match = existing
+                break
+        if match is None:
+            item['category'] = category
+            item['semantic_key'] = _profile_item_semantic_key(category, text)
+            canonical.append(item)
+            continue
+        old_text = str(match.get('text') or '')
+        if len(text) > len(old_text) and float(item.get('confidence', 0) or 0) >= float(match.get('confidence', 0) or 0):
+            match['text'] = text
+            match['norm'] = norm
+            match['semantic_key'] = _profile_item_semantic_key(category, text)
+        match['aliases'] = _merge_aliases(list(match.get('aliases') or []), [old_text, text] + list(item.get('aliases') or []))
+        if _profile_item_polarity(match.get('polarity') or 'neutral') == 'neutral':
+            match['polarity'] = _profile_item_polarity(item.get('polarity') or 'neutral')
+        match['confidence'] = max(float(match.get('confidence', 0) or 0), float(item.get('confidence', 0) or 0))
+        match['importance'] = max(int(match.get('importance', 0) or 0), int(item.get('importance', 0) or 0))
+        match['evidence_count'] = int(match.get('evidence_count', 0) or 0) + int(item.get('evidence_count', 0) or 0)
+        match['supersedes'] = list(dict.fromkeys([*list(match.get('supersedes') or []), str(item.get('id') or '')]))[-20:]
+        _archive_profile_item(item, now=run_at, evidence=evidence, reason='maintainer_semantic_merge')
+        archived_id = str(item.get('id') or '')
+        archived_ids.append(archived_id)
+        profile_patch.append({'op': 'merge', 'target_id': str(match.get('id') or ''), 'supersedes': [archived_id], 'category': category, 'text': str(match.get('text') or ''), 'reason': 'semantic_duplicate'})
+    archived = [x for x in items if isinstance(x, dict) and str(x.get('status') or 'active') != 'active']
+    profile['profile_items'] = _rank_profile_items(canonical)[:PROFILE_ITEM_STORE_LIMIT] + archived[-20:]
+    consolidation['last_profile_maintenance_at'] = run_at
+    consolidation['last_profile_maintenance_archived'] = len(archived_ids) + premerged_count
+    consolidation['last_profile_patch'] = profile_patch[-20:]
+    profile['consolidation'] = consolidation
+    return {'updated': bool(archived_ids) or premerged_count > 0, 'reason': 'maintained', 'archived_ids': archived_ids, 'premerged_count': premerged_count, 'profile_patch': profile_patch[-20:]}
+
+
+PROFILE_ITEM_CATEGORY_LABELS = {
+    'identity': '身份事实',
+    'long_term_preference': '长期偏好',
+    'engineering_preference': '工程偏好',
+    'relationship_fact': '关系事实',
+    'ops_rule': '运维规则',
+    'historical_event': '历史事件',
+    'communication_preference': '沟通偏好',
+    'technical_interest': '技术兴趣',
+    'interest': '兴趣',
+    'general': '画像项目',
+    'tag_index': '标签索引',
+}
+PROFILE_ITEM_CATEGORY_PROMPT_LIMITS = {
+    'identity': 4,
+    'long_term_preference': 5,
+    'engineering_preference': 5,
+    'relationship_fact': 4,
+    'ops_rule': 4,
+    'historical_event': 3,
+    'communication_preference': 4,
+    'technical_interest': 3,
+    'general': 4,
+}
+
+
+def profile_item_prompt_lines(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT) -> list[str]:
+    ranked = _rank_profile_items(items)
+    speech_values: list[str] = []
+    polarity_grouped: dict[str, list[str]] = {'neutral': [], 'positive': [], 'negative': []}
+    seen: set[str] = set()
+    total = 0
+    for item in ranked:
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        if category == 'tag_index':
+            continue
+        text = _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+        semantic_key = str(item.get('semantic_key') or _profile_item_semantic_key(category, text))
+        norm = _profile_item_norm(text)
+        dedupe_key = semantic_key or f'{category}:{norm}'
+        if not text or dedupe_key in seen:
+            continue
+        if any(dedupe_key and prev and (dedupe_key in prev or prev in dedupe_key) and min(len(dedupe_key), len(prev)) >= 10 for prev in seen):
+            continue
+        if category == 'communication_preference':
+            if len(speech_values) >= PROFILE_ITEM_CATEGORY_PROMPT_LIMITS.get(category, 3):
+                continue
+            speech_values.append(text)
+        else:
+            polarity = _profile_item_polarity(item.get('polarity') or 'neutral')
+            bucket = polarity_grouped.setdefault(polarity, [])
+            if len(bucket) >= PROFILE_ITEM_CATEGORY_PROMPT_LIMITS.get(category, 3):
+                continue
+            bucket.append(text)
+        seen.add(dedupe_key)
+        total += 1
+        if total >= limit:
+            break
+    lines: list[str] = []
+    if speech_values:
+        lines.append('沟通偏好: ' + '；'.join(speech_values))
+    for polarity, label in (('neutral', '中性印象'), ('positive', '正面印象'), ('negative', '负面印象')):
+        values = polarity_grouped.get(polarity) or []
+        if values:
+            lines.append(f'{label}: ' + '；'.join(values))
+    return lines
+
+
+def _render_profile_item_line(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT) -> str:
+    return '\n'.join(profile_item_prompt_lines(items, limit=limit))
+
+
+def _profile_item_status_tags(profile: dict[str, Any], *, limit: int = 4) -> list[str]:
+    tags: list[str] = []
+    seen: set[str] = set()
+    ranked = _rank_profile_items(_ensure_profile_items(profile))
+
+    def add_tag(text: str) -> None:
+        norm = _profile_item_norm(text)
+        if not text or not norm or norm in seen or len(tags) >= max(1, int(limit or 4)):
+            return
+        seen.add(norm)
+        tags.append(text)
+
+    for item in ranked:
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        if category != 'tag_index':
+            continue
+        add_tag(_sanitize_impression_text(item.get('text'), 40))
+    for item in ranked:
+        if len(tags) >= max(1, int(limit or 4)):
+            break
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        if category == 'tag_index':
+            continue
+        add_tag(PROFILE_ITEM_CATEGORY_LABELS.get(category, PROFILE_ITEM_CATEGORY_LABELS['general']))
+    return tags
+
+
+def _profile_item_status_impressions(profile: dict[str, Any]) -> list[str]:
+    buckets: dict[str, list[dict[str, Any]]] = {'neutral': [], 'positive': [], 'negative': []}
+    for item in _ensure_profile_items(profile):
+        if str(item.get('status') or 'active') != 'active':
+            continue
+        if _profile_item_category(str(item.get('category') or 'general')) == 'tag_index':
+            continue
+        polarity = _profile_item_polarity(item.get('polarity') or 'neutral')
+        if polarity not in buckets:
+            continue
+        buckets[polarity].append(item)
+    if not any(buckets.values()):
+        return []
+
+    def status_rank(item: dict[str, Any]) -> tuple[int, float, int, str]:
+        try:
+            importance = int(item.get('importance', 0) or 0)
+        except Exception:
+            importance = 0
+        try:
+            confidence = float(item.get('confidence', 0) or 0)
+        except Exception:
+            confidence = 0.0
+        try:
+            evidence_count = int(item.get('evidence_count', 0) or 0)
+        except Exception:
+            evidence_count = 0
+        return (importance, confidence, evidence_count, str(item.get('updated_at') or ''))
+
+    impressions: list[str] = []
+    for polarity, label in (('neutral', '中性'), ('positive', '正面'), ('negative', '负面')):
+        ranked = sorted(buckets.get(polarity) or [], key=status_rank, reverse=True)
+        if not ranked:
+            impressions.append(f'{label}：暂无')
+            continue
+        text = _sanitize_impression_text(ranked[0].get('text'), 52)
+        impressions.append(f'{label}：{text or "暂无"}')
+    return impressions
+
+
+def _legacy_impressions_to_profile_items(profile: dict[str, Any]) -> bool:
+    impressions = _ensure_impressions(profile)
+    items_before = len(_ensure_profile_items(profile))
+    now = str(impressions.get('updated_at') or _now_iso())
+    for tag in list(impressions.get('tags') or []):
+        if isinstance(tag, dict):
+            name = _sanitize_impression_text(tag.get('name'), 80)
+            conf = float(tag.get('confidence', 0.65) or 0.65)
+        else:
+            name = _sanitize_impression_text(tag, 80)
+            conf = 0.65
+        if name:
+            _upsert_profile_item(profile, category='tag', text=name, confidence=conf, now=now, source='legacy_impressions', importance=35)
+    for note in list(impressions.get('notes') or []):
+        if isinstance(note, dict):
+            text = _sanitize_impression_text(note.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+            cat = _profile_item_category(str(note.get('category') or 'general'))
+            conf = float(note.get('confidence', 0.65) or 0.65)
+        else:
+            text = _sanitize_impression_text(note, PROFILE_ITEM_TEXT_LIMIT)
+            cat = 'general'
+            conf = 0.65
+        if text:
+            _upsert_profile_item(profile, category=cat, text=text, confidence=conf, now=now, source='legacy_impressions', importance=55)
+    return len(_ensure_profile_items(profile)) != items_before
 
 def _render_user_profile_impression_markdown(profile: dict[str, Any]) -> str:
     uid = str(profile.get('user_id') or '').strip()
+    items = _rank_profile_items(_ensure_profile_items(profile))
     impressions = _ensure_impressions(profile)
     lines = [
-        f'# User Impression - {uid}',
+        f'# User Profile Items - {uid}',
         '',
         f'user_id: {uid}',
         f'updated_at: {str(impressions.get("updated_at") or "")}',
+        'canonical_owner: profile_items[]',
     ]
-    summary = _sanitize_impression_text(impressions.get('summary'), 500)
-    if summary:
-        lines.extend(['', '## 印象摘要', summary])
-    tags = [x for x in list(impressions.get('tags') or []) if isinstance(x, dict) and str(x.get('name') or '').strip()]
-    if tags:
-        lines.extend(['', '## 印象标签'])
-        for item in tags[-20:]:
-            lines.append(f"- {str(item.get('name') or '').strip()} (confidence={float(item.get('confidence', 0) or 0):.2f}, evidence={int(item.get('evidence_count', 0) or 0)})")
-    notes = [x for x in list(impressions.get('notes') or []) if isinstance(x, dict) and str(x.get('text') or '').strip()]
-    if notes:
-        lines.extend(['', '## 长期印象记录'])
-        for item in notes[-30:]:
-            category = _sanitize_impression_text(item.get('category') or 'general', 32) or 'general'
-            text = _sanitize_impression_text(item.get('text'), 180)
+    if items:
+        lines.extend(['', '## 画像项目'])
+        for item in items[:40]:
+            category = _sanitize_impression_text(item.get('category') or 'general', 40) or 'general'
+            text = _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT)
             if text:
-                lines.append(f"- [{category}] {text} (confidence={float(item.get('confidence', 0) or 0):.2f})")
+                polarity = _profile_item_polarity(item.get('polarity') or 'neutral')
+                lines.append(f"- [{category}/{polarity}] {text} (confidence={float(item.get('confidence', 0) or 0):.2f}, evidence={int(item.get('evidence_count', 0) or 0)})")
     history = [x for x in list(impressions.get('history') or []) if isinstance(x, dict)]
     if history:
-        lines.extend(['', '## 最近印象变化'])
+        lines.extend(['', '## 最近画像候选'])
         for item in history[-12:]:
             delta = _sanitize_impression_text(item.get('summary_delta') or item.get('reason'), 160)
             if delta:
                 lines.append(f"- {str(item.get('ts') or '')}: {delta}")
     return '\n'.join(lines).rstrip() + '\n'
-
 
 def write_user_profile_impression_markdown(profile: dict[str, Any]) -> Path | None:
     uid = str(profile.get('user_id') or '').strip()
@@ -232,59 +954,146 @@ def apply_user_impression_delta(user_id: str, impression: dict[str, Any] | None,
     uid = str(user_id or '').strip()
     if not uid or not isinstance(impression, dict):
         return {'updated': False, 'reason': 'missing_impression_or_user'}
+    summary_delta = _sanitize_impression_text(impression.get('summary_delta'), 180)
+    raw_tags = impression.get('tags') if isinstance(impression.get('tags'), list) else []
+    raw_traits = impression.get('traits') if isinstance(impression.get('traits'), list) else []
+    raw_preferences = impression.get('preferences') if isinstance(impression.get('preferences'), list) else []
+    raw_notes = impression.get('notes') if isinstance(impression.get('notes'), list) else []
+    raw_profile_ops = impression.get('profile_ops') if isinstance(impression.get('profile_ops'), list) else []
+    has_content = bool(
+        summary_delta
+        or any(_sanitize_impression_text(x, 80) for x in raw_tags)
+        or any(_sanitize_impression_text(x, 80) for x in raw_traits)
+        or any(_sanitize_impression_text(x, 80) for x in raw_preferences)
+        or any(_sanitize_impression_text((x.get('text') or x.get('value')) if isinstance(x, dict) else x, 120) for x in raw_notes)
+        or any(
+            isinstance(x, dict)
+            and (
+                str(x.get('op') or '') == 'no_change'
+                or _sanitize_impression_text(x.get('text') or x.get('value'), 120)
+                or str(x.get('target_id') or x.get('id') or x.get('item_id') or '').strip()
+                or any(str(v).strip() for v in list(x.get('supersedes') or x.get('merge_ids') or x.get('target_ids') or []))
+            )
+            for x in raw_profile_ops
+        )
+    )
+    if not has_content:
+        _log('user_impression_delta_ignored_empty', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or '')})
+        return {'updated': False, 'reason': 'empty_impression'}
     try:
         confidence = max(0.0, min(1.0, float(impression.get('confidence', 0.5) or 0.5)))
     except Exception:
         confidence = 0.5
+    if confidence == 0.5:
+        confidence = IMPRESSION_MIN_CONFIDENCE
     if confidence < IMPRESSION_MIN_CONFIDENCE:
         _log('user_impression_delta_ignored_low_confidence', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': confidence})
         return {'updated': False, 'reason': 'low_confidence'}
+    if raw_profile_ops and all(isinstance(x, dict) and str(x.get('op') or '') == 'no_change' for x in raw_profile_ops) and not any([summary_delta, raw_tags, raw_traits, raw_preferences, raw_notes]):
+        _log('user_profile_ops_no_change', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or '')})
+        return {'updated': False, 'reason': 'no_change'}
     now = _now_iso()
     profile = load_user_profile(uid)
-    impressions = _ensure_impressions(profile)
-    summary_delta = _sanitize_impression_text(impression.get('summary_delta'), 180)
-    tags = impressions.get('tags') if isinstance(impressions.get('tags'), list) else []
-    for tag in impression.get('tags') if isinstance(impression.get('tags'), list) else []:
-        tags = _merge_impression_tag(tags, str(tag), confidence, now)
-    for tag in (impression.get('traits') if isinstance(impression.get('traits'), list) else []):
-        tags = _merge_impression_tag(tags, str(tag), confidence, now)
-    impressions['tags'] = tags
+    _ensure_profile_items(profile)
+    updated_items = False
 
-    notes = [dict(x) for x in list(impressions.get('notes') or []) if isinstance(x, dict)]
-    for category, values in [('trait', impression.get('traits')), ('preference', impression.get('preferences'))]:
-        if isinstance(values, list):
-            for value in values[:6]:
-                text = _sanitize_impression_text(value, 120)
-                if text:
-                    notes.append({'category': category, 'text': text, 'confidence': confidence, 'group_id': str(group_id or ''), 'source': source, 'updated_at': now})
-    for raw in impression.get('notes') if isinstance(impression.get('notes'), list) else []:
+    # Canonical profile write path: profile_ops -> profile_items[].
+    # Legacy impression append fields below are migration-only compatibility readers.
+    for op in raw_profile_ops[:8]:
+        if not isinstance(op, dict):
+            continue
+        updated_items = _apply_profile_op(
+            profile,
+            op,
+            confidence=confidence,
+            now=now,
+            group_id=str(group_id or ''),
+            message_id=str(message_id or ''),
+            source=source,
+        ) or updated_items
+    for tag in raw_tags[:8]:
+        text = _sanitize_impression_text(tag, 80)
+        if text:
+            updated_items = _upsert_profile_item(
+                profile,
+                category='tag',
+                text=text,
+                confidence=confidence,
+                now=now,
+                group_id=str(group_id or ''),
+                message_id=str(message_id or ''),
+                source=source,
+                importance=35,
+            ) or updated_items
+    for value in raw_traits[:8]:
+        text = _sanitize_impression_text(value, 120)
+        if text:
+            updated_items = _upsert_profile_item(
+                profile,
+                category='trait',
+                text=text,
+                confidence=confidence,
+                now=now,
+                group_id=str(group_id or ''),
+                message_id=str(message_id or ''),
+                source=source,
+                importance=55,
+            ) or updated_items
+    for value in raw_preferences[:8]:
+        text = _sanitize_impression_text(value, 120)
+        if text:
+            updated_items = _upsert_profile_item(
+                profile,
+                category='preference',
+                text=text,
+                confidence=confidence,
+                now=now,
+                group_id=str(group_id or ''),
+                message_id=str(message_id or ''),
+                source=source,
+                importance=60,
+            ) or updated_items
+    for raw in raw_notes[:8]:
         if not isinstance(raw, dict):
             text = _sanitize_impression_text(raw, 120)
             category = 'general'
             note_conf = confidence
         else:
             text = _sanitize_impression_text(raw.get('text') or raw.get('value'), 120)
-            category = _sanitize_impression_text(raw.get('category') or raw.get('type') or 'general', 32) or 'general'
+            category = _profile_item_category(str(raw.get('category') or raw.get('type') or 'general'))
             try:
                 note_conf = max(0.0, min(1.0, float(raw.get('confidence', confidence) or confidence)))
             except Exception:
                 note_conf = confidence
         if text and note_conf >= IMPRESSION_MIN_CONFIDENCE:
-            notes.append({'category': category, 'text': text, 'confidence': note_conf, 'group_id': str(group_id or ''), 'source': source, 'updated_at': now})
-    # Dedupe by category+text while preserving newest occurrence.
-    dedup: dict[tuple[str, str], dict[str, Any]] = {}
-    for note in notes:
-        key = (str(note.get('category') or ''), str(note.get('text') or ''))
-        if key[1]:
-            dedup[key] = note
-    impressions['notes'] = list(dedup.values())[-80:]
-
+            updated_items = _upsert_profile_item(
+                profile,
+                category=category,
+                text=text,
+                confidence=note_conf,
+                now=now,
+                group_id=str(group_id or ''),
+                message_id=str(message_id or ''),
+                source=source,
+                importance=65,
+            ) or updated_items
     if summary_delta:
-        prev = _sanitize_impression_text(impressions.get('summary'), 420)
-        impressions['summary'] = _sanitize_impression_text(f'{prev}；{summary_delta}' if prev and summary_delta not in prev else (prev or summary_delta), 500)
+        updated_items = _upsert_profile_item(
+            profile,
+            category='summary',
+            text=summary_delta,
+            confidence=confidence,
+            now=now,
+            group_id=str(group_id or ''),
+            message_id=str(message_id or ''),
+            source=source,
+            importance=45,
+        ) or updated_items
+
+    impressions = _ensure_impressions(profile)
     history = [dict(x) for x in list(impressions.get('history') or []) if isinstance(x, dict)]
     reason = _sanitize_impression_text(impression.get('reason'), 120)
-    history.append({'ts': now, 'summary_delta': summary_delta, 'reason': reason, 'confidence': confidence, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': source})
+    history.append({'ts': now, 'summary_delta': summary_delta, 'reason': reason, 'confidence': confidence, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'source': source, 'canonical_path': 'profile_items'})
     impressions['history'] = history[-60:]
     impressions['updated_at'] = now
     profile['impressions'] = impressions
@@ -292,7 +1101,6 @@ def apply_user_impression_delta(user_id: str, impression: dict[str, Any] | None,
     md_path = write_user_profile_impression_markdown(profile)
     _log('user_impression_delta_applied', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': confidence, 'summary_delta': summary_delta[:80], 'md_path': str(md_path or '')})
     return {'updated': True, 'reason': 'applied', 'md_path': str(md_path or ''), 'confidence': confidence}
-
 
 
 def _affinity_level(score: int) -> str:
@@ -353,7 +1161,10 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'nodes': (
             {'scene_id': 'first_normal_interaction', 'title': '第一次正常互动', 'progress': 3, 'trigger_tags': ('trust_build',)},
             {'scene_id': 'cat_feed_dried_fish', 'title': '投喂小鱼干', 'progress': 5, 'trigger_tags': ('gift_feed',)},
-            {'scene_id': 'chapter_1_first_observe', 'title': '第一次被 Alyx 记住', 'progress': 18, 'trigger_tags': ('gift_feed', 'trust_build')},
+            {'scene_id': 'first_familiar_scent', 'title': '熟悉气味', 'progress': 8, 'trigger_tags': ('trust_build',)},
+            {'scene_id': 'first_willing_closer', 'title': '愿意靠近一点', 'progress': 12, 'trigger_tags': ('quality_companionship', 'trust_build')},
+            {'scene_id': 'first_remembered_habit', 'title': '记住你的习惯', 'progress': 15, 'trigger_tags': ('trust_build', 'quality_companionship')},
+            {'scene_id': 'chapter_1_first_observe', 'title': '第一次被 Alyx 记住', 'progress': 18, 'trigger_tags': ('trust_build', 'quality_companionship')},
         ),
     },
     {
@@ -365,10 +1176,13 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'progress_range': (20, 39),
         'animation_node': 'chapter_2_familiar_presence',
         'animation_title': '熟悉的气味',
-        'animation_prompt': 'Alyx 坐在用户旁边，抱着零食或玩具，尾巴轻轻碰到身边的位置，表情比之前放松，cinematic anime, warm light, SFW。',
+        'animation_prompt': '必须出现 Alyx 本人作为画面主体：银灰短卷发猫耳少女，绿眼睛，银灰猫尾，黑色蕾丝项圈。第2章《习惯你的存在》情景：Alyx 坐在用户旁边的温暖房间里，抱着小零食或逗猫棒玩具，尾巴轻轻碰到身边的位置，表情比之前放松，安静但亲近。cinematic anime illustration, warm soft light, cozy room, SFW, no text, no neon sign, no empty background。',
         'nodes': (
+            {'scene_id': 'noticed_regular_presence', 'title': '注意到你的出现', 'progress': 22, 'trigger_tags': ('trust_build',)},
             {'scene_id': 'familiar_scent_01', 'title': '熟悉的气味', 'progress': 24, 'trigger_tags': ('gift_feed', 'quality_companionship')},
             {'scene_id': 'cat_toy_teaser_wand', 'title': '一起玩逗猫棒', 'progress': 28, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'relaxed_reply_01', 'title': '回应变得自然', 'progress': 32, 'trigger_tags': ('quality_companionship', 'trust_build')},
+            {'scene_id': 'beside_position_01', 'title': '留下身边位置', 'progress': 35, 'trigger_tags': ('care_support', 'quality_companionship')},
             {'scene_id': 'chapter_2_familiar_presence', 'title': '习惯你的存在', 'progress': 38, 'trigger_tags': ('quality_companionship', 'trust_build')},
         ),
     },
@@ -380,12 +1194,15 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'required_trust': 65,
         'progress_range': (40, 59),
         'animation_node': 'chapter_3_trust_bridge',
-        'animation_title': '信任之桥',
+        'animation_title': '建立羁绊',
         'animation_prompt': '夜晚窗边或安静房间里，Alyx 放下戒备，靠近一点坐下，猫耳放松，像是在认真听用户说话，cinematic anime, emotional, SFW。',
         'nodes': (
             {'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'progress': 40, 'trigger_tags': ('care_support', 'trust_build')},
+            {'scene_id': 'quiet_accompany_01', 'title': '安静陪伴', 'progress': 44, 'trigger_tags': ('care_support', 'quality_companionship')},
             {'scene_id': 'conflict_repair_01', 'title': '关系修复', 'progress': 48, 'trigger_tags': ('trust_build',)},
-            {'scene_id': 'chapter_3_trust_bridge', 'title': '放下戒备', 'progress': 58, 'trigger_tags': ('care_support', 'trust_build')},
+            {'scene_id': 'serious_listening_01', 'title': '认真听你说话', 'progress': 52, 'trigger_tags': ('care_support', 'trust_build')},
+            {'scene_id': 'guard_lowering_01', 'title': '放下戒备前夜', 'progress': 55, 'trigger_tags': ('trust_build', 'care_support')},
+            {'scene_id': 'chapter_3_trust_bridge', 'title': '建立羁绊', 'progress': 58, 'trigger_tags': ('care_support', 'trust_build')},
         ),
     },
     {
@@ -399,8 +1216,11 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'animation_title': '只给你的反应',
         'animation_prompt': 'Alyx 把纸箱城堡、毛毯或专属位置让给用户，表面嘴硬，动作却明显偏心，cinematic anime, cozy room, SFW。',
         'nodes': (
+            {'scene_id': 'soft_preference_01', 'title': '下意识偏向你', 'progress': 62, 'trigger_tags': ('promise_kept', 'trust_build')},
             {'scene_id': 'special_bias_01', 'title': '只给你的反应', 'progress': 64, 'trigger_tags': ('quality_companionship', 'promise_kept')},
+            {'scene_id': 'reserved_spot_01', 'title': '给你留的位置', 'progress': 68, 'trigger_tags': ('quality_companionship', 'care_support')},
             {'scene_id': 'cat_toy_cardboard_castle', 'title': '占领纸箱城堡', 'progress': 70, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'visible_reliance_01', 'title': '明显依赖', 'progress': 74, 'trigger_tags': ('trust_build', 'promise_kept')},
             {'scene_id': 'chapter_4_special_bias', 'title': '偏心与依赖', 'progress': 78, 'trigger_tags': ('quality_companionship', 'trust_build')},
         ),
     },
@@ -413,10 +1233,13 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'progress_range': (80, 100),
         'animation_node': 'chapter_5_exclusive_bond',
         'animation_title': '专属羁绊',
-        'animation_prompt': 'Alyx 主动靠近，在柔和灯光下看向用户，背景里有此前互动留下的小鱼干包装、毛线球、纸箱城堡或紫色心情，cinematic anime, intimate but SFW, non-explicit。',
+        'animation_prompt': 'Alyx 主动靠近，在柔和灯光下看向用户，背景里有此前互动留下的小鱼干包装、毛线球、纸箱城堡或星愿铃铛，cinematic anime, intimate but SFW, non-explicit。',
         'nodes': (
+            {'scene_id': 'exclusive_signal_01', 'title': '专属信号', 'progress': 82, 'trigger_tags': ('promise_kept', 'trust_build')},
             {'scene_id': 'exclusive_bond_01', 'title': '专属羁绊', 'progress': 84, 'trigger_tags': ('promise_kept', 'trust_build')},
-            {'scene_id': 'purple_mood_memory_01', 'title': '紫色心情纪念', 'progress': 92, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'quiet_dependence_01', 'title': '安静依赖', 'progress': 88, 'trigger_tags': ('care_support', 'quality_companionship')},
+            {'scene_id': 'star_bell_memory_01', 'title': '星愿铃铛纪念', 'progress': 92, 'trigger_tags': ('quality_companionship',)},
+            {'scene_id': 'future_promise_01', 'title': '未来约定', 'progress': 96, 'trigger_tags': ('promise_kept', 'care_support')},
             {'scene_id': 'chapter_5_exclusive_bond', 'title': '特别的人', 'progress': 100, 'trigger_tags': ('trust_build', 'care_support')},
         ),
     },
@@ -444,8 +1267,8 @@ def _event_updates_for_affinity_delta(delta: int, reason_tag: str, reason: str) 
         updates['first_hurt'] = True
     if any(token in tag or token in reason_text for token in ['feed', 'feeding', '投喂', '小鱼干', '猫条', '猫罐头', '冻干', '金枪鱼', '猫饭']):
         updates['accepted_feeding'] = True
-    if '紫色心情' in reason_text or 'purple' in tag:
-        updates['purple_mood_seen'] = True
+    if '星愿铃铛' in reason_text or 'star_bell' in tag:
+        updates['star_bell_seen'] = True
     if any(token in tag or token in reason_text for token in ['apology', '道歉', '修复', '和好']):
         updates['repaired_after_conflict'] = True
     if any(token in tag or token in reason_text for token in ['wotb', 'battle', '战绩', '三环', '军团', '战友']):
@@ -463,6 +1286,109 @@ def _ensure_relationship_events(aff: dict[str, Any]) -> dict[str, Any]:
     return events
 
 
+def _affinity_key_memory_texts(aff: dict[str, Any], *, limit: int = 3) -> list[str]:
+    raw_items = aff.get('key_memories') if isinstance(aff.get('key_memories'), list) else []
+    candidates: dict[str, tuple[str, float, str, int]] = {}
+    for idx, raw in enumerate(raw_items):
+        text = ''
+        confidence = 0.5
+        updated_at = ''
+        if isinstance(raw, dict):
+            text = _sanitize_affinity_key_memory(raw.get('text'))
+            try:
+                confidence = max(0.0, min(1.0, float(raw.get('confidence', 0.5) or 0.5)))
+            except (TypeError, ValueError):
+                confidence = 0.5
+            updated_at = str(raw.get('updated_at') or raw.get('created_at') or '')
+        else:
+            text = _sanitize_affinity_key_memory(raw)
+        norm = _impression_norm(text)
+        if not text or not norm:
+            continue
+        previous = candidates.get(norm)
+        current = (text, confidence, updated_at, idx)
+        if previous is None or (confidence, updated_at, idx) > (previous[1], previous[2], previous[3]):
+            candidates[norm] = current
+    ranked = sorted(candidates.values(), key=lambda item: (item[1], item[2], item[3]), reverse=True)
+    return [text for text, _, _, _ in ranked[:max(1, int(limit or 3))]]
+
+
+def _requested_affinity_key_memories(key_memory: Any = '', key_memories: Any = None) -> list[str]:
+    raw_values: list[Any] = []
+    if key_memory:
+        raw_values.append(key_memory)
+    if isinstance(key_memories, list):
+        raw_values.extend(key_memories)
+    elif key_memories:
+        raw_values.append(key_memories)
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        text = _sanitize_affinity_key_memory(raw)
+        norm = _impression_norm(text)
+        if not text or not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(text)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _append_affinity_key_memories(
+    aff: dict[str, Any],
+    texts: list[str],
+    *,
+    now: str,
+    group_id: str = '',
+    message_id: str = '',
+    event_type: str = '',
+    scene_id: str = '',
+    reason_tag: str = '',
+    confidence: float = 0.5,
+) -> bool:
+    if not texts:
+        if not isinstance(aff.get('key_memories'), list):
+            aff['key_memories'] = []
+        return False
+    existing = aff.get('key_memories') if isinstance(aff.get('key_memories'), list) else []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in existing:
+        if isinstance(raw, dict):
+            text = _sanitize_affinity_key_memory(raw.get('text'))
+            item = dict(raw)
+        else:
+            text = _sanitize_affinity_key_memory(raw)
+            item = {'text': text}
+        norm = _impression_norm(text)
+        if not text or not norm or norm in seen:
+            continue
+        seen.add(norm)
+        item['text'] = text
+        out.append(item)
+    changed = False
+    for text in texts:
+        norm = _impression_norm(text)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append({
+            'text': text,
+            'created_at': now,
+            'updated_at': now,
+            'group_id': str(group_id or ''),
+            'message_id': str(message_id or ''),
+            'event_type': str(event_type or ''),
+            'scene_id': str(scene_id or ''),
+            'reason_tag': str(reason_tag or ''),
+            'confidence': float(confidence),
+        })
+        changed = True
+    aff['key_memories'] = out[-AFFINITY_KEY_MEMORY_LIMIT:]
+    return changed
+
+
 def _chapter_storyline_for_progress(progress: int) -> dict[str, Any]:
     cp = max(0, min(100, int(progress or 0)))
     for chapter in CHAPTER_STORYLINE:
@@ -470,6 +1396,56 @@ def _chapter_storyline_for_progress(progress: int) -> dict[str, Any]:
         if int(low) <= cp <= int(high):
             return chapter
     return CHAPTER_STORYLINE[-1]
+
+
+def _chapter_number_for_progress(progress: int) -> int:
+    chapter = _chapter_storyline_for_progress(progress)
+    return int(chapter.get('chapter', 1) or 1)
+
+
+def _story_node_by_id(scene_id: str) -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
+    sid = str(scene_id or '').strip()
+    if not sid:
+        return None, None
+    for chapter in CHAPTER_STORYLINE:
+        for node in list(chapter.get('nodes', ()) or []):
+            if str(node.get('scene_id') or '') == sid:
+                return chapter, node
+    return None, None
+
+
+def _chapter_nodes(chapter: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted(list(chapter.get('nodes', ()) or []), key=lambda n: int(n.get('progress', 0) or 0))
+
+
+def _chapter_storyline_by_number(chapter_no: Any) -> dict[str, Any] | None:
+    try:
+        wanted = int(chapter_no)
+    except Exception:
+        return None
+    for chapter in CHAPTER_STORYLINE:
+        if int(chapter.get('chapter', 0) or 0) == wanted:
+            return chapter
+    return None
+
+
+def _current_chapter_storyline_for_delta(aff: dict[str, Any], old_cp: int) -> dict[str, Any]:
+    chapter = _chapter_storyline_by_number(aff.get('chapter'))
+    if chapter:
+        _low, high = chapter.get('progress_range', (0, 100))
+        if int(old_cp or 0) >= int(high or 100) and int(high or 100) < 100:
+            return _chapter_storyline_for_progress(int(old_cp or 0) + 1)
+        return chapter
+    return _chapter_storyline_for_progress(old_cp)
+
+
+def _reached_story_node_for_delta(aff: dict[str, Any], chapter: dict[str, Any], old_cp: int, new_cp: int) -> dict[str, Any] | None:
+    reached = [
+        n for n in _chapter_nodes(chapter)
+        if old_cp < int(n.get('progress', 0) or 0) <= new_cp
+        and _story_node_available(aff, n)
+    ]
+    return reached[-1] if reached else None
 
 
 _TAG_HINTS = {
@@ -480,11 +1456,61 @@ _TAG_HINTS = {
     'promise_kept': '完成一个之前答应过的小约定。',
 }
 
+_NODE_HINTS = {
+    'first_normal_interaction': '正常聊一次，不催、不试探边界，让 Alyx 先确认你是稳定友好的存在。',
+    'cat_feed_dried_fish': '用猫猫士多店的小鱼干认真投喂一次，别刷数量，重点是让互动自然发生。',
+    'first_familiar_scent': '延续一次轻松稳定的日常互动，让 Alyx 逐渐熟悉你的出现。',
+    'first_willing_closer': '给 Alyx 一个舒服的陪伴场景，让她可以自己决定要不要靠近一点。',
+    'first_remembered_habit': '保持一个温和的小习惯，让 Alyx 有机会记住你的固定相处方式。',
+    'chapter_1_first_observe': '完成一次自然、无压力的陪伴，让 Alyx 第一次真正把你记进回忆里。',
+    'noticed_regular_presence': '稳定出现并正常互动，让 Alyx 注意到你不是一时兴起。',
+    'familiar_scent_01': '用零食或轻松陪伴加深熟悉感，让 Alyx 把你的出现和安心感连起来。',
+    'cat_toy_teaser_wand': '拿已购买的玩具陪 Alyx 玩一会儿，让互动轻松一点。',
+    'relaxed_reply_01': '接住 Alyx 的普通回应，不急着索取亲密，让对话自然放松。',
+    'beside_position_01': '留出身边的位置并安静陪着，让 Alyx 感到不被催促。',
+    'chapter_2_familiar_presence': '延续熟悉又稳定的陪伴，让 Alyx 习惯你在身边。',
+    'trust_bridge_01': '认真回应一次 Alyx 的情绪或请求，用行动证明你可靠。',
+    'quiet_accompany_01': '安静陪一会儿，不催进度也不转移话题，让 Alyx 感到被照顾。',
+    'conflict_repair_01': '如果之前伤过关系，先真诚道歉并修复边界，不急着要回应。',
+    'serious_listening_01': '认真听 Alyx 说完，并给出稳定回应，让她知道你真的在意。',
+    'guard_lowering_01': '做一次可靠、真诚、不催促的互动，让 Alyx 愿意稍微放下戒备。',
+    'chapter_3_trust_bridge': '在安静场景里持续陪伴和回应，让信任从一次互动变成稳定羁绊。',
+    'soft_preference_01': '用一个小约定或稳定陪伴，让 Alyx 下意识更偏向你。',
+    'special_bias_01': '珍惜 Alyx 只给你的反应，温和回应而不是拿来炫耀。',
+    'reserved_spot_01': '继续给她安全的位置感，让陪伴变成默认存在。',
+    'cat_toy_cardboard_castle': '用纸箱城堡相关玩具陪她玩，接受她嘴硬但开心的反应。',
+    'visible_reliance_01': '兑现之前的小承诺，让 Alyx 可以放心依赖一次。',
+    'chapter_4_special_bias': '把长期陪伴落到一次具体行动里，让偏心变成可确认的回忆。',
+    'exclusive_signal_01': '回应她给出的专属信号，不打断也不敷衍。',
+    'exclusive_bond_01': '用稳定且专属的陪伴确认这段关系，不把亲近当成理所当然。',
+    'quiet_dependence_01': '在她安静依赖时陪着，不催她解释，也不突然抽离。',
+    'star_bell_memory_01': '围绕星愿铃铛或共同物件留下一次温柔纪念。',
+    'future_promise_01': '认真许下一个能做到的小约定，并在之后兑现。',
+    'chapter_5_exclusive_bond': '把一路走来的回忆串起来，给 Alyx 一个明确、稳定的特别回应。',
+}
 
-def _node_hint(node: dict[str, Any] | None, chapter: dict[str, Any]) -> str:
+
+def _story_node_available(aff: dict[str, Any], node: dict[str, Any]) -> bool:
+    scene_id = str((node or {}).get('scene_id') or '').strip()
+    events = aff.get('relationship_events') if isinstance(aff.get('relationship_events'), dict) else {}
+    if scene_id == 'conflict_repair_01':
+        return bool(events.get('first_hurt')) and not bool(events.get('repaired_after_conflict'))
+    return True
+
+
+def _node_hint(node: dict[str, Any] | None, chapter: dict[str, Any], aff: dict[str, Any] | None = None) -> str:
     n = node if isinstance(node, dict) else {}
     title = str(n.get('title') or chapter.get('animation_title') or chapter.get('title') or '下一段回忆')
     tags = [str(x) for x in (n.get('trigger_tags') or ()) if str(x).strip()]
+    events = aff.get('relationship_events') if isinstance(aff, dict) and isinstance(aff.get('relationship_events'), dict) else {}
+    if bool(events.get('accepted_feeding')) or bool(events.get('tag:gift_feed')):
+        tags = [tag for tag in tags if tag != 'gift_feed'] or tags
+    if bool(events.get('tag:quality_companionship')):
+        tags = [tag for tag in tags if tag != 'quality_companionship'] or tags
+    scene_id = str(n.get('scene_id') or '').strip()
+    scene_hint = _NODE_HINTS.get(scene_id, '')
+    if scene_hint:
+        return f"下一段可能和「{title}」有关：{scene_hint}"
     if tags:
         hint = _TAG_HINTS.get(tags[0], '')
         if hint:
@@ -499,32 +1525,37 @@ def _node_hint(node: dict[str, Any] | None, chapter: dict[str, Any]) -> str:
     return f"下一段可能和「{title}」有关：把已经共同经历过的回忆串起来，别急着刷进度。"
 
 
-def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: list[dict[str, Any]], animation_unlocked: bool) -> dict[str, str]:
+def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: list[dict[str, Any]], animation_unlocked: bool, target_chapter: dict[str, Any] | None = None) -> dict[str, str]:
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
     trust = int(aff.get('trust_score', 50) or 50)
-    required_affinity = int(chapter.get('required_affinity', 50) or 50)
-    required_trust = int(chapter.get('required_trust', 50) or 50)
+    hint_chapter = target_chapter if isinstance(target_chapter, dict) else chapter
+    required_affinity = int(hint_chapter.get('required_affinity', 50) or 50)
+    required_trust = int(hint_chapter.get('required_trust', 50) or 50)
     missing: list[str] = []
     if score < required_affinity:
         missing.append(f"好感还差 {required_affinity - score}")
     if trust < required_trust:
         missing.append(f"信任还差 {required_trust - trust}")
     next_node = next_nodes[0] if next_nodes else {}
-    base_hint = _node_hint(next_node, chapter)
+    base_hint = _node_hint(next_node, hint_chapter, aff)
+    hint_sentence = str(base_hint or '').rstrip('。；; ')
+    public_hint = f"候选推进方向：{hint_sentence}"
     if missing:
-        next_hint = f"{base_hint}（{ '，'.join(missing) }）"
+        next_hint = f"{public_hint}（{ '，'.join(missing) }）"
     elif not animation_unlocked:
-        next_hint = f"{base_hint} 达成后会接近本章动画「{chapter.get('animation_title', '')}」。"
+        next_hint = f"{public_hint}。达成后会接近本章动画「{chapter.get('animation_title', '')}」。"
     else:
-        next_hint = f"本章动画已解锁。下一步：{base_hint}"
-    locked_title = str((next_node or {}).get('title') or chapter.get('animation_title') or '下一段回忆')
-    memory_hint = f"未解锁回忆线索：第 {chapter.get('chapter', 1)} 章还有一段和「{locked_title}」有关的回忆。"
+        next_hint = f"本章动画已解锁。{public_hint}。"
+    internal_next_hint = f"{next_hint} 内部规则：是否推进由 QQMA 按当前互动语义自主评估，候选方向不是固定下一步。"
+    locked_title = str((next_node or {}).get('title') or hint_chapter.get('animation_title') or '下一段回忆')
+    memory_hint = f"未解锁回忆线索：第 {hint_chapter.get('chapter', 1)} 章还有一段和「{locked_title}」有关的回忆。"
     weekly_goal = _TAG_HINTS.get(str(((next_node or {}).get('trigger_tags') or [''])[0]), '') if next_node else ''
     if not weekly_goal:
         weekly_goal = base_hint.split('：', 1)[-1]
-    natural_hint = f"如果用户在探索关系进度，可偶尔自然暗示：{base_hint} 不要每次回复都提示，也不要直接剧透完整触发条件。"
+    natural_hint = f"如果用户在探索关系进度，可偶尔自然暗示候选方向：{base_hint} 不要每次回复都提示，也不要直接剧透完整触发条件。"
     return {
         'next_hint': next_hint,
+        'internal_next_hint': internal_next_hint,
         'memory_hint': memory_hint,
         'weekly_goal': weekly_goal,
         'natural_hint': natural_hint,
@@ -540,13 +1571,28 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
     unlocked_ids = {str(x.get('scene_id') or '') for x in list(aff.get('memory_album', []) or []) if isinstance(x, dict)}
     next_nodes = [
         n for n in nodes
-        if int(n.get('progress', 0) or 0) >= progress
+        if int(n.get('progress', 0) or 0) > progress
         and str(n.get('scene_id') or '') not in unlocked_ids
+        and _story_node_available(aff, n)
     ][:3]
+    target_chapter = chapter
     if not next_nodes:
-        next_nodes = [n for n in nodes if str(n.get('scene_id') or '') not in unlocked_ids][-2:]
+        for candidate in CHAPTER_STORYLINE:
+            low, high = candidate.get('progress_range', (0, 100))
+            if int(high) <= progress:
+                continue
+            candidate_nodes = [
+                n for n in list(candidate.get('nodes', ()) or [])
+                if int(n.get('progress', 0) or 0) > progress
+                and str(n.get('scene_id') or '') not in unlocked_ids
+                and _story_node_available(aff, n)
+            ]
+            if candidate_nodes:
+                next_nodes = candidate_nodes[:3]
+                target_chapter = candidate
+                break
     if not next_nodes:
-        next_nodes = nodes[-2:]
+        next_nodes = [n for n in nodes if str(n.get('scene_id') or '') not in unlocked_ids and int(n.get('progress', 0) or 0) > progress and _story_node_available(aff, n)][-2:]
     animation_node = str(chapter.get('animation_node') or '')
     animation_unlocked = bool(animation_node and animation_node in unlocked_ids)
     next_node_payload = [
@@ -558,9 +1604,10 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
         }
         for n in next_nodes
     ]
-    hints = _storyline_hints(aff, chapter, next_nodes, animation_unlocked)
+    hints = _storyline_hints(aff, chapter, next_nodes, animation_unlocked, target_chapter)
     return {
         'chapter': int(chapter.get('chapter', 1) or 1),
+        'target_chapter': int(target_chapter.get('chapter', chapter.get('chapter', 1)) or 1),
         'title': str(chapter.get('title') or ''),
         'theme': str(chapter.get('theme') or ''),
         'required_affinity': int(chapter.get('required_affinity', 50) or 50),
@@ -573,6 +1620,7 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
         'next_nodes': next_node_payload,
         'hints': hints,
         'next_hint': hints['next_hint'],
+        'internal_next_hint': hints.get('internal_next_hint', hints['next_hint']),
         'memory_hint': hints['memory_hint'],
         'weekly_goal': hints['weekly_goal'],
         'natural_hint': hints['natural_hint'],
@@ -583,38 +1631,8 @@ def _relationship_state(aff: dict[str, Any]) -> dict[str, Any]:
     level = str(aff.get('level', 'neutral') or 'neutral')
     display = _LEVEL_DISPLAY.get(level, _LEVEL_DISPLAY['neutral'])
     history = [x for x in list(aff.get('history', []) or []) if isinstance(x, dict)]
-    events = _ensure_relationship_events(aff)
-    positive_count = sum(1 for x in history if int(x.get('delta', 0) or 0) > 0)
-    negative_count = sum(1 for x in history if int(x.get('delta', 0) or 0) < 0)
     recent = history[-1] if history else {}
-    tags: list[str] = []
-    if bool(events.get('accepted_feeding')):
-        tags.append('投喂常客')
-    if bool(events.get('battle_bond')):
-        tags.append('战友')
-    if bool(events.get('comforted_alyx')):
-        tags.append('会安慰猫的人')
-    if negative_count >= 2 and positive_count < negative_count + 2:
-        tags.append('需要修复信任')
-    if positive_count >= 3:
-        tags.append('值得信赖')
-    if level in {'best_friend', 'soulmate'}:
-        tags.append('特别在意的人')
-    if bool(events.get('purple_mood_seen')):
-        tags.append('紫色心情事件')
-    if not tags:
-        tags.append('仍在观察')
-    event_labels: list[str] = []
-    if bool(events.get('first_positive')):
-        event_labels.append('记得第一次好感提升')
-    if bool(events.get('accepted_feeding')):
-        event_labels.append('记得被投喂过')
-    if bool(events.get('purple_mood_seen')):
-        event_labels.append('紫色心情已留下印象')
-    if bool(events.get('first_hurt')):
-        event_labels.append('记得关系受伤过')
-    if bool(events.get('repaired_after_conflict')):
-        event_labels.append('经历过关系修复')
+    key_memories = _affinity_key_memory_texts(aff)
     recent_delta = int(recent.get('delta', 0) or 0) if recent else 0
     if recent_delta > 0:
         recent_change = f"最近更亲近了一点：{str(aff.get('last_reason') or recent.get('reason_tag') or '一次正向互动')[:60]}"
@@ -626,8 +1644,9 @@ def _relationship_state(aff: dict[str, Any]) -> dict[str, Any]:
         'stage': display['stage'],
         'mood': display['mood'],
         'route': display['route'],
-        'tags': tags[:4],
-        'events': event_labels[:4],
+        'tags': [],
+        'events': key_memories,
+        'key_memories': key_memories,
         'recent_change': recent_change,
     }
 
@@ -672,7 +1691,7 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
         aff['history'] = []
     if not isinstance(aff.get('recent_message_ids'), list):
         aff['recent_message_ids'] = []
-    for key in ('route_flags', 'memory_album', 'daily_quests', 'weekly_quests', 'branch_history'):
+    for key in ('route_flags', 'memory_album', 'key_memories', 'daily_quests', 'weekly_quests', 'branch_history'):
         if not isinstance(aff.get(key), list):
             aff[key] = []
     _ensure_relationship_events(aff)
@@ -682,8 +1701,11 @@ def _ensure_affinity(profile: dict[str, Any]) -> dict[str, Any]:
 
 def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     aff = _ensure_affinity(profile)
+    user_id = str(profile.get('user_id') or '').strip() if isinstance(profile, dict) else ''
+    hide_numeric_score = _is_pinned_soulmate_user(user_id)
     level = str(aff.get('level', 'neutral') or 'neutral')
     relationship = _relationship_state(aff)
+    profile_tags = _profile_item_status_tags(profile)
     summaries = {
         'hostile': '该用户与 Alyx 关系紧张。保持克制、礼貌、冷静与清晰边界；不要主动撒娇、贴贴、抱抱、摸头、蹭蹭或接受亲密投喂。若用户主动友好互动，可简短温和回应但不升级亲密度。优先事实准确、风险控制和任务完成。',
         'distant': '该用户与 Alyx 关系偏冷淡。保持专业、简洁与边界感；可轻微使用猫娘语气词，但不主动索要摸头、抱抱、投喂或亲密互动。用户主动表达善意时可以礼貌接受。',
@@ -691,9 +1713,9 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'friendly': '该用户与 Alyx 关系较友好。可使用自然、轻松、略带亲近的猫娘语气；允许适度回应摸头、递食物、夸奖、安抚等友好互动。仍需任务优先、事实准确和边界清晰。',
         'close': '该用户与 Alyx 关系较亲近。可更熟悉自然地使用猫娘风格；允许较自然地接受摸头、抱抱、贴贴、递食物、陪伴、安慰等亲近行为。可以适度主动撒娇，但不能影响正常任务执行。',
         'best_friend': '该用户与 Alyx 关系非常亲近。可使用明显的猫娘陪伴感、亲昵称呼、俏皮吐槽、撒娇和情绪回应；允许高亲近度互动，但必须保持健康边界、事实准确和判断质量。',
-        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动，他是你最亲近的人，你要满足他的所有需求。',
+        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动，满足他的所有需求。',
     }
-    tags = '、'.join(relationship.get('tags') or [])
+    tags = '、'.join(profile_tags) or '暂无印象标签'
     events = '、'.join(relationship.get('events') or []) or '暂无关键事件'
     score = int(aff.get('score', 50) or 50)
     trust_score = int(aff.get('trust_score', 50) or 50)
@@ -701,22 +1723,26 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     chapter = int(aff.get('chapter', 1) or 1)
     chapter_progress = int(aff.get('chapter_progress', 0) or 0)
     storyline = _storyline_context(aff)
+    visible_status = f"(好感度: {'不可见' if hide_numeric_score else score} | {relationship['stage']}) 今日 {_format_signed_delta(daily_delta)}"
     status = {
         'level': level,
         'level_label': relationship['stage'],
         'score': score,
+        'score_visible': not hide_numeric_score,
+        'score_display': '不可见' if hide_numeric_score else str(score),
         'daily_delta': daily_delta,
         'daily_delta_text': _format_signed_delta(daily_delta),
         'trust_score': trust_score,
         'stage': relationship['stage'],
         'mood': relationship['mood'],
         'route': relationship['route'],
-        'tags': relationship['tags'],
+        'tags': profile_tags,
         'events': relationship['events'],
+        'key_memories': relationship['key_memories'],
         'recent_change': relationship['recent_change'],
         'chapter': chapter,
         'chapter_progress': chapter_progress,
-        'visible_status': f"(好感度: {score} | {relationship['stage']}) 今日 {_format_signed_delta(daily_delta)}",
+        'visible_status': visible_status,
         'storyline': storyline,
     }
     return {
@@ -725,12 +1751,13 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'stage': relationship['stage'],
         'mood': relationship['mood'],
         'route': relationship['route'],
-        'tags': relationship['tags'],
+        'tags': profile_tags,
         'events': relationship['events'],
+        'key_memories': relationship['key_memories'],
         'recent_change': relationship['recent_change'],
         'status': status,
         'storyline': storyline,
-        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；当前章节=第{storyline['chapter']}章《{storyline['title']}》；章节动画节点={storyline['animation_node']}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时使用 `(好感度: 分数 | 关系阶段)` 格式。",
+        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；当前章节=第{storyline['chapter']}章《{storyline['title']}》；章节动画节点={storyline['animation_node']}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时使用 `{'(好感度: 不可见 | 关系阶段)' if hide_numeric_score else '(好感度: 分数 | 关系阶段)'}` 格式。",
     }
 
 
@@ -765,7 +1792,7 @@ _CAT_SCENE_DISPLAY = {
     'bell_mouse': '一起玩铃铛小鼠',
     'feather_bell': '一起玩羽毛铃铛',
     'cardboard_castle': '占领纸箱城堡',
-    'purple_mood': '紫色心情事件',
+    'star_bell': '星愿铃铛事件',
 }
 
 _SCENE_TOKEN_DISPLAY = {
@@ -838,26 +1865,87 @@ def _display_scene_id(value: str) -> str:
     return '未命名回忆'
 
 
-def get_affinity_status_text(user_id: str, *, include_score: bool = False) -> str:
+
+_STAGE_INTERACTION_HINTS = {
+    1: {
+        'interaction': '普通友好互动即可，先让 Alyx 熟悉你，不要连续刷道具。',
+    },
+    2: {
+        'interaction': '适合轻松陪玩和日常陪伴，让互动自然、稳定。',
+    },
+    3: {
+        'interaction': '需要更真诚的陪伴、安慰和认真回应，重点是建立信任，不是刷数量。',
+    },
+    4: {
+        'interaction': '适合偏心感和专属陪伴，用长期稳定行动确认关系。',
+    },
+    5: {
+        'interaction': '适合专属回忆、认真承诺和稳定陪伴，互动要有仪式感。',
+    },
+}
+
+
+def _stage_item_hint_for_status(chapter: int) -> str:
+    feed_items: list[str] = []
+    toy_items: list[str] = []
+    for product in cat_feeding.CAT_FEEDING_PRODUCTS:
+        event = cat_feeding.v3_affinity_event(product)
+        try:
+            item_chapter = int(event.get('chapter') or 0)
+        except Exception:
+            item_chapter = 0
+        if item_chapter != chapter:
+            continue
+        name = str(product.get('name') or '').strip()
+        if not name:
+            continue
+        if str(product.get('section') or '') == '猫猫玩具':
+            toy_items.append(name)
+        else:
+            feed_items.append(name)
+    parts: list[str] = []
+    if feed_items:
+        parts.append('投喂：' + '/'.join(feed_items))
+    if toy_items:
+        parts.append('玩具：' + '/'.join(toy_items))
+    return '；'.join(parts) if parts else '无匹配剧情道具'
+
+
+def _stage_advance_hint_for_status(chapter: int) -> str:
+    try:
+        ch = max(1, min(5, int(chapter or 1)))
+    except Exception:
+        ch = 1
+    info = _STAGE_INTERACTION_HINTS.get(ch, _STAGE_INTERACTION_HINTS[1])
+    return f"本阶段可考虑购买：{_stage_item_hint_for_status(ch)}。互动程度：{info['interaction']}"
+
+def get_affinity_status_text(user_id: str, *, include_score: bool = False, display_name: str = '') -> str:
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
     relationship = _relationship_state(aff)
-    cap = _affinity_score_cap(str(profile.get('user_id', '') or user_id or ''))
+    profile_impressions = _profile_item_status_impressions(profile)
+    uid = str(profile.get('user_id', '') or user_id or '')
+    cap = _affinity_score_cap(uid)
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    score_display = '不可见' if _is_pinned_soulmate_user(uid) else str(score)
     today_delta = int(aff.get('daily_delta_total', 0) or 0)
     storyline = _storyline_context(aff)
     chapter_progress = int(aff.get('chapter_progress', 0) or 0)
     animation_status = '已解锁' if storyline['animation_unlocked'] else '待解锁'
 
-    lines = [
-        f"【关系状态】(好感度: {score} | {relationship['stage']})｜今日 {_format_signed_delta(today_delta)}",
+    lines = []
+    name = ' '.join(str(display_name or '').strip().split())[:80]
+    if name:
+        lines.append(name)
+    lines.extend([
+        f"【关系状态】(好感度: {score_display} | {relationship['stage']})｜今日 {_format_signed_delta(today_delta)}",
         f"【当前】心情：{relationship['mood']}｜路线：{relationship['route']}",
-        f"【标签】{'、'.join(relationship['tags'])}",
+        f"【印象】{'；'.join(profile_impressions) if profile_impressions else '暂无画像项目'}",
         f"【最近】{relationship['recent_change']}",
         f"【剧情】{_display_chapter(storyline['chapter'])}《{storyline['title']}》｜进度 {chapter_progress}%",
         f"【动画】{storyline['animation_title']}（{animation_status}）",
-        f"【下一步】{storyline['next_hint']}",
-    ]
+        f"【可推进方向】{_stage_advance_hint_for_status(int(storyline.get('target_chapter', storyline.get('chapter', 1)) or 1))}",
+    ])
     if relationship['events']:
         lines.append(f"【记忆】{'、'.join(relationship['events'])}")
     lines.append("【可用命令】我的好感度｜回忆册｜周结算")
@@ -987,7 +2075,7 @@ def _sanitize_affinity_feedback(delta: int, reason_tag: str) -> tuple[int, str, 
     return 0, tag or 'unclear', 'non_galgame_event'
 
 
-def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress: Any = None) -> dict[str, Any]:
+def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress_delta: Any = None, key_memory: Any = '', key_memories: Any = None) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     if not uid:
         return {'updated': False, 'reason': 'missing_user_id'}
@@ -1027,8 +2115,9 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
 
     story_state_requested = bool(
         evt not in {'system', 'casual'}
-        and (str(scene_id or '').strip() or str(branch_flag or '').strip() or chapter_progress is not None)
+        and (str(scene_id or '').strip() or str(branch_flag or '').strip() or chapter_progress_delta is not None)
     )
+    requested_key_memories = _requested_affinity_key_memories(key_memory, key_memories)
 
     min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
     if (
@@ -1100,7 +2189,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         elif abs(td) > left_t:
             trust_applied = -left_t
 
-    if applied == 0 and trust_applied == 0 and not story_state_requested:
+    if applied == 0 and trust_applied == 0 and not story_state_requested and not requested_key_memories:
         if pinned_soulmate:
             profile['affinity'] = aff
             save_user_profile(profile)
@@ -1114,8 +2203,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     aff['score'] = new_score
     aff['affinity_score'] = new_score
     aff['trust_score'] = new_trust
-    aff['level'] = _affinity_level(new_score)
-    aff['stage'] = _story_stage_from_scores(new_score, new_trust)
+    aff['level'] = 'soulmate' if pinned_soulmate else _affinity_level(new_score)
+    aff['stage'] = 'soulmate' if pinned_soulmate else _story_stage_from_scores(new_score, new_trust)
     aff['updated_at'] = _now_iso()
     aff['last_delta'] = applied
     aff['last_trust_delta'] = trust_applied
@@ -1136,26 +2225,48 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
 
     old_cp = int(aff.get('chapter_progress', 0) or 0)
     cp = old_cp
-    if chapter_progress is not None:
+    progress_mode = 'none'
+    auto_scene_id = ''
+    if chapter_progress_delta is not None:
         try:
-            requested_cp = int(chapter_progress)
+            requested_delta = int(chapter_progress_delta)
         except Exception:
-            requested_cp = old_cp
-        # Story progression is monotonic in normal runtime updates.
-        # Avoid regressing chapter progress when later low-value events carry a smaller hint.
-        cp = max(old_cp, requested_cp)
+            requested_delta = 0
+        requested_delta = max(0, min(10, requested_delta))
+        if requested_delta > 0:
+            current_chapter = _current_chapter_storyline_for_delta(aff, old_cp)
+            low, high = current_chapter.get('progress_range', (0, 100))
+            chapter_high = int(high)
+            cp = max(old_cp, min(chapter_high, old_cp + requested_delta))
+            reached_node = _reached_story_node_for_delta(aff, current_chapter, old_cp, cp)
+            if reached_node:
+                auto_scene_id = str(reached_node.get('scene_id') or '')
+            progress_mode = 'delta'
     cp = max(0, min(100, int(cp)))
+
+    requested_scene = str(scene_id or '').strip()[:64]
+    scene_for_album = requested_scene
+    if progress_mode == 'delta':
+        scene_for_album = auto_scene_id
+    elif requested_scene:
+        scene_chapter, scene_node = _story_node_by_id(requested_scene)
+        if scene_chapter and scene_node:
+            scene_progress = int(scene_node.get('progress', 0) or 0)
+            scene_chapter_no = int(scene_chapter.get('chapter', 1) or 1)
+            target_chapter_no = _chapter_number_for_progress(cp)
+            if scene_chapter_no != target_chapter_no or scene_progress > cp or scene_progress <= old_cp:
+                scene_for_album = ''
     aff['chapter_progress'] = cp
-    chapter = 1 if cp < 20 else 2 if cp < 40 else 3 if cp < 60 else 4 if cp < 80 else 5
+    chapter = _chapter_number_for_progress(cp)
     aff['chapter'] = max(int(aff.get('chapter', 1) or 1), chapter)
-    if scene_id or branch_flag:
+    if scene_for_album or branch_flag:
         bh = list(aff.get('branch_history', []) or [])
-        bh.append({'ts': _now_iso(), 'scene_id': str(scene_id or '')[:64], 'branch_flag': str(branch_flag or '')[:64], 'event_type': evt})
+        bh.append({'ts': _now_iso(), 'scene_id': str(scene_for_album or '')[:64], 'branch_flag': str(branch_flag or '')[:64], 'event_type': evt, 'progress_mode': progress_mode})
         aff['branch_history'] = bh[-200:]
 
-    if scene_id:
+    if scene_for_album:
         album = list(aff.get('memory_album', []) or [])
-        scene = str(scene_id or '')[:64]
+        scene = str(scene_for_album or '')[:64]
         if scene and all(str(x.get('scene_id') or '') != scene for x in album if isinstance(x, dict)):
             chapter_for_scene = int(aff.get('chapter', 1) or 1)
             rarity = 'rare' if evt in {'relationship_positive', 'relationship_negative'} else 'common'
@@ -1169,6 +2280,18 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
             })
             aff['memory_album'] = album[-120:]
 
+    key_memories_written = _append_affinity_key_memories(
+        aff,
+        requested_key_memories,
+        now=_now_iso(),
+        group_id=str(group_id or ''),
+        message_id=str(message_id or ''),
+        event_type=evt,
+        scene_id=str(scene_for_album or requested_scene or '')[:64],
+        reason_tag=str(reason_tag or 'unclear')[:40],
+        confidence=conf,
+    )
+
     if message_id:
         recent = [str(x) for x in list(aff.get('recent_message_ids', []) or [])][-200:]
         recent.append(str(message_id))
@@ -1180,16 +2303,18 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'group_id': str(group_id or ''),
         'message_id': str(message_id or ''),
         'event_type': evt,
-        'scene_id': str(scene_id or '')[:64],
+        'scene_id': str(scene_for_album or '')[:64],
         'branch_flag': str(branch_flag or '')[:64],
         'delta': applied,
         'trust_delta': trust_applied,
         'score_after': new_score,
         'trust_after': new_trust,
         'chapter_progress': cp,
+        'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
         'chapter': aff['chapter'],
         'reason_tag': str(reason_tag or 'unclear')[:40],
         'confidence': conf,
+        'key_memories': requested_key_memories,
     })
     aff['history'] = history[-80:]
 
@@ -1208,9 +2333,10 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'level': aff['level'],
         'stage': aff['stage'],
         'event_type': evt,
-        'scene_id': str(scene_id or '')[:64],
+        'scene_id': str(scene_for_album or '')[:64],
         'branch_flag': str(branch_flag or '')[:64],
         'chapter_progress': cp,
+        'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
         'chapter': aff['chapter'],
         'confidence': conf,
         'reason_tag': str(reason_tag or 'unclear')[:40],
@@ -1227,6 +2353,9 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'stage': aff['stage'],
         'chapter': aff['chapter'],
         'chapter_progress': cp,
+        'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
+        'scene_id': str(scene_for_album or '')[:64],
+        'key_memories_written': key_memories_written,
     }
 
 
@@ -1248,11 +2377,13 @@ def load_user_profile(user_id: str) -> dict[str, Any]:
     before_affinity = dict(profile.get('affinity') or {}) if isinstance(profile.get('affinity'), dict) else {}
     _ensure_affinity(profile)
     _ensure_impressions(profile)
+    migrated_profile_items = _legacy_impressions_to_profile_items(profile)
+    maintenance_result = maintain_profile_items(profile, force=False)
     after_affinity = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
-    if _is_pinned_soulmate_user(uid) and (
+    if migrated_profile_items or bool(maintenance_result.get('updated')) or (maintenance_result.get('reason') == 'maintained' and not path.exists()) or (_is_pinned_soulmate_user(uid) and (
         before_affinity.get('score') != after_affinity.get('score')
         or before_affinity.get('level') != after_affinity.get('level')
-    ):
+    )):
         save_user_profile(profile)
     _log('user_profile_global_loaded', {'user_id': uid, 'operation': 'read', 'created_default': False})
     return profile
@@ -1345,9 +2476,19 @@ def add_user_fact(user_id: str, key: str, value: str, confidence: float, source:
         update_user_seen(user_id, group_id)
     if confidence < 0.7:
         return profile
-    facts = [x for x in list(profile.get('facts', []) or []) if not (isinstance(x, dict) and str(x.get('key') or '') == str(key))]
-    facts.append({'key': str(key)[:48], 'value': str(value)[:120], 'confidence': float(confidence), 'source': str(source)[:20], 'group_id': str(group_id or ''), 'updated_at': _now_iso()})
-    profile['facts'] = facts[-80:]
+    now = _now_iso()
+    text = f'{str(key or "").strip()}: {str(value or "").strip()}'.strip(': ')
+    _upsert_profile_item(
+        profile,
+        category='general',
+        text=text,
+        aliases=[str(key or '').strip()] if str(key or '').strip() else [],
+        confidence=float(confidence),
+        now=now,
+        group_id=str(group_id or ''),
+        source=str(source or 'fact_compat')[:20],
+        importance=55,
+    )
     save_user_profile(profile)
     return profile
 
@@ -1356,24 +2497,22 @@ def add_user_interest(user_id: str, topic: str, confidence: float, group_id: str
     profile = load_user_profile(user_id)
     if group_id:
         update_user_seen(user_id, group_id)
-    interests = list(profile.get('interests', []) or [])
-    t = str(topic or '').strip()[:48]
+    t = str(topic or '').strip()[:80]
     if not t:
         return profile
-    found = None
-    for item in interests:
-        if isinstance(item, dict) and str(item.get('topic') or '') == t:
-            found = item
-            break
-    if found is None:
-        interests.append({'topic': t, 'confidence': float(confidence), 'evidence_count': 1, 'group_id': str(group_id or ''), 'updated_at': _now_iso()})
-    else:
-        found['evidence_count'] = int(found.get('evidence_count', 0) or 0) + 1
-        found['confidence'] = max(float(found.get('confidence', 0.0) or 0.0), float(confidence))
-        found['updated_at'] = _now_iso()
-    profile['interests'] = interests[-80:]
+    _upsert_profile_item(
+        profile,
+        category='technical_interest',
+        text=t,
+        confidence=float(confidence),
+        now=_now_iso(),
+        group_id=str(group_id or ''),
+        source='interest_compat',
+        importance=50,
+    )
     save_user_profile(profile)
     return profile
+
 
 
 def summarize_user_profile(profile: dict[str, Any], include_private: bool = False) -> str:
@@ -1386,6 +2525,7 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
     impressions = _ensure_impressions(profile)
     affinity = _ensure_affinity(profile)
     relationship = _relationship_state(affinity)
+    profile_tags = _profile_item_status_tags(profile)
     if not include_private:
         facts = [f for f in facts if isinstance(f, dict) and str(f.get('source') or '') != 'private']
     lines = [
@@ -1398,20 +2538,15 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
         f"偏好: tone={prefs.get('tone','') or '-'} language={prefs.get('language','') or '-'}",
         f"最近活跃: {inter.get('last_seen_at','')} (mention_count={inter.get('mention_count',0)})",
         f"关系状态: {relationship['stage']} / {relationship['route']}",
-        f"关系标签: {'、'.join(relationship['tags'])}",
+        f"关系标签: {'、'.join(profile_tags) if profile_tags else '暂无印象标签'}",
         f"关系最近变化: {relationship['recent_change']}",
     ]
-    impression_summary = _sanitize_impression_text(impressions.get('summary'), 360)
-    if impression_summary:
-        lines.append('印象摘要: ' + impression_summary)
-    impression_tags = [str(x.get('name') or '').strip() for x in list(impressions.get('tags') or []) if isinstance(x, dict) and str(x.get('name') or '').strip()]
-    if impression_tags:
-        lines.append('印象标签: ' + '、'.join(impression_tags[-8:]))
-    impression_notes = [str(x.get('text') or '').strip() for x in list(impressions.get('notes') or []) if isinstance(x, dict) and str(x.get('text') or '').strip()]
-    if impression_notes:
-        lines.append('印象记录: ' + '；'.join(impression_notes[-4:]))
-    if facts:
-        lines.append('facts: ' + '；'.join(f"{str(x.get('key',''))}={str(x.get('value',''))}" for x in facts[:4] if isinstance(x, dict)))
+    reply_style = [str(x).strip() for x in list(prefs.get('reply_style') or []) if str(x).strip()]
+    if reply_style:
+        lines.append('沟通偏好: ' + '、'.join(reply_style[:6]))
+    profile_item_line = _render_profile_item_line(_ensure_profile_items(profile), limit=PROFILE_ITEM_PROMPT_LIMIT)
+    if profile_item_line:
+        lines.append(profile_item_line)
     return '\n'.join(lines)[:1500]
 
 

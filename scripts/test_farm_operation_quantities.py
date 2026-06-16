@@ -18,6 +18,7 @@ def test_buy_seed_alias_with_quantity() -> None:
         ironblood_farm.warehouse_apply_changes = original_apply
     assert '购买成功：玉米种子×3' in reply
     assert '获得 玉米种子×9' in reply
+    assert 'MEDIA:' in reply and reply.endswith('shop_items/seed_corn.png')
     assert user['farm_coins'] == 64
     assert captured == {'farm:seed:玉米': 9}
 
@@ -70,6 +71,7 @@ def test_scarecrow_uses_high_value_progressive_price() -> None:
     assert '购买成功：稻草人×2' in reply
     assert '-220 农场币' in reply
     assert '下一个 140 农场币' in reply
+    assert 'MEDIA:' in reply and reply.endswith('shop_items/scarecrow.png')
     assert user['farm_coins'] == 780
     assert user['permanent']['稻草人'] == 2
 

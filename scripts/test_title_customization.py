@@ -17,12 +17,10 @@ class FakeClient:
         return {'ok': self.ok, 'body': {'retcode': 0 if self.ok else 1}}
 
 
-def test_arsenal_only_lists_custom_title_cards():
-    text = merit_system._fmt_products()
-    assert '定制头衔卡(7天)：15 功勋' in text
-    assert '定制头衔卡(30天)：50 功勋' in text
-    assert 'WOTB' not in text
-    assert '活动报名券' not in text
+def test_merit_system_no_longer_owns_arsenal_product_list():
+    assert not hasattr(merit_system, '_fmt_products')
+    assert merit_system.try_handle('铁血军火库', {'scene': 'private', 'user_id': 'title-user'}) is None
+    assert merit_system.try_handle('查看商品', {'scene': 'private', 'user_id': 'title-user'}) is None
 
 
 def test_purchase_then_confirm_sets_group_special_title():

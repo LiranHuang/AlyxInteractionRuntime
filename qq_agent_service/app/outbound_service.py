@@ -16,14 +16,16 @@ from qq_agent_service.app.user_profile_service import get_affinity_context, load
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
 from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
+from qq_agent_service.app.group_recent_context_service import record_group_recent_context
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
+OUTBOUND_DEDUPE_LOCK_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.lock'
+OUTBOUND_MEDIA_CACHE_DIR = SERVICE_ROOT / 'state' / 'outbound_media_cache'
 _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
-MEDIA_DIRECTIVE_INLINE_RE = re.compile(r'MEDIA\s*:\s*(?:"([^"]+)"|\'([^\']+)\'|(\S+))', re.IGNORECASE)
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
 )
@@ -61,22 +63,7 @@ def _split_media_directives(text: str) -> tuple[str, list[str]]:
             if value:
                 media_paths.append(value)
             continue
-        last = 0
-        parts: list[str] = []
-        for inline in MEDIA_DIRECTIVE_INLINE_RE.finditer(line):
-            value = next((str(group or '').strip() for group in inline.groups() if str(group or '').strip()), '')
-            if not value:
-                continue
-            media_paths.append(value.strip('\"\''))
-            parts.append(line[last:inline.start()])
-            last = inline.end()
-        if last:
-            parts.append(line[last:])
-            cleaned_line = ' '.join(''.join(parts).strip().split())
-            if cleaned_line:
-                kept_lines.append(cleaned_line)
-        else:
-            kept_lines.append(line)
+        kept_lines.append(line)
     cleaned = '\n'.join(kept_lines).strip()
     return cleaned, media_paths
 
@@ -85,6 +72,45 @@ def _text_with_media_dedupe_value(text: str, media_paths: list[str]) -> str:
     if not media_paths:
         return str(text or '')
     return str(text or '') + '\n' + '\n'.join(f'MEDIA:{p}' for p in media_paths)
+
+
+def _filter_deliverable_media_paths(media_paths: list[str], *, source: str = '', target_id: str = '', is_group: bool = False) -> list[str]:
+    deliverable: list[str] = []
+    for raw in list(media_paths or []):
+        path = str(raw or '').strip()
+        if not path:
+            continue
+        if path.startswith('http://') or path.startswith('https://'):
+            deliverable.append(path)
+            continue
+        try:
+            candidate = Path(path.replace('file://', '')).resolve() if path.startswith('file://') else Path(path).resolve()
+            if candidate.exists() and candidate.is_file():
+                deliverable.append(path)
+                continue
+        except Exception:
+            pass
+        audit(
+            'outbound_media_path_missing_skipped',
+            source=str(source or ''),
+            group_id=safe_group_id(target_id) if is_group else '',
+            user_id='' if is_group else safe_user_id(target_id),
+            media_path=preview_text(path, 200),
+        )
+    return deliverable
+
+
+def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
+    """Return an original-byte image payload independent of NapCat file mounts."""
+    resolved = candidate.resolve()
+    raw = resolved.read_bytes()
+    audit(
+        'outbound_local_media_base64_encoded',
+        source=str(source or ''),
+        original_path=preview_text(str(resolved), 200),
+        file_size=len(raw),
+    )
+    return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
 
 
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
@@ -168,6 +194,73 @@ def _dedupe_release_claim(target_id: str, source: str, text: str, key: str, ttl_
             _save_json(OUTBOUND_DEDUPE_PATH, data)
 
 
+def _dedupe_mark_delivery_unknown(target_id: str, source: str, text: str, key: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> None:
+    expected = key or _dedupe_key(target_id, source, text)
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, now = _dedupe_state(ttl_seconds)
+        entry = data.get(expected)
+        if isinstance(entry, dict) and str(entry.get('status') or '') in {'pending', 'delivery_unknown'}:
+            data[expected] = {'ts': now, 'status': 'delivery_unknown', 'message_id': str(entry.get('message_id') or '')}
+            _save_json(OUTBOUND_DEDUPE_PATH, data)
+
+
+def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
+    if not isinstance(result, dict):
+        return False
+    body = result.get('body') if isinstance(result.get('body'), dict) else {}
+    detail = ' '.join(
+        str(value or '').strip().lower()
+        for value in (
+            result.get('message'),
+            result.get('wording'),
+            body.get('message'),
+            body.get('wording'),
+            body.get('error'),
+        )
+        if str(value or '').strip()
+    )
+    return 'sendmsg' in detail and ('onmsginfolistupdate' in detail or 'ntevent' in detail or 'timeout' in detail)
+
+
+def _napcat_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:
+    if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
+        return False
+    try:
+        status_code = int(result.get('status_code') or 0)
+    except Exception:
+        status_code = 0
+    if status_code == 0:
+        return True
+    error = str(result.get('error') or '').strip().lower()
+    if error in {'exception', 'timeout', 'transport_error'}:
+        return True
+    if _sendmsg_timeout_detail(result):
+        return True
+    # NapCat can complete the HTTP call but return a failed sendMsg result such
+    # as an NTEvent onMsgInfoListUpdate timeout. The message may already have
+    # reached QQ, so preserve the claim and avoid immediate duplicate sends.
+    return False
+
+
+def _finalize_dedupe_after_failed_send(result: dict[str, Any], target_id: str, source: str, text: str, key: str, *, ttl_seconds: int, is_group: bool) -> dict[str, Any]:
+    if _napcat_delivery_status_unknown(result, is_group=is_group):
+        _dedupe_mark_delivery_unknown(target_id, source, text, key, ttl_seconds=ttl_seconds)
+        result['delivery_status'] = 'unknown'
+        result['delivery_status_unknown'] = True
+        audit(
+            'outbound_delivery_status_unknown_claim_preserved',
+            source=str(source or ''),
+            group_id=safe_group_id(target_id) if is_group else '',
+            user_id='' if is_group else safe_user_id(target_id),
+            dedupe_key=key,
+            status_code=int(result.get('status_code') or 0),
+            message_preview=preview_text(text, 120),
+        )
+        return result
+    _dedupe_release_claim(target_id, source, text, key, ttl_seconds=ttl_seconds)
+    return result
+
+
 def _recall_duplicate_message(message_id: str, *, source: str = '', target_id: str = '', is_group: bool = False, reason: str = 'duplicate_detected') -> bool:
     mid = str(message_id or '').strip()
     if not mid:
@@ -247,7 +340,18 @@ def _resolve_mentions(context: dict[str, Any] | None, mention_user_ids: list[str
     return out
 
 
-def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
+def _elapsed_since_ingress_ms(context: dict[str, Any] | None) -> int | None:
+    ctx = context or {}
+    try:
+        started = float(ctx.get('_ingress_started_at') or 0.0)
+    except Exception:
+        started = 0.0
+    if started <= 0:
+        return None
+    return int((time.time() - started) * 1000)
+
+
+def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str, context: dict[str, Any] | None = None, *, outbound_elapsed_ms: int | None = None, napcat_duration_ms: int | None = None) -> dict[str, Any]:
     ctx = context or {}
     return {
         'success': bool(success),
@@ -261,8 +365,15 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'user_id': '' if is_group else safe_user_id(target_id),
         'message_preview': preview_text(message, 120),
         'message_chars': len(str(message or '')),
+        'message_id': _outbound_message_id(body),
         'session_id': str(ctx.get('session_id') or ''),
         'output_id': str(ctx.get('output_id') or ''),
+        'inbound_message_id': str(ctx.get('inbound_message_id') or ''),
+        'non_at_handler': str(ctx.get('non_at_handler') or ''),
+        'handler_elapsed_ms': int(ctx.get('_handler_elapsed_ms') or 0),
+        'elapsed_since_ingress_ms': _elapsed_since_ingress_ms(context),
+        'outbound_elapsed_ms': outbound_elapsed_ms,
+        'napcat_duration_ms': napcat_duration_ms,
     }
 
 
@@ -309,7 +420,7 @@ def _prepend_quote_segment_if_needed(segments: list[dict[str, Any]], context: di
     for seg in list(segments or []):
         if isinstance(seg, dict) and str(seg.get('type') or '').strip().lower() == 'reply':
             return list(segments or [])
-    return [{'type': 'reply', 'data': {'id': int(quote_id)}}] + list(segments or [])
+    return [{'type': 'reply', 'data': {'id': str(quote_id)}}] + list(segments or [])
 
 
 def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
@@ -341,9 +452,19 @@ def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, An
         )
     except Exception as exc:
         audit('group_memory_outbound_write_failed', source=str(source or ''), group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
+    try:
+        record_group_recent_context(gid, bot_user_id, role='assistant', text=clean, message_id=str(body.get('message_id') or ''))
+        audit('group_recent_context_outbound_written', source=str(source or ''), group_id=safe_group_id(gid), bot_user_id=safe_user_id(bot_user_id), message_preview=preview_text(clean, 120))
+    except Exception as exc:
+        audit('group_recent_context_outbound_write_failed', source=str(source or ''), group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
 
 
-def build_image_segment(image_url_or_path: str, *, source: str = '', log_event: str = 'outbound_image_segment_normalized') -> tuple[dict[str, Any], dict[str, Any]]:
+def build_image_segment(
+    image_url_or_path: str,
+    *,
+    source: str = '',
+    log_event: str = 'outbound_image_segment_normalized',
+) -> tuple[dict[str, Any], dict[str, Any]]:
     file_value = str(image_url_or_path or '').strip()
     payload_type = 'unknown'
     file_size = 0
@@ -355,9 +476,7 @@ def build_image_segment(image_url_or_path: str, *, source: str = '', log_event: 
             candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
             exists = candidate.exists() and candidate.is_file()
             if exists:
-                file_size = int(candidate.stat().st_size)
-                raw = candidate.read_bytes()
-                file_value = f"base64://{base64.b64encode(raw).decode('ascii')}"
+                file_value, file_size = _base64_local_media_for_outbound(candidate, source=source)
                 payload_type = 'base64'
             else:
                 payload_type = 'file'
@@ -446,34 +565,47 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
         if not allow_caption:
             text_body = ''
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
-        suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
-        if suppress:
+        claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
+        if not claimed:
             audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(group_id or ''), is_group=True)
         segments = []
         if text_body:
             segments.append({'type': 'text', 'data': {'text': text_body}})
         segments.extend({'type': 'image', 'data': {'file': path}} for path in media_paths)
         if not segments:
+            _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-        return send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
+        result = send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
+        if bool(result.get('success')):
+            _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+        else:
+            result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+        return result
     if not reply_has_sticker_tokens(text_body):
         return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender, strip_affinity_display=False)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
-    if suppress:
+    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
+    if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
     segments = build_reply_segments(text_body, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender, target_id=str(group_id or ''), is_group=True)
     if not segments:
+        _dedupe_release_claim(str(group_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds)
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
     audit('outbound_mixed_sticker_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-    return send_group_segments(group_id, segments, source=source or 'group_sticker_reply_mixed', context=context)
+    result = send_group_segments(group_id, segments, source=source or 'group_sticker_reply_mixed', context=context)
+    if bool(result.get('success')):
+        _dedupe_mark_sent(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+    else:
+        result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+    return result
 
 
-def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str = '', drop_at_segments: bool = False) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for seg in list(segments or []):
         if not isinstance(seg, dict):
@@ -482,10 +614,15 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
         data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
         if st == 'image':
             image_input = str(data.get('file') or '')
-            img_seg, _ = build_image_segment(image_input, source=source or 'private_segments', log_event='outbound_private_image_segment_normalized')
+            img_seg, _ = build_image_segment(image_input, source=source or 'outbound_segments', log_event='outbound_image_segment_normalized')
             normalized.append(img_seg)
-        elif st != 'at':
+        elif not (drop_at_segments and st == 'at'):
             normalized.append(seg)
+    return normalized
+
+
+def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    normalized = _normalize_outbound_segments(segments, source=source or 'private_segments', drop_at_segments=True)
     audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
     res = get_napcat_client().send_private_segments(user_id, normalized)
     ok = bool(res.get('ok'))
@@ -505,9 +642,8 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
         return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
     upload_name = str(name or candidate.name).strip() or candidate.name
-    raw = candidate.read_bytes()
-    file_ref = f"base64://{base64.b64encode(raw).decode('ascii')}"
-    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(candidate.stat().st_size), file_payload_type='base64')
+    file_ref = candidate.as_uri()
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(candidate.stat().st_size), file_payload_type='file_uri')
     res = get_napcat_client().upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
@@ -556,7 +692,7 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
     res = get_napcat_client().send_private_forward_msg(user_id, nodes)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context)
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0))
     payload['node_count'] = len(nodes)
     payload['title'] = str(title or '').strip()
     audit('outbound_private_forward_text_result' if ok else 'outbound_private_forward_text_failed', **payload)
@@ -569,30 +705,50 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     text_body = _strip_affinity_display(text_body)
     if media_paths:
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
-        suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
-        if suppress:
+        claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
+        if not claimed:
             audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(user_id or ''), is_group=False)
+        if not media_paths and text_body:
+            result = send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
+            if bool(result.get('success')):
+                _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+            else:
+                result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+            return result
         segments = build_reply_segments(text_body, source=source or 'private_media_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False) if text_body else []
         for path in media_paths:
             segments.append({'type': 'image', 'data': {'file': path}})
         if not segments:
+            _dedupe_release_claim(str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_private_media_directive_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-        return send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
+        result = send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
+        if bool(result.get('success')):
+            _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+        else:
+            result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+        return result
     if not reply_has_sticker_tokens(text_body):
         return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    suppress, key = _dedupe_should_suppress(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
-    if suppress:
+    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
+    if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
     segments = build_reply_segments(text_body, source=source or 'private_sticker_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False)
     if not segments:
+        _dedupe_release_claim(str(user_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds)
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
     audit('outbound_private_mixed_sticker_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-    return send_private_segments(user_id, segments, source=source or 'private_sticker_reply_mixed', context=context)
+    result = send_private_segments(user_id, segments, source=source or 'private_sticker_reply_mixed', context=context)
+    if bool(result.get('success')):
+        _dedupe_mark_sent(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+    else:
+        result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+    return result
 
 
 def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False, strip_affinity_display: bool = True) -> dict[str, Any]:
@@ -642,22 +798,25 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     quote_id = _quote_message_id_from_context(context)
     if quote_id and not use_segments:
         use_segments = True
+    elapsed_since_ingress_ms = _elapsed_since_ingress_ms(context)
     if use_segments:
         segments = _prepend_quote_segment_if_needed(segments, context)
-        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120), quote_message_id=quote_id)
+        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120), quote_message_id=quote_id, inbound_message_id=str((context or {}).get('inbound_message_id') or ''), non_at_handler=str((context or {}).get('non_at_handler') or ''), elapsed_since_ingress_ms=elapsed_since_ingress_ms, handler_elapsed_ms=int((context or {}).get('_handler_elapsed_ms') or 0))
     else:
-        audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared))
+        audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), non_at_handler=str((context or {}).get('non_at_handler') or ''), elapsed_since_ingress_ms=elapsed_since_ingress_ms, handler_elapsed_ms=int((context or {}).get('_handler_elapsed_ms') or 0))
+    outbound_started_at = time.time()
     res = get_napcat_client().send_group_segments(group_id, segments) if use_segments else get_napcat_client().send_group_msg(group_id, prepared)
+    outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared, context=context)
+    payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0))
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
         _write_group_outbound_memory(group_id, prepared, body=body, source=source, context=context)
     else:
-        _dedupe_release_claim(str(group_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds)
+        payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return payload
 
 
@@ -681,40 +840,32 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120), recall_attempted=False)
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
-    audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared))
+    audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
+    outbound_started_at = time.time()
     res = get_napcat_client().send_private_msg(user_id, prepared)
+    outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared, context=context)
+    payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
     else:
-        _dedupe_release_claim(str(user_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds)
+        payload = _finalize_dedupe_after_failed_send(payload, str(user_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     return payload
 
 
 def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
-    normalized: list[dict[str, Any]] = []
-    for seg in list(segments or []):
-        if not isinstance(seg, dict):
-            continue
-        st = str(seg.get('type') or '').strip().lower()
-        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-        if st == 'image':
-            image_input = str(data.get('file') or '')
-            img_seg, _ = build_image_segment(image_input, source=source or 'outbound_segments', log_event='outbound_mixed_image_segment_normalized')
-            normalized.append(img_seg)
-        else:
-            normalized.append(seg)
-    segments = normalized
+    segments = _normalize_outbound_segments(segments, source=source or 'outbound_segments', drop_at_segments=False)
     segments = _prepend_quote_segment_if_needed(segments, context)
-    audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])))
+    audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
+    outbound_started_at = time.time()
     res = get_napcat_client().send_group_segments(group_id, segments)
+    outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context)
+    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
         _write_group_outbound_memory(group_id, _segments_text(segments), body=body, source=source, context=context)
@@ -727,7 +878,7 @@ def send_group_image(group_id: str, image_url_or_path: str, *, text: str | None 
         msg = _prepare_text(text, source)
         if msg:
             segments.append({'type': 'text', 'data': {'text': msg}})
-    image_seg, _ = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_image', log_event='outbound_image_segment_normalized')
+    image_seg, _ = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_image')
     segments.append(image_seg)
     return send_group_segments(group_id, segments, source=source or 'outbound_image', context=context)
 
@@ -740,7 +891,7 @@ def send_group_mixed_text_image(group_id: str, text: str, image_url_or_path: str
     if not str(prepared or '').strip() or '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'invalid_text'}
-    image_seg, meta = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_mixed', log_event='outbound_mixed_image_segment_normalized')
+    image_seg, meta = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_mixed')
     segments = [
         {'type': 'text', 'data': {'text': str(prepared).strip() + '\n'}},
         image_seg,

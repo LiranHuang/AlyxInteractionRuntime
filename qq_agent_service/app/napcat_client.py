@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,18 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 
 QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
 NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+DEFAULT_TIMEOUT_SECONDS = 12
+MEDIA_SEGMENT_TIMEOUT_SECONDS = 60
+MEDIA_SEGMENT_TYPES = {'image', 'record', 'file', 'video'}
+
+
+def _segments_timeout(segments: list[dict[str, Any]]) -> int:
+    for segment in list(segments or []):
+        if not isinstance(segment, dict):
+            continue
+        if str(segment.get('type') or '').strip().lower() in MEDIA_SEGMENT_TYPES:
+            return MEDIA_SEGMENT_TIMEOUT_SECONDS
+    return DEFAULT_TIMEOUT_SECONDS
 
 
 class NapCatClientService:
@@ -48,21 +61,24 @@ class NapCatClientService:
             return False
         return True
 
-    def call_api(self, action: str, payload: dict[str, Any], timeout: int = 12) -> dict[str, Any]:
+    def call_api(self, action: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
         path = f"/{str(action).lstrip('/')}"
         url = f'{self.api_base}{path}'
+        started_at = time.time()
         try:
             r = httpx.post(url, json=payload, headers=self._headers(), timeout=timeout)
+            duration_ms = int((time.time() - started_at) * 1000)
             body = r.json() if r.text else {}
             if not isinstance(body, dict):
                 body = {'raw': preview_text(r.text, 300)}
             ok = self.is_success(body, r.status_code)
-            res = {'ok': ok, 'status_code': r.status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed'}
-            audit('napcat_api_call', action=path, ok=ok, status_code=r.status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120))
+            res = {'ok': ok, 'status_code': r.status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed', 'duration_ms': duration_ms}
+            audit('napcat_api_call', action=path, ok=ok, status_code=r.status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
             return res
         except Exception as exc:
-            audit('napcat_api_call_failed', action=path, error=preview_text(str(exc), 300))
-            return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception'}
+            duration_ms = int((time.time() - started_at) * 1000)
+            audit('napcat_api_call_failed', action=path, error=preview_text(str(exc), 300), duration_ms=duration_ms)
+            return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception', 'duration_ms': duration_ms}
 
     def send_group_msg(self, group_id: str | int, message: str) -> dict[str, Any]:
         return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': str(message or '')})
@@ -71,10 +87,12 @@ class NapCatClientService:
         return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': str(message or '')})
 
     def send_group_segments(self, group_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
-        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': list(segments or [])})
+        items = list(segments or [])
+        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': items}, timeout=_segments_timeout(items))
 
     def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
-        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': list(segments or [])})
+        items = list(segments or [])
+        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': items}, timeout=_segments_timeout(items))
 
     def send_private_forward_msg(self, user_id: str | int, messages: list[dict[str, Any]]) -> dict[str, Any]:
         return self.call_api('send_private_forward_msg', {'user_id': int(user_id), 'messages': list(messages or [])}, timeout=30)
@@ -85,8 +103,21 @@ class NapCatClientService:
     def set_input_status(self, user_id: str | int, event_type: int = 1) -> dict[str, Any]:
         return self.call_api('set_input_status', {'user_id': int(user_id), 'event_type': int(event_type)}, timeout=3)
 
+    def send_poke(self, user_id: str | int, group_id: str | int | None = None) -> dict[str, Any]:
+        if str(group_id or '').strip():
+            payload = {'group_id': int(group_id), 'user_id': int(user_id)}
+            audit('napcat_group_poke_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id))
+            return self.call_api('group_poke', payload, timeout=5)
+        payload = {'user_id': int(user_id)}
+        audit('napcat_send_poke_request', group_id='', user_id=safe_user_id(user_id))
+        return self.call_api('send_poke', payload, timeout=5)
+
     def delete_msg(self, message_id: str | int) -> dict[str, Any]:
         return self.call_api('delete_msg', {'message_id': int(message_id)}, timeout=5)
+
+    def set_essence_msg(self, message_id: str | int) -> dict[str, Any]:
+        audit('napcat_set_essence_msg_request', message_id=str(message_id or '').strip())
+        return self.call_api('set_essence_msg', {'message_id': int(message_id)}, timeout=5)
 
     def set_group_card(self, group_id: str | int, user_id: str | int, card: str) -> dict[str, Any]:
         audit('napcat_set_group_card_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), card=preview_text(card, 80))
@@ -155,12 +186,28 @@ class NapCatClientService:
     def set_friend_add_request(self, flag: str, approve: bool = True, remark: str = '') -> dict[str, Any]:
         return self.call_api('set_friend_add_request', {'flag': str(flag or ''), 'approve': bool(approve), 'remark': str(remark or '')})
 
+    def get_doubt_friends_add_request(self, count: int = 20) -> dict[str, Any]:
+        return self.call_api('get_doubt_friends_add_request', {'count': int(count or 20)})
+
+    def set_doubt_friends_add_request(self, flag: str, approve: bool = True) -> dict[str, Any]:
+        return self.call_api('set_doubt_friends_add_request', {'flag': str(flag or ''), 'approve': bool(approve)})
+
     def get_msg(self, message_id: str | int) -> dict[str, Any]:
         return self.call_api('get_msg', {'message_id': int(message_id)})
 
     def get_forward_msg(self, forward_id: str | int) -> dict[str, Any]:
         fid = str(forward_id or '').strip()
         return self.call_api('get_forward_msg', {'message_id': fid})
+
+    def get_file(self, file_id: str) -> dict[str, Any]:
+        """Download a file from NapCat using its file_id.
+
+        NapCat returns file info including the local path where the file
+        was saved. The file_id comes from a 'file' type segment in an
+        inbound QQ message.
+        """
+        fid = str(file_id or '').strip()
+        return self.call_api('get_file', {'file_id': fid})
 
 
 _CLIENT: NapCatClientService | None = None

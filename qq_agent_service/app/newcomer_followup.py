@@ -1,18 +1,19 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.group_memory_service import group_memory_path
 from qq_agent_service.app.model_backend import generate_reply
-from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
-from qq_agent_service.app.user_recent_context_service import get_user_recent_context
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_PATH = SERVICE_ROOT / 'state/join_request/newcomer_followups.json'
 FOLLOWUP_TTL_SECONDS = 24 * 60 * 60
+NEWCOMER_NON_AT_MAX_SUBMISSIONS = 5
+NEWCOMER_LOW_SIGNAL_PATTERN = re.compile(r'^(好|好的?|(好滴)+|好嘞|嗯|哦|行|草|笑死|哈哈+|hhh+|6+|来了|在|不是|没有|可以|谢谢|谢了|收到|ok|OK|牛逼|nb|乐)$', re.I)
 
 
 def _read_state() -> dict[str, Any]:
@@ -80,18 +81,35 @@ def active_item(group_id: str | int | None, user_id: str | int | None, *, now_ts
     return item if isinstance(item, dict) else None
 
 
-def _user_context(user_id: str) -> tuple[dict[str, Any], str, dict[str, Any], dict[str, Any]]:
-    user_profile = load_user_profile(user_id)
-    if not isinstance(user_profile, dict) or str(user_profile.get('user_id') or '') != user_id:
-        user_profile = {'user_id': user_id}
-    profile_summary = summarize_user_profile(user_profile, include_private=True)
-    recent_ctx = get_user_recent_context(user_id, limit=8)
-    affinity_ctx = get_affinity_context(user_profile)
-    return user_profile, profile_summary, recent_ctx, affinity_ctx
+def _should_submit_newcomer_non_at(text: str, item: dict[str, Any], *, now_ts: float | None = None) -> tuple[bool, str]:
+    clean = re.sub(r'\s+', ' ', str(text or '').strip())
+    if not clean:
+        return False, 'empty_text'
+    if NEWCOMER_LOW_SIGNAL_PATTERN.fullmatch(clean):
+        return False, 'low_signal_short_ack'
+    now = float(now_ts or time.time())
+    submitted_count = int((item or {}).get('submitted_count') or 0)
+    if submitted_count >= NEWCOMER_NON_AT_MAX_SUBMISSIONS:
+        return False, 'max_submissions_reached'
+    return True, 'active_newcomer_followup'
+
+
+def _mark_newcomer_non_at_submitted(group_id: str, user_id: str, *, now_ts: float | None = None) -> None:
+    now = float(now_ts or time.time())
+    state = _prune(_read_state(), now)
+    key = _key(group_id, user_id)
+    item = state.get(key)
+    if not isinstance(item, dict):
+        return
+    item['last_submitted_at'] = now
+    item['submitted_count'] = int(item.get('submitted_count') or 0) + 1
+    state[key] = item
+    _write_state(state)
 
 
 def _payload_base(*, task_type: str, group_id: str, user_id: str, content: str, message_id: str = '', recent: list[dict] | None = None, current_speaker: dict[str, Any] | None = None) -> dict[str, Any]:
-    user_profile, profile_summary, recent_ctx, affinity_ctx = _user_context(user_id)
+    from qq_agent_service.app.router import _build_qqma_prompt_payload
+
     speaker = current_speaker if isinstance(current_speaker, dict) else {
         'user_id': user_id,
         'group_id': group_id,
@@ -100,58 +118,58 @@ def _payload_base(*, task_type: str, group_id: str, user_id: str, content: str, 
         'nickname': '',
         'roles': ['user'],
     }
-    return {
-        'task_type': task_type,
-        'content': content,
-        'raw_content': content,
-        'current_user_message': content,
+    display_name = str(speaker.get('display_name') or speaker.get('card') or speaker.get('nickname') or user_id)
+    base_payload = {
         'message_id': str(message_id or ''),
-        'conversation_context': {'recent': list(recent or [])[-3:], 'summary': ''},
-        'recent': list(recent or [])[-3:],
         'user': {'user_id': user_id, 'role': 'user'},
         'group': {'group_id': group_id, 'allowed': True},
-        'current_speaker': speaker,
-        'user_profile_context': {
-            'enabled': True,
-            'user_id': user_id,
-            'profile_path': str(user_profile_path(user_id)),
-            'profile_summary': profile_summary[:800],
-            'recent_context_path': str(recent_ctx.get('path') or ''),
-            'recent_context_entries': list(recent_ctx.get('entries') or []),
-            'recent_user_memory_count': int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0),
-            'groups_seen': list((user_profile.get('groups_seen') or {}).keys())[:3] if isinstance(user_profile.get('groups_seen'), dict) else [],
-            'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
-            'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
-            'affinity': affinity_ctx,
-        },
-        'user_recent_context': recent_ctx,
-        'group_memory_context': {
-            'enabled': True,
-            'group_id': group_id,
-            'path': str(group_memory_path(group_id)),
-            'address': str(group_memory_path(group_id)),
-            'status': 'available',
-        },
         'newcomer_followup': {
             'enabled': True,
             'ttl_hours': 24,
             'route': 'bound_group_session',
         },
     }
+    payload, _ = _build_qqma_prompt_payload(
+        base_payload=base_payload,
+        task_type=task_type,
+        current_text=content,
+        raw_content=content,
+        user_id=user_id,
+        group_id=group_id,
+        display_name=display_name,
+        sender_card=str(speaker.get('card') or ''),
+        nickname=str(speaker.get('nickname') or ''),
+        current_speaker=speaker,
+        recent=list(recent or []),
+        quoted_context_obj={'present': False, 'text': ''},
+        quoted_context='',
+    )
+    return payload
 
 
-def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', recent: list[dict] | None = None, timeout_seconds: int = 20) -> dict[str, Any]:
+def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', join_request_comment: str = '', recent: list[dict] | None = None, timeout_seconds: int = 20) -> dict[str, Any]:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     if not gid or not uid:
         return {'submitted': False, 'reason': 'missing_group_or_user'}
     activate(gid, uid)
-    content = (
-        f'系统通知：新成员 @{uid} 刚加入群 {gid}。'
-        '请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“x团+【个性名】+游戏昵称”，并邀请新人有问题直接说。'
-    )
+    if gid == '894271601':
+        card_hint = '军团+游戏昵称'
+        content = (
+            f'系统通知：新成员 @{uid} 刚加入外部群 {gid}。'
+            f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“{card_hint}”，并告诉新人如果已正式进团，再按图中二维码提示加入主群；不要在外部群明文暴露主群群号或额外转述二维码信息，并邀请新人有问题直接说。'
+        )
+    else:
+        card_hint = 'x团+【个性名】+游戏昵称'
+        content = (
+            f'系统通知：新成员 @{uid} 刚加入群 {gid}。'
+            f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“{card_hint}”，并邀请新人有问题直接说。'
+        )
     if welcome_text:
-        content += f'\nQQA已经发送的欢迎语：{welcome_text[:500]}'
+        content += f'\nQQA已经发送的欢迎语：{welcome_text}'
+    remark = re.sub(r'\s+', ' ', str(join_request_comment or '').strip())
+    if remark:
+        content += f'\n入群申请备注（仅供理解新人来意，不要原文复述或泄露不必要隐私）：{remark[:300]}'
     payload = _payload_base(task_type='newcomer_joined', group_id=gid, user_id=uid, content=content, recent=recent or [])
     result = generate_reply(payload, timeout_seconds)
     return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}
@@ -164,8 +182,14 @@ def submit_newcomer_non_at_message(*, group_id: str, user_id: str, text: str, me
     item = active_item(gid, uid)
     if not item:
         return {'submitted': False, 'reason': 'not_active_newcomer'}
-    if not clean:
-        return {'submitted': False, 'reason': 'empty_text'}
+    should_submit, reason = _should_submit_newcomer_non_at(clean, item)
+    if not should_submit:
+        return {'submitted': False, 'reason': reason}
     payload = _payload_base(task_type='newcomer_group_chat', group_id=gid, user_id=uid, content=clean, message_id=message_id, recent=recent or [], current_speaker=current_speaker)
+    seed = str(message_id or f'{gid}:{uid}:{int(time.time() * 1000)}')
+    payload['observed_subsession_lane'] = 'observed_newcomer_' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
+    payload['newcomer_followup']['route'] = 'short_lived_observed_subsession'
+    payload['newcomer_followup']['short_lifecycle'] = {'enabled': True, 'ttl_seconds': 180, 'writeback': 'group_memory_and_turn_correlation_only'}
     result = generate_reply(payload, timeout_seconds)
-    return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else '', 'expires_at': item.get('expires_at')}
+    _mark_newcomer_non_at_submitted(gid, uid)
+    return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else '', 'expires_at': item.get('expires_at'), 'reason': reason}

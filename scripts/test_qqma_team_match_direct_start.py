@@ -67,6 +67,39 @@ def test_direct_start_bypasses_trigger_keyword_requirement() -> None:
         assert '@u1' not in sent[0]['text']
 
 
+def test_division_prefixed_team_request_starts_locally_with_division() -> None:
+    sent: list[dict] = []
+    with tempfile.TemporaryDirectory() as d:
+        _reset_state(Path(d), sent)
+        result = team_match.try_handle('v团组队', {
+            'scene': 'group',
+            'group_id': 'g1',
+            'user_id': 'u-v',
+            'message_id': 'm-v-team',
+            'sender_card': 'V团Snow0wind0protects0you',
+            'dry_run': False,
+        })
+        assert isinstance(result, dict)
+        assert result['handled'] is True
+        assert result['action'] == 'direct_started'
+        active = team_match._load_active()
+        row = active['g1:u-v']
+        assert row['legion_code'] == 'V团'
+        assert row['division'] == 'V团'
+        assert sent and '分团：V团' in sent[0]['text']
+
+
+def test_division_prefixed_team_request_is_keyword_for_observed_gate() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        _reset_state(Path(d), [])
+        assert team_match.is_team_match_keyword_message('v团组队', {
+            'scene': 'group',
+            'group_id': 'g1',
+            'user_id': 'u-v',
+            'message_id': 'm-v-team',
+        }) is True
+
+
 def test_invite_pages_use_sender_card_without_at_segments() -> None:
     sent: list[dict] = []
     with tempfile.TemporaryDirectory() as d:
@@ -100,6 +133,33 @@ def test_match_success_uses_at_segments_not_literal_at_text() -> None:
     assert all('@u1' not in text and '@u2' not in text for text in text_segments)
 
 
+
+def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None:
+    from qq_agent_service.app import router as app_router
+
+    with patch.object(app_router.team_match, 'is_team_match_keyword_message', return_value=True), \
+         patch.object(app_router.team_match, 'try_handle', return_value={'handled': True, 'action': 'active_join', 'reply': ''}) as direct_handle, \
+         patch.object(app_router, 'append_group_memory', lambda *args, **kwargs: None), \
+         patch.object(app_router, 'update_user_seen', lambda *args, **kwargs: None), \
+         patch.object(app_router, '_append_conversation_turn', lambda *args, **kwargs: None), \
+         patch.object(app_router, '_submit_selected_observed_non_at', lambda **kwargs: (_ for _ in ()).throw(RuntimeError('QQMA should not own deterministic team-match commands'))):
+        reply, events = app_router.handle_message(
+            'group',
+            'u2',
+            'g1',
+            '我来',
+            message_id='m-observed-join',
+            sender_card='A团 Leon',
+            nickname='Leon',
+        )
+
+    assert reply == '__NO_REPLY__'
+    direct_handle.assert_called_once()
+    handled_events = [e for e in events if e.get('event_type') == 'observed_non_at_team_match_direct_handled']
+    assert handled_events
+    assert handled_events[0]['payload']['action'] == 'active_join'
+
+
 def test_helper_script_action_start_matching_uses_direct_entrypoint() -> None:
     sent: list[dict] = []
     with tempfile.TemporaryDirectory() as d:
@@ -128,8 +188,11 @@ def test_qqma_prompt_advertises_direct_start_interface() -> None:
 
 if __name__ == '__main__':
     test_direct_start_bypasses_trigger_keyword_requirement()
+    test_division_prefixed_team_request_starts_locally_with_division()
+    test_division_prefixed_team_request_is_keyword_for_observed_gate()
     test_invite_pages_use_sender_card_without_at_segments()
     test_match_success_uses_at_segments_not_literal_at_text()
+    test_observed_non_at_join_command_routes_to_team_match_before_qqma()
     test_helper_script_action_start_matching_uses_direct_entrypoint()
     test_qqma_prompt_advertises_direct_start_interface()
     print('OK')

@@ -24,6 +24,11 @@ def main() -> None:
         assert wotb_stats.is_identity_bypass_command_text(text), text
         assert _is_chat_gate_bypass(text, []), text
 
+    for text in ['替 @A团 _BA_Ushio_Noa_ 确认绑定', '替@A团_BA_Ushio_Noa_确认绑定第1个']:
+        assert wotb_stats._is_auto_bind_confirmation_text(text), text  # noqa: SLF001
+        assert wotb_stats.is_identity_bypass_command_text(text), text
+        assert _is_chat_gate_bypass(text, []), text
+
     for text in ['这是我的家', '群友都是我的家人', '这个就是我的家', '他是我的队友']:
         assert not wotb_stats._is_auto_bind_confirmation_text(text), text  # noqa: SLF001
         assert not wotb_stats.is_identity_bypass_command_text(text), text

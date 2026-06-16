@@ -55,9 +55,11 @@ def run() -> dict:
                 assert ret.get('allow_group_media_caption') is True
                 reply = ret.get('reply') or ''
                 assert '【注入】' in reply
-                assert '脱氧核糖核酸' in reply
-                assert '牛牛长度 100' in reply
-                assert '当前疲劳值 19/20' in reply
+                assert '本次注入：' in reply
+                assert 'mL 脱氧核糖核酸' in reply
+                assert '牛牛长度：100' in reply
+                assert '疲劳消耗：-1（剩余 19/20）' in reply
+                assert '指定注入消耗' not in reply
                 assert 'MEDIA:https://q1.qlogo.cn/g?b=qq&nk=10002&s=640' in reply
                 with n._StateLock():
                     data = n._load_unlocked()
@@ -75,11 +77,91 @@ def run() -> dict:
                 assert local.get('allow_group_media_caption') is True
                 rank = n._inject_rank_reply('g1')
                 assert '今日注入排行榜' in rank
-                assert '乙' in rank and 'mL' in rank
+                assert '【输出榜】' in rank and '【吃货榜】' in rank
+                assert '甲' in rank and '乙' in rank and 'mL' in rank
+                assert '（今日火力王）' in rank and '（今日榨汁机）' in rank
             finally:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
+
+    def t_targeted_injection_costs_one_merit_after_validation():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
+            old_enabled = n.is_feature_enabled
+            old_deduct = n.deduct_merit
+            calls = []
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                n.is_feature_enabled = lambda group_id, feature: True
+                n.deduct_merit = lambda user_id, amount, reason, operator_user_id, tx_type='deduct': (calls.append((user_id, amount, reason, operator_user_id, tx_type)) or ({'available': 7}, {'tx_id': 'tx1'}))
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, 'g1')
+                    actor = n._user(group, 'g1', '10001', '甲')
+                    actor['power'] = 100
+                    n._user(group, 'g1', '10002', '乙')
+                    n._save_unlocked(data)
+                ret = n.try_handle('注入', {
+                    'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'display_name': '甲',
+                    'message_segments': [{'type': 'at', 'data': {'qq': '10002', 'name': '乙'}}],
+                })
+                assert ret and ret.get('handled') is True
+                reply = ret.get('reply') or ''
+                assert '指定注入消耗：-1 功勋（剩余 7）' in reply
+                assert calls == [('10001', 1, '牛牛指定注入：乙', '10001', 'niuniu_targeted_injection')]
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    assert data['groups'][n.GLOBAL_GROUP_ID]['users']['10001']['fatigue']['value'] == 19
+                    assert data['groups'][n.GLOBAL_GROUP_ID]['users']['10002']['daily_injections'][n._date_key()] > 0
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+                n.is_feature_enabled = old_enabled
+                n.deduct_merit = old_deduct
+
+    def t_targeted_injection_insufficient_merit_does_not_mutate_niuniu_state():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
+            old_enabled = n.is_feature_enabled
+            old_deduct = n.deduct_merit
+            old_get_wallet = n.get_wallet
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                n.is_feature_enabled = lambda group_id, feature: True
+                n.deduct_merit = lambda *_args, **_kwargs: (_ for _ in ()).throw(n.MeritError('insufficient available merit'))
+                n.get_wallet = lambda user_id: {'available': 0}
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, 'g1')
+                    actor = n._user(group, 'g1', '10001', '甲')
+                    actor['power'] = 100
+                    n._user(group, 'g1', '10002', '乙')
+                    n._save_unlocked(data)
+                ret = n.try_handle('注入', {
+                    'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'display_name': '甲',
+                    'message_segments': [{'type': 'at', 'data': {'qq': '10002', 'name': '乙'}}],
+                })
+                reply = (ret or {}).get('reply') or ''
+                assert '功勋不够' in reply and '指定注入需要 1 功勋' in reply
+                assert reply.count('发送[我的资产]查看余额') == 1
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    actor = data['groups'][n.GLOBAL_GROUP_ID]['users']['10001']
+                    target = data['groups'][n.GLOBAL_GROUP_ID]['users']['10002']
+                    assert actor.get('daily_injections_done', {}) == {}
+                    assert actor['fatigue']['value'] == 20
+                    assert target.get('daily_injections', {}) == {}
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+                n.is_feature_enabled = old_enabled
+                n.deduct_merit = old_deduct
+                n.get_wallet = old_get_wallet
 
     def t_injection_is_blocked_when_actor_fatigue_empty():
         with tempfile.TemporaryDirectory() as td:
@@ -107,6 +189,41 @@ def run() -> dict:
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
 
+    def t_inject_rank_uses_event_ledger_for_actor_and_target_top_five():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                today = n._date_key()
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, 'g1')
+                    group['injections'] = [
+                        {'day': today, 'actor_id': 'a1', 'actor_name': '发起1', 'target_id': 't1', 'target_name': '目标1', 'amount_ml': 10},
+                        {'day': today, 'actor_id': 'a1', 'actor_name': '发起1', 'target_id': 't2', 'target_name': '目标2', 'amount_ml': 5},
+                        {'day': today, 'actor_id': 'a2', 'actor_name': '发起2', 'target_id': 't1', 'target_name': '目标1', 'amount_ml': 7},
+                        {'day': today, 'actor_id': 'a3', 'actor_name': '发起3', 'target_id': 't3', 'target_name': '目标3', 'amount_ml': 6},
+                        {'day': today, 'actor_id': 'a4', 'actor_name': '发起4', 'target_id': 't4', 'target_name': '目标4', 'amount_ml': 4},
+                        {'day': today, 'actor_id': 'a5', 'actor_name': '发起5', 'target_id': 't5', 'target_name': '目标5', 'amount_ml': 3},
+                        {'day': today, 'actor_id': 'a6', 'actor_name': '发起6', 'target_id': 't6', 'target_name': '目标6', 'amount_ml': 2},
+                        {'day': '2000-01-01', 'actor_id': 'old', 'actor_name': '旧发起', 'target_id': 'oldt', 'target_name': '旧目标', 'amount_ml': 999},
+                    ]
+                    n._save_unlocked(data)
+                rank = n._inject_rank_reply('g1')
+                assert rank.count('【输出榜】') == 1
+                assert rank.count('【吃货榜】') == 1
+                assert '1. 发起1（今日火力王）：15.00 mL' in rank
+                assert '1. 目标1（今日榨汁机）：17.00 mL' in rank
+                assert '【输出榜】\n1. 发起1' in rank
+                assert 'mL\n\n【吃货榜】' in rank
+                assert '发起6' not in rank and '目标6' not in rank
+                assert '旧发起' not in rank and '旧目标' not in rank
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+
     def t_non_at_injection_preserves_group_media_caption_opt_in():
         ctx = app_main._local_group_reply_context(
             {'allow_group_media_caption': True},
@@ -117,6 +234,31 @@ def run() -> dict:
         assert ctx['allow_group_media_caption'] is True
         assert ctx['non_at_handler'] == 'niuniu_duel'
         assert ctx['media_first'] is False
+
+    def t_non_at_injection_is_wotb_gated_before_local_command_route():
+        old_enabled = app_main.is_feature_enabled
+        old_gate = app_main.wotb_stats.chat_gate_wotb_identity_check
+        try:
+            app_main.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate'
+            app_main.wotb_stats.chat_gate_wotb_identity_check = lambda context, content: {'allowed': False, 'reply': 'WOTB gate denied'}
+            ret = app_main._wotb_gate_for_non_at_injection_command('注入', {
+                'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
+            })
+            assert ret and ret.get('handled') is True
+            assert ret.get('reply') == 'WOTB gate denied'
+
+            ret = app_main._wotb_gate_for_non_at_injection_command('注入排行榜', {
+                'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
+            })
+            assert ret is None
+            ret = app_main._wotb_gate_for_non_at_injection_command('注入排行', {
+                'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
+            })
+            assert ret is None
+            assert n._parse('注入排行', {'message_segments': []}) == {'kind': 'inject_rank', 'mentions': []}
+        finally:
+            app_main.is_feature_enabled = old_enabled
+            app_main.wotb_stats.chat_gate_wotb_identity_check = old_gate
 
     def t_mentions_and_resolved_targets_prefer_sender_card_over_nickname():
         parsed = n._extract_mentions({
@@ -139,8 +281,12 @@ def run() -> dict:
 
     test_case('injection_amount_scales_with_niuniu_length', t_injection_amount_scales_with_niuniu_length)
     test_case('inject_reply_records_total_and_avatar_media', t_inject_reply_records_total_and_avatar_media)
+    test_case('targeted_injection_costs_one_merit_after_validation', t_targeted_injection_costs_one_merit_after_validation)
+    test_case('targeted_injection_insufficient_merit_does_not_mutate_niuniu_state', t_targeted_injection_insufficient_merit_does_not_mutate_niuniu_state)
     test_case('injection_is_blocked_when_actor_fatigue_empty', t_injection_is_blocked_when_actor_fatigue_empty)
+    test_case('inject_rank_uses_event_ledger_for_actor_and_target_top_five', t_inject_rank_uses_event_ledger_for_actor_and_target_top_five)
     test_case('non_at_injection_preserves_group_media_caption_opt_in', t_non_at_injection_preserves_group_media_caption_opt_in)
+    test_case('non_at_injection_is_wotb_gated_before_local_command_route', t_non_at_injection_is_wotb_gated_before_local_command_route)
     test_case('mentions_and_resolved_targets_prefer_sender_card_over_nickname', t_mentions_and_resolved_targets_prefer_sender_card_over_nickname)
     return out
 

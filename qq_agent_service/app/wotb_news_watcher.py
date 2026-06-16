@@ -85,6 +85,7 @@ def _cfg() -> dict[str, Any]:
         'enabled': bool(cfg.get('enabled', True)),
         'feed_url': str(cfg.get('feed_url') or DEFAULT_FEED_URL).strip(),
         'base_url': str(cfg.get('base_url') or DEFAULT_BASE_URL).strip().rstrip('/'),
+        'official_article_urls': _official_article_urls(cfg.get('official_article_urls')),
         'community_enabled': bool(cfg.get('community_enabled', True)),
         'community_sources': _community_sources(cfg.get('community_sources')),
         'target_group_ids': [str(x).strip() for x in (cfg.get('target_group_ids') if isinstance(cfg.get('target_group_ids'), list) else DEFAULT_TARGET_GROUPS) if str(x).strip()],
@@ -106,6 +107,17 @@ def _resolve_path(raw: str, default_path: Path) -> Path:
     if not path.is_absolute():
         path = PROJECT_ROOT / value
     return path
+
+
+def _official_article_urls(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        url = str(item or '').strip()
+        if url and url not in out:
+            out.append(url)
+    return out
 
 
 def _community_sources(raw: Any) -> list[dict[str, str]]:
@@ -180,6 +192,43 @@ def _article_url(base_url: str, page: dict[str, Any]) -> str:
     if not slug:
         return ''
     return f'{base_url}/en/news/{cat}/{slug}/'
+
+
+def _configured_article_item(page_html: str, *, url: str) -> dict[str, Any]:
+    ctx = _extract_js_object(page_html)
+    page = ctx.get('news_page') if isinstance(ctx.get('news_page'), dict) else {}
+    if not page:
+        return {}
+    category = page.get('category') if isinstance(page.get('category'), dict) else {}
+    translation = page.get('translation') if isinstance(page.get('translation'), dict) else {}
+    slug = str(page.get('slug') or '').strip('/ ')
+    if not slug:
+        return {}
+    content_html = str(page.get('content') or '')
+    parser = _TextExtractor()
+    parser.feed(content_html)
+    links: list[str] = []
+    for href in parser.hrefs:
+        value = href.strip()
+        if value.startswith('/'):
+            value = DEFAULT_BASE_URL + value
+        if value and value not in links:
+            links.append(value)
+    cat = str(category.get('slug') or 'common').strip('/ ') or 'common'
+    return {
+        'id': f'configured:{cat}:{slug}',
+        'source': 'wotblitz_news',
+        'source_label': 'WoT Blitz 官网配置公告',
+        'url': str(url or '').strip(),
+        'title': str(translation.get('title') or page.get('name') or '').strip(),
+        'description': str(translation.get('description') or '').strip(),
+        'category': str(category.get('title') or category.get('slug') or '').strip(),
+        'category_slug': cat,
+        'published_at': str(page.get('publication_start_at') or '').strip(),
+        'image': str(((page.get('images') if isinstance(page.get('images'), dict) else {}).get('big')) or '').strip(),
+        'body': parser.text()[:6000],
+        'links': links[:12],
+    }
 
 
 def _extract_feed_items(feed_html: str, *, base_url: str) -> list[dict[str, Any]]:
@@ -288,6 +337,12 @@ def _collect_items(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     feed_html = _fetch_url(str(cfg.get('feed_url') or DEFAULT_FEED_URL))
     items.extend(_extract_feed_items(feed_html, base_url=str(cfg.get('base_url') or DEFAULT_BASE_URL)))
+    for url in list(cfg.get('official_article_urls') or []):
+        if not str(url or '').strip():
+            continue
+        item = _configured_article_item(_fetch_url(str(url)), url=str(url))
+        if item:
+            items.append(item)
     if bool(cfg.get('community_enabled', True)):
         for source in list(cfg.get('community_sources') or []):
             if not isinstance(source, dict):
@@ -364,6 +419,8 @@ def _mark_seen_item(state: dict[str, Any], seen: set[str], seen_keys: set[str], 
 
 def _extract_article(item: dict[str, Any]) -> dict[str, Any]:
     if str(item.get('source') or '') == 'community_bulletin':
+        return dict(item)
+    if str(item.get('body') or '').strip():
         return dict(item)
     url = str(item.get('url') or '').strip()
     if not url:
@@ -503,11 +560,21 @@ def _mark_essence_if_sent(group_id: str, send_result: dict[str, Any], *, article
     return {'success': bool(res.get('ok')), 'message_id': message_id, 'result': res}
 
 
-def _deliver_to_groups(message: str, group_ids: list[str], *, article_id: str, url: str) -> list[dict[str, Any]]:
+def _is_official_news_source(article: dict[str, Any]) -> bool:
+    return str(article.get('source') or '').strip() == 'wotblitz_news'
+
+
+def _deliver_to_groups(message: str, group_ids: list[str], *, article: dict[str, Any]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
+    article_id = str(article.get('id') or '').strip()
+    url = str(article.get('url') or '').strip()
+    mark_essence = _is_official_news_source(article)
     for gid in group_ids:
         res = send_group_text(gid, message, source='wotb_news_watch', context={'article_id': article_id, 'url': url}, dedupe_ttl_seconds=86400)
-        essence = _mark_essence_if_sent(gid, res, article_id=article_id)
+        if mark_essence:
+            essence = _mark_essence_if_sent(gid, res, article_id=article_id)
+        else:
+            essence = {'success': False, 'skipped': True, 'reason': 'non_official_source'}
         results.append({'group_id': gid, 'success': bool(res.get('success')), 'essence_success': bool(essence.get('success')), 'result': res, 'essence': essence})
     return results
 
@@ -557,7 +624,7 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                 delivered: list[dict[str, Any]] = []
                 if _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
                     message = _build_forward_message(article, review)
-                    delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article_id=iid, url=str(article.get('url') or ''))
+                    delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article=article)
                     sent += sum(1 for x in delivered if x.get('success'))
                     state.setdefault('sent_ids', []).append(iid)
                 state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}

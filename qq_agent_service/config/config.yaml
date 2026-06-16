@@ -35,11 +35,11 @@ rate_limit:
 acl:
   allowed_groups:
   - '1072756612'
-  - '766842021'
   - '469117293'
   - '321734968'
   - '894271601'
   - '111840729'
+  - '1051881741'
   private_allowed_users:
   - '534612161'
 groups:
@@ -95,7 +95,7 @@ groups:
         join_welcome: true
         ironblood_farm: false
         zombie_base: false
-        deer_checkin: false
+        deer_checkin: true
         niuniu_duel: false
     '111840729':
       name: 历史正式群
@@ -122,11 +122,11 @@ groups:
         ironblood_farm: true
         zombie_base: true
         deer_checkin: true
-        niuniu_duel: false
+        niuniu_duel: true
     '766842021':
       name: 允许聊天群
       type: unknown
-      enabled: true
+      enabled: false
       features:
         chat: true
         wotb: false
@@ -270,7 +270,8 @@ persistent_backend:
 qqma_session_mirror:
   enabled: true
   worker_url: http://127.0.0.1:18916
-  interval_seconds: 0.1
+  interval_seconds: 0.5
+  max_workers: 4
   dry_run: false
 openclaw_fallback:
   enabled: true
@@ -431,6 +432,8 @@ join_request_review:
   core_strict_groups:
   - '111840729'
   qqma_min_confidence_auto_approve: 0.78
+  qqma_min_confidence_auto_reject: 0.85
+  qqma_min_confidence_auto_reject_non_core: 0.8
   qqma_min_confidence_candidate_retry: 0.7
   qqma_fail_policy: manual_review
   allow_qqma_assisted_approve_non_core: true
@@ -475,5 +478,22 @@ join_card_rename:
   default_card_format: '{division} {nickname}'
   pending_ttl_hours: 24
 weekly_report:
+  main_group_id: '111840729'
   retain_uploaded_images_days: 90
   persist_uploaded_screenshots: true
+wotb_news:
+  enabled: true
+  feed_url: https://wotblitz.com/en/news/
+  base_url: https://wotblitz.com
+  official_article_urls:
+  - https://eu.wotblitz.com/en/news/preview/2730/?access_code=7NI0FQF1DU
+  target_group_ids:
+  - '1072756612'
+  - '111840729'
+  worker_endpoint: http://127.0.0.1:18916/generate
+  min_confidence: 0.75
+  max_new_items_per_run: 1
+  only_publish_date_today: true
+  poll_interval_seconds: 300
+  initial_delay_seconds: 30
+  state_path: qq_agent_service/state/wotb_news_watch.json

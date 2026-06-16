@@ -14,6 +14,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
   },
+  "军港鲶锅": {
+    "file": "processed_harbor_catfish_hotpot.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "军需豆": {
     "file": "crop_military_bean.png",
     "model": "openai/gpt-image-2",
@@ -34,6 +39,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "crops_02"
   },
+  "南瓜派": {
+    "file": "processed_pumpkin_pie.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "土豆": {
     "file": "crop_potato.png",
     "model": "openai/gpt-image-2",
@@ -43,6 +53,11 @@
     "file": "fish_night_ray.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
+  },
+  "夜光鳐烧": {
+    "file": "processed_night_ray_grill.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   },
   "寒渊鱼王": {
     "file": "fish_king_winter.png",
@@ -69,8 +84,8 @@
     "model": "openai/gpt-image-2",
     "source_batch": "misc_01"
   },
-  "放大镜": {
-    "file": "niuniu_magnifier.png",
+  "伟哥": {
+    "file": "niuniu_viagra.png",
     "model": "openai/gpt-image-2",
     "source_batch": "misc_01"
   },
@@ -114,10 +129,20 @@
     "model": "openai/gpt-image-2",
     "source_batch": "crops_02"
   },
+  "河豚刺身": {
+    "file": "processed_puffer_sashimi.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "泥鳅": {
     "file": "fish_loach.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
+  },
+  "泥鳅豆腐汤": {
+    "file": "processed_loach_tofu_soup.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   },
   "炎夏鱼王": {
     "file": "rare_summer_fish_king.png",
@@ -199,10 +224,20 @@
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
   },
+  "蓝晶鲑排": {
+    "file": "processed_crystal_salmon_steak.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "虹鳟": {
     "file": "fish_rainbow_trout.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
+  },
+  "虹鳟沙拉": {
+    "file": "processed_trout_salad.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   },
   "螺丝": {
     "file": "junk_screw.png",
@@ -224,10 +259,20 @@
     "model": "openai/gpt-image-2",
     "source_batch": "fish_02"
   },
+  "装甲鲟鱼排": {
+    "file": "processed_armored_sturgeon_steak.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "赤晶甜菜": {
     "file": "rare_crystal_beet.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_rare_02"
+  },
+  "辣椒炖鱼": {
+    "file": "processed_spicy_fish_stew.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   },
   "金芒小麦": {
     "file": "rare_golden_wheat.png",
@@ -254,15 +299,30 @@
     "model": "openai/gpt-image-2",
     "source_batch": "dex_rare_02"
   },
+  "铁血锦鲤宴": {
+    "file": "processed_ironblood_koi_feast.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "银叶白菜": {
     "file": "crop_silver_cabbage.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_crops_04"
   },
+  "银叶菜卷": {
+    "file": "processed_silver_cabbage_roll.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "银鳞鱼": {
     "file": "fish_silver.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_02"
+  },
+  "银鳞鱼排": {
+    "file": "processed_silver_fish_steak.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   },
   "锦鲤": {
     "file": "fish_koi.png",
@@ -278,6 +338,11 @@
     "file": "fish_black_carp.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
+  },
+  "青鱼饭盒": {
+    "file": "processed_bluefish_bento.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   },
   "鲈鱼": {
     "file": "fish_bass.png",
@@ -299,14 +364,29 @@
     "model": "openai/gpt-image-2",
     "source_batch": "fish_01"
   },
+  "鳗鱼饭": {
+    "file": "processed_eel_rice.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "黄金麦穗": {
     "file": "crop_golden_wheat.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_crops_04"
   },
+  "黄金麦穗饼": {
+    "file": "processed_golden_wheat_biscuit.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
+  },
   "黑鱼": {
     "file": "fish_snakehead.png",
     "model": "openai/gpt-image-2",
     "source_batch": "fish_03"
+  },
+  "黑鱼煲": {
+    "file": "processed_blackfish_claypot.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "processed_secondary_2026-05-30"
   }
 }

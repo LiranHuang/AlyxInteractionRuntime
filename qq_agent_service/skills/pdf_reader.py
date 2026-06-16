@@ -77,15 +77,15 @@ def try_handle(content: str, context: dict | None = None) -> str | None:
         if not info:
             return '这个 PDF 我暂时还没法读喵。'
         if info.get('error') == 'missing_parser':
-            return '当前 Alyx 侧还没装 PDF 解析依赖喵。等装上 pypdf 后，我就能先提取文本再交给 QQMA 理解。'
+            return '当前 Alyx 还没装 PDF 解析依赖喵。等装上 pypdf 后，我就能直接提取并理解文本。'
         if info.get('error') == 'unreadable_path':
             return '这个 PDF 路径我现在读不到喵。'
         if info.get('error') == 'empty_text':
             return '这个 PDF 里我暂时没提取到可读文本喵。'
         return None
     if not _parser_available():
-        return '当前 Alyx 侧还没装 PDF 解析依赖喵。等装上 pypdf 后，我就能先提取文本再交给 QQMA 理解。'
+        return '当前 Alyx 还没装 PDF 解析依赖喵。等装上 pypdf 后，我就能直接提取并理解文本。'
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     first = pdfs[0]
     name = str(first.get('name', '') or first.get('file', '') or 'unknown.pdf')
-    return f'我识别到一个 PDF 附件喵：{name}。附件下载和提取链路还在补，完成后会先由 Alyx 提取文本，再交给 QQMA 理解。'
+    return f'我识别到一个 PDF 附件喵：{name}。附件下载和提取链路还在补，完成后 Alyx 会直接提取并理解文本。'

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote
+
+from qq_agent_service.app import wotb_resolver
 
 _ENV: dict[str, Any] = {}
 _OWN_NAMES = {
@@ -94,6 +97,12 @@ def maybe_handle_auto_bind_confirmation(content: str, context: dict[str, Any]) -
     if mentions:
         target_user_id = str(mentions[0].get('user_id') or '')
     is_proxy = any(k in compact for k in AUTO_BIND_PROXY_PATTERNS) or bool(re.search(r'替.+确认绑定|确认给.+绑定|帮.+绑定', compact))
+    if is_proxy and not target_user_id:
+        mention, mention_source = _extract_target_mentioned_user(context, text)
+        if mention_source == 'ambiguous':
+            return {'handled': True, 'reply': '目标用户不唯一喵，请用 QQ @ 精确选择一个人。'}
+        if isinstance(mention, dict):
+            target_user_id = str(mention.get('user_id') or '')
 
     selected_key = ''
     if not is_proxy:
@@ -183,6 +192,9 @@ def suggest_auto_bind_for_unbound(context: dict[str, Any], content: str = '', pr
         _log('wotb_auto_bind_pending_exists', {'group_id': group_id, 'target_user_id': user_id, 'actor_user_id': user_id})
         return '你还有一个待确认绑定喵，回复“确认绑定”即可。'
 
+    _log('chat_gate_unbound_card_lookup_started', {'group_id': group_id, 'target_user_id': user_id, 'actor_user_id': user_id})
+    card_game_id = str(preferred_game_id or '').strip() or _extract_card_game_id(context)
+
     suggestion = _load_auto_bind_suggestions()
     last = suggestion.get(key) if isinstance(suggestion.get(key), dict) else {}
     now = _utc_now()
@@ -190,11 +202,14 @@ def suggest_auto_bind_for_unbound(context: dict[str, Any], content: str = '', pr
     if last_ts:
         ttl = 300 if str(last.get('status') or '') == 'failed' else 600
         if (now - last_ts).total_seconds() < ttl:
-            _log('wotb_auto_bind_suggestion_rate_limited', {'group_id': group_id, 'target_user_id': user_id, 'status': str(last.get('status') or ''), 'ttl_seconds': ttl})
+            _log('wotb_auto_bind_suggestion_rate_limited', {'group_id': group_id, 'target_user_id': user_id, 'status': str(last.get('status') or ''), 'ttl_seconds': ttl, 'card_game_id': card_game_id})
+            if card_game_id:
+                return (
+                    f'我从你的群名片里识别到游戏ID：{card_game_id}，但你还没有绑定 WOTB 账号喵。\n'
+                    '请回复“确认绑定”完成刚才的候选绑定；如果候选已过期，就发送：@Alyx 绑定WOTB账号 你的游戏昵称。'
+                )
             return '你还没有绑定游戏ID喵。请先发送：@Alyx 绑定WOTB账号 你的游戏昵称。'
 
-    _log('chat_gate_unbound_card_lookup_started', {'group_id': group_id, 'target_user_id': user_id, 'actor_user_id': user_id})
-    card_game_id = str(preferred_game_id or '').strip() or _extract_card_game_id(context)
     if not card_game_id:
         _log('chat_gate_unbound_card_parse_failed', {'group_id': group_id, 'target_user_id': user_id, 'actor_user_id': user_id})
         suggestion[key] = {'at': now.isoformat(), 'status': 'failed'}
@@ -300,6 +315,76 @@ def _save_bindings(data: dict[str, Any]) -> None:
     _inject()
     _save_json(BINDINGS_PATH, data)
 
+
+def _fill_clan_name_from_rendered_tag_for_bind(bundle: dict[str, Any], server: str) -> None:
+    _inject()
+    clan_info = bundle.get('clan_info') if isinstance(bundle.get('clan_info'), dict) else {}
+    tag = str(clan_info.get('clan_tag') or '').strip()
+    if not tag or str(clan_info.get('clan_name') or '').strip():
+        return
+    profile: dict[str, Any] = {}
+    search_fn = globals().get('search_clan_by_tag_or_name')
+    fetch_fn = globals().get('fetch_clan_profile')
+    norm_fn = globals().get('normalize_server')
+    try:
+        srv = norm_fn(str(server or '')) if callable(norm_fn) else str(server or 'asia').lower()
+        srv = srv or 'asia'
+        candidates = search_fn(tag, srv) if callable(search_fn) else []
+        exact = next((c for c in candidates if str(c.get('tag') or '').upper() == tag.upper()), candidates[0] if candidates else None)
+        if isinstance(exact, dict) and callable(fetch_fn):
+            profile = fetch_fn(str(exact.get('server') or srv), exact.get('clan_id') or exact.get('tag') or tag) or {}
+        elif isinstance(exact, dict):
+            profile = exact
+    except Exception as exc:
+        _log('wotb_bind_rendered_clan_metadata_fetch_failed', {'server': str(server or ''), 'clan_tag': tag, 'error': str(exc)[:160]})
+    name = str(profile.get('name') or '').strip()
+    motto = str(profile.get('motto') or '').strip()
+    if name:
+        clan_info['clan_name'] = name
+    if motto:
+        clan_info['clan_motto'] = motto
+    field_sources = bundle.setdefault('_field_sources', {})
+    if isinstance(field_sources, dict):
+        if name:
+            field_sources['clan_name'] = 'clan_profile_by_rendered_tag'
+        if motto:
+            field_sources['clan_motto'] = 'clan_profile_by_rendered_tag'
+    if name or motto:
+        _log('wotb_bind_rendered_clan_metadata_filled', {'server': str(server or ''), 'clan_tag': tag, 'clan_name': name, 'clan_motto': motto})
+
+def _apply_rendered_clan_to_bind_bundle(bundle: dict[str, Any], profile: dict[str, Any], *, server: str, nickname: str) -> dict[str, Any]:
+    _inject()
+    if not isinstance(bundle, dict):
+        return bundle
+    clan_info = bundle.setdefault('clan_info', {})
+    if not isinstance(clan_info, dict):
+        clan_info = {}
+        bundle['clan_info'] = clan_info
+    profile_obj = profile if isinstance(profile, dict) else {}
+    rendered: dict[str, Any] | None = None
+    fetch = globals().get('_fetch_player_profile_with_browser')
+    if callable(fetch):
+        try:
+            url = f'https://www.blitzstars.com/player/{str(server or "asia").lower()}/{quote(str(nickname or ""))}'
+            got = fetch(url, nickname, str(server or 'asia').lower())
+            if isinstance(got, dict):
+                rendered = got
+        except Exception as exc:
+            _log('wotb_bind_rendered_clan_fetch_failed', {'server': str(server or ''), 'nickname': str(nickname or ''), 'error': str(exc)[:160]})
+    wotb_resolver.apply_rendered_clan_authority(
+        bundle,
+        profile_obj,
+        rendered,
+        log=_log,
+        event='wotb_bind_rendered_clan_applied',
+        server=server,
+        nickname=nickname,
+    )
+    _fill_clan_name_from_rendered_tag_for_bind(bundle, server)
+    bundle['_bind_clan_source'] = str(bundle.get('_rendered_clan_source') or '')
+    return bundle
+
+
 def _bind_account(context: dict[str, Any], arg: str, *, target_user_id: str | None = None, target_display_name: str | None = None, allow_replace: bool = False, bypass_daily_limit: bool = False) -> str:
     _inject()
     actor_user_id = str(context.get('user_id', '') or '')
@@ -369,12 +454,14 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
     server = normalize_server(str(chosen.get('region', '') or chosen.get('server', ''))) or 'asia'
     nickname = str(chosen.get('canonical_nickname') or chosen.get('display_nickname') or chosen.get('nickname', '') or '')
     account_id = int(chosen.get('account_id') or chosen.get('_id') or chosen.get('player_id') or 0)
-    bundle: dict[str, Any] = {}
-    try:
-        bundle = _build_profile_bundle(server, nickname, account_id, force_refresh=True)
-    except BlitzStarsUnavailable:
-        bundle = {}
+    bundle: dict[str, Any] = chosen.get('_profile_bundle') if isinstance(chosen.get('_profile_bundle'), dict) else {}
+    if not bundle:
+        try:
+            bundle = _build_profile_bundle(server, nickname, account_id, force_refresh=True)
+        except BlitzStarsUnavailable:
+            bundle = {}
     profile = bundle.get('profile') or {}
+    bundle = _apply_rendered_clan_to_bind_bundle(bundle, profile, server=server, nickname=nickname)
     bucket[user_id] = {
         'user_id': user_id,
         'qq_display_name': str(target_display_name or context.get('sender_card') or context.get('display_name') or context.get('nickname') or user_id),
@@ -859,10 +946,11 @@ def _handle_delegate_bind_command(context: dict[str, Any], text: str) -> str | N
     _log('wotb_delegate_bind_resolve_started', {'query': query, 'server': server, 'target_user_id': target_user_id})
     candidates = list(resolve_wotb_account_candidates(
         query,
-        context='proxy_bind',
+        context='proxy_bind_fast',
         requester_id=actor_user_id,
         target_user_id=target_user_id,
         preferred_region=server,
+        hydrate=False,
     ) or [])
     if not candidates:
         _log('wotb_delegate_bind_failed', {'reason': 'not_found', 'query': query, 'server': server})

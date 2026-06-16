@@ -11,10 +11,12 @@ from qq_agent_service.app import asset_service
 from qq_agent_service.app.group_level_quota import current_quota_day
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, append_audit
+from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
 QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 10
+QQMA_PRIVATE_DAILY_FREE_ACCESSES = 10
 STATE_PATH = MERIT_STATE_DIR / 'qqma_daily_access.json'
 LOCK_PATH = MERIT_STATE_DIR / 'qqma_daily_access.lock'
 
@@ -85,12 +87,14 @@ def _daily_user_accesses(charges: list[dict[str, Any]], user_id: str, day: str) 
     ]
 
 
-def _charge_due_for_access(access_index: int) -> bool:
+def _charge_due_for_access(access_index: int, *, free_accesses: int = 0) -> bool:
     try:
         idx = int(access_index)
     except Exception:
         return True
-    return idx > 0 and (idx - 1) % QQMA_DAILY_ACCESS_CHARGE_INTERVAL == 0
+    free = max(0, int(free_accesses or 0))
+    paid_index = idx - free
+    return paid_index > 0 and (paid_index - 1) % QQMA_DAILY_ACCESS_CHARGE_INTERVAL == 0
 
 
 def has_daily_qqma_access(user_id: str, *, day: str | None = None) -> bool:
@@ -190,10 +194,10 @@ def qqma_access_reason_facts(access_context: dict[str, Any] | None) -> str:
 
 
 def qqma_access_rule_facts() -> str:
-    return '普通成员当天第 1、11、21… 次 Alyx/QQMA 对话各自动扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
+    return '私聊 Alyx/QQMA 每天前 10 次免费，之后第 11、21… 次各自动扣除 1 功勋；群聊额度外仍按第 1、11、21… 次扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
 
 
-def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None) -> dict[str, Any]:
+def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None, free_accesses: int = 0) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     gid = str(group_id or '').strip()
     amount = QQMA_DAILY_ACCESS_COST
@@ -205,7 +209,8 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
             data = _load_json(STATE_PATH, _empty_state())
             charges = _charges(data)
             access_index = len(_daily_user_accesses(charges, uid, day)) + 1
-            charge_due = _charge_due_for_access(access_index)
+            free_count = max(0, int(free_accesses or 0))
+            charge_due = _charge_due_for_access(access_index, free_accesses=free_count)
             wallet: dict[str, Any] | None = None
             tx: dict[str, Any] = {}
             charged_amount = amount if charge_due else 0
@@ -220,6 +225,7 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
                 'access_index': access_index,
                 'charge_due': charge_due,
                 'amount': charged_amount,
+                'free_accesses': free_count,
                 'tx_id': str(tx.get('tx_id') or ''),
                 'quota': (quota_info or {}).get('quota'),
                 'used': (quota_info or {}).get('used'),
@@ -243,8 +249,10 @@ def daily_access_charge_text(amount: int, wallet_available: int | None = None, a
     return f'已自动扣除 {int(amount)} 功勋与Alyx对话。当前可用对话次数{conversation_count}，{balance_text}'.strip()
 
 
-def daily_access_insufficient_text(access_context: dict[str, Any] | None = None) -> str:
+def daily_access_insufficient_text(access_context: dict[str, Any] | None = None, *, include_private_menu_return: bool = False) -> str:
     ctx = access_context if isinstance(access_context, dict) else {}
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
-    return f'功勋余额不足喵，解锁本轮 10 次对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。'
+    return_text = '\n回复#返回主菜单' if include_private_menu_return else ''
+    text = append_merit_balance_hint(f'功勋余额不足喵，解锁本轮 10 次对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。')
+    return f'{text}{return_text}'

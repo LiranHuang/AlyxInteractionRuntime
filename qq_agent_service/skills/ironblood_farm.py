@@ -16,7 +16,9 @@ from PIL import Image, ImageDraw, ImageFont
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
+from qq_agent_service.app.user_profile_service import load_user_profile
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
 from qq_agent_service.skills.farm_render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
@@ -70,8 +72,6 @@ INITIAL_FIELDS = 1
 MAX_FIELDS = 6
 FIELD_BASE_COST = 100
 FIELD_COST_INCREMENT = 20
-MONTHLY_SHIPPING_DAY = 1
-SHIPPING_DAY_FARM_COIN_MULTIPLIER = 2
 BOT_QQ_IDS = {'2267236706'}
 
 HELP_COMMANDS = {'农场帮助', '铁血农场帮助'}
@@ -177,10 +177,11 @@ JUNK = [
     {'name': '补给箱', 'value': 4, 'weight': 2},
 ]
 FISHING_BAITS = {
-    '普通鱼饵': {'price': 10, 'bonus': 1, 'junk_delta': -0.02, 'rare_bonus': 0, 'quality_bonus': 0, 'king_mult': 1.0, 'size_mult': 1.00, 'desc': '主要提高上钩率，稀有加成很小'},
-    '高级鱼饵': {'price': 40, 'bonus': 2, 'junk_delta': -0.05, 'rare_bonus': 1, 'quality_bonus': 1, 'king_mult': 1.15, 'size_mult': 1.04, 'desc': '显著提高上钩率，并小幅提升稀有率'},
-    '夜光鱼饵': {'price': 100, 'bonus': 4, 'junk_delta': -0.08, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.50, 'size_mult': 1.12, 'spot': '深水区', 'spot_bonus': 7, 'spot_junk_delta': -0.05, 'spot_rare_bonus': 6, 'spot_quality_bonus': 5, 'spot_king_mult': 1.90, 'spot_size_mult': 1.12, 'desc': '深水区专用高阶鱼饵，大幅提高稀有鱼/鱼王感'},
-    '军需鱼饵': {'price': 70, 'bonus': 4, 'junk_delta': -0.08, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.20, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_bonus': 3, 'spot_junk_delta': -0.05, 'spot_rare_bonus': 3, 'spot_quality_bonus': 2, 'spot_king_mult': 1.30, 'spot_size_mult': 1.06, 'desc': '废弃码头专用高阶鱼饵，压低垃圾率并提高大鱼/补给收益'},
+    '普通鱼饵': {'price': 20, 'bonus': 0, 'junk_delta': 0.00, 'rare_bonus': 0, 'rare_weight_mult': 0.20, 'common_fish_pool': True, 'quality_bonus': 0, 'king_mult': 0.60, 'size_mult': 1.00, 'desc': '低成本入门鱼饵，主要出普通鱼和普通品质'},
+
+    '高级鱼饵': {'price': 40, 'bonus': 5, 'junk_delta': -0.09, 'rare_bonus': 8, 'quality_bonus': 6, 'king_mult': 2.00, 'size_mult': 1.04, 'desc': '提高上钩稳定性、稀有率和高品质概率'},
+    '夜光鱼饵': {'price': 100, 'bonus': 16, 'junk_delta': -0.20, 'rare_bonus': 26, 'quality_bonus': 16, 'king_mult': 5.00, 'size_mult': 1.12, 'spot': '深水区', 'spot_bonus': 12, 'spot_junk_delta': -0.08, 'spot_rare_bonus': 16, 'spot_quality_bonus': 12, 'spot_king_mult': 2.00, 'spot_size_mult': 1.12, 'desc': '深水区专用顶级鱼饵，显著提高鱼王感、品质和成群上钩'},
+    '军需鱼饵': {'price': 90, 'bonus': 11, 'junk_delta': -0.17, 'rare_bonus': 18, 'quality_bonus': 11, 'king_mult': 3.40, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_bonus': 8, 'spot_junk_delta': -0.08, 'spot_rare_bonus': 12, 'spot_quality_bonus': 8, 'spot_king_mult': 1.60, 'spot_size_mult': 1.06, 'desc': '废弃码头专用高阶鱼饵，压低垃圾率并提高大鱼/补给收益'},
 }
 FISHING_BAIT_ALIASES = {'鱼饵': '普通鱼饵', '普通饵': '普通鱼饵', '高级饵': '高级鱼饵', '夜光饵': '夜光鱼饵', '军需饵': '军需鱼饵'}
 FISHING_BAIT_EFFECT_USES = 10
@@ -193,20 +194,38 @@ FISHING_EMPTY_RATE_BAIT_MULTIPLIERS = {
     '军需鱼饵': 0.08,
 }
 FISH_CHUM_BAIT_COST = 1
-FISH_CHUM_USES = 5
+FISH_CHUM_USES = 10
 FISHING_CHUM_EFFECTS = {
-    '普通鱼饵': {'empty_mult': 0.50, 'junk_delta': -0.01, 'rare_bonus': 2, 'quality_bonus': 1, 'king_mult': 1.15, 'desc': '稳窝：主要提升稀有感，附带小幅提高上钩率'},
-    '高级鱼饵': {'empty_mult': 0.40, 'junk_delta': -0.02, 'rare_bonus': 3, 'quality_bonus': 2, 'king_mult': 1.30, 'desc': '精窝：主要提升稀有鱼/品质鱼概率，附带小幅提高上钩率'},
-    '夜光鱼饵': {'empty_mult': 0.22, 'junk_delta': -0.04, 'rare_bonus': 5, 'quality_bonus': 3, 'king_mult': 1.70, 'spot': '深水区', 'spot_junk_delta': -0.03, 'spot_quality_bonus': 4, 'spot_rare_bonus': 4, 'spot_king_mult': 1.45, 'desc': '夜窝：深水区稀有鱼/鱼王感显著提升，附带提高上钩率'},
-    '军需鱼饵': {'empty_mult': 0.12, 'junk_delta': -0.08, 'rare_bonus': 4, 'quality_bonus': 3, 'king_mult': 1.45, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_junk_delta': -0.06, 'spot_quality_bonus': 3, 'spot_rare_bonus': 3, 'spot_king_mult': 1.30, 'desc': '重窝：废弃码头垃圾率显著下降，高价值鱼获更稳定'},
+    '普通鱼饵': {'empty_mult': 0.16, 'junk_delta': -0.10, 'rare_bonus': 8, 'quality_bonus': 6, 'king_mult': 10.00, 'king_cap': 0.10, 'desc': '稳窝：提高上钩稳定性，并提升普通窝子的品质收益'},
+    '高级鱼饵': {'empty_mult': 0.10, 'junk_delta': -0.12, 'rare_bonus': 15, 'quality_bonus': 12, 'king_mult': 12.00, 'king_cap': 0.16, 'desc': '精窝：明显提升稀有鱼/品质鱼概率，并提高稳定收益'},
+    '夜光鱼饵': {'empty_mult': 0.001, 'junk_delta': -0.30, 'rare_bonus': 80, 'quality_bonus': 70, 'king_mult': 1000.00, 'king_cap': 1.00, 'spot': '深水区', 'spot_junk_delta': -0.25, 'spot_quality_bonus': 70, 'spot_rare_bonus': 70, 'spot_king_mult': 2.00, 'desc': '夜窝：深水区鱼王感大幅提升，稳定高阶收益'},
+    '军需鱼饵': {'empty_mult': 0.005, 'junk_delta': -0.25, 'rare_bonus': 80, 'quality_bonus': 70, 'king_mult': 200.00, 'king_cap': 0.82, 'size_mult': 1.12, 'spot': '废弃码头', 'spot_junk_delta': -0.20, 'spot_quality_bonus': 70, 'spot_rare_bonus': 70, 'spot_king_mult': 2.00, 'desc': '重窝：废弃码头垃圾率显著下降，高价值鱼获更稳定'},
 }
 
 FISHING_SPOTS = {
-    '池塘': {'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.04, 'size_mult': 1.00, 'fish': {'泥鳅', '鲫鱼', '鲤鱼', '青鱼', '鲈鱼'}, 'desc': '入门钓点，浅水鱼种丰富、收益稳定', 'scene': 'pond'},
-    '河湾': {'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.01, 'size_mult': 1.04, 'fish': {'泥鳅', '鲫鱼', '鲤鱼', '青鱼', '鲈鱼', '黑鱼', '鳗鱼', '锦鲤', '虹鳟'}, 'desc': '进阶钓点，鱼种更丰富', 'scene': 'riverbend'},
-    '废弃码头': {'level': 5, 'pond': 2, 'bonus': 3, 'junk_delta': 0.06, 'size_mult': 1.14, 'fish': {'鲤鱼', '青鱼', '鲈鱼', '黑鱼', '鳗鱼', '锦鲤', '虹鳟', '银鳞鱼', '军港鲶', '炮弹河豚', '装甲鲟鱼'}, 'desc': '中后期钓点，军港鱼获收益波动高，适合军需鱼饵', 'scene': 'dock'},
-    '深水区': {'level': 10, 'pond': 0, 'level_only': True, 'bonus': 5, 'junk_delta': -0.04, 'size_mult': 1.28, 'fish': {'鳗鱼', '锦鲤', '虹鳟', '银鳞鱼', '军港鲶', '炮弹河豚', '夜光鳐', '蓝晶鲑', '铁血锦鲤', '装甲鲟鱼'}, 'desc': 'Lv10后期钓点，高价值鱼集中，适合夜光鱼饵', 'scene': 'deepwater'},
+    '池塘': {
+        'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.04, 'size_mult': 1.00,
+        'fish_weights': {'泥鳅': 1.4, '鲫鱼': 2.4, '鲤鱼': 1.6, '锦鲤': 0.7},
+        'desc': '浅水静水钓点，鲫鱼/泥鳅/鲤鱼主场，适合补基础鱼', 'scene': 'pond',
+    },
+    '河湾': {
+        'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.01, 'size_mult': 1.04,
+        'fish_weights': {'鲫鱼': 0.8, '鲤鱼': 1.2, '青鱼': 2.1, '鲈鱼': 1.9, '黑鱼': 1.4, '鳗鱼': 1.0, '虹鳟': 1.0},
+        'desc': '回水与缓流交界，青鱼/鲈鱼更集中，兼顾河湾常见鱼', 'scene': 'riverbend',
+    },
+    '废弃码头': {
+        'level': 5, 'pond': 2, 'bonus': 3, 'junk_delta': 0.06, 'size_mult': 1.14,
+        'fish_weights': {'鲈鱼': 1.1, '黑鱼': 1.8, '鳗鱼': 1.4, '银鳞鱼': 1.6, '军港鲶': 2.3, '炮弹河豚': 1.8, '装甲鲟鱼': 0.9},
+        'desc': '木桩阴影和军港杂物区，黑鱼/鲶鱼/河豚更容易出', 'scene': 'dock',
+    },
+    '深水区': {
+        'level': 10, 'pond': 0, 'level_only': True, 'bonus': 5, 'junk_delta': -0.04, 'size_mult': 1.28,
+        'fish_weights': {'虹鳟': 1.4, '银鳞鱼': 1.7, '军港鲶': 1.1, '炮弹河豚': 1.3, '夜光鳐': 2.6, '蓝晶鲑': 2.8, '铁血锦鲤': 1.9, '装甲鲟鱼': 2.4},
+        'desc': '深水冷水与暗礁区，高价值深水鱼集中，适合夜光鱼饵', 'scene': 'deepwater',
+    },
 }
+for _spot in FISHING_SPOTS.values():
+    _spot['fish'] = tuple(_spot.get('fish_weights', {}).keys())
 FISHING_SCENES = {
     'pond': {'name': '池塘', 'terrain': 'valley', 'mood': '木栈小池、浅水睡莲、近景芦苇', 'morning': '薄雾和暖金晨光', 'noon': '清亮水面和短影', 'evening': '橙紫晚霞与萤火', 'rainy': '雨圈、水草低垂、木牌湿亮'},
     'riverbend': {'name': '河湾', 'terrain': 'river', 'mood': '弯曲河岸、卵石滩、远处农田', 'morning': '河雾贴水', 'noon': '高光碎波', 'evening': '芦苇剪影', 'rainy': '水位微涨、雨幕连到远岸'},
@@ -216,10 +235,10 @@ FISHING_SCENES = {
 FISHING_SPOT_ALIASES = {'鱼塘': '池塘', '池子': '池塘', '河边': '河湾', '码头': '废弃码头', '深水': '深水区'}
 FISH_SIZE_CM = {'泥鳅': (10, 28), '鲫鱼': (12, 32), '鲤鱼': (25, 70), '青鱼': (35, 95), '鲈鱼': (22, 62), '黑鱼': (30, 90), '鳗鱼': (35, 95), '锦鲤': (28, 88), '虹鳟': (32, 82), '银鳞鱼': (45, 120), '军港鲶': (50, 135), '炮弹河豚': (18, 48), '夜光鳐': (60, 150), '蓝晶鲑': (55, 140), '铁血锦鲤': (70, 160), '装甲鲟鱼': (90, 220), '春潮鱼王': (180, 320), '炎夏鱼王': (180, 320), '秋汛鱼王': (180, 320), '寒渊鱼王': (180, 320)}
 SHOP = {
-    '普通鱼饵': {'price': 10, 'kind': 'item', 'item': '普通鱼饵', 'desc': '接下来10次钓鱼小幅提高稳定性'},
+    '普通鱼饵': {'price': 20, 'kind': 'item', 'item': '普通鱼饵', 'desc': '接下来10次钓鱼小幅提高稳定性'},
     '高级鱼饵': {'price': 40, 'kind': 'item', 'item': '高级鱼饵', 'desc': '接下来10次钓鱼稀有率提升'},
     '夜光鱼饵': {'price': 100, 'kind': 'item', 'item': '夜光鱼饵', 'desc': '接下来10次强化稀有鱼/鱼王感，深水区效果更强'},
-    '军需鱼饵': {'price': 70, 'kind': 'item', 'item': '军需鱼饵', 'desc': '接下来10次压低垃圾率并强化大鱼，废弃码头效果更强'},
+    '军需鱼饵': {'price': 90, 'kind': 'item', 'item': '军需鱼饵', 'desc': '接下来10次压低垃圾率并强化大鱼，废弃码头效果更强'},
     '丰收肥料': {'price': 18, 'kind': 'item', 'item': '丰收肥料', 'desc': '下次收获只提升稀有率'},
     '幸运水桶': {'price': 18, 'kind': 'buff', 'buff': 'lucky_bucket', 'desc': '今日钓鱼垃圾率下降'},
     '温室券': {'price': 30, 'kind': 'item', 'item': '温室券', 'desc': '下次播种立即成熟'},
@@ -280,7 +299,7 @@ BUILDINGS = {
     '谷仓': {'max': 3, 'costs': [80, 160, 300], 'desc': '每日订单奖励 +5%/级'},
     '温室': {'max': 3, 'costs': [100, 200, 360], 'desc': '作物成熟时间 -5%/级，轻微抗灾'},
     '鱼塘': {'max': 3, 'costs': [90, 180, 320], 'desc': '钓鱼品质/稀有率 +1/级'},
-    '加工坊': {'max': 3, 'costs': [120, 240, 420], 'desc': '解锁料理/军需品加工'},
+    '加工坊': {'max': 5, 'costs': [120, 240, 420, 680, 980], 'desc': '解锁料理/军需品加工'},
     '保险站': {'max': 3, 'costs': [70, 140, 260], 'desc': '降低每日保险价格'},
     '农场小屋': {'max': 5, 'costs': [80, 160, 260, 380, 520], 'desc': '展示位 +1/级，体力恢复时间 -10%/级'},
 }
@@ -304,19 +323,42 @@ CROP_PLANTING_LEVEL_UNLOCKS = {
     '银叶白菜': 8,
     '黄金麦穗': 10,
 }
-PROCESSED_PRODUCTS = {'军需面包': 40, '番茄鱼汤': 35, '战地炖菜': 47, '锦鲤便当': 50, '丰收餐包': 109, '军需饭团': 44, '胡萝卜浓汤': 64, '甜菜糖浆': 56, '铁血豆罐头': 84, '草莓果酱': 86, '突击口粮': 206}
+PROCESSED_PRODUCTS = {
+    '军需面包': 40, '番茄鱼汤': 35, '军需饭团': 44,
+    '泥鳅豆腐汤': 48, '战地炖菜': 47, '青鱼饭盒': 48, '黑鱼煲': 62, '南瓜派': 82,
+    '草莓果酱': 86, '胡萝卜浓汤': 64, '甜菜糖浆': 56,
+    '锦鲤便当': 52, '鳗鱼饭': 74, '虹鳟沙拉': 82, '铁血豆罐头': 84, '丰收餐包': 109,
+    '辣椒炖鱼': 128, '银叶菜卷': 142, '银鳞鱼排': 134, '军港鲶锅': 148, '河豚刺身': 156,
+    '夜光鳐烧': 246, '蓝晶鲑排': 268, '铁血锦鲤宴': 292, '装甲鲟鱼排': 328, '黄金麦穗饼': 238, '突击口粮': 352,
+}
 PROCESS_RECIPES = {
     '军需面包': {'level': 1, 'req': {'小麦': 2}, 'out': {'军需面包': 1}},
     '番茄鱼汤': {'level': 1, 'req': {'番茄': 1, '鲫鱼': 1}, 'out': {'番茄鱼汤': 1}},
-    '战地炖菜': {'level': 2, 'req': {'土豆': 1, '玉米': 1}, 'out': {'战地炖菜': 1}},
-    '锦鲤便当': {'level': 2, 'req': {'鲤鱼': 2, '番茄': 1}, 'out': {'锦鲤便当': 1}},
-    '丰收餐包': {'level': 3, 'req': {'军需面包': 1, '战地炖菜': 1}, 'out': {'丰收餐包': 1}},
     '军需饭团': {'level': 1, 'req': {'水稻': 2}, 'out': {'军需饭团': 1}},
+    '泥鳅豆腐汤': {'level': 2, 'req': {'泥鳅': 2, '军需豆': 1}, 'out': {'泥鳅豆腐汤': 1}},
+    '战地炖菜': {'level': 2, 'req': {'土豆': 1, '玉米': 1}, 'out': {'战地炖菜': 1}},
+    '锦鲤便当': {'level': 3, 'req': {'锦鲤': 1, '番茄': 1}, 'out': {'锦鲤便当': 1}},
+    '青鱼饭盒': {'level': 2, 'req': {'青鱼': 1, '水稻': 1}, 'out': {'青鱼饭盒': 1}},
+    '黑鱼煲': {'level': 2, 'req': {'黑鱼': 1, '胡萝卜': 1}, 'out': {'黑鱼煲': 1}},
+    '鳗鱼饭': {'level': 3, 'req': {'鳗鱼': 1, '水稻': 2}, 'out': {'鳗鱼饭': 1}},
+    '南瓜派': {'level': 2, 'req': {'南瓜': 1, '小麦': 1}, 'out': {'南瓜派': 1}},
+    '虹鳟沙拉': {'level': 3, 'req': {'虹鳟': 1, '银叶白菜': 1}, 'out': {'虹鳟沙拉': 1}},
+    '草莓果酱': {'level': 2, 'req': {'草莓': 2, '甜菜': 1}, 'out': {'草莓果酱': 1}},
     '胡萝卜浓汤': {'level': 2, 'req': {'胡萝卜': 2, '土豆': 1}, 'out': {'胡萝卜浓汤': 1}},
     '甜菜糖浆': {'level': 2, 'req': {'甜菜': 2}, 'out': {'甜菜糖浆': 1}},
     '铁血豆罐头': {'level': 3, 'req': {'军需豆': 2, '番茄': 1}, 'out': {'铁血豆罐头': 1}},
-    '草莓果酱': {'level': 2, 'req': {'草莓': 2, '甜菜': 1}, 'out': {'草莓果酱': 1}},
-    '突击口粮': {'level': 3, 'req': {'军需饭团': 1, '铁血豆罐头': 1, '甜菜糖浆': 1}, 'out': {'突击口粮': 1}},
+    '丰收餐包': {'level': 3, 'req': {'军需面包': 1, '战地炖菜': 1}, 'out': {'丰收餐包': 1}},
+    '辣椒炖鱼': {'level': 4, 'req': {'铁血辣椒': 1, '鲈鱼': 1, '番茄': 1}, 'out': {'辣椒炖鱼': 1}},
+    '银叶菜卷': {'level': 4, 'req': {'银叶白菜': 2, '军需豆': 1, '胡萝卜': 1}, 'out': {'银叶菜卷': 1}},
+    '银鳞鱼排': {'level': 4, 'req': {'银鳞鱼': 1, '玉米': 1, '甜菜': 1}, 'out': {'银鳞鱼排': 1}},
+    '军港鲶锅': {'level': 4, 'req': {'军港鲶': 1, '土豆': 1, '军需豆': 1}, 'out': {'军港鲶锅': 1}},
+    '河豚刺身': {'level': 4, 'req': {'炮弹河豚': 1, '甜菜': 1, '水稻': 1}, 'out': {'河豚刺身': 1}},
+    '夜光鳐烧': {'level': 5, 'req': {'夜光鳐': 1, '铁血辣椒': 1, '银叶白菜': 1, '甜菜糖浆': 1}, 'out': {'夜光鳐烧': 1}},
+    '蓝晶鲑排': {'level': 5, 'req': {'蓝晶鲑': 1, '银叶白菜': 1, '胡萝卜浓汤': 1, '草莓': 1}, 'out': {'蓝晶鲑排': 1}},
+    '铁血锦鲤宴': {'level': 5, 'req': {'铁血锦鲤': 1, '草莓果酱': 1, '黄金麦穗': 1, '军需豆': 1}, 'out': {'铁血锦鲤宴': 1}},
+    '装甲鲟鱼排': {'level': 5, 'req': {'装甲鲟鱼': 1, '黄金麦穗': 1, '南瓜派': 1, '铁血辣椒': 1}, 'out': {'装甲鲟鱼排': 1}},
+    '黄金麦穗饼': {'level': 5, 'req': {'黄金麦穗': 1, '小麦': 2, '甜菜糖浆': 1, '草莓': 1}, 'out': {'黄金麦穗饼': 1}},
+    '突击口粮': {'level': 5, 'req': {'军需饭团': 1, '铁血豆罐头': 1, '甜菜糖浆': 1, '辣椒炖鱼': 1}, 'out': {'突击口粮': 1}},
 }
 SUPPLY_CRATE_BASIC_SEEDS = ('小麦种子', '土豆种子', '番茄种子', '玉米种子', '水稻种子', '胡萝卜种子')
 SUPPLY_CRATE_ADVANCED_SEEDS = ('甜菜种子', '军需豆种子', '南瓜种子', '草莓种子', '铁血辣椒种子', '银叶白菜种子', '黄金麦穗种子')
@@ -370,6 +412,16 @@ NPCS = [
     {'name': '研究员猫猫', 'req': {'甜菜糖浆': 1, '番茄': 1}, 'reward': 42, 'line': '研究员说样本要甜一点，报告会写得快一点。'},
     {'name': '军需电台', 'req': {'水稻': 2, '鳗鱼': 1}, 'reward': 36, 'line': '电台夜班申请加餐，理由是信号太苦。'},
     {'name': '后勤医务室', 'req': {'胡萝卜': 2, '甜菜': 1}, 'reward': 36, 'line': '医务室要一批颜色健康的补给，越新鲜越好。'},
+    {'name': '甜品补给员', 'req': {'南瓜派': 1, '草莓果酱': 1}, 'reward': 58, 'line': '甜品补给员说士气也是后勤的一部分。'},
+    {'name': '辣味炊事班', 'req': {'辣椒炖鱼': 1, '银叶菜卷': 1}, 'reward': 66, 'line': '炊事班想试试能把全队辣醒的新菜单。'},
+    {'name': '精锐巡逻队', 'req': {'青鱼饭盒': 1, '黑鱼煲': 1}, 'reward': 62, 'line': '精锐巡逻队点名要耐饿又热乎的补给。'},
+    {'name': '深水渔获商', 'req': {'银鳞鱼排': 1, '虹鳟沙拉': 1}, 'reward': 72, 'line': '渔获商说今天要收一批能摆上台面的深水菜。'},
+    {'name': '港区夜班', 'req': {'军港鲶锅': 1, '鳗鱼饭': 1}, 'reward': 78, 'line': '港区夜班申请高热量夜宵，理由非常充分。'},
+    {'name': '危险食材研究组', 'req': {'河豚刺身': 1, '夜光鳐烧': 1}, 'reward': 94, 'line': '研究组把危险食材写得像正式实验项目。'},
+    {'name': '高级宴席筹备员', 'req': {'蓝晶鲑排': 1, '铁血锦鲤宴': 1}, 'reward': 110, 'line': '筹备员说这桌菜要拿得出手，最好还能镇住场子。'},
+    {'name': '装甲补给专员', 'req': {'装甲鲟鱼排': 1, '黄金麦穗饼': 1}, 'reward': 126, 'line': '装甲补给专员坚持认为硬菜就该有硬名字。'},
+    {'name': '高阶作物采购员', 'req': {'银叶白菜': 2, '黄金麦穗': 1}, 'reward': 82, 'line': '采购员要一批看起来就很贵的高阶作物。'},
+    {'name': '鱼塘质检员', 'req': {'泥鳅': 2, '青鱼': 1, '黑鱼': 1}, 'reward': 44, 'line': '质检员说低阶鱼也要进账，别只盯着稀有货。'},
 ]
 ORDER_EVENTS = [
     {'title': '基础口粮补给', 'line': '后勤板上贴着一张规规矩矩的口粮单。'},
@@ -385,10 +437,15 @@ ORDER_EVENTS = [
 ]
 DISASTERS = [
     {'name': '平稳日', 'desc': '没有灾害，适合正常生产。', 'kind': 'none'},
-    {'name': '虫害预警', 'desc': '未投保时今日作物额外加成 -1，不影响基础收成。', 'kind': 'harvest_loss'},
-    {'name': '旱情', 'desc': '未投保时作物成熟时间 +10%。', 'kind': 'growth_slow'},
-    {'name': '暴雨积水', 'desc': '未投保时钓鱼判定 -2。', 'kind': 'fish_penalty'},
+    {'name': '虫害预警', 'desc': '未投保时作物品质加成 -2，且每块成熟农田先减产 1 份。', 'kind': 'harvest_loss'},
+    {'name': '旱情', 'desc': '未投保时作物成熟时间 +25%，手动施肥/浇水加速效果减半。', 'kind': 'growth_slow'},
+    {'name': '暴雨积水', 'desc': '未投保时钓鱼判定 -4，空军率额外 +12%。', 'kind': 'fish_penalty'},
 ]
+DISASTER_EFFECTS = {
+    'growth_slow': {'growth_rate_add': 0.25, 'care_speedup_multiplier': 0.50},
+    'harvest_loss': {'crop_quality_bonus_delta': -2, 'crop_yield_penalty': 1},
+    'fish_penalty': {'fish_bonus_delta': -4, 'fish_empty_rate_add': 0.12},
+}
 
 WEATHERS = [
     ('晴天', '平平无奇，适合养老。', 0, 0), ('小雨', '作物产量略升。', 1, 0),
@@ -509,9 +566,22 @@ FARM_EVENT_CHANCE = 0.35
 FARM_RARE_EVENT_CHANCE = 0.05
 FARM_EVENT_COIN_REWARD = 5
 FARM_RARE_EVENT_COIN_REWARD = 3
-LOGISTICS_REWARD_POOL = 1000
-LOGISTICS_PARTICIPATION_REWARD = 16
-LOGISTICS_TOP_REWARDS = (100, 60, 40)
+COMMISSION_ENERGY_COIN_VALUE = 8
+COMMISSION_DAILY_MULTIPLIER = 1.10
+COMMISSION_PROCESSED_MULTIPLIER = 1.15
+COMMISSION_WEEKLY_MULTIPLIER = 1.20
+WEEKLY_COMMISSION_VERSION = 2
+WEEKLY_COMMISSION_LEVEL_COUNTS = {
+    1: (3, 5),
+    2: (2, 4),
+    3: (2, 3),
+    4: (1, 2),
+    5: (1, 2),
+}
+LOGISTICS_REWARD_POOL = 3000
+LOGISTICS_REWARD_VALUE_RATE = 0.85
+LOGISTICS_PARTICIPATION_REWARD = 60
+LOGISTICS_TOP_REWARDS = (300, 180, 120)
 LOGISTICS_TARGET_POOL = [
     ('小麦', 180), ('土豆', 150), ('番茄', 120), ('玉米', 100),
     ('鲫鱼', 120), ('鲤鱼', 100), ('鲈鱼', 70), ('螺丝', 70), ('旧战报', 45), ('补给箱', 25),
@@ -619,32 +689,13 @@ def _weather(today: str) -> tuple[str, str, int, int]:
     return rng.choice(WEATHERS)
 
 
-def _is_shipping_day(today: str | None = None) -> bool:
-    day = str(today or _today())
-    return day.endswith(f'-{MONTHLY_SHIPPING_DAY:02d}')
-
-
-def _farm_coin_settlement_multiplier(today: str | None = None) -> int:
-    return SHIPPING_DAY_FARM_COIN_MULTIPLIER if _is_shipping_day(today) else 1
-
-
-def _apply_farm_coin_settlement_multiplier(amount: int, today: str | None = None) -> tuple[int, int]:
-    base = max(0, int(amount or 0))
-    multiplier = _farm_coin_settlement_multiplier(today)
-    return base * multiplier, multiplier
-
-
-def _shipping_day_suffix(multiplier: int) -> str:
-    return f'（出货日×{multiplier}）' if int(multiplier or 1) > 1 else ''
-
-
 def _festival(today: str) -> str:
     now = beijing_now()
     md = today[5:]
     if md in {'01-01', '10-01'}:
         return '节日补给：随机事件更容易给小惊喜。'
-    if _is_shipping_day(today):
-        return '出货日：出售收成、每日订单和 NPC 委托农场币双倍结算。'
+    if today.endswith('-01'):
+        return '月初军需：后勤处发布月初采购公告，但农场币不做倍数结算。'
     if now.weekday() >= 5:
         return '周末摸鱼：钓鱼稀有感略升。'
     if today.endswith('-01'):
@@ -657,8 +708,8 @@ def _festival_for_date(day: datetime) -> str:
     md = today[5:]
     if md in {'01-01', '10-01'}:
         return '节日补给：随机事件更容易给小惊喜。'
-    if _is_shipping_day(today):
-        return '出货日：出售收成、每日订单和 NPC 委托农场币双倍结算。'
+    if today.endswith('-01'):
+        return '月初军需：后勤处发布月初采购公告，但农场币不做倍数结算。'
     if day.weekday() >= 5:
         return '周末摸鱼：钓鱼稀有感略升。'
     if today.endswith('-01'):
@@ -728,7 +779,11 @@ def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
 
 
 def _display_name(ctx: dict[str, Any], user_id: str) -> str:
-    return str(ctx.get('display_name') or ctx.get('sender_name') or user_id or '农场主')[:40]
+    for key in ('sender_card', 'card', 'display_name', 'sender_name', 'nickname'):
+        value = str((ctx or {}).get(key) or '').strip()
+        if value and value != str(user_id or '').strip():
+            return value[:40]
+    return str(user_id or '农场主')[:40]
 
 
 def _safe_positive_int(value: Any, default: int) -> int:
@@ -1232,9 +1287,8 @@ def _growth_minutes_for(crop_name: str, planting_level: int) -> int:
 def _growth_minutes_for_user(crop_name: str, planting_level: int, uid: str, u: dict[str, Any]) -> int:
     minutes = _growth_minutes_for(crop_name, planting_level)
     rate = 1.0 - _building_level(u, '温室') * 0.05
-    growth_slow = _disaster_penalty_active(uid, u, 'growth_slow')
-    if growth_slow:
-        rate += 0.10
+    if _disaster_penalty_active(uid, u, 'growth_slow'):
+        rate += float(DISASTER_EFFECTS['growth_slow']['growth_rate_add'])
     minutes = max(1, int(minutes * max(0.40, rate)))
     return max(1, minutes)
 
@@ -1449,52 +1503,30 @@ def _help() -> str:
         '【铁血农场｜新手教学】\n\n'
         '怎么开始\n'
         '1. 发送“我的农场”开垦并查看状态。\n'
-        '2. 发送“农场商店”买种子，例如“小麦种子”。\n'
-        '3. 发送“种植 小麦”，成熟后发送“收获”。\n'
-        '4. 没种子或等成熟时，可以发送“钓鱼”赚农场币。\n\n'
+        '2. 发送“农场作物”看种子，再发送“购买 小麦种子 3”。\n'
+        '3. 发送“种植 小麦 3”，成熟后发送“收获”。\n'
+        '4. 等成熟或缺农场币时，发送“钓鱼”赚一点启动资金。\n\n'
         '常用指令\n'
-        '• 我的农场 / 农场：查看状态、天气、行动力、农场币\n'
-        '• 农场商店：查看农业道具；农场作物：查看种子；农场渔具：查看鱼饵/钓竿；农场家具：查看家具\n'
-        '• 购买 <道具/种子> [数量]：购买种子或道具，例如 购买 玉米 3\n'
-        '• 种田/种植 <作物> [数量]：播种，例如 种植 玉米 3\n'
-        '• 施肥 / 浇水 / 施肥浇水 [@用户]：全田加速成熟，每项每作物一次\n'
+        '• 我的农场 / 农场：查看天气、行动力、农场币和田地状态\n'
+        '• 农场商店：查看入口；农场作物：买种子；农场渔具：买鱼饵/钓竿\n'
+        '• 购买 <物品> [数量]：购买种子或道具，例如 购买 小麦种子 3\n'
+        '• 种田/种植 <作物> [数量]：播种，例如 种植 小麦 3\n'
+        '• 施肥 / 浇水 / 施肥浇水：加速成熟\n'
         '• 收获：收取成熟作物\n'
-        '• 钓鱼 [钓点] [鱼饵]：获得鱼获/杂物，也可能空军，例如 钓鱼 深水区 夜光鱼饵\n'
-        '• 打窝 [鱼饵]：消耗1个鱼饵，接下来5次钓鱼获得对应打窝效果，可和钓鱼鱼饵叠加\n'
-        '• 钓点：查看钓点解锁；农场渔具：查看鱼饵/钓竿升级\n'
-        '• 钓鱼大赛：查看今日最大鱼、总尺寸、鱼王榜\n'
-        '• 出售收成：出售全部作物/鱼获/杂物\n'
+        '• 钓鱼：消耗行动力，获得鱼获、杂物或农场币收益\n\n'
+        '卖出和查看\n'
+        '• 出售收成：一键出售作物、鱼获和杂物\n'
         '• 出售作物 / 出售渔获 / 出售垃圾：按类别出售\n'
-        '• 出售 <物品名> [数量]：指定出售\n'
-        '• 使用道具 <道具名> / 使用 <道具名>：使用农场资产道具\n'
-        '• 购买农田：扩建农田\n'
-        '• 农场委托 / 今日委托 / 农场订单 / 今日订单（已合并）\n'
-        '• 接委托 <编号> / 交委托 / 放弃委托\n'
-        '• 后勤提交 <物品名> <数量>\n'
-        '• 农场建筑 / 升级建筑 <名称>：谷仓、温室、鱼塘、加工坊、保险站、农场小屋\n'
-        '• 农场加工 / 加工 <成品名> [数量]：把库存做成军需品\n'
-        '• 农场专精 / 选择专精 <路线>：种植户、渔夫、后勤官、工匠\n'
-        '• 农场委托：每日 NPC 剧情交付\n'
-        '• 偶遇 / 偶遇 1 / 偶遇 2：处理种田/钓鱼后触发的NPC偶遇\n'
-        '• 农场灾害 / 购买保险：查看并抵消今日灾害\n'
-        '• 农场小屋：展示家具、成就、图鉴；升级增加展示位并提高体力恢复\n'
-        '• 农场图鉴 / 农场排行\n'
-        '• 农场电视 / 农场TV：打开像素电视播报三日天气和节日日历\n'
-        f'• 农场建筑 地形 山谷/河畔/平原：切换背景地形（{TERRAIN_SWITCH_COST} 农场币；新手2次免费）\n\n'
+        '• 出售 <物品名> [数量]：指定出售，例如 出售 小麦 1\n'
+        '• 农场仓库：查看库存；钓点：查看可用钓点\n\n'
         '示例\n'
         '• 我的农场\n'
         '• 购买 小麦种子 3\n'
-        '• 种植 小麦\n'
+        '• 种植 小麦 3\n'
         '• 施肥浇水\n'
         '• 收获\n'
         '• 出售作物\n'
-        '• 出售渔获\n'
-        '• 出售垃圾\n'
-        '• 出售 小麦 1\n'
-        '• 升级建筑 加工坊\n'
-        '• 加工 军需面包 5\n'
-        '• 选择专精 种植户\n'
-        '• 农场建筑 地形 河畔\n\n'
+        '• 钓鱼\n\n'
         '发送“help 铁血农场 展开”查看完整指令列表。'
     )[:1200]
 
@@ -1547,11 +1579,55 @@ def _mentioned_user_display(context: dict[str, Any], user_id: str) -> str:
         qq = str(data.get('qq') or data.get('user_id') or '').strip()
         if qq != target:
             continue
-        for key in ('display', 'name', 'card', 'nickname'):
+        for key in ('card', 'display', 'name', 'nickname'):
             value = str(data.get(key) or '').strip()
-            if value:
+            if value and value != target:
                 return value[:40]
     return ''
+
+
+def _profile_display_name(user_id: str, group_id: str = '') -> str:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return ''
+    try:
+        profile = load_user_profile(uid)
+    except Exception:
+        return ''
+    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+    if group_id and isinstance(groups.get(str(group_id)), dict):
+        seen = groups.get(str(group_id)) or {}
+        for key in ('last_card', 'display_name'):
+            value = str(seen.get(key) or '').strip()
+            if value and value != uid:
+                return value[:40]
+    for key in ('display_name',):
+        value = str(profile.get(key) or '').strip()
+        if value and value != uid:
+            return value[:40]
+    history = profile.get('card_history') if isinstance(profile.get('card_history'), list) else []
+    for value in reversed(history):
+        text = str(value or '').strip()
+        if text and text != uid:
+            return text[:40]
+    history = profile.get('nickname_history') if isinstance(profile.get('nickname_history'), list) else []
+    for value in reversed(history):
+        text = str(value or '').strip()
+        if text and text != uid:
+            return text[:40]
+    return ''
+
+
+def _target_display_name(context: dict[str, Any], user_id: str, stored_name: str = '') -> str:
+    uid = str(user_id or '').strip()
+    for candidate in (
+        _mentioned_user_display(context, uid),
+        _profile_display_name(uid, str((context or {}).get('group_id') or '')),
+        str(stored_name or '').strip(),
+    ):
+        if candidate and candidate != uid:
+            return candidate[:40]
+    return uid
 
 
 def _strip_mentions(text: str, context: dict[str, Any]) -> str:
@@ -2243,7 +2319,7 @@ def _care_target(data: dict[str, Any], ctx: dict[str, Any], actor_uid: str, acto
     return target_uid, _user(data, target_uid, target_name), target_name, target_uid != actor_uid
 
 
-def _apply_care_speedups_to_field(field: dict[str, Any], actions: list[str], now: datetime) -> dict[str, Any]:
+def _apply_care_speedups_to_field(field: dict[str, Any], actions: list[str], now: datetime, *, speedup_multiplier: float = 1.0) -> dict[str, Any]:
     crop_name = str(field.get('crop') or '')
     if not crop_name:
         return {'changed': False, 'reason': 'empty'}
@@ -2259,7 +2335,7 @@ def _apply_care_speedups_to_field(field: dict[str, Any], actions: list[str], now
     base_seconds = max(60, int((base_ready_at - planted_at).total_seconds()))
     used.extend(newly_used)
     used = [action for action in ('施肥', '浇水') if action in used]
-    speedup_rate = min(0.90, CARE_SPEEDUP_RATE * len(used))
+    speedup_rate = min(0.90, CARE_SPEEDUP_RATE * len(used) * max(0.0, float(speedup_multiplier or 1.0)))
     new_ready_at = planted_at + timedelta(seconds=max(0, int(base_seconds * (1 - speedup_rate))))
     if new_ready_at < now:
         new_ready_at = now
@@ -2305,7 +2381,8 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     skipped_used = 0
     skipped_ready = 0
     for field in _normalize_fields(target_user):
-        ret = _apply_care_speedups_to_field(field, actions, now)
+        speedup_multiplier = float(DISASTER_EFFECTS['growth_slow']['care_speedup_multiplier']) if _disaster_penalty_active(target_uid, target_user, 'growth_slow') else 1.0
+        ret = _apply_care_speedups_to_field(field, actions, now, speedup_multiplier=speedup_multiplier)
         if ret.get('reason') == 'empty':
             continue
         if ret.get('reason') == 'ready':
@@ -2336,10 +2413,10 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     return _farm_scene_hud_reply(target_uid, target_user, info)
 
 
-def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
+def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0, disaster_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
     # Balance path: fertilizer only buffs mutation rarity; weather may buff quality. Neither changes quantity.
     qty = 1
-    applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)), qty)
+    applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)) + max(0, int(disaster_yield_penalty or 0)), qty)
     qty = max(0, qty - applied_yield_penalty)
     disease_hit = bool(qty > 0 and float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
     if disease_hit:
@@ -2368,8 +2445,11 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
     now = beijing_now()
     withered = _clear_withered_fields(u, now)
     weather, _, crop_bonus, _ = _weather(_today())
-    if _disaster_penalty_active(uid, u, 'harvest_loss'):
-        crop_bonus = max(0, int(crop_bonus or 0) - 1)
+    disaster_harvest_active = _disaster_penalty_active(uid, u, 'harvest_loss')
+    disaster_yield_penalty = 0
+    if disaster_harvest_active:
+        crop_bonus = max(0, int(crop_bonus or 0) + int(DISASTER_EFFECTS['harvest_loss']['crop_quality_bonus_delta']))
+        disaster_yield_penalty = int(DISASTER_EFFECTS['harvest_loss']['crop_yield_penalty'])
     _apply_weather_auto_watering(u, now)
     harvested: list[str] = []
     first_unlocks: list[str] = []
@@ -2390,14 +2470,17 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         quality_bonus = crop_bonus
         rotation_bonus = bool(field.get('rotation_bonus', False))
         continuous_yield_penalty = min(CONTINUOUS_CROP_YIELD_PENALTY_MAX, _safe_positive_int(field.get('continuous_yield_penalty'), 0))
-        adds, quality_counts, disease_hit, mutations, applied_yield_penalty = _crop_harvest_items(crop_name, planting_level, quality_bonus, rare_bonus=rare_bonus, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus, continuous_yield_penalty=continuous_yield_penalty)
+        adds, quality_counts, disease_hit, mutations, applied_yield_penalty = _crop_harvest_items(crop_name, planting_level, quality_bonus, rare_bonus=rare_bonus, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus, continuous_yield_penalty=continuous_yield_penalty, disaster_yield_penalty=disaster_yield_penalty)
         for item_id, amount in adds.items():
             total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
         if use_fertilizer:
             fertilizer_used = True
         weather_quality_bonus_active = weather_quality_bonus_active or (int(crop_bonus or 0) > 0)
         quality_text = _quality_counts_text(quality_counts)
-        penalty_text = f'（连作减产-{applied_yield_penalty}份）' if applied_yield_penalty else ''
+        if applied_yield_penalty and disaster_harvest_active:
+            penalty_text = f'（灾害/连作减产-{applied_yield_penalty}份）'
+        else:
+            penalty_text = f'（连作减产-{applied_yield_penalty}份）' if applied_yield_penalty else ''
         disease_text = '（连作病虫害-1份）' if disease_hit else ''
         mutation_text = '｜变异' if mutations else ''
         harvested.append(f'{field["slot"]}号{quality_text}{penalty_text}{disease_text}{mutation_text}')
@@ -2478,7 +2561,9 @@ def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict
     if not isinstance(target, dict):
         return '对方还没有农场喵。'
     now = beijing_now()
-    target_name = target.get('name') or target_uid
+    target_name = _target_display_name(ctx, target_uid, str(target.get('name') or ''))
+    if target_name and target_name != str(target.get('name') or ''):
+        target['name'] = target_name
     withered = _clear_withered_fields(target, now)
     _, _, crop_bonus, _ = _weather(_today())
     candidates: list[dict[str, Any]] = []
@@ -2915,7 +3000,7 @@ def _commission_reward(u: dict[str, Any], base: int, *, npc_multiplier: float = 
     return int(round(int(base) * (1 + _logistics_reward_rate(u)) * float(npc_multiplier or 1.0)))
 
 
-def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_level: int = 0, shipping_multiplier: int = 1, npc_multiplier: float = 1.0, npc_level: str = '') -> str:
+def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_level: int = 0, npc_multiplier: float = 1.0, npc_level: str = '') -> str:
     parts: list[str] = [f'基础{int(base or 0)}']
     if int(warehouse_level or 0) > 0:
         parts.append(f'谷仓+{int(warehouse_level) * 5}%')
@@ -2923,13 +3008,72 @@ def _farm_coin_reward_note(base: int, *, warehouse_level: int = 0, logistics_lev
         parts.append(f'后勤Lv{int(logistics_level)}+{min(20, int(logistics_level) * 2)}%')
     if float(npc_multiplier or 1.0) > 1.0:
         parts.append(f'NPC关系({npc_level or "熟悉"})×{float(npc_multiplier):.1f}')
-    if int(shipping_multiplier or 1) > 1:
-        parts.append(f'出货日×{int(shipping_multiplier)}')
     return f'（{"，".join(parts)}）'
 
 
 def _commission_alias_note(source_command: str) -> str:
     return '\n（订单已并入委托板）' if str(source_command or '').strip() in ORDER_ALIAS_TO_COMMISSION_COMMANDS else ''
+
+
+def _base_item_value(name: str) -> int:
+    base_values = {x['name']: int(x['value']) for x in CROPS + FISH + JUNK}
+    base_values.update(FISH_KING_VALUES)
+    base_values.update(MUTATION_VALUES)
+    base_values.update(PROCESSED_PRODUCTS)
+    quality, base_name = _split_quality_name(name)
+    if base_name in PROCESSED_PRODUCTS and quality == '普通':
+        return int(PROCESSED_PRODUCTS[base_name])
+    if base_name not in base_values:
+        return 0
+    return _quality_value(name, int(base_values[base_name]))
+
+
+def _production_energy_units(name: str, _seen: set[str] | None = None) -> int:
+    base_name = _split_quality_name(name)[1]
+    seen = set(_seen or set())
+    if base_name in seen:
+        return 0
+    if base_name in PROCESSED_PRODUCTS:
+        seen.add(base_name)
+        recipe = PROCESS_RECIPES.get(base_name) if isinstance(PROCESS_RECIPES.get(base_name), dict) else {}
+        req = recipe.get('req') if isinstance(recipe.get('req'), dict) else {}
+        ingredient_units = sum(_production_energy_units(str(k), seen) * max(0, int(v or 0)) for k, v in req.items())
+        return 1 + ingredient_units
+    if base_name in CROP_BY_NAME or base_name in _fish_product_names() or base_name in {str(x['name']) for x in JUNK} or base_name in FISH_KING_VALUES or base_name in MUTATION_VALUES:
+        return 1
+    return 0
+
+
+def _commission_req_material_value(req: dict[str, int]) -> int:
+    return sum(_base_item_value(str(k)) * max(0, int(v or 0)) for k, v in dict(req or {}).items())
+
+
+def _commission_req_energy_value(req: dict[str, int]) -> int:
+    units = sum(_production_energy_units(str(k)) * max(0, int(v or 0)) for k, v in dict(req or {}).items())
+    return units * COMMISSION_ENERGY_COIN_VALUE
+
+
+def _commission_req_has_processed(req: dict[str, int]) -> bool:
+    return any(_split_quality_name(str(k))[1] in PROCESSED_PRODUCTS for k in dict(req or {}))
+
+
+def _commission_economy_reward(req: dict[str, int], *, kind: str = 'daily') -> int:
+    clean_req = {str(k): max(0, int(v or 0)) for k, v in dict(req or {}).items() if int(v or 0) > 0}
+    if not clean_req:
+        return 0
+    material_value = _commission_req_material_value(clean_req)
+    energy_value = _commission_req_energy_value(clean_req)
+    multiplier = COMMISSION_WEEKLY_MULTIPLIER if str(kind or '') == 'weekly' else COMMISSION_DAILY_MULTIPLIER
+    if _commission_req_has_processed(clean_req):
+        multiplier = max(multiplier, COMMISSION_PROCESSED_MULTIPLIER)
+    return max(1, int(round((material_value + energy_value) * multiplier)))
+
+
+def _commission_item_base_reward(item: dict[str, Any], *, kind: str = '') -> int:
+    req = item.get('req') if isinstance(item.get('req'), dict) else {}
+    computed = _commission_economy_reward(req, kind=kind or str(item.get('kind') or 'daily'))
+    stored = max(0, int(item.get('farm_coins') or item.get('coins') or 0))
+    return max(stored, computed or stored or 20)
 
 
 def _npc_meta(u: dict[str, Any]) -> dict[str, Any]:
@@ -2941,6 +3085,10 @@ def _npc_meta(u: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(aff, dict):
         aff = {}
         meta['affinity'] = aff
+    names = meta.setdefault('npc_names', {})
+    if not isinstance(names, dict):
+        names = {}
+        meta['npc_names'] = names
     visit = meta.setdefault('visit', {'active': None, 'last_trigger_at': '', 'today_count': 0, 'today': _today()})
     if not isinstance(visit, dict):
         visit = {'active': None, 'last_trigger_at': '', 'today_count': 0, 'today': _today()}
@@ -2969,14 +3117,47 @@ def _npc_relation_multiplier(score: int) -> float:
 
 
 def _npc_id_by_name(name: str) -> str:
-    text = str(name or '')
+    text = str(name or '').strip()
     if '老周' in text:
         return 'laozhou'
     if '喵喵' in text:
         return 'miaomiao'
     if '老铁' in text:
         return 'laotie'
-    return ''
+    clean = re.sub(r'\s+', '', text)
+    if not clean:
+        return ''
+    return 'npc_' + hashlib.sha1(clean.encode('utf-8')).hexdigest()[:12]
+
+
+def _remember_npc_name(u: dict[str, Any], npc_name: str) -> str:
+    npc_id = _npc_id_by_name(npc_name)
+    if not npc_id:
+        return ''
+    meta = _npc_meta(u)
+    names = meta.setdefault('npc_names', {})
+    if isinstance(names, dict):
+        names[npc_id] = str(npc_name or '').strip()[:40]
+    return npc_id
+
+
+def _add_npc_relation(u: dict[str, Any], npc_name: str, delta: int) -> tuple[int, int]:
+    npc_id = _remember_npc_name(u, npc_name)
+    if not npc_id or int(delta or 0) <= 0:
+        return 0, 0
+    meta = _npc_meta(u)
+    aff = meta.setdefault('affinity', {})
+    if not isinstance(aff, dict):
+        aff = {}
+        meta['affinity'] = aff
+    old = int(aff.get(npc_id, 0) or 0)
+    new = old + int(delta)
+    aff[npc_id] = new
+    return old, new
+
+
+def _commission_relation_gain(item: dict[str, Any]) -> int:
+    return 3 if str(item.get('kind') or '') == 'weekly' else 1
 
 
 def _commission_npc_weight(npc_name: str, bias: dict[str, Any] | None = None) -> int:
@@ -3005,15 +3186,23 @@ def _rollover_commission_bias(meta: dict[str, Any], today: str) -> dict[str, Any
     return decayed
 
 
-def _npc_name_by_id(npc_id: str) -> str:
+def _npc_name_by_id(npc_id: str, meta: dict[str, Any] | None = None) -> str:
     key = str(npc_id or '').strip().lower()
-    return {'laozhou': '老周', 'miaomiao': '喵喵', 'laotie': '老铁'}.get(key, key or '未知')
+    fixed = {'laozhou': '老周', 'miaomiao': '喵喵', 'laotie': '老铁'}
+    if key in fixed:
+        return fixed[key]
+    names = (meta or {}).get('npc_names') if isinstance(meta, dict) else {}
+    if isinstance(names, dict):
+        name = str(names.get(key) or '').strip()
+        if name:
+            return name
+    return key or '未知'
 
 
 def _npc_relation_info(u: dict[str, Any], npc_name: str) -> tuple[str, int, float]:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
-    npc_id = _npc_id_by_name(npc_name)
+    npc_id = _remember_npc_name(u, npc_name)
     score = int(aff.get(npc_id, 0) or 0) if npc_id else 0
     level = _npc_relation_level(score)
     return level, score, _npc_relation_multiplier(score)
@@ -3039,6 +3228,15 @@ def _npc_status(u: dict[str, Any]) -> str:
     meta = _npc_meta(u)
     aff = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
     rows = [('laozhou', '老周（渔夫）'), ('miaomiao', '喵喵（黑市猫娘）'), ('laotie', '老铁（后勤）')]
+    names = meta.get('npc_names') if isinstance(meta.get('npc_names'), dict) else {}
+    aff_rows = meta.get('affinity') if isinstance(meta.get('affinity'), dict) else {}
+    for key, score in sorted(aff_rows.items(), key=lambda kv: int(kv[1] or 0), reverse=True):
+        skey = str(key or '')
+        if skey in {'laozhou', 'miaomiao', 'laotie'}:
+            continue
+        label = str(names.get(skey) or skey).strip()
+        if label:
+            rows.append((skey, label[:40]))
     enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
     if str(enc.get('date') or '') != _today():
         enc = {'date': _today(), 'active': None, 'count': 0}
@@ -3147,9 +3345,88 @@ def _npc_weekly_story_reply(u: dict[str, Any]) -> str:
     return '\n'.join(lines)
 
 
+def _commission_week_key(today: str | None = None) -> str:
+    d = datetime.fromisoformat(str(today or _today()))
+    year, week, _ = d.isocalendar()
+    return f'{year}-W{week:02d}'
+
+
+def _weekly_processed_pool_by_level() -> dict[int, list[str]]:
+    pools: dict[int, list[str]] = {level: [] for level in WEEKLY_COMMISSION_LEVEL_COUNTS}
+    for name, recipe in PROCESS_RECIPES.items():
+        level = int(recipe.get('level', 1) or 1)
+        if level in pools:
+            pools[level].append(name)
+    return pools
+
+
+def _weekly_commission_requirements(rng: random.Random) -> dict[str, int]:
+    req: dict[str, int] = {}
+    pools = _weekly_processed_pool_by_level()
+    for level in sorted(WEEKLY_COMMISSION_LEVEL_COUNTS):
+        pool = pools.get(level) or []
+        if not pool:
+            continue
+        name = rng.choice(pool)
+        low, high = WEEKLY_COMMISSION_LEVEL_COUNTS[level]
+        req[name] = int(rng.randint(int(low), int(high)))
+    return req or {'军需面包': 3, '战地炖菜': 2, '丰收餐包': 2, '辣椒炖鱼': 1, '突击口粮': 1}
+
+
+def _weekly_commission_item(u: dict[str, Any], today: str) -> dict[str, Any]:
+    key = _commission_week_key(today)
+    weekly = u.get('npc_weekly_commission') if isinstance(u.get('npc_weekly_commission'), dict) else {}
+    if str(weekly.get('week_key') or '') == key and int(weekly.get('version') or 0) == WEEKLY_COMMISSION_VERSION and isinstance(weekly.get('item'), dict):
+        return weekly['item']
+    rng = _rng_for('farm_weekly_commission', str(u.get('user_id') or ''), key, str(WEEKLY_COMMISSION_VERSION))
+    req = _weekly_commission_requirements(rng)
+    item = {
+        'id': 'w1',
+        'kind': 'weekly',
+        'npc': '周委托｜军团后勤部',
+        'line': '一整周的大单子，适合分两三天慢慢攒加工品。',
+        'req': req,
+        'farm_coins': max(220, _commission_economy_reward(req, kind='weekly')),
+        'done': False,
+    }
+    u['npc_weekly_commission'] = {'week_key': key, 'version': WEEKLY_COMMISSION_VERSION, 'item': item}
+    return item
+
+
+def _accepted_commission_ids(board: dict[str, Any]) -> list[str]:
+    ids = [str(x) for x in (board.get('accepted_ids') if isinstance(board.get('accepted_ids'), list) else []) if str(x).strip()]
+    legacy = str(board.get('accepted_id') or '').strip()
+    if legacy and legacy not in ids:
+        ids.append(legacy)
+    board['accepted_ids'] = ids
+    board['accepted_id'] = ids[0] if ids else ''
+    return ids
+
+
+def _sync_weekly_commission_board_item(board: dict[str, Any], weekly: dict[str, Any]) -> None:
+    weekly_id = str(weekly.get('id') or '')
+    items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
+    synced: list[dict[str, Any]] = []
+    replaced = False
+    for item in items:
+        if str(item.get('id') or '') == weekly_id:
+            current = dict(weekly)
+            current['done'] = bool(item.get('done', False))
+            synced.append(current)
+            replaced = True
+        else:
+            synced.append(item)
+    if weekly_id and not replaced:
+        synced.append(weekly)
+    board['list'] = synced
+
+
 def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str, Any]:
     board = u.get('npc_commission_board')
     if isinstance(board, dict) and str(board.get('date') or '') == today:
+        weekly = _weekly_commission_item(u, today)
+        _sync_weekly_commission_board_item(board, weekly)
+        _accepted_commission_ids(board)
         return board
     legacy = u.get('npc_commission') if isinstance(u.get('npc_commission'), dict) and str(u.get('npc_commission', {}).get('date') or '') == today else None
     rng = _rng_for('farm_npc_commission_board', uid, today)
@@ -3165,7 +3442,7 @@ def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str
             'npc': str(npc.get('name') or f'委托人{idx}'),
             'line': str(npc.get('line') or ''),
             'req': {str(k): int(v) for k, v in dict(npc.get('req') or {}).items()},
-            'farm_coins': int(npc.get('reward') or 20),
+            'farm_coins': max(int(npc.get('reward') or 20), _commission_economy_reward({str(k): int(v) for k, v in dict(npc.get('req') or {}).items()}, kind='daily')),
             'done': False,
         })
     if isinstance(legacy, dict):
@@ -3173,26 +3450,27 @@ def _daily_commission_board(uid: str, u: dict[str, Any], today: str) -> dict[str
             'npc': str(legacy.get('npc') or items[0]['npc']),
             'line': str(legacy.get('line') or items[0]['line']),
             'req': {str(k): int(v) for k, v in dict(legacy.get('req') or {}).items()},
-            'farm_coins': int(legacy.get('farm_coins') or items[0]['farm_coins']),
+            'farm_coins': max(int(legacy.get('farm_coins') or items[0]['farm_coins']), _commission_economy_reward({str(k): int(v) for k, v in dict(legacy.get('req') or {}).items()}, kind='daily')),
             'done': bool(legacy.get('done', False)),
         })
     themed = _weekly_themed_commission()
     if isinstance(themed, dict):
         items[0] = themed
-    board = {'date': today, 'list': items, 'accepted_id': '', 'completed_ids': []}
+    items.append(_weekly_commission_item(u, today))
+    board = {'date': today, 'list': items, 'accepted_id': '', 'accepted_ids': [], 'completed_ids': []}
     u['npc_commission_board'] = board
     return board
 
 
-def _format_commission_line(uid: str, u: dict[str, Any], item: dict[str, Any], index: int, accepted_id: str) -> str:
+def _format_commission_line(uid: str, u: dict[str, Any], item: dict[str, Any], index: int, accepted_id: str | list[str]) -> str:
     req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
     req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
-    base_reward = int(item.get('farm_coins') or 20)
+    base_reward = _commission_item_base_reward(item)
     npc_name = str(item.get('npc') or '')
     npc_level, npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
     reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
-    reward, _ = _apply_farm_coin_settlement_multiplier(reward, _today())
-    status = '✅已完成' if bool(item.get('done', False)) else ('🎯已接取' if str(item.get('id') or '') == accepted_id else '可接取')
+    accepted_ids = set(accepted_id if isinstance(accepted_id, list) else [str(accepted_id or '')])
+    status = '✅已完成' if bool(item.get('done', False)) else ('🎯已接取' if str(item.get('id') or '') in accepted_ids else '可接取')
     missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
     missing_text = '' if not missing else f'｜缺：{"、".join(missing)}'
     return f"{index}. {item.get('npc','委托人')}｜{status}｜关系：{npc_level}({npc_score})\n   需求：{req_text}\n   奖励：农场币 {reward}{missing_text}"
@@ -3201,7 +3479,7 @@ def _format_commission_line(uid: str, u: dict[str, Any], item: dict[str, Any], i
 def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
     today = _today()
     board = _daily_commission_board(uid, u, today)
-    accepted_id = str(board.get('accepted_id') or '')
+    accepted_id = _accepted_commission_ids(board)
     items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
     lines = ['【今日委托板】可用：接委托 <编号>｜交委托｜放弃委托']
     meta = _npc_meta(u)
@@ -3215,18 +3493,18 @@ def _npc_commission_board_text(uid: str, u: dict[str, Any], *, source_command: s
     return '\n'.join([x for x in lines if str(x).strip()])
 
 
-def _commission_template_rows(uid: str, u: dict[str, Any], items: list[dict[str, Any]], accepted_id: str) -> list[dict[str, Any]]:
+def _commission_template_rows(uid: str, u: dict[str, Any], items: list[dict[str, Any]], accepted_id: str | list[str]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for idx, item in enumerate(items, start=1):
         req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
         req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
         missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
-        base_reward = int(item.get('farm_coins') or 20)
+        base_reward = _commission_item_base_reward(item)
         npc_name = str(item.get('npc') or '委托人')
         npc_level, npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
         reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
-        reward, _ = _apply_farm_coin_settlement_multiplier(reward, _today())
-        status = '已完成' if bool(item.get('done', False)) else ('已接取' if str(item.get('id') or '') == accepted_id else '可接取')
+        accepted_ids = set(accepted_id if isinstance(accepted_id, list) else [str(accepted_id or '')])
+        status = '已完成' if bool(item.get('done', False)) else ('已接取' if str(item.get('id') or '') in accepted_ids else '可接取')
         first_req = next(iter(req), '')
         task_line = str(item.get('line') or '').strip()
         req_line = f'需求：{req_text}' + (f'｜缺：{"、".join(missing)}' if missing else '')
@@ -3246,7 +3524,7 @@ def _commission_template_rows(uid: str, u: dict[str, Any], items: list[dict[str,
 def _npc_commission_board_media(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
     today = _today()
     board = _daily_commission_board(uid, u, today)
-    accepted_id = str(board.get('accepted_id') or '')
+    accepted_id = _accepted_commission_ids(board)
     items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
     meta = _npc_meta(u)
     today_bias = _rollover_commission_bias(meta, today)
@@ -3265,75 +3543,102 @@ def _npc_commission_board_media(uid: str, u: dict[str, Any], *, source_command: 
     return media
 
 
+def _complete_commission_item(uid: str, u: dict[str, Any], board: dict[str, Any], item: dict[str, Any], today: str, *, source_command: str = '') -> tuple[bool, str]:
+    req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
+    req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
+    missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
+    if missing:
+        return False, f"{item.get('npc','委托人')} 缺：{'、'.join(missing)}"
+    try:
+        _warehouse_remove_bases(uid, req, reason='farm_npc_commission')
+    except WarehouseError:
+        return False, f"{item.get('npc','委托人')} 材料不足"
+    base_reward = _commission_item_base_reward(item)
+    npc_name = str(item.get('npc') or '')
+    npc_level, _npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
+    reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
+    reward_note = _farm_coin_reward_note(base_reward, logistics_level=_skill_level(u, 'logistics'), npc_multiplier=npc_multiplier, npc_level=npc_level)
+    _add_farm_coins(u, reward)
+    item['done'] = True
+    completed = board.get('completed_ids') if isinstance(board.get('completed_ids'), list) else []
+    item_id = str(item.get('id') or '')
+    if item_id and item_id not in completed:
+        completed.append(item_id)
+    board['completed_ids'] = completed
+    ids = [x for x in _accepted_commission_ids(board) if x != item_id]
+    board['accepted_ids'] = ids
+    board['accepted_id'] = ids[0] if ids else ''
+    relation_gain = _commission_relation_gain(item)
+    _old_relation, new_relation = _add_npc_relation(u, npc_name, relation_gain)
+    _stat(u, 'npc_commissions_done')
+    _gain_skill(u, 'logistics')
+    _title(u)
+    alias_note = _commission_alias_note(source_command)
+    relation_note = f' NPC好感 +{relation_gain}（当前{new_relation}）。' if relation_gain else ''
+    return True, f"【{'周委托' if str(item.get('kind') or '') == 'weekly' else '今日委托'}｜{item.get('npc','委托人')}】完成！交付：{req_text}；获得农场币 {reward}{reward_note}。{relation_note}{alias_note}".strip()
+
+
 def _npc_accept_commission(uid: str, u: dict[str, Any], text: str) -> str:
     m = re.match(r'^(接委托|接订单)\s*(\d+)?', str(text or '').strip())
     if not m or not m.group(2):
         return '用法：接委托 <编号>（例如：接委托 2）'
     idx = int(m.group(2))
-    board = _daily_commission_board(uid, u, _today())
+    today = _today()
+    board = _daily_commission_board(uid, u, today)
     items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
     if idx < 1 or idx > len(items):
         return f'编号无效，当前可选 1~{len(items)}。'
     target = items[idx - 1]
     if bool(target.get('done', False)):
         return '这条委托已经完成啦，换一条吧。'
-    board['accepted_id'] = str(target.get('id') or '')
+    accepted_ids = _accepted_commission_ids(board)
+    target_id = str(target.get('id') or '')
+    if target_id and target_id not in accepted_ids:
+        accepted_ids.append(target_id)
+    board['accepted_ids'] = accepted_ids
+    board['accepted_id'] = accepted_ids[0] if accepted_ids else ''
+    ok, result = _complete_commission_item(uid, u, board, target, today)
     u['updated_at'] = beijing_iso()
-    return f"已接取 {idx} 号委托：{target.get('npc','委托人')}。\n可发送“交委托”尝试交付。"
+    if ok:
+        return f"已接取 {idx} 号委托：{target.get('npc','委托人')}。\n材料已满足，自动交付：\n{result}"
+    return f"已接取 {idx} 号委托：{target.get('npc','委托人')}。\n{result}\n可继续接其他委托，材料齐后发送“交委托”。"
 
 
 def _npc_drop_commission(uid: str, u: dict[str, Any]) -> str:
     board = _daily_commission_board(uid, u, _today())
-    accepted_id = str(board.get('accepted_id') or '')
-    if not accepted_id:
+    accepted_ids = _accepted_commission_ids(board)
+    if not accepted_ids:
         return '当前没有已接取委托。'
+    board['accepted_ids'] = []
     board['accepted_id'] = ''
     u['updated_at'] = beijing_iso()
-    return '已放弃当前委托，可重新接取其他编号。'
+    return f'已放弃 {len(accepted_ids)} 个已接取委托，可重新接取其他编号。'
 
 
 def _npc_submit_commission(uid: str, u: dict[str, Any], *, source_command: str = '') -> str:
     today = _today()
     board = _daily_commission_board(uid, u, today)
-    accepted_id = str(board.get('accepted_id') or '')
+    accepted_ids = _accepted_commission_ids(board)
     items = [x for x in list(board.get('list') or []) if isinstance(x, dict)]
-    if not accepted_id:
+    if not accepted_ids:
         return '你还没接委托，先发送「接委托 <编号>」。'
-    item = next((x for x in items if str(x.get('id') or '') == accepted_id), None)
-    if not isinstance(item, dict):
-        board['accepted_id'] = ''
-        return '当前已接委托不存在了，请重新接取。'
-    if bool(item.get('done', False)):
-        board['accepted_id'] = ''
-        return '该委托已完成，请接取新的委托。'
-    req = {str(k): int(v) for k, v in dict(item.get('req') or {}).items()}
-    req_text = ' + '.join(f'{k}×{v}' for k, v in req.items())
-    missing = [f'{k}×{v - _warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < v]
-    if missing:
-        return f'材料不足，当前还缺：{"、".join(missing)}'
-    try:
-        _warehouse_remove_bases(uid, req, reason='farm_npc_commission')
-    except WarehouseError:
-        return '委托交付失败，材料不足喵。'
-    base_reward = int(item.get('farm_coins') or 20)
-    npc_name = str(item.get('npc') or '')
-    npc_level, _npc_score, npc_multiplier = _npc_relation_info(u, npc_name)
-    reward = _commission_reward(u, base_reward, npc_multiplier=npc_multiplier)
-    reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
-    reward_note = _farm_coin_reward_note(base_reward, logistics_level=_skill_level(u, 'logistics'), shipping_multiplier=multiplier, npc_multiplier=npc_multiplier, npc_level=npc_level)
-    _add_farm_coins(u, reward)
-    item['done'] = True
-    board['accepted_id'] = ''
-    completed = board.get('completed_ids') if isinstance(board.get('completed_ids'), list) else []
-    if str(item.get('id') or '') not in completed:
-        completed.append(str(item.get('id') or ''))
-    board['completed_ids'] = completed
-    _stat(u, 'npc_commissions_done')
-    _gain_skill(u, 'logistics')
-    _title(u)
+    completed_lines: list[str] = []
+    missing_lines: list[str] = []
+    for item_id in list(accepted_ids):
+        item = next((x for x in items if str(x.get('id') or '') == item_id), None)
+        if not isinstance(item, dict) or bool(item.get('done', False)):
+            board['accepted_ids'] = [x for x in _accepted_commission_ids(board) if x != item_id]
+            continue
+        ok, line = _complete_commission_item(uid, u, board, item, today, source_command=source_command)
+        if ok:
+            completed_lines.append(line)
+        else:
+            missing_lines.append(line)
     u['updated_at'] = beijing_iso()
-    alias_note = _commission_alias_note(source_command)
-    return f"【今日委托｜{item.get('npc','委托人')}】完成！\n交付：{req_text}\n获得：农场币 {reward}{reward_note}。{alias_note}"
+    if completed_lines:
+        tail = ('\n未完成：\n' + '\n'.join(missing_lines)) if missing_lines else ''
+        return '\n'.join(completed_lines) + tail
+    return '材料不足，当前还不能交付：\n' + '\n'.join(missing_lines)
 
 
 def _encounter_candidates(kind: str) -> list[dict[str, Any]]:
@@ -3354,6 +3659,8 @@ def _maybe_trigger_npc_encounter(u: dict[str, Any], kind: str) -> str:
     if str(enc.get('date') or '') != _today():
         enc = {'date': _today(), 'active': None, 'count': 0}
         meta['encounter'] = enc
+    _cleanup_expired_encounter(meta)
+    enc = meta.get('encounter') if isinstance(meta.get('encounter'), dict) else {}
     if enc.get('active'):
         return ''
     if int(enc.get('count', 0) or 0) >= 2:
@@ -3572,15 +3879,51 @@ def _maybe_start_fishing_tide(data: dict[str, Any] | None, spot_name: str) -> di
     return tide
 
 
-def _choose_weighted_fish(pool: list[dict[str, Any]], bonus: int = 0, preferred: str = '') -> dict[str, Any]:
-    weighted = []
-    for item in pool:
-        w = int(item['weight'])
-        if w <= 4:
-            w += max(0, bonus)
+def _spot_fish_pool(spot: dict[str, Any]) -> list[dict[str, Any]]:
+    habitat_weights = spot.get('fish_weights') if isinstance(spot.get('fish_weights'), dict) else {}
+    allowed = list(habitat_weights.keys()) or list(spot.get('fish') or [])
+    by_name = {str(item.get('name')): item for item in FISH}
+    pool: list[dict[str, Any]] = []
+    for name in allowed:
+        base = by_name.get(str(name))
+        if not base:
+            continue
+        item = dict(base)
+        base_weight = float(base.get('weight') or 1)
+        item['base_weight'] = base_weight
+        item['weight'] = base_weight * max(0.05, float(habitat_weights.get(str(name), 1.0) or 1.0))
+        pool.append(item)
+    return pool or [dict(item, base_weight=float(item.get('weight') or 1)) for item in FISH]
+
+
+def _fish_probability_table(spot_name: str, *, bonus: int = 0, preferred: str = '') -> dict[str, float]:
+    spot = FISHING_SPOTS.get(_normalize_fishing_spot(spot_name), FISHING_SPOTS['池塘'])
+    weights: dict[str, float] = {}
+    for item in _spot_fish_pool(spot):
+        w = float(item.get('weight') or 1.0)
+        if float(item.get('base_weight', item.get('weight') or 1.0)) <= 4:
+            w += max(0, int(bonus or 0))
         if preferred and str(item.get('name')) == preferred:
             w *= 3
-        weighted.append(max(1, w))
+        weights[str(item.get('name'))] = max(0.01, w)
+    total = sum(weights.values()) or 1.0
+    return {name: weight / total for name, weight in weights.items()}
+
+
+def _common_fish_pool() -> list[dict[str, Any]]:
+    return [dict(item, base_weight=float(item.get('weight') or 1)) for item in FISH if int(item.get('value') or 0) <= 7]
+
+
+def _choose_weighted_fish(pool: list[dict[str, Any]], bonus: int = 0, preferred: str = '', rare_weight_mult: float = 1.0) -> dict[str, Any]:
+    weighted = []
+    rare_mult = max(0.01, float(rare_weight_mult or 1.0))
+    for item in pool:
+        w = float(item.get('weight') or 1.0)
+        if float(item.get('base_weight', item.get('weight') or 1.0)) <= 4:
+            w = (w + max(0, bonus)) * rare_mult
+        if preferred and str(item.get('name')) == preferred:
+            w *= 3
+        weighted.append(max(0.01, w))
     return random.SystemRandom().choices(pool, weights=weighted, k=1)[0]
 
 
@@ -3850,8 +4193,9 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     if rod:
         bonus += int(rod.get('bonus') or 0)
     bonus += fishing_level_before // 3
-    if _disaster_penalty_active(uid, u, 'fish_penalty'):
-        bonus = max(0, bonus - 2)
+    disaster_fish_active = _disaster_penalty_active(uid, u, 'fish_penalty')
+    if disaster_fish_active:
+        bonus = max(0, bonus + int(DISASTER_EFFECTS['fish_penalty']['fish_bonus_delta']))
     if bait_spec:
         bonus += int(bait_spec.get('bonus') or 0)
     if u.setdefault('buffs', {}).get('lucky_bucket') == _today():
@@ -3882,6 +4226,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
             equipment.append(chum_effect)
         return _fishing_scene_hud_reply(uid, u, spot_name, lines, equipment_lines=equipment, catch_panel=catch_panel)
     empty_rate = _fish_empty_rate(bait_name=bait_name if bait_spec else '', chum_spec=chum_spec)
+    if disaster_fish_active:
+        empty_rate = min(0.90, empty_rate + float(DISASTER_EFFECTS['fish_penalty']['fish_empty_rate_add']))
     if random.SystemRandom().random() < empty_rate:
         consumed_bait, bait_uses_left = _consume_active_fishing_bait_use(u) if bait_spec else ('', 0)
         consumed_chum, chum_uses_left = _consume_active_fishing_chum_use(u) if chum_bait else ('', 0)
@@ -3909,7 +4255,7 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     king_chance = FISH_KING_CHANCE * float(bait_spec.get('king_mult') or 1.0) * float(chum_spec.get('king_mult') or 1.0) * (1.0 + max(0, bonus) * 0.08)
     if weather == '寒潮':
         king_chance *= 1.5
-    fish_king = random.SystemRandom().random() < min(0.08, king_chance)
+    fish_king = random.SystemRandom().random() < min(float(chum_spec.get('king_cap') or 0.08), king_chance)
     if fish_king:
         pool = FISH
         item = _seasonal_fish_king(_today())
@@ -3923,12 +4269,12 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
             junk_rate = max(0.03, junk_rate + float(chum_spec.get('junk_delta') or 0.0))
         pool = FISH if random.SystemRandom().random() > junk_rate else JUNK
         if pool is FISH:
-            allowed = set(spot.get('fish') or set())
-            spot_pool = [x for x in FISH if str(x.get('name')) in allowed] or FISH
+            spot_pool = _common_fish_pool() if bool(bait_spec.get('common_fish_pool')) else _spot_fish_pool(spot)
             item = _choose_weighted_fish(
                 spot_pool,
                 bonus=bonus + fishing_level // 5 + int(bait_spec.get('rare_bonus') or 0) + int(chum_spec.get('rare_bonus') or 0),
                 preferred=tide_target,
+                rare_weight_mult=float(bait_spec.get('rare_weight_mult') or 1.0),
             )
             rod_quality_bonus = int((rod or {}).get('bonus') or 0) // 2
             quality_roll_bonus = max(0, bonus // 4) + rod_quality_bonus + int(bait_spec.get('quality_bonus') or 0) + int(chum_spec.get('quality_bonus') or 0)
@@ -3982,7 +4328,8 @@ def _fish(uid: str, u: dict[str, Any], text: str = '钓鱼', data: dict[str, Any
     bait_line = f'\n{bait_effect}' if bait_effect else ''
     chum_effect = _chum_effect_text(consumed_chum, chum_uses_left)
     chum_line = f'\n{chum_effect}' if chum_effect else ''
-    catch_note = f'钓到 {item_name}' + ('｜鱼王上钩！' if item_name in FISH_KING_NAMES else '') + ('｜首次解锁图鉴！' if first else '')
+    qty_text = f'×{qty}' if qty > 1 else ''
+    catch_note = f'钓到 {item_name}{qty_text}' + ('｜鱼王上钩！' if item_name in FISH_KING_NAMES else '') + ('｜首次解锁图鉴！' if first else '')
     quality_size_text = f'品质：{quality if pool is FISH else "杂物"}' + (f'｜{record_text.strip("｜")}' if record_text else '')
     catch_panel = _fishing_catch_panel(
         catch_note,
@@ -4037,6 +4384,13 @@ def _shop_icon_path(name: str) -> str:
         return ''
     path = SHOP_ICON_DIR / file_name
     return str(path) if path.exists() else ''
+
+
+def _with_purchase_icon(reply: str, name: str) -> str:
+    icon_path = _shop_icon_path(name)
+    if not icon_path:
+        return reply
+    return f'{reply}\nMEDIA:{icon_path}'
 
 
 def _asset_icon_manifest() -> dict[str, Any]:
@@ -4303,7 +4657,7 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
         chance = int(permanent.get(name, 0) or 0) * int(SCARECROW_STEAL_BLOCK_RATE * 100)
         next_count = int(permanent.get(name, 0) or 0)
         next_price_text = '已满级' if next_count >= SCARECROW_MAX_STACKS else f'下一个 { _scarecrow_price(next_count) } 农场币'
-        return f'购买成功：{name}×{buy_count}（-{total_price} 农场币，防偷概率 {chance}%，{next_price_text}，剩余 {_farm_coin_balance(u)} 农场币）。'
+        return _with_purchase_icon(f'购买成功：{name}×{buy_count}（-{total_price} 农场币，防偷概率 {chance}%，{next_price_text}，剩余 {_farm_coin_balance(u)} 农场币）。', name)
     if item['kind'] == 'rod_upgrade':
         current_level = _fishing_rod_level(u)
         spec = FISHING_ROD_BY_NAME.get(name, {})
@@ -4320,7 +4674,7 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
         permanent['fishing_rod_level'] = target_level
         u['updated_at'] = beijing_iso()
         _stat(u, 'fishing_rod_upgrades')
-        return f'钓竿升级成功：{name} Lv{target_level}/{MAX_FISHING_ROD_LEVEL}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。农场渔具会显示下一阶钓竿。'
+        return _with_purchase_icon(f'钓竿升级成功：{name} Lv{target_level}/{MAX_FISHING_ROD_LEVEL}（-{price} 农场币，剩余 {_farm_coin_balance(u)}）。农场渔具会显示下一阶钓竿。', name)
     if item['kind'] == 'furniture':
         spec = FURNITURE.get(str(item.get('furniture') or name), {})
         slot = str(spec.get('slot') or '')
@@ -4338,7 +4692,7 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
         _stat(u, 'furniture_purchases')
         _gain_skill(u, 'crafting')
         replace_text = f'，替换 {old_name}' if old_name else ''
-        return f'家具购买成功：{slot} 放置 {name}（T{tier}{replace_text}，-{price} 农场币，剩余 {_farm_coin_balance(u)}）。发送“农场小屋”查看。'
+        return _with_purchase_icon(f'家具购买成功：{slot} 放置 {name}（T{tier}{replace_text}，-{price} 农场币，剩余 {_farm_coin_balance(u)}）。发送“农场小屋”查看。', name)
     item_adds: dict[str, int] = {}
     if item['kind'] == 'permanent':
         if _warehouse_count(uid, name) <= 0:
@@ -4368,7 +4722,7 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
         label = str(item.get('item') or name)
         gained_text = f'，获得 {label}×{count}'
     count_text = f'×{count}' if count > 1 else ''
-    return f'购买成功：{name}{count_text}（-{price} 农场币{gained_text}，剩余 {_farm_coin_balance(u)}）。'
+    return _with_purchase_icon(f'购买成功：{name}{count_text}（-{price} 农场币{gained_text}，剩余 {_farm_coin_balance(u)}）。', name)
 
 
 def _sell_request(text: str) -> tuple[str, int | None, str]:
@@ -4480,11 +4834,10 @@ def _sell(uid: str, u: dict[str, Any], text: str = '') -> str:
         return '资产物品不足，出售失败喵。'
     planting_bonus = int(round(crop_total * _planting_sell_bonus_rate(u))) if crop_total > 0 else 0
     total += max(0, planting_bonus)
-    total, multiplier = _apply_farm_coin_settlement_multiplier(total)
     _add_farm_coins(u, total)
     _title(u); u['updated_at'] = beijing_iso()
     bonus_text = f'（种植熟练加成+{planting_bonus}）' if planting_bonus > 0 else ''
-    return f'出售成功：{"、".join(sold[:12])}，获得农场币 {total}{bonus_text}{_shipping_day_suffix(multiplier)}。'[:900]
+    return f'出售成功：{"、".join(sold[:12])}，获得农场币 {total}{bonus_text}。'[:900]
 
 
 def _order_for(uid: str, today: str) -> dict[str, Any]:
@@ -4494,7 +4847,7 @@ def _order_for(uid: str, today: str) -> dict[str, Any]:
     min_count, max_count = ORDER_REQUEST_COUNT_RANGE
     for item in rng.sample(['小麦', '土豆', '番茄', '玉米', '水稻', '胡萝卜', '甜菜', '鲤鱼', '鲫鱼', '鲈鱼', '螺丝'], 2):
         req[item] = rng.randint(min_count, max_count)
-    return {'date': today, 'event': event.get('title', '今日订单'), 'line': event.get('line', ''), 'req': req, 'farm_coins': rng.randint(24, 36), 'done': False}
+    return {'date': today, 'event': event.get('title', '今日订单'), 'line': event.get('line', ''), 'req': req, 'farm_coins': max(rng.randint(24, 36), _commission_economy_reward(req, kind='daily')), 'done': False}
 
 
 def _farm_task_header(kind: str, title: str = '') -> str:
@@ -4517,13 +4870,12 @@ def _order(uid: str, u: dict[str, Any]) -> str:
     if order.get('done'):
         return f'{header}已完成。\n需求：{req_text}'
     missing = [f'{k}×{int(v)-_warehouse_count_base(uid, k)}' for k, v in req.items() if _warehouse_count_base(uid, k) < int(v)]
-    base_reward = int(order.get('farm_coins') or order.get('coins') or 30)
+    base_reward = max(int(order.get('farm_coins') or order.get('coins') or 30), _commission_economy_reward(order.get('req') if isinstance(order.get('req'), dict) else {}, kind='daily'))
     warehouse_level = _building_level(u, '谷仓')
     logistics_level = _skill_level(u, 'logistics')
     reward = int(round(base_reward * (1 + warehouse_level * 0.05)))
     reward = int(round(reward * (1 + _logistics_reward_rate(u))))
-    reward, multiplier = _apply_farm_coin_settlement_multiplier(reward, today)
-    reward_note = _farm_coin_reward_note(base_reward, warehouse_level=warehouse_level, logistics_level=logistics_level, shipping_multiplier=multiplier)
+    reward_note = _farm_coin_reward_note(base_reward, warehouse_level=warehouse_level, logistics_level=logistics_level)
     if missing:
         line_text = f'\n{event_line}' if event_line else ''
         return f'{header}{line_text}\n需求：{req_text}\n奖励：农场币 {reward}{reward_note}\n还缺：{"、".join(missing)}'
@@ -4738,6 +5090,16 @@ def _logistics_contribution_points(adds: dict[str, int]) -> int:
     return points
 
 
+def _logistics_req_value(order: dict[str, Any]) -> int:
+    req = order.get('req') if isinstance(order.get('req'), dict) else {}
+    return sum(_base_item_value(str(k)) * max(0, int(v or 0)) for k, v in req.items())
+
+
+def _logistics_reward_pool(order: dict[str, Any]) -> int:
+    material_value = _logistics_req_value(order)
+    return max(LOGISTICS_REWARD_POOL, int(round(material_value * LOGISTICS_REWARD_VALUE_RATE)))
+
+
 def _logistics_reward(data: dict[str, Any], order: dict[str, Any], subgroup: str) -> list[str]:
     group_key = _normalize_subgroup(subgroup)
     group_row = _logistics_subgroup(order, group_key)
@@ -4755,7 +5117,7 @@ def _logistics_reward(data: dict[str, Any], order: dict[str, Any], subgroup: str
     reward_lines: list[str] = []
     for idx, (uid, row) in enumerate(rows):
         points = max(0, int(row.get('points', 0) or 0))
-        share = int(LOGISTICS_REWARD_POOL * points / total_points)
+        share = int(_logistics_reward_pool(order) * points / total_points)
         bonus = LOGISTICS_TOP_REWARDS[idx] if idx < len(LOGISTICS_TOP_REWARDS) else 0
         reward = max(LOGISTICS_PARTICIPATION_REWARD, share + bonus)
         user = _user(data, str(uid), str(row.get('name') or uid))
@@ -4806,7 +5168,7 @@ def _logistics_status(order: dict[str, Any], subgroup: str = '') -> str:
         f'分团竞争榜：{group_rank}\n'
         f'本分团贡献榜：{top}\n'
         '提交：后勤提交 <物品名> <数量>｜后勤提交 全部\n'
-        f'分团完成奖励：玩家按贡献瓜分 {LOGISTICS_REWARD_POOL} 农场币，前3额外 {"/".join(str(x) for x in LOGISTICS_TOP_REWARDS)}。'
+        f'分团完成奖励：玩家按贡献瓜分 {_logistics_reward_pool(order)} 农场币，前3额外 {"/".join(str(x) for x in LOGISTICS_TOP_REWARDS)}。'
     )[:1400]
 
 
@@ -4981,7 +5343,7 @@ def _recharge(uid: str, u: dict[str, Any], text: str) -> str:
         wallet, _ = fund_receive_user(uid, merit, f'铁血农场币充值 {merit}', operator_user_id=uid, tx_type='farm_coin_recharge')
     except EconomyError as exc:
         if 'insufficient' in str(exc).lower() or '不足' in str(exc):
-            return f'功勋不足喵。充值 {merit} 功勋可获得 {merit * RECHARGE_FARM_COIN_PER_MERIT} 农场币。'
+            return append_merit_balance_hint(f'功勋不足喵。充值 {merit} 功勋可获得 {merit * RECHARGE_FARM_COIN_PER_MERIT} 农场币。')
         return '军团基金入账失败，充值暂未执行喵。'
     coins = merit * RECHARGE_FARM_COIN_PER_MERIT
     _add_farm_coins(u, coins, count_as_earned=False)
@@ -5409,4 +5771,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 else:
                     return None
         _save(data)
-    return {'handled': True, 'reply': reply, 'action': 'ironblood_farm'}
+    out = {'handled': True, 'reply': reply, 'action': 'ironblood_farm'}
+    if 'MEDIA:' in str(reply or ''):
+        out['allow_group_media_caption'] = True
+    return out

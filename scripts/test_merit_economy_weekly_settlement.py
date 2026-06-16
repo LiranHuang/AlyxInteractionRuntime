@@ -10,14 +10,16 @@ from qq_agent_service.app import merit_economy as economy
 def _patch_paths(td: str):
     old_economy = economy.ECONOMY_PATH
     old_lock = economy.LOCK_PATH
+    old_bindings = economy.WOTB_BINDINGS_PATH
     economy.ECONOMY_PATH = Path(td) / 'economy_accounts.json'
     economy.LOCK_PATH = Path(td) / 'economy_accounts.lock'
-    return old_economy, old_lock
+    economy.WOTB_BINDINGS_PATH = Path(td) / 'bindings.json'
+    return old_economy, old_lock, old_bindings
 
 
 def test_legacy_weekly_settlement_is_reconciled_before_resettlement():
     with tempfile.TemporaryDirectory() as td:
-        old_economy, old_lock = _patch_paths(td)
+        old_economy, old_lock, old_bindings = _patch_paths(td)
         try:
             with economy.EconomyLock():
                 data = economy.load_economy_unlocked()
@@ -39,12 +41,13 @@ def test_legacy_weekly_settlement_is_reconciled_before_resettlement():
         finally:
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
 
 
 
 def test_legacy_weekly_settlement_can_finish_missing_salary_flow():
     with tempfile.TemporaryDirectory() as td:
-        old_economy, old_lock = _patch_paths(td)
+        old_economy, old_lock, old_bindings = _patch_paths(td)
         old_grant = economy.grant_merit
         old_plan = economy._build_salary_plan
         try:
@@ -71,10 +74,11 @@ def test_legacy_weekly_settlement_can_finish_missing_salary_flow():
             economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
 
 def test_legacy_weekly_settlement_flow_repair_removes_fund_payout():
     with tempfile.TemporaryDirectory() as td:
-        old_economy, old_lock = _patch_paths(td)
+        old_economy, old_lock, old_bindings = _patch_paths(td)
         try:
             with economy.EconomyLock():
                 data = economy.load_economy_unlocked()
@@ -105,11 +109,12 @@ def test_legacy_weekly_settlement_flow_repair_removes_fund_payout():
         finally:
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
 
 
 def test_settled_week_with_missing_salary_completes_salary_only():
     with tempfile.TemporaryDirectory() as td:
-        old_economy, old_lock = _patch_paths(td)
+        old_economy, old_lock, old_bindings = _patch_paths(td)
         old_grant = economy.grant_merit
         old_plan = economy._build_salary_plan
         try:
@@ -154,12 +159,13 @@ def test_settled_week_with_missing_salary_completes_salary_only():
             economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
 
 
 
 def test_weekly_salary_grant_records_economy_flow():
     with tempfile.TemporaryDirectory() as td:
-        old_economy, old_lock = _patch_paths(td)
+        old_economy, old_lock, old_bindings = _patch_paths(td)
         old_grant = economy.grant_merit
         old_plan = economy._build_salary_plan
         try:
@@ -187,11 +193,66 @@ def test_weekly_salary_grant_records_economy_flow():
             economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
+
+
+def test_weekly_contribution_rewards_require_more_than_thirty_score():
+    with tempfile.TemporaryDirectory() as td:
+        old_economy, old_lock, old_bindings = _patch_paths(td)
+        old_grant = economy.grant_merit
+        grants = []
+        try:
+            economy.WOTB_BINDINGS_PATH.write_text(
+                '{"global":{"u1":{"nickname":"Ace"},"u2":{"nickname":"Bravo"},"u3":{"nickname":"Charlie"},"u4":{"nickname":"Delta"}}}',
+                encoding='utf-8',
+            )
+
+            def grant(uid, amount, reason, operator, tx_type='weekly_contribution_reward'):
+                grants.append((uid, amount, reason, operator, tx_type))
+                return {'available': amount}, {'tx_id': f'merit-{uid}-{amount}'}
+
+            economy.grant_merit = grant
+            result = economy.settle_weekly_economy(
+                '2026-W24',
+                [{
+                    'subgroup': 'HHC-A',
+                    'received_at': '2026-06-08T00:00:00+00:00',
+                    'image_validation': {
+                        'completed_rewards': 10,
+                        'ranking_members': [
+                            {'rank': 1, 'name': 'Ace', 'score': '31'},
+                            {'rank': 2, 'name': 'Bravo', 'score': '30'},
+                            {'rank': 3, 'name': 'Charlie', 'score': '48'},
+                        ],
+                    },
+                }],
+                [],
+                [],
+            )
+            rows = result.get('contribution_reward_rows') or []
+            skipped = result.get('contribution_reward_skipped_rows') or []
+            assert [(row.get('user_id'), row.get('amount')) for row in rows] == [('u1', 5), ('u3', 1)]
+            assert any(row.get('name') == 'Bravo' and row.get('reason') == 'score_below_or_equal_threshold' for row in skipped)
+            assert all((row.get('score') or 0) > economy.CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE for row in rows)
+            assert [(uid, amount, tx_type) for uid, amount, _reason, _operator, tx_type in grants] == [
+                ('u1', 5, 'weekly_contribution_reward'),
+                ('u3', 1, 'weekly_contribution_reward'),
+            ]
+            with economy.EconomyLock():
+                data = economy.load_economy_unlocked()
+            reward_txs = [row for row in data.get('transactions') or [] if row.get('type') == 'subgroup_contribution_reward_deduct']
+            assert len(reward_txs) == 2
+            assert data['subgroups']['HHC-A']['balance'] == 34
+        finally:
+            economy.grant_merit = old_grant
+            economy.ECONOMY_PATH = old_economy
+            economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
 
 
 def test_salary_is_same_subgroup_all_or_nothing():
     with tempfile.TemporaryDirectory() as td:
-        old_economy, old_lock = _patch_paths(td)
+        old_economy, old_lock, old_bindings = _patch_paths(td)
         old_grant = economy.grant_merit
         old_plan = economy._build_salary_plan
         grants = []
@@ -200,20 +261,20 @@ def test_salary_is_same_subgroup_all_or_nothing():
             economy._build_salary_plan = lambda leaders, deputies: [
                 {'user_id': 'a_leader', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
                 {'user_id': 'a_deputy', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC-A'},
-                {'user_id': 'hq_leader', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC-总部'},
-                {'user_id': 'hq_deputy', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC-总部'},
+                {'user_id': 'hq_leader', 'role': 'leader', 'amount': economy.LEADER_WEEKLY_SALARY, 'subgroup': 'HHC'},
+                {'user_id': 'hq_deputy', 'role': 'deputy', 'amount': economy.DEPUTY_WEEKLY_SALARY, 'subgroup': 'HHC'},
             ]
             result = economy.settle_weekly_economy(
                 '2026-W23',
                 [
                     {'subgroup': 'HHC-A', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 2}},
-                    {'subgroup': 'HHC-总部', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 10}},
+                    {'subgroup': 'HHC', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 10}},
                 ],
                 ['a_leader', 'hq_leader'],
                 ['a_deputy', 'hq_deputy'],
             )
             # HHC-A net balance is 10 (production 10, tax 0), below 10+5, so no partial salary.
-            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC-总部': 15}
+            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC': 15}
             assert {row.get('user_id') for row in result.get('salary_rows') or []} == {'hq_leader', 'hq_deputy'}
             assert set(grants) == {'hq_leader', 'hq_deputy'}
             skipped = result.get('salary_skipped_rows') or []
@@ -223,6 +284,15 @@ def test_salary_is_same_subgroup_all_or_nothing():
             economy._build_salary_plan = old_plan
             economy.ECONOMY_PATH = old_economy
             economy.LOCK_PATH = old_lock
+            economy.WOTB_BINDINGS_PATH = old_bindings
+
+
+def test_salary_subgroup_uses_weekly_hq_canonical_account():
+    assert economy._normalize_salary_subgroup('HHC') == 'HHC'
+    assert economy._normalize_salary_subgroup('总部') == 'HHC'
+    assert economy._normalize_salary_subgroup('HHC总部') == 'HHC'
+    assert economy._normalize_salary_subgroup('A团') == 'HHC-A'
+    assert economy._normalize_salary_subgroup('HHC-A') == 'HHC-A'
 
 
 if __name__ == '__main__':
@@ -231,5 +301,7 @@ if __name__ == '__main__':
     test_legacy_weekly_settlement_flow_repair_removes_fund_payout()
     test_settled_week_with_missing_salary_completes_salary_only()
     test_weekly_salary_grant_records_economy_flow()
+    test_weekly_contribution_rewards_require_more_than_thirty_score()
     test_salary_is_same_subgroup_all_or_nothing()
+    test_salary_subgroup_uses_weekly_hq_canonical_account()
     print('ok')

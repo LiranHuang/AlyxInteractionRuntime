@@ -11,6 +11,51 @@ FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
 
+DEFAULT_AFFINITY_META: dict[str, Any] = {
+    'delta': 0,
+    'delta_affinity': 0,
+    'delta_trust': 0,
+    'event_type': 'casual',
+    'scene_id': '',
+    'branch_flag': '',
+    'chapter_progress_delta': None,
+    'confidence': 0.5,
+    'reason_tag': 'unclear',
+    'reason': '',
+    'key_memory': '',
+    'key_memories': [],
+}
+DEFAULT_IMPRESSION_META: dict[str, Any] = {
+    'profile_ops': [],
+    'confidence': 0.5,
+    'reason': '',
+}
+
+
+def _default_affinity_meta() -> dict[str, Any]:
+    out = dict(DEFAULT_AFFINITY_META)
+    out['key_memories'] = []
+    return out
+
+
+def _default_impression_meta() -> dict[str, Any]:
+    out = dict(DEFAULT_IMPRESSION_META)
+    for key in ('profile_ops',):
+        out[key] = []
+    return out
+
+
+def _jsonish_to_value(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text or text[0] not in '{[':
+        return value
+    try:
+        return json.loads(text)
+    except Exception:
+        return value
+
 
 def _peel_leading_media_directives(text: str) -> tuple[str, list[str]]:
     """Move leading MEDIA directives aside so a following QQMA JSON shell can parse.
@@ -85,15 +130,65 @@ def _normalize_string_list(value: Any, *, limit: int = 8, item_limit: int = 48) 
     return out
 
 
+def _normalize_profile_ops(value: Any, *, confidence: float) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        op = str(raw.get('op') or 'add').strip()[:24] or 'add'
+        if op not in {'add', 'update', 'merge', 'decay', 'archive', 'no_change'}:
+            continue
+        text = str(raw.get('text') or raw.get('value') or '').strip()[:160]
+        category = str(raw.get('category') or raw.get('type') or 'general').strip()[:40] or 'general'
+        polarity = str(raw.get('polarity') or 'neutral').strip().lower()[:16] or 'neutral'
+        if polarity not in {'neutral', 'positive', 'negative'}:
+            polarity = 'neutral'
+        aliases = _normalize_string_list(raw.get('aliases'), limit=6, item_limit=60)
+        target_id = str(raw.get('target_id') or raw.get('id') or raw.get('item_id') or '').strip()[:96]
+        merge_ids = _normalize_string_list(raw.get('supersedes') or raw.get('merge_ids') or raw.get('target_ids'), limit=8, item_limit=96)
+        try:
+            op_conf = float(raw.get('confidence', confidence) or confidence)
+        except Exception:
+            op_conf = confidence
+        try:
+            importance = int(raw.get('importance')) if raw.get('importance') is not None else None
+        except Exception:
+            importance = None
+        stability = str(raw.get('stability') or '').strip()[:32]
+        if op == 'no_change' or text or target_id or merge_ids:
+            item = {'op': op, 'category': category, 'text': text, 'polarity': polarity, 'aliases': aliases, 'confidence': max(0.0, min(1.0, op_conf))}
+            if target_id:
+                item['target_id'] = target_id
+            if merge_ids:
+                item['supersedes'] = merge_ids
+            if importance is not None:
+                item['importance'] = max(0, min(100, importance))
+            if stability:
+                item['stability'] = stability
+            out.append(item)
+        if len(out) >= 8:
+            break
+    return out
+
+
 def _normalize_impression_meta(value: Any) -> dict[str, Any] | None:
+    value = _jsonish_to_value(value)
     if not isinstance(value, dict):
         return None
+    raw_conf = value.get('confidence', 0.5)
     try:
-        confidence = float(value.get('confidence', 0.5) or 0.5)
+        confidence = float(raw_conf)
     except Exception:
         confidence = 0.5
     confidence = max(0.0, min(1.0, confidence))
-    summary_delta = str(value.get('summary_delta') or value.get('impression_delta') or value.get('summary') or '').strip()[:180]
+    summary_delta = str(
+        value.get('summary_delta')
+        or value.get('impression_delta')
+        or value.get('summary')
+        or ''
+    ).strip()[:180]
     tags = _normalize_string_list(value.get('tags'), limit=8, item_limit=32)
     traits = _normalize_string_list(value.get('traits') or value.get('trait_notes'), limit=6, item_limit=60)
     preferences = _normalize_string_list(value.get('preferences') or value.get('preference_notes'), limit=6, item_limit=60)
@@ -116,13 +211,30 @@ def _normalize_impression_meta(value: Any) -> dict[str, Any] | None:
                 notes.append({'category': category, 'text': text, 'confidence': max(0.0, min(1.0, note_conf))})
             if len(notes) >= 8:
                 break
+    profile_ops = _normalize_profile_ops(value.get('profile_ops') or value.get('ops'), confidence=confidence)
+    for text in tags:
+        profile_ops.append({'op': 'add', 'category': 'tag_index', 'polarity': 'neutral', 'text': text, 'aliases': [], 'confidence': confidence})
+    for text in traits:
+        profile_ops.append({'op': 'add', 'category': 'identity', 'polarity': 'neutral', 'text': text, 'aliases': [], 'confidence': confidence})
+    for text in preferences:
+        profile_ops.append({'op': 'add', 'category': 'long_term_preference', 'polarity': 'neutral', 'text': text, 'aliases': [], 'confidence': confidence})
+    for note in notes:
+        profile_ops.append({'op': 'add', 'category': note.get('category') or 'general', 'polarity': 'neutral', 'text': note.get('text') or '', 'aliases': [], 'confidence': float(note.get('confidence', confidence) or confidence)})
+    if summary_delta:
+        profile_ops.append({'op': 'add', 'category': 'general', 'polarity': 'neutral', 'text': summary_delta, 'aliases': [], 'confidence': confidence})
+    profile_ops = profile_ops[:8]
     reason = str(value.get('reason') or '').strip()[:120]
-    if not any([summary_delta, tags, traits, preferences, notes, reason]):
-        return None
-    return {'summary_delta': summary_delta, 'tags': tags, 'traits': traits, 'preferences': preferences, 'notes': notes, 'confidence': confidence, 'reason': reason}
+    if not any([profile_ops, reason]):
+        return _default_impression_meta()
+    return {
+        'profile_ops': profile_ops,
+        'confidence': confidence,
+        'reason': reason,
+    }
 
 
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
+    value = _jsonish_to_value(value)
     if not isinstance(value, dict):
         return None
     raw_delta_aff = value.get('delta_affinity', value.get('delta', 0))
@@ -148,13 +260,15 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     event_type = str(value.get('event_type', 'casual') or 'casual')[:40]
     scene_id = str(value.get('scene_id', '') or '')[:64]
     branch_flag = str(value.get('branch_flag', '') or '')[:64]
-    cp_raw = value.get('chapter_progress', None)
-    chapter_progress = None
-    if cp_raw is not None:
+    key_memory = str(value.get('key_memory') or value.get('memory') or '').strip()[:120]
+    key_memories = _normalize_string_list(value.get('key_memories') or value.get('memories'), limit=4, item_limit=120)
+    cpd_raw = value.get('chapter_progress_delta', value.get('progress_delta', None))
+    chapter_progress_delta = None
+    if cpd_raw is not None:
         try:
-            chapter_progress = max(0, min(100, int(cp_raw)))
+            chapter_progress_delta = max(0, min(10, int(cpd_raw)))
         except Exception:
-            chapter_progress = None
+            chapter_progress_delta = None
     return {
         'delta': delta_affinity,
         'delta_affinity': delta_affinity,
@@ -162,10 +276,12 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
         'event_type': event_type,
         'scene_id': scene_id,
         'branch_flag': branch_flag,
-        'chapter_progress': chapter_progress,
+        'chapter_progress_delta': chapter_progress_delta,
         'confidence': confidence,
         'reason_tag': reason_tag,
         'reason': reason,
+        'key_memory': key_memory,
+        'key_memories': key_memories,
     }
 
 
@@ -179,19 +295,19 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 uid = _normalize_reply_user_id(current.get('user_id'))
                 if uid:
                     found['user_id'] = uid
-            if isinstance(current.get('affinity'), dict) and not isinstance(found.get('affinity'), dict):
+            if 'affinity' in current and not isinstance(found.get('affinity'), dict):
                 affinity = _normalize_affinity_meta(current.get('affinity'))
                 if affinity:
                     found['affinity'] = affinity
-            if isinstance(current.get('item_changes'), list) and not isinstance(found.get('item_changes'), list):
-                item_changes = normalize_item_changes(current.get('item_changes'))
-                if item_changes:
-                    found['item_changes'] = item_changes
-            if isinstance(current.get('impression'), dict) and not isinstance(found.get('impression'), dict):
+            if 'item_changes' in current and not isinstance(found.get('item_changes'), list):
+                raw_changes = _jsonish_to_value(current.get('item_changes'))
+                item_changes = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
+                found['item_changes'] = item_changes
+            if 'impression' in current and not isinstance(found.get('impression'), dict):
                 impression = _normalize_impression_meta(current.get('impression'))
                 if impression:
                     found['impression'] = impression
-            if isinstance(current.get('impression_delta'), dict) and not isinstance(found.get('impression'), dict):
+            if 'impression_delta' in current and not isinstance(found.get('impression'), dict):
                 impression = _normalize_impression_meta(current.get('impression_delta'))
                 if impression:
                     found['impression'] = impression
@@ -282,6 +398,14 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
         uid = _normalize_reply_user_id(m.group(2))
         if uid:
             found['user_id'] = uid
+    m = re.search(r'(?is)["\']affinity["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            affinity = _normalize_affinity_meta(json.loads(m.group(2)))
+        except Exception:
+            affinity = None
+        if affinity:
+            found['affinity'] = affinity
     m = re.search(r'(?is)["\']affinity["\']\s*[:：]\s*(\{.*?\})\s*(?:\}|$)', s)
     if m:
         try:
@@ -290,6 +414,13 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
             affinity = None
         if affinity:
             found['affinity'] = affinity
+    m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(["\'])(\[.*?\])\1\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            item_changes = normalize_item_changes(json.loads(m.group(2)))
+        except Exception:
+            item_changes = []
+        found['item_changes'] = item_changes
     m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(\[.*?\])\s*(?:[,}]|$)', s)
     if m:
         try:
@@ -298,6 +429,14 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
             item_changes = []
         if item_changes:
             found['item_changes'] = item_changes
+    m = re.search(r'(?is)["\'](?:impression|impression_delta)["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            impression = _normalize_impression_meta(json.loads(m.group(2)))
+        except Exception:
+            impression = None
+        if impression:
+            found['impression'] = impression
     m = re.search(r'(?is)["\'](?:impression|impression_delta)["\']\s*[:：]\s*(\{.*?\})\s*(?:[,}]|$)', s)
     if m:
         try:
@@ -374,9 +513,23 @@ def normalize_model_reply(value: Any) -> str:
     return canonicalize_cat_store_terms(str(text).strip())
 
 
+def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    raw = metadata if isinstance(metadata, dict) else {}
+    out: dict[str, Any] = {}
+    if raw.get('user_id'):
+        out['user_id'] = str(raw.get('user_id') or '')
+    affinity = _normalize_affinity_meta(raw.get('affinity')) if 'affinity' in raw else None
+    out['affinity'] = affinity if isinstance(affinity, dict) else _default_affinity_meta()
+    impression = _normalize_impression_meta(raw.get('impression')) if 'impression' in raw else None
+    out['impression'] = impression if isinstance(impression, dict) else _default_impression_meta()
+    raw_changes = _jsonish_to_value(raw.get('item_changes')) if 'item_changes' in raw else []
+    out['item_changes'] = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
+    return out
+
+
 def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
     text, detected, blocked, depth = extract_clean_reply(value)
-    metadata = _extract_metadata_from_any(value)
+    metadata = _canonical_metadata(_extract_metadata_from_any(value))
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
     if blocked or not str(text or '').strip():

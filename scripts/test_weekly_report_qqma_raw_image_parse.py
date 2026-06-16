@@ -366,6 +366,7 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                 assert '"一、分团进度" "二、本周贡献榜" "三、上周军团群热点"' in payload['content']
                 assert '"二、第一贡献"' not in payload['content']
                 assert payload['content'].count('"二、本周贡献榜"') == 1
+                assert '贡献分数＞30过滤' in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
                 assert payload['group_memory_context']['status'] == 'previous_week_all_weekly_report_group_window'
                 assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
@@ -405,6 +406,16 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         assert result['summary_text'].startswith('2026年20周军团周报放送中~\n')
         assert '上周热点' in result['summary_text']
         assert captured['timeout_seconds'] == 180
+
+
+def test_weekly_report_top_contributors_filters_reward_threshold():
+    rows = weekly._reward_eligible_top_contributors([
+        {'rank': 1, 'name': 'Ace', 'score': '31'},
+        {'rank': 2, 'name': 'Bravo', 'score': '30'},
+        {'rank': 3, 'name': 'Charlie', 'score': '48分'},
+    ])
+    assert [(row['name'], row['score']) for row in rows] == [('Ace', 31), ('Charlie', 48)]
+    assert all(row['score'] > weekly.CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE for row in rows)
 
 
 
@@ -487,6 +498,7 @@ if __name__ == '__main__':
     test_weekly_embedded_upload_command_does_not_trigger_upload_prompt()
     test_weekly_explicit_upload_still_prompts_for_missing_image()
     test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
+    test_weekly_report_top_contributors_filters_reward_threshold()
     test_chat_screenshot_with_progress_text_is_rejected_before_cache_write()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     print('OK: weekly report raw-image QQMA workflow verified')

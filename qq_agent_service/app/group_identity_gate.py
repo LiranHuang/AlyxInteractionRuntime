@@ -115,63 +115,33 @@ def build_group_card_identity_index(group_id: str, *, force_refresh: bool = Fals
     return out
 
 
-def _find_user_record(index_payload: dict[str, Any], user_id: str) -> tuple[str, dict[str, Any] | None, list[dict[str, Any]]]:
-    idx = index_payload.get('index') if isinstance(index_payload.get('index'), dict) else {}
-    uid = str(user_id or '').strip()
-    for norm, bucket in idx.items():
-        members = bucket.get('members') if isinstance(bucket.get('members'), list) else []
-        for m in members:
-            if str((m or {}).get('user_id') or '') == uid:
-                return str(norm), m, members
-    return '', None, []
-
-
 def _is_identity_related_text(text: str) -> bool:
     s = str(text or '').strip()
     keys = ('我的战绩', '我的WOTB', '我的坦闪', '我的闪击战', '我的账号', '查看我的账号', '查看我的战绩', '对比我', '比较我', '和我')
     return any(k in s for k in keys)
 
 
-def identity_gate_check(group_id: str, user_id: str, text: str, *, force_refresh: bool = False, explicit_query: bool = False) -> dict[str, Any]:
+def identity_gate_check(group_id: str, user_id: str, text: str, *, explicit_query: bool = False) -> dict[str, Any]:
     if explicit_query:
         return {'allowed': True, 'action': 'allow', 'reason': 'explicit_query'}
     if not _is_identity_related_text(text):
         return {'allowed': True, 'action': 'allow', 'reason': 'non_identity_feature'}
 
-    payload = build_group_card_identity_index(group_id, force_refresh=force_refresh)
-    norm, me, dup_members = _find_user_record(payload, user_id)
-    if not me:
-        _log('group_identity_gate_allowed', {'group_id': group_id, 'user_id': user_id, 'normalized_id': '', 'duplicate_count': 0, 'bound_match': None, 'action': 'allow', 'reason': 'no_parsed_card_id'})
-        return {'allowed': True, 'action': 'allow', 'reason': 'no_parsed_card_id'}
+    binding = _load_bindings_bucket().get(str(user_id or '').strip())
+    if isinstance(binding, dict) and str(binding.get('nickname') or '').strip():
+        _log('group_identity_gate_allowed', {
+            'group_id': group_id,
+            'user_id': user_id,
+            'action': 'allow',
+            'reason': 'bound_account_query',
+            'bound_game_id': str(binding.get('nickname') or ''),
+        })
+        return {'allowed': True, 'action': 'allow', 'reason': 'bound_account_query', 'identity_source': 'bound_account'}
 
-    bound = str(me.get('bound_game_id') or '').strip()
-    bound_match = me.get('bound_match_card')
-    duplicate_count = len(dup_members)
-    duplicate = duplicate_count > 1
-
-    if bound and bound_match is False:
-        msg = '你的群名片游戏ID和已绑定账号不一致喵，请先修改群名片或重新绑定账号。'
-        _log('group_identity_binding_mismatch', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': False, 'action': 'deny', 'reason': 'binding_card_mismatch'})
-        _log('group_identity_gate_denied', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': False, 'action': 'deny', 'reason': 'binding_card_mismatch'})
-        return {'allowed': False, 'action': 'deny', 'reason': 'binding_card_mismatch', 'reply': msg}
-
-    if duplicate:
-        matched_bound = [m for m in dup_members if str(m.get('bound_game_id') or '').strip() and bool(m.get('bound_match_card') is True)]
-        if len(matched_bound) > 1:
-            msg = '这个游戏ID在群里存在多个绑定冲突喵，请联系团长处理。'
-            _log('group_identity_gate_denied', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': bound_match, 'action': 'deny', 'reason': 'multiple_binding_conflicts'})
-            return {'allowed': False, 'action': 'deny', 'reason': 'multiple_binding_conflicts', 'reply': msg}
-        if bound:
-            _log('group_identity_binding_match', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': bool(bound_match), 'action': 'allow', 'reason': 'bound_account_priority'})
-            _log('group_identity_gate_allowed', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': bool(bound_match), 'action': 'allow', 'reason': 'bound_account_priority'})
-            return {'allowed': True, 'action': 'allow', 'reason': 'bound_account_priority', 'identity_source': 'bound_account'}
-        if matched_bound:
-            msg = '这个游戏ID在群里存在重复，且已有成员完成绑定喵。请先绑定你的 WOTB 账号后再使用身份相关功能。'
-            _log('group_identity_gate_denied', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': None, 'action': 'deny', 'reason': 'duplicate_with_bound_owner'})
-            return {'allowed': False, 'action': 'deny', 'reason': 'duplicate_with_bound_owner', 'reply': msg}
-        warn = '这个游戏ID在群里存在重复，建议先绑定账号以避免识别错误喵。'
-        _log('group_identity_gate_allowed', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': None, 'action': 'warn', 'reason': 'duplicate_unbound'})
-        return {'allowed': True, 'action': 'warn', 'reason': 'duplicate_unbound', 'warn': warn}
-
-    _log('group_identity_gate_allowed', {'group_id': group_id, 'user_id': user_id, 'normalized_id': norm, 'duplicate_count': duplicate_count, 'bound_match': bound_match, 'action': 'allow', 'reason': 'unique_or_no_conflict'})
-    return {'allowed': True, 'action': 'allow', 'reason': 'unique_or_no_conflict', 'identity_source': 'bound_account' if bound else 'card_game_id'}
+    _log('group_identity_gate_allowed', {
+        'group_id': group_id,
+        'user_id': user_id,
+        'action': 'allow',
+        'reason': 'no_bound_account',
+    })
+    return {'allowed': True, 'action': 'allow', 'reason': 'no_bound_account'}

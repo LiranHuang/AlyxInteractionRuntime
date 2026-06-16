@@ -13,6 +13,7 @@ from qq_agent_service.app import asset_market, asset_service, cat_feeding
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow
+from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, complete_order, get_order, list_orders, refund_order
 from qq_agent_service.app.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
@@ -26,11 +27,11 @@ MISC_LOCK_PATH = STATE_DIR / 'merit_misc.lock'
 BOT_QQ_IDS = {'2267236706'}
 
 MERIT_COMMAND_HINTS = (
-    '资产', '功勋', '仓库', '铁血军火库', '军火库', '签到', '每日签到', '订单',
+    '资产', '功勋', '仓库', '签到', '每日签到', '订单',
     '猫猫士多店', '猫娘道具', '士多店', '投喂道具',
     '购买', '购买道具', '买', '出售',
     '军团基金收入', '军团基金支出',
-    '发放本周干部工资', '查看商品', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济', '收支明细', '资产明细', '资产流水'
+    '发放本周干部工资', '完成订单', '退款订单', '取消订单', '军团基金', '分团账户', '军团经济', '收支明细', '资产明细', '资产流水'
 )
 
 def _strip_bot_at(text: str, ctx: dict[str, Any]) -> str:
@@ -217,6 +218,20 @@ def _cat_store_icon_path(item_name: str) -> str:
     file_name = str(row.get('file') or '').strip()
     path = CAT_STORE_ICON_DIR / file_name if file_name else None
     return str(path) if path and path.exists() else ''
+
+
+def _purchase_icon_path(product: dict[str, Any]) -> str:
+    name = str(product.get('name') or '').strip()
+    if str(product.get('kind') or '') == 'cat_feed':
+        return _cat_store_icon_path(name)
+    return _asset_icon_path(name)
+
+
+def _with_purchase_icon(reply: str, product: dict[str, Any]) -> tuple[str, bool]:
+    icon_path = _purchase_icon_path(product)
+    if not icon_path:
+        return reply, False
+    return f'{reply}\nMEDIA:{icon_path}', True
 
 
 def _cat_store_template_rows() -> list[dict[str, Any]]:
@@ -425,9 +440,10 @@ def _buy_asset_item(user_id: str, text: str) -> str | None:
         wallet, _tx, product = asset_market.purchase(user_id, product_name, count=count)
     except asset_service.AssetError as exc:
         if 'insufficient available merit' in str(exc):
-            return f'功勋不足喵。{product.get("name")}×{count} 需要 {int(product.get("price") or 0) * count} 功勋。'
+            return append_merit_balance_hint(f'功勋不足喵。{product.get("name")}×{count} 需要 {int(product.get("price") or 0) * count} 功勋。')
         return f'购买失败：{exc}'
-    return f'购买成功：{product.get("name")}×{count} 已放入“我的资产”的【{product.get("category")}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。'
+    reply = f'购买成功：{product.get("name")}×{count} 已放入“我的资产”的【{product.get("category")}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。'
+    return _with_purchase_icon(reply, product)[0]
 
 
 def _sell_asset_item(user_id: str, text: str) -> str | None:
@@ -436,13 +452,6 @@ def _sell_asset_item(user_id: str, text: str) -> str | None:
     if not product:
         return None
     return f'{product.get("name")} 暂不支持出售喵；当前非农场道具统一在“我的资产”里保管和使用。'
-
-
-def _fmt_products() -> str:
-    lines = ['铁血军火库商品展示：', '说明：当前只出售定制头衔卡。购买后 10 分钟内发送“头衔 确认”，头衔最多 6 字。']
-    lines.extend(title_customization.format_shop_lines())
-    lines.append('指令：购买 定制头衔卡7天 / 购买 定制头衔卡30天')
-    return '\n'.join(lines)
 
 
 def _fmt_order(order: dict[str, Any]) -> str:
@@ -570,8 +579,6 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': _checkin_removed()}
     if text in {'猫猫士多店', '猫娘道具', '猫娘道具商店', '投喂道具商店', '士多店'}:
         return {'handled': True, 'reply': _render_cat_store()}
-    if text in {'铁血军火库', '军火库', '查看商品'}:
-        return {'handled': True, 'reply': _fmt_products()}
     if text in {'我的订单', '查看我的订单'}:
         return {'handled': True, 'reply': _fmt_orders(list_orders(user_id=user_id, limit=8))}
     if text.startswith(('购买道具', '购买', '买')):
@@ -581,7 +588,10 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
             return {'handled': True, 'reply': title_reply}
         asset_reply = _buy_asset_item(user_id, text)
         if asset_reply:
-            return {'handled': True, 'reply': asset_reply}
+            out = {'handled': True, 'reply': asset_reply}
+            if 'MEDIA:' in str(asset_reply):
+                out['allow_group_media_caption'] = True
+            return out
         if product_name and find_product(product_name):
             return {'handled': True, 'reply': '这个军火库商品暂不支持购买喵。发送“铁血军火库”查看当前商品。'}
         return None

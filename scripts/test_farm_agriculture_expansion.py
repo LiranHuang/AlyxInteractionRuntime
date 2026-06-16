@@ -96,7 +96,7 @@ def test_processed_products_sell_above_materials_plus_energy_cost() -> None:
     base_values.update(ironblood_farm.FISH_KING_VALUES)
     base_values.update(ironblood_farm.PROCESSED_PRODUCTS)
     energy_cost = int(ironblood_farm.SHOP['活力饮料']['price'])
-    minimum_profit_by_level = {1: 2, 2: 6, 3: 12}
+    minimum_profit_by_level = {1: 2, 2: 6, 3: 12, 4: 18, 5: 24}
     for name, recipe in ironblood_farm.PROCESS_RECIPES.items():
         material_cost = sum(base_values[item] * int(count) for item, count in recipe.get('req', {}).items())
         output_value = sum(ironblood_farm.PROCESSED_PRODUCTS[item] * int(count) for item, count in recipe.get('out', {}).items())
@@ -106,8 +106,8 @@ def test_processed_products_sell_above_materials_plus_energy_cost() -> None:
 
 
 def test_processing_profit_floor_increases_by_recipe_level() -> None:
-    minimum_profit_by_level = {1: 2, 2: 6, 3: 12}
-    assert minimum_profit_by_level[1] < minimum_profit_by_level[2] < minimum_profit_by_level[3]
+    minimum_profit_by_level = {1: 2, 2: 6, 3: 12, 4: 18, 5: 24}
+    assert minimum_profit_by_level[1] < minimum_profit_by_level[2] < minimum_profit_by_level[3] < minimum_profit_by_level[4] < minimum_profit_by_level[5]
 
 
 def test_rotation_and_continuous_crop_state() -> None:
@@ -165,7 +165,7 @@ def test_military_bean_return_is_not_top_crop_outlier() -> None:
         seed_cost = int(seed['price']) / int(seed['count'])
         return (int(ironblood_farm.CROP_BY_NAME[crop]['value']) - seed_cost) / seed_cost
 
-    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 23
+    assert int(ironblood_farm.CROP_BY_NAME['军需豆']['value']) == 20
     assert roi('军需豆') < roi('甜菜')
     assert ironblood_farm.MUTATION_VALUES['铁血军需豆'] == 35
 
@@ -669,12 +669,11 @@ def test_commission_accept_submit_and_drop_flow() -> None:
         assert '【今日委托板】' in board
         pick = ironblood_farm._npc_commission('u1', user, source_command='接委托 2')
         assert '已接取 2 号委托' in pick
-        submit = ironblood_farm._npc_commission('u1', user, source_command='交委托')
-        assert '完成！' in submit
+        assert '自动交付' in pick and '完成！' in pick
         pick2 = ironblood_farm._npc_commission('u1', user, source_command='接委托 1')
-        assert '已接取 1 号委托' in pick2
+        assert '自动交付' in pick2 and '完成！' in pick2
         drop = ironblood_farm._npc_commission('u1', user, source_command='放弃委托')
-        assert '已放弃当前委托' in drop
+        assert '当前没有已接取委托' in drop
     finally:
         ironblood_farm._warehouse_count_base = original_count
         ironblood_farm._warehouse_remove_bases = original_remove
@@ -754,7 +753,7 @@ def test_weekly_theme_commission_is_injected_into_board() -> None:
     finally:
         ironblood_farm._weekly_theme_key_for_now = original_weekly_key
     assert '喵喵（周三突发）' in board_text
-    assert '奖励：农场币 30' in board_text
+    assert '奖励：农场币 41' in board_text
 
 
 def test_visit_hosting_sets_next_day_commission_bias() -> None:
@@ -810,7 +809,8 @@ def test_npc_affinity_tier_bonus_applies_to_commission_reward() -> None:
         ironblood_farm._warehouse_count_base = original_count
         ironblood_farm._warehouse_remove_bases = original_remove
     assert 'NPC关系(朋友)×1.2' in reply
-    assert '获得：农场币 24' in reply
+    assert '基础22' in reply
+    assert '获得农场币 26' in reply
 
 
 def test_npc_status_visit_and_weekly_story_commands() -> None:
@@ -834,6 +834,28 @@ def test_npc_status_visit_and_weekly_story_commands() -> None:
     weekly = ironblood_farm._npc_weekly_story_reply(user)
     assert '【铁血农场｜农场周闻】' in weekly
     assert '本周进度：' in weekly
+
+
+def test_expired_npc_encounter_does_not_block_new_trigger() -> None:
+    user = {'farm_coins': 0, 'stats': {}, 'dex': {}, 'npc_meta': {'encounter': {'date': ironblood_farm._today(), 'active': {'npc': '老周', 'created_at': '2000-01-01T00:00:00+08:00'}, 'count': 1}}}
+    original_random = ironblood_farm.random.SystemRandom
+
+    class AlwaysTriggerRandom:
+        def random(self):
+            return 0.0
+        def choice(self, seq):
+            return seq[0]
+
+    try:
+        ironblood_farm.random.SystemRandom = lambda: AlwaysTriggerRandom()
+        reply = ironblood_farm._maybe_trigger_npc_encounter(user, 'farm')
+    finally:
+        ironblood_farm.random.SystemRandom = original_random
+    assert '【NPC偶遇】' in reply
+    enc = user['npc_meta']['encounter']
+    assert isinstance(enc.get('active'), dict)
+    assert enc['active'].get('created_at') != '2000-01-01T00:00:00+08:00'
+    assert enc.get('count') == 2
 
 
 def test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp() -> None:
@@ -1045,6 +1067,7 @@ if __name__ == '__main__':
     test_commission_bias_cap_and_name_mapping()
     test_npc_affinity_tier_bonus_applies_to_commission_reward()
     test_npc_status_visit_and_weekly_story_commands()
+    test_expired_npc_encounter_does_not_block_new_trigger()
     test_non_specialized_skill_gain_reports_effective_cap_and_keeps_raw_exp()
     test_specialized_skill_gains_faster_than_non_specialized()
     test_commission_board_uses_inventory_template_with_requirement_icons()

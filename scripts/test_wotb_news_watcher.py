@@ -15,6 +15,10 @@ ARTICLE_HTML = '''<script>
 var context = {"news_page":{"translation":{"title":"Preview Weekend: Links, Instructions, and Rewards!","description":"Play and receive rewards."},"content":"<div><p>Join the Preview Weekend on May 29–31.</p><ul><li>3 battles: Premium Account</li><li>10 battles: 1,000 Gold</li></ul></div>"}};
 </script>'''
 
+CONFIGURED_ARTICLE_HTML = '''<script>
+var context = {"news_page":{"category":{"slug":"updates","title":"Updates"},"slug":"world-of-tanks-blitz-reforged-update-postponed","publication_start_at":"2026-06-08T09:00:00","translation":{"title":"World of Tanks Blitz Reforged Update Release Is Postponed","description":"Important news about the results of the Preview Weekend"},"images":{"big":"https://example/postponed.jpg"},"content":"<div><p>Dear players,</p><blockquote>The update will not be released on June 17, as previously planned.</blockquote><p>Performance and technical stability concerns appeared in your feedback.</p></div>"}};
+</script>'''
+
 COMMUNITY_HTML = '''<main>
 <div class="tgme_widget_message_wrap js-widget_message_wrap">
   <div class="tgme_widget_message" data-post="Channel_GSN/1084">
@@ -42,6 +46,19 @@ def test_extract_feed_items_from_official_context() -> None:
     assert item['id'] == 'common:preview-weekend-guide'
     assert item['url'] == 'https://wotblitz.com/en/news/common/preview-weekend-guide/'
     assert item['title'] == 'Preview Weekend: Links, Instructions, and Rewards!'
+
+
+def test_configured_official_article_url_extracts_news_page_context() -> None:
+    item = watcher._configured_article_item(
+        CONFIGURED_ARTICLE_HTML,
+        url='https://eu.wotblitz.com/en/news/preview/2730/?access_code=token',
+    )
+    assert item['id'] == 'configured:updates:world-of-tanks-blitz-reforged-update-postponed'
+    assert item['source'] == 'wotblitz_news'
+    assert item['source_label'] == 'WoT Blitz 官网配置公告'
+    assert item['published_at'] == '2026-06-08T09:00:00'
+    assert item['title'] == 'World of Tanks Blitz Reforged Update Release Is Postponed'
+    assert 'will not be released on June 17' in item['body']
 
 
 def test_extract_community_items_from_telegram_public_page() -> None:
@@ -145,8 +162,65 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
     assert 'Preview Weekend' in sent[0][1]
 
 
+def test_check_once_routes_configured_official_article_url_through_same_path() -> None:
+    sent: list[tuple[str, str, dict]] = []
+    essences: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'state.json'
+        original_cfg = watcher._cfg
+        original_fetch = watcher._fetch_url
+        original_eval = watcher._evaluate_with_qqma
+        original_send = watcher.send_group_text
+        original_client = watcher.get_napcat_client
+        original_today = watcher._today_date_key
+        try:
+            watcher._today_date_key = lambda: '2026-06-08'
+            watcher._cfg = lambda: {
+                'enabled': True,
+                'feed_url': 'https://wotblitz.com/en/news/',
+                'base_url': 'https://wotblitz.com',
+                'official_article_urls': ['https://eu.wotblitz.com/en/news/preview/2730/?access_code=token'],
+                'community_enabled': False,
+                'community_sources': [],
+                'target_group_ids': ['1072756612'],
+                'worker_endpoint': 'http://127.0.0.1:18916/generate',
+                'min_confidence': 0.75,
+                'max_new_items_per_run': 1,
+                'only_publish_date_today': True,
+                'state_path': state_path,
+            }
+            watcher._fetch_url = lambda url, timeout=20: CONFIGURED_ARTICLE_HTML if 'preview/2730' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
+            watcher._evaluate_with_qqma = lambda article, cfg: {
+                'should_forward': True,
+                'confidence': 0.96,
+                'reason': '官网配置公告',
+                'message_zh': f"要点：重铸版不再于 6 月 17 日发布。\n原文链接：{article['url']}",
+            }
+            watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9201'}
+            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200}})()
+            result = watcher.check_once()
+            state_after = watcher._read_json(state_path, {})
+            second = watcher.check_once()
+        finally:
+            watcher._cfg = original_cfg
+            watcher._fetch_url = original_fetch
+            watcher._evaluate_with_qqma = original_eval
+            watcher.send_group_text = original_send
+            watcher.get_napcat_client = original_client
+            watcher._today_date_key = original_today
+    assert result['sent'] == 1
+    assert second['sent'] == 0
+    assert sent[0][0] == '1072756612'
+    assert sent[0][1].startswith('【WoT Blitz 官网公告】World of Tanks Blitz Reforged Update Release Is Postponed')
+    assert sent[0][2]['source'] == 'wotb_news_watch'
+    assert essences == ['9201']
+    assert 'configured:updates:world-of-tanks-blitz-reforged-update-postponed' in state_after['seen_ids']
+
+
 def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> None:
     sent: list[tuple[str, str, dict]] = []
+    essence_calls: list[str] = []
+    state_after: dict = {}
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
@@ -178,8 +252,9 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
                 'message_zh': f"【WoT Blitz 新闻】{article['title']}\n要点：Type 5 Heavy Zetsu / O-Ho / Type 4 Heavy\n来源：{article['url']}",
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9101'}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essence_calls.append(str(mid)) or {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
+            state_after = watcher._read_json(state_path, {})
             second = watcher.check_once()
         finally:
             watcher._cfg = original_cfg
@@ -196,6 +271,9 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
     assert 'Type 5 Heavy Zetsu' in sent[0][1]
     assert sent[0][1].startswith('【WoT Blitz 社区爆料】')
     assert '【WoT Blitz 官方公告】' not in sent[0][1]
+    assert essence_calls == []
+    delivered = state_after['items']['community:gsn:1084']['delivered']
+    assert delivered[0]['essence']['reason'] == 'non_official_source'
 
 
 def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:

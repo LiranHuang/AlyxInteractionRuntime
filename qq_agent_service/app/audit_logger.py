@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 AUDIT_PATH = SERVICE_ROOT.parent / 'logs' / 'audit.jsonl'
 SENSITIVE_KEYS = {'token', 'auth', 'authorization', 'auth_profile', 'auth-profile', 'cookie'}
+_AUDIT_LOCK = threading.Lock()
 
 
 def preview_text(text: Any, max_len: int = 120) -> str:
@@ -54,8 +58,66 @@ def redact_sensitive(value: Any) -> Any:
     return value
 
 
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
 def audit(event: str, **fields: Any) -> None:
     payload = redact_sensitive(fields)
     AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with AUDIT_PATH.open('a', encoding='utf-8') as f:
-        f.write(json.dumps({'event_type': str(event), 'payload': payload}, ensure_ascii=False) + '\n')
+    record = {'event_type': str(event), 'timestamp_ms': _now_ms(), 'payload': payload}
+    with _AUDIT_LOCK:
+        with AUDIT_PATH.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+
+
+def cleanup_audit_events(event_types: set[str], *, retention_seconds: int = 86_400, drop_legacy_without_timestamp: bool = False) -> dict[str, int]:
+    """Remove expired audit lines for selected event types only.
+
+    Audit is append-only by default. This helper is the single retention owner for
+    noisy polling events; it never deletes unrelated audit events.
+    """
+    selected = {str(x).strip() for x in event_types if str(x).strip()}
+    if not selected or not AUDIT_PATH.exists():
+        return {'removed': 0, 'kept': 0, 'bad_lines': 0}
+    cutoff_ms = _now_ms() - max(1, int(retention_seconds or 86_400)) * 1000
+    tmp_path = AUDIT_PATH.with_suffix(AUDIT_PATH.suffix + '.tmp')
+    removed = 0
+    kept = 0
+    bad_lines = 0
+    AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with _AUDIT_LOCK:
+        with AUDIT_PATH.open('r', encoding='utf-8', errors='replace') as src, tmp_path.open('w', encoding='utf-8') as dst:
+            for line in src:
+                raw = line.rstrip('\n')
+                if not raw:
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except Exception:
+                    bad_lines += 1
+                    dst.write(line)
+                    kept += 1
+                    continue
+                event = str(entry.get('event_type') or '').strip()
+                if event not in selected:
+                    dst.write(line)
+                    kept += 1
+                    continue
+                ts = entry.get('timestamp_ms')
+                try:
+                    ts_ms = int(ts)
+                except Exception:
+                    if drop_legacy_without_timestamp:
+                        removed += 1
+                        continue
+                    dst.write(line)
+                    kept += 1
+                    continue
+                if ts_ms < cutoff_ms:
+                    removed += 1
+                    continue
+                dst.write(line)
+                kept += 1
+        os.replace(tmp_path, AUDIT_PATH)
+    return {'removed': removed, 'kept': kept, 'bad_lines': bad_lines}

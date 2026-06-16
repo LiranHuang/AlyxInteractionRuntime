@@ -147,23 +147,74 @@ def nickname_variants(query_raw: str) -> list[str]:
     return uniq[:8]
 
 
+def rendered_clan_from_profile(rendered_profile: dict[str, Any] | None) -> dict[str, str]:
+    profile = rendered_profile if isinstance(rendered_profile, dict) else {}
+    clan = profile.get('clan') if isinstance(profile.get('clan'), dict) else {}
+    tag = str((clan or {}).get('tag') or '').upper().strip()
+    name = str((clan or {}).get('name') or '').strip()
+    return {'tag': tag, 'name': name, 'source': 'browser_rendered_profile' if (tag or name) else 'browser_rendered_profile_empty'}
+
+
+def apply_rendered_clan_authority(bundle: dict[str, Any], profile: dict[str, Any] | None, rendered_profile: dict[str, Any] | None, *, log: Callable[[str, dict[str, Any]], None] | None = None, event: str = 'wotb_rendered_clan_authority_applied', server: str = '', nickname: str = '') -> dict[str, Any]:
+    if not isinstance(bundle, dict):
+        return bundle
+    clan_info = bundle.setdefault('clan_info', {})
+    if not isinstance(clan_info, dict):
+        clan_info = {}
+        bundle['clan_info'] = clan_info
+    before_tag = str(clan_info.get('clan_tag') or clan_info.get('tag') or '').upper().strip()
+    rendered = rendered_clan_from_profile(rendered_profile)
+    tag = rendered.get('tag', '')
+    name = rendered.get('name', '')
+    source = rendered.get('source', 'browser_rendered_profile_empty')
+    if not tag and not name:
+        bundle['_rendered_clan_source'] = source
+        if callable(log):
+            log(event, {'server': str(server or ''), 'nickname': str(nickname or ''), 'rendered_clan_tag': '', 'previous_clan_tag': before_tag, 'source': source, 'decision': 'preserve_existing_clan_on_empty_rendered_profile'})
+        return bundle
+    clan_info['clan_tag'] = tag
+    clan_info['clan_name'] = name
+    if before_tag and before_tag != tag:
+        clan_info['role'] = None
+        clan_info['role_raw'] = None
+        clan_info['joined_at'] = None
+        clan_info['role_source'] = source
+        clan_info['role_error'] = 'clan_role_untrusted_without_matching_rendered_clan'
+    field_sources = bundle.setdefault('_field_sources', {})
+    if isinstance(field_sources, dict):
+        field_sources['clan_tag'] = source
+        field_sources['clan_name'] = source
+        if not tag or (before_tag and before_tag != tag):
+            field_sources['clan_role'] = source
+            field_sources['joined_at'] = source
+    if isinstance(profile, dict):
+        profile['clan'] = {'tag': tag, 'name': name} if (tag or name) else {}
+    bundle['_rendered_clan_source'] = source
+    if callable(log):
+        log(event, {'server': str(server or ''), 'nickname': str(nickname or ''), 'rendered_clan_tag': tag, 'previous_clan_tag': before_tag, 'source': source})
+    return bundle
+
+
 def fetch_player_profile_with_browser(url: str, query: str, server: str, *, log: Callable[[str, dict[str, Any]], None], safe_int: Callable[[Any], int | None], safe_float: Callable[[Any], float | None]) -> dict[str, Any] | None:
     log('wotb_player_browser_fallback_started', {'query': query, 'server': server, 'url': url})
-    with contextlib.suppress(Exception):
+    try:
         from playwright.sync_api import sync_playwright  # type: ignore
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            page.goto(url, wait_until='domcontentloaded', timeout=15000)
-            page.wait_for_timeout(2500)
-            text = page.inner_text('body')
-            browser.close()
-            nick_hit = re.search(r'\n([A-Za-z0-9_\-]{3,40})\[([A-Za-z0-9_\-]{2,12})\]\s*\n\n\((asia|eu|na|ru)\)', text, re.I)
+            try:
+                page = browser.new_page()
+                page.goto(url, wait_until='domcontentloaded', timeout=15000)
+                page.wait_for_timeout(2500)
+                text = page.inner_text('body')
+            finally:
+                with contextlib.suppress(Exception):
+                    browser.close()
+            nick_hit = re.search(r'\n([A-Za-z0-9_\-]{3,40})(?:\[([A-Za-z0-9_\-]{2,12})\])?\s*\n\n\((asia|eu|na|ru)\)', text, re.I)
             if not nick_hit:
                 log('wotb_player_browser_fallback_failed', {'query': query, 'server': server, 'reason': 'nickname_not_found'})
                 return None
             nick = nick_hit.group(1)
-            clan_tag = nick_hit.group(2)
+            clan_tag = str(nick_hit.group(2) or '').strip()
             region = nick_hit.group(3).lower()
             battles_match = re.search(r'BATTLES\s+([\d,]+)', text, re.I)
             winrate_match = re.search(r'WINRATE\s+([\d.]+)%', text, re.I)
@@ -187,7 +238,14 @@ def fetch_player_profile_with_browser(url: str, query: str, server: str, *, log:
             }
             log('wotb_player_browser_fallback_success', {'query': query, 'server': region, 'nickname': nick})
             return profile
-    log('wotb_player_browser_fallback_unavailable', {'query': query, 'server': server, 'url': url})
+    except Exception as exc:
+        log('wotb_player_browser_fallback_unavailable', {
+            'query': query,
+            'server': server,
+            'url': url,
+            'error_type': exc.__class__.__name__,
+            'error': str(exc)[:240],
+        })
     return None
 
 
@@ -340,6 +398,14 @@ def resolve_wotb_player(query: str, server: str | None = None, force_refresh: bo
 
     selected = merged[0] if merged else None
     if selected:
+        selected_account_id = selected.get('account_id') or selected.get('_id') or selected.get('player_id')
+        selected_server = normalize_server(str(selected.get('region') or selected.get('server') or '')) or ''
+        selected_nickname = str(selected.get('canonical_nickname') or selected.get('nickname') or query_raw).strip()
+        if selected_account_id and selected_server and selected_nickname:
+            cache_set_fn(selected_server, query_raw, selected_account_id, {'canonical_nickname': selected_nickname, 'player_id': str(selected_account_id), 'source': str(selected.get('matched_by') or 'resolver_search')})
+            if selected_nickname.lower() != query_raw.lower():
+                cache_set_fn(selected_server, selected_nickname, selected_account_id, {'canonical_nickname': selected_nickname, 'player_id': str(selected_account_id), 'source': str(selected.get('matched_by') or 'resolver_search')})
+            log('wotb_player_cache_written_resolver_search', {'query': query_raw, 'server': selected_server, 'canonical_nickname': selected_nickname})
         log('wotb_player_resolve_success', {'query_raw': query_raw, 'server': normalized_server, 'used_cache': False, 'used_broad_search': bool(broad_search), 'candidate_count': len(merged), 'selected_nickname': str(selected.get('canonical_nickname') or ''), 'selected_server': normalize_server(str(selected.get('region') or selected.get('server') or '')) or ''})
     else:
         log('wotb_player_resolve_failed', {'query_raw': query_raw, 'server': normalized_server, 'used_cache': False, 'used_broad_search': bool(broad_search), 'candidate_count': 0})

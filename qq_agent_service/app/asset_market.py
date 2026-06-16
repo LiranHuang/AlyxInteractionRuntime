@@ -8,7 +8,7 @@ from qq_agent_service.app.merit_economy import fund_receive_user
 from qq_agent_service.app.user_warehouse import item_category, item_label
 
 NIUNIU_ITEM_PRICES: dict[str, int] = {
-    'magnifier': 3,
+    'viagra': 3,
     'guard': 2,
     'steal': 3,
     'lock': 3,
@@ -16,7 +16,7 @@ NIUNIU_ITEM_PRICES: dict[str, int] = {
 }
 
 NIUNIU_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
-    'magnifier': ('放大镜',),
+    'viagra': ('伟哥',),
     'guard': ('护裆', '护裆卡'),
     'steal': ('偷牛卡',),
     'lock': ('锁长卡',),

@@ -15,6 +15,7 @@ STATE_DIR = SERVICE_ROOT / 'state/join_request'
 PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
 WELCOME_HISTORY_PATH = STATE_DIR / 'welcome_history.jsonl'
 WELCOME_DEDUPE_PATH = STATE_DIR / 'welcome_dedupe.json'
+PROCESSED_REQUESTS_PATH = STATE_DIR / 'processed_requests.json'
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -99,6 +100,35 @@ def _external_message(user_id: str, ecfg: dict[str, Any]) -> str:
     return template.replace('{mention}', mention)
 
 
+def _join_request_comment_for_new_member(group_id: str, user_id: str, pending_item: dict[str, Any] | None, rename_result: dict[str, Any] | None, event: dict[str, Any]) -> str:
+    sources = [
+        pending_item if isinstance(pending_item, dict) else {},
+        rename_result if isinstance(rename_result, dict) else {},
+        event if isinstance(event, dict) else {},
+    ]
+    for source in sources:
+        for key in ('raw_comment', 'join_request_comment', 'comment', 'answer', 'message'):
+            value = str(source.get(key) or '').strip()
+            if value:
+                return value
+
+    processed = _load_json(PROCESSED_REQUESTS_PATH, {})
+    if not isinstance(processed, dict):
+        return ''
+    matches: list[dict[str, Any]] = []
+    for item in processed.values():
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('group_id') or '') == str(group_id) and str(item.get('user_id') or '') == str(user_id):
+            matches.append(item)
+    matches.sort(key=lambda x: str(x.get('approved_at') or x.get('claimed_at') or ''), reverse=True)
+    for item in matches:
+        value = str(item.get('raw_comment') or item.get('answer_text') or '').strip()
+        if value:
+            return value
+    return ''
+
+
 def _send_external_welcome(group_id: str, user_id: str, ecfg: dict[str, Any], audit) -> bool:
     msg = _external_message(user_id, ecfg)
     qr_path = str(ecfg.get('qr_image_path') or '').strip()
@@ -151,15 +181,16 @@ def handle_group_increase(event: dict[str, Any], *, rename_result: dict[str, Any
         audit('join_welcome_duplicate_skipped', {'group_id': group_id, 'user_id': user_id, 'dedupe_key': dk})
         return {'handled': True, 'status': 'duplicate'}
 
+    pending = _load_json(PENDING_CARD_PATH, {})
+    pending = pending if isinstance(pending, dict) else {}
+    pitem = pending.get(f'{group_id}:{user_id}') if isinstance(pending.get(f'{group_id}:{user_id}'), dict) else None
+    join_request_comment = _join_request_comment_for_new_member(group_id, user_id, pitem, rename_result, event)
+
     ecfg = _external_cfg(group_id)
     if str(group_id) == '894271601' and bool(ecfg.get('enabled', False)) and str(ecfg.get('template_type') or '') == 'external_exchange':
         audit('join_welcome_external_template_selected', {'group_id': group_id, 'user_id': user_id, 'template_type': 'external_exchange'})
         ok = _send_external_welcome(group_id, user_id, ecfg, audit)
-        pitem = None
     else:
-        pending = _load_json(PENDING_CARD_PATH, {})
-        pending = pending if isinstance(pending, dict) else {}
-        pitem = pending.get(f'{group_id}:{user_id}') if isinstance(pending.get(f'{group_id}:{user_id}'), dict) else None
         msg = _build_message(user_id, pitem, rename_result)
         audit('join_welcome_send_started', {'group_id': group_id, 'user_id': user_id, 'source': 'join_welcome'})
         res = send_group_text(group_id, msg, source='join_welcome', context={'user_id': user_id, 'matched_pending': bool(pitem), 'card_update_success': bool((rename_result or {}).get('card_update_success', False))})
@@ -171,8 +202,8 @@ def handle_group_increase(event: dict[str, Any], *, rename_result: dict[str, Any
         audit('join_welcome_sent', {'group_id': group_id, 'user_id': user_id})
         if bool(_cfg().get('qqma_proactive_welcome', True)):
             try:
-                notify = submit_join_notice(group_id=group_id, user_id=user_id, welcome_text=str(msg if 'msg' in locals() else ''))
-                audit('join_welcome_qqma_followup_submitted', {'group_id': group_id, 'user_id': user_id, 'submitted': bool(notify.get('submitted')), 'session_key': str(notify.get('session_key') or '')})
+                notify = submit_join_notice(group_id=group_id, user_id=user_id, welcome_text=str(msg if 'msg' in locals() else ''), join_request_comment=join_request_comment)
+                audit('join_welcome_qqma_followup_submitted', {'group_id': group_id, 'user_id': user_id, 'submitted': bool(notify.get('submitted')), 'session_key': str(notify.get('session_key') or ''), 'has_join_request_comment': bool(join_request_comment)})
             except Exception as exc:
                 audit('join_welcome_qqma_followup_failed', {'group_id': group_id, 'user_id': user_id, 'error': str(exc)[:200]})
         return {'handled': True, 'status': 'sent'}

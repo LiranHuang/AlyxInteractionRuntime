@@ -13,6 +13,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.merit_ledger import STATE_DIR
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
+from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_text
 
@@ -168,7 +169,7 @@ def start_purchase(user_id: str, group_id: str, product_query: str, operator_use
         wallet, _tx = fund_receive_user(user_id, price, f"铁血军火库购买：{product.get('name')}", operator_user_id=operator_user_id, tx_type='title_card_purchase')
     except EconomyError as exc:
         if 'insufficient available merit' in str(exc):
-            return f'功勋不足喵。{product.get("name")} 需要 {price} 功勋。'
+            return append_merit_balance_hint(f'功勋不足喵。{product.get("name")} 需要 {price} 功勋。')
         return f'购买失败：{exc}'
     pending = {
         'group_id': str(group_id or '').strip(),

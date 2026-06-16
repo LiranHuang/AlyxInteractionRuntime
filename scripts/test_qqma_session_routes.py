@@ -18,12 +18,127 @@ def test_private_route_by_user_id():
     assert session_key_for_route('private:111') != session_key_for_route('private:222')
 
 
-def test_observed_group_route_uses_bound_group_session():
+def test_private_recharge_lane_isolated_from_main_private_route():
+    normal = route_key_for('private', '', '111')
+    recharge = route_key_for('private', '', '111', 'recharge')
+    assert normal == 'private:111'
+    assert recharge == 'private:111:recharge'
+    assert session_key_for_route(normal) != session_key_for_route(recharge)
+
+
+def test_observed_group_route_uses_short_lived_isolated_lane():
     normal = route_key_for('group', '469117293', '111')
-    observed = route_key_for('group', '469117293', '111', 'observed')
+    observed = route_key_for('group', '469117293', '111', 'observed_chat_abc123')
     assert normal == 'group:469117293'
-    assert observed == 'group:469117293'
-    assert session_key_for_route(normal) == session_key_for_route(observed)
+    assert observed == 'group:469117293:observed_chat_abc123'
+    assert session_key_for_route(normal) != session_key_for_route(observed)
+
+
+def test_active_routes_does_not_delete_expired_observed_session_files():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        old_routes = qqma_session_routes.ROUTES_PATH
+        try:
+            qqma_session_routes.ROUTES_PATH = root / 'routes.json'
+            route_key = 'group:111840729:observed_chat_deadbeef'
+            qqma_session_routes.ROUTES_PATH.write_text(json.dumps({
+                route_key: {
+                    'route_key': route_key,
+                    'scene': 'group',
+                    'group_id': '111840729',
+                    'user_id': '',
+                    'lane': 'observed_chat_deadbeef',
+                    'session_id': qqma_session_routes.session_key_for_route(route_key),
+                    'qqma_poll_active': False,
+                    'qqma_poll_state': 'idle',
+                    'qqma_poll_until_ms': 0,
+                    'qqma_observe_until_ms': 0,
+                    'last_seen_timestamp_ms': 1,
+                    'created_at': '2026-01-01T00:00:00Z',
+                    'updated_at': '2026-01-01T00:00:00Z',
+                },
+            }), encoding='utf-8')
+
+            assert qqma_session_routes.active_routes() == []
+            routes = json.loads(qqma_session_routes.ROUTES_PATH.read_text(encoding='utf-8'))
+            assert route_key in routes
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_routes
+
+
+def test_cleanup_expired_observed_sessions_deletes_openclaw_session_files():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        old_routes = qqma_session_routes.ROUTES_PATH
+        old_map = qqma_session_routes.SESSION_MAP_PATH
+        old_session_dir = qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR
+        try:
+            qqma_session_routes.ROUTES_PATH = root / 'routes.json'
+            qqma_session_routes.SESSION_MAP_PATH = root / 'openclaw_sessions.json'
+            qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR = root / 'agent_sessions'
+            qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR.mkdir(parents=True)
+            route_key = 'group:111840729:observed_chat_deadbeef'
+            session_key = qqma_session_routes.session_key_for_route(route_key)
+            session_uuid = '11111111-2222-3333-4444-555555555555'
+            old_ms = 1
+            qqma_session_routes.ROUTES_PATH.write_text(json.dumps({
+                route_key: {
+                    'route_key': route_key,
+                    'scene': 'group',
+                    'group_id': '111840729',
+                    'user_id': '',
+                    'lane': 'observed_chat_deadbeef',
+                    'session_id': session_key,
+                    'qqma_poll_active': False,
+                    'qqma_poll_state': 'idle',
+                    'qqma_poll_until_ms': 0,
+                    'qqma_observe_until_ms': 0,
+                    'last_seen_timestamp_ms': old_ms,
+                    'created_at': '2026-01-01T00:00:00Z',
+                    'updated_at': '2026-01-01T00:00:00Z',
+                },
+                'group:111840729': {
+                    'route_key': 'group:111840729',
+                    'scene': 'group',
+                    'group_id': '111840729',
+                    'lane': '',
+                    'session_id': 'agent:qqmanageragent:conv:durable',
+                    'updated_at': '2026-01-01T00:00:00Z',
+                },
+            }), encoding='utf-8')
+            qqma_session_routes.SESSION_MAP_PATH.write_text(json.dumps({
+                route_key: {'session_key': session_key},
+                'group:111840729': {'session_key': 'agent:qqmanageragent:conv:durable'},
+            }), encoding='utf-8')
+            session_file = qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / f'{session_uuid}.jsonl'
+            sidecar = qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / f'{session_uuid}.trajectory.jsonl'
+            checkpoint = qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / f'{session_uuid}.checkpoint.abc.jsonl'
+            durable_file = qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / 'durable.jsonl'
+            for path in (session_file, sidecar, checkpoint, durable_file):
+                path.write_text('x', encoding='utf-8')
+            (qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / 'sessions.json').write_text(json.dumps({
+                session_key: {'sessionId': session_uuid, 'sessionFile': str(session_file)},
+                'agent:qqmanageragent:conv:durable': {'sessionId': 'durable', 'sessionFile': str(durable_file)},
+            }), encoding='utf-8')
+
+            result = qqma_session_routes.cleanup_expired_observed_sessions(now_ms=2_000_000_000_000)
+            assert result == {'pruned_routes': 1, 'pruned_sessions': 1}
+            routes = json.loads(qqma_session_routes.ROUTES_PATH.read_text(encoding='utf-8'))
+            session_map = json.loads(qqma_session_routes.SESSION_MAP_PATH.read_text(encoding='utf-8'))
+            store = json.loads((qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / 'sessions.json').read_text(encoding='utf-8'))
+            assert route_key not in routes
+            assert route_key not in session_map
+            assert session_key not in store
+            assert not session_file.exists()
+            assert not sidecar.exists()
+            assert not checkpoint.exists()
+            assert durable_file.exists()
+            assert 'group:111840729' in routes
+            assert 'agent:qqmanageragent:conv:durable' in store
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_routes
+            qqma_session_routes.SESSION_MAP_PATH = old_map
+            qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR = old_session_dir
 
 
 def test_all_routes_dedupes_legacy_observed_group_routes():

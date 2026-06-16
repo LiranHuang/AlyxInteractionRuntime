@@ -97,10 +97,15 @@ def main() -> None:
             assert isinstance(bought, dict) and bought.get('handled')
             reply = str(bought.get('reply') or '')
             assert '购买成功' in reply and '小鱼干×2' in reply
+            assert 'MEDIA:' in reply and reply.endswith('cat_store_items/dried_fish.png')
+            assert bought.get('allow_group_media_caption') is True
 
             niuniu_bought = merit_system.try_handle('购买 护裆', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(niuniu_bought, dict) and niuniu_bought.get('handled')
-            assert '购买成功' in str(niuniu_bought.get('reply') or '') and '【牛牛决斗】' in str(niuniu_bought.get('reply') or '')
+            niuniu_reply = str(niuniu_bought.get('reply') or '')
+            assert '购买成功' in niuniu_reply and '【牛牛决斗】' in niuniu_reply
+            assert 'MEDIA:' in niuniu_reply and niuniu_reply.endswith('asset_items/niuniu_guard.png')
+            assert niuniu_bought.get('allow_group_media_caption') is True
             sold = merit_system.try_handle('出售 护裆', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(sold, dict) and sold.get('handled')
             assert '暂不支持出售' in str(sold.get('reply') or '')
@@ -123,8 +128,9 @@ def main() -> None:
                     'reason_tag': 'gift_feed',
                     'scene_id': 'cat_feed_dried_fish',
                     'branch_flag': 'cat_feed_accepted',
+                    'chapter': 1,
                     'chapter_progress_hint': 5,
-                    'rule': '仅当确实消耗该库存道具且 Alyx 在上下文中真心接受/享受时使用；普通、敷衍、越界、刷屏或库存不匹配时保持 casual/0。',
+                    'rule': '仅当确实消耗该库存道具且 Alyx 在上下文中真心接受/享受，且该道具剧情目标进度是当前进度附近的可达节点时，才可输出对应 chapter_progress_delta；若目标节点已过期或距离过远，可消耗道具/增加好感，但不要推进剧情进度。普通、敷衍、越界、刷屏或库存不匹配时保持 casual/0。',
                 },
             }]
 
@@ -149,6 +155,12 @@ def main() -> None:
             compat_applied = cat_feeding.apply_item_changes_from_qqma('u-cat', compat_changes, source='unit_test')
             assert compat_applied.get('applied') is True
             assert cat_feeding.injection_context('u-cat').get('total_count') == 0
+            asset_service.apply_item_changes('u-cat', adds={'cat_feed:dried_fish': 1}, source='unit_test_seed')
+            action_changes = [{'action': 'consume', 'item': '小鱼干', 'quantity': 1, 'reason': 'action_quantity_compat'}]
+            action_applied = cat_feeding.apply_item_changes_from_qqma('u-cat', action_changes, source='unit_test')
+            assert action_applied.get('applied') is True
+            assert action_applied.get('changes') == [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'delta': -1, 'reason': 'action_quantity_compat'}]
+            assert cat_feeding.injection_context('u-cat').get('total_count') == 0
             blocked = cat_feeding.apply_item_changes_from_qqma('u-empty', changes, source='unit_test')
             assert blocked.get('applied') is False
             assert 'insufficient item' in str(blocked.get('reason') or '')
@@ -160,14 +172,18 @@ def main() -> None:
             missing = cat_feeding.injection_context('u-empty')
             assert missing.get('total_count') == 0
             lines = '\n'.join(cat_feeding.injection_lines(missing))
-            assert '当前库存: 无' in lines
-            assert '官方商店: 猫猫士多店' in lines
-            assert '使用说明: 只能使用当前库存里已购买且确实存在的道具' in lines
-            assert '提示先去猫猫士多店购买对应道具' in lines
-            assert '日常互动: 已购零食/玩具可用于投喂、逗猫、陪 Alyx 玩' in lines
-            assert '普通日常投喂可只消耗 item_changes，affinity 保持 casual/0' in lines
-            assert 'V3说明' in lines
-            assert 'reason_tag=gift_feed' in lines
+            assert '猫猫士多店库存: 无' in lines
+            assert '当前库存:' not in lines
+            assert '官方商店: 猫猫士多店' not in lines
+            assert '使用说明:' not in lines
+            assert '提示先去猫猫士多店购买对应道具' not in lines
+            assert '日常互动:' not in lines
+            assert '普通日常投喂可只消耗 item_changes，affinity 保持 casual/0' not in lines
+            assert lines.count('使用说明:') == 0
+            assert lines.count('V3说明:') == 0
+            assert lines.count('V3章节进度:') == 0
+            assert 'V3说明' not in lines
+            assert 'reason_tag=gift_feed' not in lines
             assert 'routine/敷衍/越界/刷屏/库存不匹配时保持' not in lines
             assert 'delta_affinity=0、delta_trust=0' not in lines
             assert '不代表好感度一定增加' not in lines
@@ -184,7 +200,7 @@ def main() -> None:
             assert toy_event['reason_tag'] == 'quality_companionship'
             assert toy_event['scene_id'] == 'cat_toy_teaser_wand'
             toy_lines = '\n'.join(cat_feeding.injection_lines(toy_inv))
-            assert '逗猫棒→cat_toy_teaser_wand/cat_toy_accepted/progress≤8' in toy_lines
+            assert '逗猫棒→C2/cat_toy_teaser_wand/cat_toy_accepted/target@28' in toy_lines
 
             old_store_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')
             assert old_store_reply.get('reply') == '再去猫猫士多店进货喵'

@@ -31,6 +31,28 @@ def test_followup_prompt_appended_once():
     assert weekly._with_weekly_followup_prompt(text) == text
 
 
+def test_main_group_id_uses_single_weekly_report_config_owner():
+    old_cfg = weekly._load_qqagent_cfg
+    old_allowed = weekly._weekly_allowed_group_ids
+    try:
+        weekly._weekly_allowed_group_ids = lambda: {'1072756612'}
+        weekly._load_qqagent_cfg = lambda: {'weekly_report': {
+            'main_group_id': '111840729',
+            'target_main_group_id': '469117293',
+            'forward_main_group_id': '894271601',
+        }}
+        assert weekly._weekly_main_group_id() == '111840729'
+
+        weekly._load_qqagent_cfg = lambda: {'weekly_report': {
+            'target_main_group_id': '469117293',
+            'forward_main_group_id': '894271601',
+        }}
+        assert weekly._weekly_main_group_id() == '1072756612'
+    finally:
+        weekly._load_qqagent_cfg = old_cfg
+        weekly._weekly_allowed_group_ids = old_allowed
+
+
 def test_forward_uses_stored_report_text_without_followup_prompt():
     with tempfile.TemporaryDirectory() as td:
         old_state = weekly.STATE_BASE

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import calendar
+import glob
 import hashlib
 import json
 import threading
@@ -10,10 +12,13 @@ from typing import Any
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 ROUTES_PATH = SERVICE_ROOT / 'state' / 'qqma_session_routes.json'
 TURNS_PATH = SERVICE_ROOT / 'state' / 'qqma_turn_correlation.json'
+SESSION_MAP_PATH = SERVICE_ROOT / 'state' / 'openclaw_sessions.json'
+OPENCLAW_AGENT_SESSION_DIR = Path.home() / '.openclaw' / 'agents' / 'qqmanageragent' / 'sessions'
 _LOCK = threading.RLock()
 
-DEFAULT_PENDING_TIMEOUT_MS = 300_000
-DEFAULT_OBSERVE_WINDOW_MS = 180_000
+DEFAULT_PENDING_TIMEOUT_MS = 3_600_000
+DEFAULT_OBSERVE_WINDOW_MS = 600_000
+OBSERVED_ROUTE_TTL_MS = 180_000
 
 
 def now_iso() -> str:
@@ -37,14 +42,124 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
+def _iso_to_ms(value: str | None) -> int:
+    text = str(value or '').strip()
+    if not text:
+        return 0
+    try:
+        parsed = time.strptime(text, '%Y-%m-%dT%H:%M:%SZ')
+        return int(calendar.timegm(parsed) * 1000)
+    except Exception:
+        return 0
+
+
+def _is_observed_route_key_or_lane(route_key: str, lane: str) -> bool:
+    clean_lane = str(lane or '').strip()
+    return clean_lane.startswith('observed_') or ':observed_' in str(route_key or '')
+
+
+def _response_window_binding_matches(route: dict[str, Any]) -> bool:
+    bound_session_id = str(route.get('qqma_response_session_id') or '').strip()
+    if not bound_session_id or bound_session_id != str(route.get('session_id') or '').strip():
+        return False
+    bound_group_id = str(route.get('qqma_response_group_id') or '').strip()
+    current_group_id = str(route.get('group_id') or '').strip()
+    if bound_group_id != current_group_id:
+        return False
+    if current_group_id:
+        return True
+    bound_user_id = str(route.get('qqma_response_user_id') or '').strip()
+    return bool(bound_user_id) and bound_user_id == str(route.get('user_id') or '').strip()
+
+
+def _route_last_activity_ms(route: dict[str, Any]) -> int:
+    candidates = [
+        int(route.get('qqma_last_output_ms') or 0),
+        int(route.get('qqma_last_submit_ms') or 0),
+        int(route.get('last_seen_timestamp_ms') or 0),
+        _iso_to_ms(route.get('created_at')),
+    ]
+    return max(candidates)
+
+
+def _prune_session_map_for_routes(route_keys: set[str], session_ids: set[str]) -> None:
+    if not route_keys and not session_ids:
+        return
+    data = _read_json(SESSION_MAP_PATH)
+    if not data:
+        return
+    changed = False
+    for key, value in list(data.items()):
+        session_key = str(value.get('session_key') or '').strip() if isinstance(value, dict) else ''
+        if key in route_keys or (session_key and session_key in session_ids):
+            data.pop(key, None)
+            changed = True
+    if changed:
+        _write_json(SESSION_MAP_PATH, data)
+
+
+def _safe_unlink_session_artifact(path: Path, sessions_dir: Path) -> bool:
+    try:
+        target = path.resolve()
+        root = sessions_dir.resolve()
+        if root not in target.parents or target == root:
+            return False
+        if not target.is_file():
+            return False
+        target.unlink()
+        return True
+    except Exception:
+        return False
+
+
+def _delete_openclaw_session_artifacts(session_keys: set[str]) -> None:
+    # Caller supplies only short-lived session keys. Keep durable group sessions untouched.
+    keys = {str(x).strip() for x in (session_keys or set()) if str(x).strip()}
+    if not keys:
+        return
+    sessions_dir = OPENCLAW_AGENT_SESSION_DIR
+    store_path = sessions_dir / 'sessions.json'
+    data = _read_json(store_path)
+    if not data:
+        return
+    changed = False
+    for key in keys:
+        value = data.get(key)
+        if not isinstance(value, dict):
+            continue
+        session_uuid = str(value.get('sessionId') or '').strip()
+        candidates: set[Path] = set()
+        session_file = str(value.get('sessionFile') or '').strip()
+        if session_file:
+            candidates.add(Path(session_file))
+        if session_uuid:
+            patterns = [
+                f'{session_uuid}.jsonl',
+                f'{session_uuid}.jsonl.lock',
+                f'{session_uuid}.trajectory.jsonl',
+                f'{session_uuid}.trajectory-path.json',
+                f'{session_uuid}.checkpoint.*.jsonl',
+            ]
+            for pattern in patterns:
+                for match in glob.glob(str(sessions_dir / pattern)):
+                    candidates.add(Path(match))
+        for path in candidates:
+            _safe_unlink_session_artifact(path, sessions_dir)
+        data.pop(key, None)
+        changed = True
+    if changed:
+        _write_json(store_path, data)
+
+
 def route_key_for(scene: str, group_id: str | None = None, user_id: str | None = None, lane: str = '') -> str:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     clean_lane = str(lane or '').strip().replace(':', '_')
-    # Group QQMA routing is deliberately one-to-one by group_id; @ and non-@
-    # messages must not fork into observed/ad-hoc group sessions.
+    # Main path: normal group QQMA routing stays one-to-one by group_id.
+    # Short-lived observed_* lanes isolate high-frequency旁听推理 from the
+    # long-lived group persona/memory session.
     if gid:
-        return f'group:{gid}'
+        return f'group:{gid}:{clean_lane}' if clean_lane.startswith('observed_') else f'group:{gid}'
     suffix = f':{clean_lane}' if clean_lane else ''
     return f'private:{uid or "unknown"}{suffix}'
 
@@ -130,13 +245,9 @@ def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | s
             return
         route['active_run_ids'] = remaining
         if not remaining:
-            route['qqma_poll_until_ms'] = 0
             route['qqma_typing_until_ms'] = 0
-            if int(route.get('qqma_observe_until_ms') or 0) <= int(time.time() * 1000):
-                route['qqma_poll_active'] = False
-                route['qqma_poll_state'] = 'idle'
-            else:
-                route['qqma_poll_state'] = 'observing'
+            route['qqma_poll_state'] = 'observing' if int(route.get('qqma_poll_until_ms') or 0) > int(time.time() * 1000) else 'idle'
+            route['qqma_poll_active'] = int(route.get('qqma_poll_until_ms') or 0) > int(time.time() * 1000)
         route['updated_at'] = now_iso()
         data[key] = route
         _write_json(ROUTES_PATH, data)
@@ -161,6 +272,9 @@ def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | N
             'qqma_observe_until_ms': max(int(current.get('qqma_observe_until_ms') or 0), 0),
             'qqma_last_submit_ms': now_ms,
             'qqma_typing_until_ms': now_ms + 30_000,
+            'qqma_response_session_id': str(session_id or '').strip(),
+            'qqma_response_group_id': str(group_id or '').strip(),
+            'qqma_response_user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
             'active_run_ids': run_ids[-20:],
             'updated_at': now_iso(),
         })
@@ -206,13 +320,49 @@ def extend_route_observe_window(route_key: str, *, observe_ms: int = DEFAULT_OBS
         _write_json(ROUTES_PATH, data)
 
 
+def cleanup_expired_observed_sessions(*, now_ms: int | None = None) -> dict[str, int]:
+    current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    pruned_route_keys: set[str] = set()
+    pruned_session_ids: set[str] = set()
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        for raw_key, raw in list(data.items()):
+            if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
+                continue
+            route_key = str(raw.get('route_key') or raw_key or '').strip()
+            lane = str(raw.get('lane') or '').strip()
+            if not _is_observed_route_key_or_lane(route_key, lane):
+                continue
+            poll_until = int(raw.get('qqma_poll_until_ms') or 0)
+            observe_until = int(raw.get('qqma_observe_until_ms') or 0)
+            has_live_run_window = bool(raw.get('active_run_ids')) and poll_until > current_ms
+            inactive = (not has_live_run_window) and poll_until <= current_ms and observe_until <= current_ms
+            if not inactive or _route_last_activity_ms(raw) + OBSERVED_ROUTE_TTL_MS > current_ms:
+                continue
+            data.pop(raw_key, None)
+            pruned_route_keys.add(str(raw_key))
+            pruned_route_keys.add(route_key)
+            session_id = str(raw.get('session_id') or '').strip()
+            if session_id:
+                pruned_session_ids.add(session_id)
+        if pruned_route_keys or pruned_session_ids:
+            _write_json(ROUTES_PATH, data)
+    if pruned_route_keys or pruned_session_ids:
+        _prune_session_map_for_routes(pruned_route_keys, pruned_session_ids)
+        _delete_openclaw_session_artifacts(pruned_session_ids)
+    return {
+        'pruned_routes': len({x for x in pruned_route_keys if x}),
+        'pruned_sessions': len(pruned_session_ids),
+    }
+
+
 def active_routes() -> list[dict[str, Any]]:
     now_ms = int(time.time() * 1000)
     changed = False
     with _LOCK:
         data = _read_json(ROUTES_PATH)
         out: list[dict[str, Any]] = []
-        for raw_key, raw in data.items():
+        for raw_key, raw in list(data.items()):
             if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
                 continue
             route = dict(raw)
@@ -221,8 +371,13 @@ def active_routes() -> list[dict[str, Any]]:
             active = bool(route.get('qqma_poll_active', False))
             poll_until = int(route.get('qqma_poll_until_ms') or 0)
             observe_until = int(route.get('qqma_observe_until_ms') or 0)
+            lane = str(route.get('lane') or '').strip()
+            is_observed = _is_observed_route_key_or_lane(route_key, lane)
             has_live_run_window = bool(route.get('active_run_ids')) and poll_until > now_ms
-            keep = active and (has_live_run_window or (state == 'pending' and poll_until > now_ms) or (state == 'observing' and observe_until > now_ms))
+            if is_observed:
+                keep = active and (has_live_run_window or (state == 'pending' and poll_until > now_ms) or (state == 'observing' and observe_until > now_ms))
+            else:
+                keep = active and poll_until > now_ms and _response_window_binding_matches(route)
             if keep:
                 route['route_key'] = route_key
                 out.append(route)
@@ -242,6 +397,46 @@ def active_routes() -> list[dict[str, Any]]:
     return sorted(out, key=lambda r: (0 if str(r.get('qqma_poll_state') or '') == 'pending' else 1, str(r.get('route_key') or '')))
 
 
+def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[dict[str, Any]]:
+    current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    expired: list[dict[str, Any]] = []
+    changed = False
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        for raw_key, raw in list(data.items()):
+            if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
+                continue
+            route = dict(raw)
+            route_key = str(route.get('route_key') or raw_key or '').strip()
+            lane = str(route.get('lane') or '').strip()
+            if _is_observed_route_key_or_lane(route_key, lane):
+                continue
+            active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
+            if not active_run_ids:
+                continue
+            if str(route.get('qqma_poll_state') or '').strip() != 'pending':
+                continue
+            if int(route.get('qqma_poll_until_ms') or 0) > current_ms:
+                continue
+            if not _response_window_binding_matches(route):
+                continue
+            route['route_key'] = route_key
+            route['active_run_ids'] = active_run_ids
+            expired.append(route)
+            raw['qqma_poll_active'] = False
+            raw['qqma_poll_state'] = 'idle'
+            raw['qqma_poll_until_ms'] = 0
+            raw['qqma_observe_until_ms'] = 0
+            raw['active_run_ids'] = []
+            raw['qqma_typing_until_ms'] = 0
+            raw['updated_at'] = now_iso()
+            data[raw_key] = raw
+            changed = True
+        if changed:
+            _write_json(ROUTES_PATH, data)
+    return expired
+
+
 def all_routes() -> list[dict[str, Any]]:
     with _LOCK:
         data = _read_json(ROUTES_PATH)
@@ -249,11 +444,12 @@ def all_routes() -> list[dict[str, Any]]:
     for raw_key, raw in data.items():
         if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
             continue
-        canonical_key = route_key_for(str(raw.get('scene') or ''), raw.get('group_id'), raw.get('user_id'), '')
+        lane = str(raw.get('lane') or '').strip()
+        canonical_key = route_key_for(str(raw.get('scene') or ''), raw.get('group_id'), raw.get('user_id'), lane)
         route = dict(raw)
         route['route_key'] = canonical_key
         if str(route.get('group_id') or '').strip():
-            route['lane'] = ''
+            route['lane'] = lane if lane.startswith('observed_') else ''
             if str(raw_key) != canonical_key:
                 route['session_id'] = session_key_for_route(canonical_key)
         previous = by_key.get(canonical_key)
@@ -307,21 +503,24 @@ def release_route_delivery_signature(route_key: str, signature: str) -> None:
         data[key] = route
         _write_json(ROUTES_PATH, data)
 
-def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', task_type: str = '', billing_note: str = '', access_context: dict[str, Any] | None = None) -> None:
+def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', task_type: str = '', lane: str = '', billing_note: str = '', access_context: dict[str, Any] | None = None, reply_delivery: dict[str, Any] | None = None) -> None:
     rid = str(run_id or '').strip()
     if not rid:
         return
     with _LOCK:
         data = _read_json(TURNS_PATH)
         data[rid] = {
+            'run_id': rid,
             'session_id': str(session_id or '').strip(),
             'scene': 'group' if str(group_id or '').strip() else 'private',
             'group_id': str(group_id or '').strip(),
             'speaker_user_id': str(user_id or '').strip(),
             'inbound_message_id': str(inbound_message_id or '').strip(),
             'task_type': str(task_type or '').strip(),
+            'lane': str(lane or '').strip().replace(':', '_'),
             'billing_note': str(billing_note or '').strip(),
             'access_context': access_context if isinstance(access_context, dict) else {},
+            'reply_delivery': reply_delivery if isinstance(reply_delivery, dict) else {},
             'submitted_at': now_iso(),
         }
         # Keep this bounded; exact old turn correlation is not needed forever.
