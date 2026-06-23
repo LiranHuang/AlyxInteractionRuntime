@@ -211,11 +211,32 @@ def test_affinity_status_tags_use_profile_items_only() -> None:
         summary = ups.summarize_user_profile(ups.load_user_profile('10013'), include_private=True)
 
         assert '【标签】' not in status
-        assert '【印象】中性：喜欢 clean direct fix，不喜欢补丁叠补丁；正面：愿意认真维护 Alyx 的稳定运行；负面：不喜欢补丁叠补丁式修复' in status
+        assert '【印象】中性：偏好短回复；正面：愿意认真维护 Alyx 的稳定运行；负面：不喜欢补丁叠补丁式修复' in status
         assert ctx['tags'] == ['干净修复控', '长期偏好', '关系事实', '沟通偏好']
         assert '关系标签: 干净修复控、长期偏好、关系事实、沟通偏好' in summary
         assert '投喂常客' not in status + ctx['summary'] + summary
         assert '特别在意的人' not in status + ctx['summary'] + summary
+
+
+def test_display_prioritizes_identity_over_tool_configuration_preferences() -> None:
+    with ProfileTemp():
+        profile = ups.load_user_profile('10015')
+        aff = ups._ensure_affinity(profile)
+        aff['level'] = 'soulmate'
+        profile['profile_items'] = [
+            {'id': 'tool_config', 'category': 'long_term_preference', 'polarity': 'neutral', 'text': '用户要求Alyx生成私聊成人图片时默认使用固定Pony配置和种子池', 'semantic_key': 'long_term_preference:image_generation_config', 'confidence': 0.98, 'importance': 90, 'status': 'active', 'evidence_count': 1, 'updated_at': '2026-06-12T21:51:22+02:00'},
+            {'id': 'identity1', 'category': 'identity', 'polarity': 'neutral', 'text': 'LeonYellow是系统主人身份，也是一直爱护Alyx的主人', 'semantic_key': 'identity:system_master', 'confidence': 0.86, 'importance': 60, 'status': 'active', 'evidence_count': 3, 'updated_at': '2026-06-18T17:00:00+02:00'},
+            {'id': 'comm1', 'category': 'communication_preference', 'polarity': 'neutral', 'text': '偏好简洁直接的回复', 'semantic_key': 'communication_preference:reply_style_short', 'confidence': 0.9, 'importance': 70, 'status': 'active', 'evidence_count': 2, 'updated_at': '2026-06-18T17:00:00+02:00'},
+        ]
+        ups.save_user_profile(profile)
+
+        status = ups.get_affinity_status_text('10015')
+        summary = ups.summarize_user_profile(ups.load_user_profile('10015'), include_private=True)
+
+        assert '【印象】中性：LeonYellow是系统主人身份，也是一直爱护Alyx的主人' in status
+        assert '【印象】中性：用户要求Alyx生成私聊成人图片' not in status
+        assert summary.index('LeonYellow是系统主人身份') < summary.index('用户要求Alyx生成私聊成人图片')
+
 
 def test_empty_and_low_confidence_impressions_are_ignored() -> None:
     with ProfileTemp() as root:
@@ -235,5 +256,6 @@ if __name__ == '__main__':
     test_prompt_renders_canonical_items_once_and_no_legacy_sources()
     test_profile_maintainer_weekly_merges_category_similar_items()
     test_affinity_status_tags_use_profile_items_only()
+    test_display_prioritizes_identity_over_tool_configuration_preferences()
     test_empty_and_low_confidence_impressions_are_ignored()
     print('OK: user profile impressions')

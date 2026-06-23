@@ -31,6 +31,7 @@ if str(QQ_SERVICE_BASE) not in sys.path:
 from qq_agent_service.app.router import handle_message, _prepare_image_tool_sources  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
+from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
@@ -49,7 +50,6 @@ from qq_agent_service.skills.router import route as skill_route  # type: ignore
 from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
-from qq_agent_service.app.observed_forward_policy import is_arsenal_recharge_keyword_message  # type: ignore
 from qq_agent_service.app import qqma_proactive_scheduler  # type: ignore
 from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news_once  # type: ignore
@@ -75,6 +75,9 @@ QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
 QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
 WOTB_NEWS_THREAD: threading.Thread | None = None
 WOTB_NEWS_STOP = threading.Event()
+MAIN_GROUP_ID = '111840729'
+MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
+MAIN_GROUP_IMAGE_RECALL_USER_ID = '2742375406'
 
 
 def _wotb_news_cfg() -> dict[str, Any]:
@@ -148,6 +151,37 @@ def _mark_qqma_message_executing_once(message_id: str, *, group_id: str, user_id
 def _has_observed_image(media: dict[str, Any] | None, message_segments: list[dict] | None) -> bool:
     media_obj = media if isinstance(media, dict) else {}
     return bool(media_obj.get('images')) or any(isinstance(seg, dict) and str(seg.get('type') or '') == 'image' for seg in (message_segments or []))
+
+
+def _recall_main_group_target_image_message(*, group_id: str, user_id: str, message_id: str, media: dict[str, Any] | None, message_segments: list[dict] | None, dry_run: bool = False) -> dict[str, Any]:
+    gid = str(group_id or '').strip()
+    uid = str(user_id or '').strip()
+    if gid != MAIN_GROUP_ID or uid != MAIN_GROUP_IMAGE_RECALL_USER_ID:
+        return {'handled': False, 'reason': 'not_target'}
+    if not _has_observed_image(media, message_segments):
+        return {'handled': False, 'reason': 'no_image'}
+    mid = str(message_id or '').strip()
+    if not mid:
+        audit('main_group_target_image_recall_missing_message_id', {'group_id': gid, 'user_id': uid})
+        return {'handled': True, 'action': 'recall_missing_message_id', 'reason': 'main_group_target_image_recall'}
+    if dry_run:
+        result = {'ok': True, 'dry_run': True}
+    else:
+        result = get_napcat_client().delete_msg(mid)
+    audit('main_group_target_image_recalled', {
+        'group_id': gid,
+        'user_id': uid,
+        'message_id': mid,
+        'ok': bool(result.get('ok')),
+        'dry_run': bool(dry_run),
+        'status_code': int(result.get('status_code') or 0),
+    })
+    return {
+        'handled': True,
+        'action': 'delete_msg',
+        'reason': 'main_group_target_image_recall',
+        'ok': bool(result.get('ok')),
+    }
 
 
 def _observed_image_hold_key(group_id: str, user_id: str) -> tuple[str, str]:
@@ -857,6 +891,10 @@ def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | Non
     return re.sub(r'\s+', ' ', result).strip()
 
 
+def _strip_bot_mentions_for_group_context(text: str, message_segments: list[dict] | None, self_id: str) -> str:
+    return render_text_preserving_non_bot_mentions(text, message_segments, self_id)
+
+
 QQ_STICKER_SEGMENT_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 QQ_IMAGE_PLACEHOLDER_TEXTS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -881,7 +919,7 @@ def _group_image_reference_text(image_sources: list[dict] | None) -> str:
 
 
 def _group_context_text_for_message(text: str, message_segments: list[dict] | None, self_id: str, *, image_sources: list[dict] | None = None, include_stickers: bool = False) -> str:
-    clean = _strip_all_mentions_for_memory(text, message_segments, self_id)
+    clean = _strip_bot_mentions_for_group_context(text, message_segments, self_id)
     if clean in QQ_IMAGE_PLACEHOLDER_TEXTS:
         clean = ''
     if include_stickers and _has_sticker_segment(message_segments):
@@ -1438,15 +1476,6 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
 
 
-def _leading_plain_qq_mentions(text: str) -> list[str]:
-    mentions: list[str] = []
-    for m in re.finditer(r'@([0-9]{5,12})(?=\s|$)', str(text or '').strip()[:120]):
-        uid = str(m.group(1) or '').strip()
-        if uid and uid not in mentions:
-            mentions.append(uid)
-    return mentions[:5]
-
-
 def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '') -> str:
     text = str(reply or '').strip()
     if scene != 'group':
@@ -1616,6 +1645,68 @@ def _is_system_event_ignored_for_chat(body: dict[str, Any]) -> tuple[bool, str]:
     return False, ''
 
 
+def _is_user_poke_to_self(body: dict[str, Any]) -> bool:
+    if str(body.get('post_type', '') or '').strip() != 'notice':
+        return False
+    if str(body.get('notice_type', '') or '').strip() != 'notify':
+        return False
+    if str(body.get('sub_type', '') or '').strip() != 'poke':
+        return False
+    self_id = str(body.get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', '') or '').strip()
+    target_id = str(body.get('target_id') or '').strip()
+    actor_id = _poke_actor_user_id(body)
+    if not self_id or not actor_id or not target_id:
+        return False
+    return target_id == self_id and actor_id != self_id
+
+
+def _poke_actor_user_id(body: dict[str, Any]) -> str:
+    self_id = str(body.get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', '') or '').strip()
+    for key in ('operator_id', 'sender_id', 'user_id'):
+        candidate = str(body.get(key) or '').strip()
+        if candidate and candidate != self_id:
+            return candidate
+    return ''
+
+
+def _handle_user_poke_to_self(body: dict[str, Any]) -> dict[str, Any]:
+    group_id = str(body.get('group_id') or '').strip()
+    user_id = _poke_actor_user_id(body)
+    if not user_id:
+        audit('inbound_user_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
+        return {'accepted': True, 'ignored': True, 'reason': 'missing_user_id'}
+    if group_id:
+        allowed, deny_reason = _group_message_reception_gate(group_id)
+        if not allowed:
+            audit('inbound_user_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
+            return {'accepted': True, 'ignored': True, 'reason': deny_reason}
+    audit('inbound_user_poke_received', {
+        'group_id': group_id,
+        'user_id': user_id,
+        'target_id': str(body.get('target_id') or ''),
+        'raw_user_id': str(body.get('user_id') or ''),
+        'raw_operator_id': str(body.get('operator_id') or ''),
+        'raw_sender_id': str(body.get('sender_id') or ''),
+    })
+    if staging_outbound_dry_run():
+        audit('inbound_user_poke_reply_dry_run', {'group_id': group_id, 'user_id': user_id})
+        return {'accepted': True, 'handled': True, 'dry_run': True, 'action': 'reply_poke', 'group_id': group_id, 'user_id': user_id}
+    try:
+        result = get_napcat_client().send_poke(user_id, group_id=group_id or None)
+    except Exception as exc:
+        audit('inbound_user_poke_reply_failed', {'group_id': group_id, 'user_id': user_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]})
+        return {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False, 'error': exc.__class__.__name__}
+    success = bool(result.get('ok')) or str(result.get('status', '')).lower() == 'ok' or int(result.get('status_code') or 0) == 200
+    audit('inbound_user_poke_reply_sent', {
+        'group_id': group_id,
+        'user_id': user_id,
+        'success': success,
+        'status_code': int(result.get('status_code') or 0),
+        'error': str(result.get('error') or '')[:120],
+    })
+    return {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': success}
+
+
 def _group_message_reception_gate(group_id: str | int | None) -> tuple[bool, str]:
     gid = str(group_id or '').strip()
     if not gid:
@@ -1626,6 +1717,51 @@ def _group_message_reception_gate(group_id: str | int | None) -> tuple[bool, str
     if gid not in allowed_groups:
         return False, 'group_not_allowed'
     return True, ''
+
+
+def _group_increase_operator_id(body: dict[str, Any]) -> str:
+    for key in ('operator_id', 'inviter_id', 'invitor_uin'):
+        candidate = str(body.get(key) or '').strip()
+        if candidate:
+            return candidate
+    return ''
+
+
+def _handle_main_group_unauthorized_inviter(body: dict[str, Any]) -> dict[str, Any]:
+    group_id = str(body.get('group_id') or '').strip()
+    user_id = str(body.get('user_id') or '').strip()
+    operator_id = _group_increase_operator_id(body)
+    if group_id != MAIN_GROUP_ID:
+        return {'handled': False, 'status': 'not_main_group'}
+    if not user_id:
+        audit('main_group_invite_guard_skipped', {'group_id': group_id, 'reason': 'missing_user_id', 'operator_id': operator_id})
+        return {'handled': False, 'status': 'missing_user_id'}
+    if not operator_id:
+        audit('main_group_invite_guard_skipped', {'group_id': group_id, 'user_id': user_id, 'reason': 'missing_operator_id'})
+        return {'handled': False, 'status': 'missing_operator_id'}
+    if operator_id == MAIN_GROUP_ALLOWED_INVITER_ID:
+        audit('main_group_invite_guard_allowed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
+        return {'handled': False, 'status': 'allowed_inviter', 'operator_id': operator_id}
+
+    audit('main_group_invite_guard_kick_started', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
+    if staging_outbound_dry_run():
+        audit('main_group_invite_guard_kick_dry_run', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
+        return {'handled': True, 'status': 'dry_run_kicked_unauthorized_inviter', 'operator_id': operator_id, 'success': True}
+    try:
+        result = get_napcat_client().call_api('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': False}, timeout=12)
+    except Exception as exc:
+        audit('main_group_invite_guard_kick_failed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
+        return {'handled': True, 'status': 'kick_failed', 'operator_id': operator_id, 'success': False, 'error': exc.__class__.__name__}
+    success = bool(result.get('ok')) or str(result.get('status', '')).lower() == 'ok' or int(result.get('status_code') or 0) == 200
+    audit('main_group_invite_guard_kick_finished', {
+        'group_id': group_id,
+        'user_id': user_id,
+        'operator_id': operator_id,
+        'success': success,
+        'status_code': int(result.get('status_code') or 0),
+        'error': str(result.get('error') or '')[:120],
+    })
+    return {'handled': True, 'status': 'kicked_unauthorized_inviter' if success else 'kick_failed', 'operator_id': operator_id, 'success': success}
 
 
 @app.post('/api/v1/messages/send')
@@ -1700,9 +1836,15 @@ async def napcat_webhook(request: Request):
         group_id = str(body.get('group_id') or '')
         user_id = str(body.get('user_id') or '')
         audit('join_notice_dispatch_started', {'group_id': group_id, 'user_id': user_id})
+        invite_guard_result = _handle_main_group_unauthorized_inviter(body)
+        if bool(invite_guard_result.get('handled')):
+            return JSONResponse({'accepted': True, 'handled': True, 'invite_guard_result': invite_guard_result})
         rename_result = join_card_rename.handle_group_increase(body, audit=audit)
         welcome_result = join_welcome.handle_group_increase(body, rename_result=rename_result, audit=audit)
         return JSONResponse({'accepted': True, 'handled': True, 'rename_result': rename_result, 'welcome_result': welcome_result})
+
+    if _is_user_poke_to_self(body):
+        return JSONResponse(_handle_user_poke_to_self(body))
 
     ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
     if ignored_system_event:
@@ -1765,21 +1907,7 @@ async def napcat_webhook(request: Request):
     if scene == 'group':
         qq_at_segment_hit = any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')) == self_id for seg in message_segments)
         if qq_at_segment_hit:
-            kept_parts: list[str] = []
-            for seg in message_segments:
-                if not isinstance(seg, dict):
-                    continue
-                seg_type = seg.get('type')
-                data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-                if seg_type == 'text':
-                    kept_parts.append(str(data.get('text', '')))
-                    continue
-                if seg_type == 'at':
-                    qq = str(data.get('qq', '') or '').strip()
-                    if qq and qq != self_id:
-                        name = str(data.get('name') or data.get('display') or qq).strip() or qq
-                        kept_parts.append(f' @{name} ')
-            clean_content = ''.join(kept_parts).strip()
+            clean_content = render_text_preserving_non_bot_mentions(raw_text, message_segments, self_id)
             mention_source = 'qq_at_segment'
         else:
             textual_hit, textual_source, matched_prefix, textual_clean = _extract_textual_bot_mention(raw_text)
@@ -1852,6 +1980,16 @@ async def napcat_webhook(request: Request):
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
     sender_role = str(metadata.get('sender_role', '') or metadata.get('role', '') or '').strip()
     if scene == 'group':
+        target_image_recall = _recall_main_group_target_image_message(
+            group_id=str(group_id or ''),
+            user_id=str(user_id or ''),
+            message_id=_napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
+            media=media,
+            message_segments=message_segments,
+            dry_run=staging_outbound_dry_run(),
+        )
+        if bool(target_image_recall.get('handled')):
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'main_group_target_image_recall', 'target_image_recall': target_image_recall})
         spam_guard_result = check_and_apply_group_spam_guard(
             group_id=str(group_id or ''),
             user_id=str(user_id or ''),
@@ -2110,9 +2248,8 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
     except Exception as exc:
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
-    arsenal_recharge_keyword_hit = is_arsenal_recharge_keyword_message(text)
     effective_group_memory_recorded = bool(group_memory_recorded or paired_image_memory_recorded)
-    if not (newcomer_active or team_match_keyword_hit or arsenal_recharge_keyword_hit or has_image or has_forward_card):
+    if not (newcomer_active or team_match_keyword_hit or has_image or has_forward_card):
         audit('non_at_group_observed_queue_skipped_tick_owned', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -2122,7 +2259,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'group_memory_recorded': bool(effective_group_memory_recorded),
         })
         return False
-    if not effective_group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not arsenal_recharge_keyword_hit and not has_image:
+    if not effective_group_memory_recorded and not newcomer_active and not team_match_keyword_hit and not has_image:
         audit('non_at_group_observed_queue_blocked_memory_missing', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -2141,11 +2278,10 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         'user_id': str(user_id or ''),
         'message_id': str(envelope.get('message_id', '') or ''),
         'chars': len(text),
-        'reason': 'team_match_keyword' if team_match_keyword_hit else ('arsenal_recharge_keyword' if arsenal_recharge_keyword_hit else ('observed_non_at_text_with_image' if has_image else 'observed_non_at_forward_card')),
+        'reason': 'team_match_keyword' if team_match_keyword_hit else ('observed_non_at_text_with_image' if has_image else 'observed_non_at_forward_card'),
         'group_memory_recorded': bool(effective_group_memory_recorded),
         'newcomer_active': bool(newcomer_active),
         'team_match_keyword_hit': bool(team_match_keyword_hit),
-        'arsenal_recharge_keyword_hit': bool(arsenal_recharge_keyword_hit),
         'has_image': bool(has_image),
         'has_forward_card': bool(has_forward_card),
     })

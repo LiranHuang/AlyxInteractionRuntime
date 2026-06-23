@@ -120,7 +120,6 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'allowed_commands': list(ALLOWED_QQMA_COMMANDS),
         'payment_gate_policy': 'qqma_verified_final_authorize',
         'decision_sla_seconds': 15,
-        'stale_event_seconds': 60,
         'scroll_policy': {
             'default_wheel_delta': -2400,
             'payment_page_scrolling': 'runner_bounded_reveal_only',

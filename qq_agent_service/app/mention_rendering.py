@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+
+def _segment_at_label(seg: dict[str, Any]) -> tuple[str, str]:
+    data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+    qq = str(data.get('qq') or '').strip()
+    name = str(data.get('name') or data.get('display') or '').strip()
+    return qq, name or qq
+
+
+def render_text_with_at_mentions(
+    text: str,
+    message_segments: list[dict] | None,
+    *,
+    exclude_user_ids: set[str] | None = None,
+) -> str:
+    excluded = {str(x).strip() for x in (exclude_user_ids or set()) if str(x).strip()}
+    parts: list[str] = []
+    for seg in message_segments or []:
+        if not isinstance(seg, dict):
+            continue
+        seg_type = str(seg.get('type') or '')
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        if seg_type == 'text':
+            parts.append(str(data.get('text') or ''))
+        elif seg_type == 'at':
+            qq, label = _segment_at_label(seg)
+            if qq and qq in excluded:
+                continue
+            if label:
+                parts.append(f' @{label} ')
+    rendered = ''.join(parts).strip()
+    return re.sub(r'\s+', ' ', rendered or str(text or '')).strip()
+
+
+def render_text_preserving_non_bot_mentions(
+    text: str,
+    message_segments: list[dict] | None,
+    self_id: str,
+) -> str:
+    sid = str(self_id or '').strip()
+    rendered = render_text_with_at_mentions(
+        text,
+        message_segments,
+        exclude_user_ids={sid} if sid else set(),
+    )
+    if not rendered:
+        return ''
+    if sid:
+        rendered = rendered.replace(f'@{sid}', ' ')
+    rendered = re.sub(r'@\s*alyx\b', ' ', rendered, flags=re.I)
+    return re.sub(r'\s+', ' ', rendered).strip()

@@ -119,6 +119,8 @@ def run() -> dict:
             assert '理由：缺ID' in notice
             for stale in ('QQMA 返回 manual_review', '申请内容：', '解析：', '管理军团=', 'QQMA结论：', 'QQMA理由：', '最终原因：'):
                 assert stale not in notice, stale
+            pending = json.loads(m.PENDING_CARD_PATH.read_text(encoding='utf-8')) if m.PENDING_CARD_PATH.exists() else {}
+            assert '111840729:u2' not in pending, pending
 
         # 3 QQMA approve controls the action; local WOTB risk is context, not a
         # separate QQA veto.
@@ -288,6 +290,11 @@ def run() -> dict:
             assert not client.rejects
             assert r.get('manual_review_notice', {}).get('sent') is True
             assert send_calls and send_calls[-1][0] == '469117293'
+            pending = json.loads(m.PENDING_CARD_PATH.read_text(encoding='utf-8'))
+            item = pending.get('111840729:u16')
+            assert item and item['status'] == 'manual_review', pending
+            assert item['card'] == 'L团 Void_Orbit', item
+            assert any(e == 'join_request_review_pending_card_created' and p.get('flag') == 'f16' and p.get('status') == 'manual_review' for e, p in logs), logs
 
         # 17 duplicate-binding facts are passed to QQMA, but QQA does not reject
         # on that local finding by itself.

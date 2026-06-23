@@ -1,5 +1,5 @@
+from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.skills import join_welcome, wotb_stats
-from qq_agent_service.app.openclaw_persistent_backend import _extra_system_prompt_for_payload
 
 NEW_GUIDE = 'x团+【个性名】+游戏昵称'
 OLD_GUIDES = [
@@ -20,6 +20,19 @@ def _assert_new_without_old(text: str) -> None:
 def test_join_welcome_guidance_uses_new_card_format():
     text = join_welcome._build_message('10001', None, None)
     _assert_new_without_old(text)
+
+
+def test_external_join_welcome_mentions_friend_helper_once():
+    text = join_welcome._external_message('10001', {})
+    assert '添加我为好友可以获取军团助手服务哦' in text, text
+    assert text.count('军团助手服务') == 1, text
+
+
+def test_external_join_welcome_config_mentions_friend_helper_once():
+    cfg = load_runtime_config()
+    text = cfg['join_welcome']['group_templates']['894271601']['message_template']
+    assert '添加我为好友可以获取军团助手服务哦' in text, text
+    assert text.count('军团助手服务') == 1, text
 
 
 def test_wotb_card_gate_guidance_uses_new_card_format():
@@ -90,23 +103,11 @@ def test_unbound_card_game_id_uses_wotb_autobind_guidance_even_when_rate_limited
         wotb_stats._save_auto_bind_suggestions = old_save_suggestions
         wotb_stats.has_user_binding = old_has_binding
 
-def test_qqma_newcomer_prompt_uses_new_card_format():
-    prompt = _extra_system_prompt_for_payload({'task_type': 'newcomer_joined'})
-    _assert_new_without_old(prompt)
-
-
-def test_external_newcomer_prompt_uses_external_card_format():
-    payload = {'task_type': 'newcomer_joined', 'group': {'group_id': '894271601'}}
-    prompt = _extra_system_prompt_for_payload(payload)
-    assert 'remind them to set group card as “军团+游戏昵称” only' in prompt, prompt
-    assert f'Do not use the core/main-group card format “{NEW_GUIDE}”' in prompt, prompt
-
-
 if __name__ == '__main__':
     test_join_welcome_guidance_uses_new_card_format()
+    test_external_join_welcome_mentions_friend_helper_once()
+    test_external_join_welcome_config_mentions_friend_helper_once()
     test_wotb_card_gate_guidance_uses_new_card_format()
     test_wotb_card_gate_prefix_invalid_auto_bind_and_fix_card()
     test_unbound_card_game_id_uses_wotb_autobind_guidance_even_when_rate_limited()
-    test_qqma_newcomer_prompt_uses_new_card_format()
-    test_external_newcomer_prompt_uses_external_card_format()
     print('OK: group card guidance wording verified')

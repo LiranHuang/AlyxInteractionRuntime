@@ -80,6 +80,40 @@ def test_group_context_records_image_file_path_in_recent_and_memory() -> None:
     assert memory_calls[0]['text'] == f'图片:{image_path}'
 
 
+def test_group_context_preserves_non_bot_mentions() -> None:
+    recent_calls: list[dict] = []
+    memory_calls: list[dict] = []
+    segments = [
+        {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+        {'type': 'text', 'data': {'text': ' 帮我问问 '}},
+        {'type': 'at', 'data': {'qq': '123456789', 'name': '目标用户'}},
+        {'type': 'text', 'data': {'text': ' 今天来不来'}},
+    ]
+
+    def fake_recent(group_id, user_id, *, role, text, message_id=''):
+        recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
+
+    def fake_memory(group_id, user_id, text, **kwargs):
+        memory_calls.append({'group_id': group_id, 'user_id': user_id, 'text': text, 'kwargs': kwargs})
+        return True
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(main, 'record_group_recent_context', fake_recent))
+        stack.enter_context(Patch(main, 'append_group_memory', fake_memory))
+        ret = main._capture_group_memory(
+            '1072756612',
+            '1002',
+            '9004',
+            '@Alyx 帮我问问 @目标用户 今天来不来',
+            segments,
+            '2267236706',
+        )
+
+    assert ret is True
+    assert recent_calls[0]['text'] == '帮我问问 @目标用户 今天来不来'
+    assert memory_calls[0]['text'] == '帮我问问 @目标用户 今天来不来'
+
+
 def test_group_memory_allows_only_inbound_image_file_paths() -> None:
     allowed_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
     clean, sensitive = group_memory_service.sanitize_group_memory_text(f'图片:{allowed_path}')
@@ -93,5 +127,6 @@ def test_group_memory_allows_only_inbound_image_file_paths() -> None:
 if __name__ == '__main__':
     test_group_recent_context_records_sticker_placeholder()
     test_group_context_records_image_file_path_in_recent_and_memory()
+    test_group_context_preserves_non_bot_mentions()
     test_group_memory_allows_only_inbound_image_file_paths()
     print('OK: group recent context sticker placeholders verified')

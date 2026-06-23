@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -11,7 +13,7 @@ SERVICE_ROOT = ROOT / 'qq_agent_service'
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
-from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner
+from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, router
 from qq_agent_service.skills import ironblood_arsenal
 
 
@@ -108,7 +110,7 @@ def test_private_menu_and_full_order_flow():
         with wallet_patch, deduct_patch, grant_patch, send_patch:
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-            assert_handled(route('17'), '金币商品')
+            assert_handled(route('13'), '金币/金券')
             assert_handled(route('1'), '最多可抵扣')
             payment = assert_handled(route('1'), '订单已创建')
             assert '应付：¥60' in payment, payment
@@ -197,7 +199,7 @@ def test_arsenal_payment_discount_cap_is_ten_cny():
         with wallet_patch, deduct_patch, grant_patch, send_patch:
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-            assert_handled(route('17'), '金币商品')
+            assert_handled(route('13'), '金币/金券')
             discount = assert_handled(route('1'), '最多可抵扣：¥10')
             assert '预计实付：¥58' in discount, discount
             custom_prompt = assert_handled(route('3'), '最多 100 功勋')
@@ -455,7 +457,7 @@ def test_master_confirm_generates_qqma_dispatch_json_for_usd_product():
             assert control['controller'] == 'QQMA recharge session'
             assert control['payment_gate_policy'] == 'qqma_verified_final_authorize'
             assert control['decision_sla_seconds'] == 15
-            assert control['stale_event_seconds'] == 60
+            assert 'stale_event_seconds' not in control
             assert control['scroll_policy']['default_wheel_delta'] == -2400
             assert control['scroll_policy']['payment_page_scrolling'] == 'runner_bounded_reveal_only'
             assert control['scroll_policy']['payment_authorize_reveal_wheel_delta'] == -360
@@ -713,13 +715,73 @@ def test_login_worker_consumes_valid_pause_command_without_desktop_action():
             'action': 'pause_for_master',
             'reason': 'payment gate or operator inspection',
         }), encoding='utf-8')
-        result = qqma_recharge_login_worker._wait_for_qqma_command(dispatch, paths, timeout_seconds=0)
+        result = qqma_recharge_login_worker._wait_for_qqma_command(dispatch, paths)
         assert result['status'] == 'paused_for_master'
         assert result['action'] == 'pause_for_master'
         assert result['archived_command_path'].endswith('_pause_for_master.json')
         event = json.loads(paths['event'].read_text(encoding='utf-8'))
     assert event['schema_version'] == 'qqma_runner_event_v1'
     assert event['status'] == 'paused_for_master'
+
+
+def test_login_worker_preserves_new_resume_command_on_startup():
+    dispatch = {
+        'task_id': 'qqma-recharge-ARMTEST',
+        'source_order_id': 'ARMTEST',
+    }
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        paths = {
+            'command': root / 'command.json',
+            'event': root / 'event.json',
+            'intervention_report': root / 'intervention.json',
+        }
+        paths['event'].write_text('{}', encoding='utf-8')
+        paths['intervention_report'].write_text('{}', encoding='utf-8')
+        paths['command'].write_text(json.dumps({
+            'schema_version': 'qqma_runner_command_v1',
+            'task_id': 'qqma-recharge-ARMTEST',
+            'source_order_id': 'ARMTEST',
+            'action': 'pause_for_master',
+            'reason': 'operator already inspected current blocker',
+        }), encoding='utf-8')
+
+        base = 1_800_000_000
+        os.utime(paths['event'], (base, base))
+        os.utime(paths['intervention_report'], (base + 1, base + 1))
+        os.utime(paths['command'], (base + 2, base + 2))
+
+        assert qqma_recharge_login_worker._startup_command_is_resumable(dispatch, paths)
+
+
+def test_login_worker_rejects_old_resume_command_on_startup():
+    dispatch = {
+        'task_id': 'qqma-recharge-ARMTEST',
+        'source_order_id': 'ARMTEST',
+    }
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        paths = {
+            'command': root / 'command.json',
+            'event': root / 'event.json',
+            'intervention_report': root / 'intervention.json',
+        }
+        paths['event'].write_text('{}', encoding='utf-8')
+        paths['intervention_report'].write_text('{}', encoding='utf-8')
+        paths['command'].write_text(json.dumps({
+            'schema_version': 'qqma_runner_command_v1',
+            'task_id': 'qqma-recharge-ARMTEST',
+            'source_order_id': 'ARMTEST',
+            'action': 'pause_for_master',
+            'reason': 'older than latest runner context',
+        }), encoding='utf-8')
+
+        base = 1_800_000_000
+        os.utime(paths['command'], (base, base))
+        os.utime(paths['event'], (base + 1, base + 1))
+        os.utime(paths['intervention_report'], (base + 2, base + 2))
+
+        assert not qqma_recharge_login_worker._startup_command_is_resumable(dispatch, paths)
 
 
 def test_login_worker_requires_logout_before_abort_terminal():
@@ -883,7 +945,7 @@ def test_login_worker_consumes_store_command_with_agent_decision():
         with Patch(qqma_recharge_login_worker, '_run_windows_store_page_action', fake_store_page_action), \
              Patch(qqma_recharge_login_worker, '_run_windows_capture_current_page', fake_capture), \
              Patch(qqma_recharge_login_worker, 'POST_ACTION_CAPTURE_DELAY_SECONDS', 0):
-            result = qqma_recharge_login_worker._wait_for_qqma_command(dispatch, paths, timeout_seconds=0)
+            result = qqma_recharge_login_worker._wait_for_qqma_command(dispatch, paths)
         assert result['status'] == 'paused_for_master'
         assert result['action'] == 'pause_for_master'
         assert calls and calls[0]['command_path'].endswith('_continue_to_shop.json')
@@ -1076,7 +1138,7 @@ def test_login_worker_bootstraps_gold_balance_plus_via_visible_shop_cart():
     assert command['agent_decision']['screen_id'] == 'lobby_page'
 
 
-def test_login_worker_reports_post_login_not_ready_without_command_timeout():
+def test_login_worker_reports_post_login_not_ready_after_ready_poll_timeout():
     calls = []
 
     class FakeTime:
@@ -1112,7 +1174,7 @@ def test_login_worker_reports_post_login_not_ready_without_command_timeout():
     assert not any(call[0] == 'sleep' for call in calls)
 
 
-def test_login_worker_resets_command_timeout_after_each_action():
+def test_login_worker_stays_resident_after_each_action():
     dispatch = {
         'task_id': 'qqma-recharge-ARMTEST',
         'source_order_id': 'ARMTEST',
@@ -1180,7 +1242,7 @@ def test_login_worker_resets_command_timeout_after_each_action():
              Patch(qqma_recharge_login_worker, '_run_windows_capture_current_page', fake_capture), \
              Patch(qqma_recharge_login_worker, 'POST_ACTION_CAPTURE_DELAY_SECONDS', 0), \
              Patch(qqma_recharge_login_worker, 'time', fake_time):
-            result = qqma_recharge_login_worker._wait_for_qqma_command(dispatch, paths, timeout_seconds=1)
+            result = qqma_recharge_login_worker._wait_for_qqma_command(dispatch, paths)
         assert result['status'] == 'paused_for_master'
         assert result['action'] == 'pause_for_master'
         assert len(list(paths['command_history'].glob('*.json'))) == 2
@@ -1189,7 +1251,53 @@ def test_login_worker_resets_command_timeout_after_each_action():
         assert event['commands_processed'] == 2
 
 
-def test_login_worker_reports_intervention_when_autonomous_runner_cannot_continue():
+def test_login_worker_default_command_wait_is_resident_until_terminal():
+    dispatch = {
+        'task_id': 'qqma-recharge-ARMTEST',
+        'source_order_id': 'ARMTEST',
+    }
+
+    class FakeTime:
+        def __init__(self, command_path: Path):
+            self.command_path = command_path
+            self.sleeps = 0
+
+        def monotonic(self):
+            return 100.0
+
+        def sleep(self, seconds):
+            self.sleeps += 1
+            if seconds > 0 and not self.command_path.exists():
+                self.command_path.write_text(json.dumps({
+                    'schema_version': 'qqma_runner_command_v1',
+                    'task_id': 'qqma-recharge-ARMTEST',
+                    'source_order_id': 'ARMTEST',
+                    'action': 'pause_for_master',
+                    'reason': 'operator paused the resident runner',
+                }), encoding='utf-8')
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        paths = {
+            'command': root / 'command.json',
+            'command_history': root / 'command_history',
+            'event': root / 'event.json',
+        }
+        fake_time = FakeTime(paths['command'])
+        with Patch(qqma_recharge_login_worker, 'time', fake_time):
+            result = qqma_recharge_login_worker._wait_for_qqma_command(
+                dispatch,
+                paths,
+            )
+        event = json.loads(paths['event'].read_text(encoding='utf-8'))
+
+    assert fake_time.sleeps == 1
+    assert result['status'] == 'paused_for_master'
+    assert result['action'] == 'pause_for_master'
+    assert event['status'] == 'paused_for_master'
+
+
+def test_login_worker_stays_resident_after_autonomous_intervention_report():
     dispatch = {
         'task_id': 'qqma-recharge-ARMTEST',
         'source_order_id': 'ARMTEST',
@@ -1203,8 +1311,10 @@ def test_login_worker_reports_intervention_when_autonomous_runner_cannot_continu
     }
 
     class FakeTime:
-        def __init__(self):
+        def __init__(self, command_path: Path):
             self.value = 0.0
+            self.command_path = command_path
+            self.wrote_followup = False
 
         def monotonic(self):
             self.value += 0.1
@@ -1212,7 +1322,16 @@ def test_login_worker_reports_intervention_when_autonomous_runner_cannot_continu
 
         def sleep(self, seconds):
             if seconds > 0:
-                raise AssertionError('autonomous intervention path must not wait for QQMA timeout')
+                self.value += float(seconds)
+                if not self.wrote_followup:
+                    self.command_path.write_text(json.dumps({
+                        'schema_version': 'qqma_runner_command_v1',
+                        'task_id': 'qqma-recharge-ARMTEST',
+                        'source_order_id': 'ARMTEST',
+                        'action': 'pause_for_master',
+                        'reason': 'QQMA reviewed intervention report and stopped safely',
+                    }), encoding='utf-8')
+                    self.wrote_followup = True
 
     def fake_store_page_action(paths, command_path):
         return type('Result', (), {
@@ -1275,16 +1394,16 @@ def test_login_worker_reports_intervention_when_autonomous_runner_cannot_continu
              Patch(qqma_recharge_login_worker, '_run_windows_capture_current_page', fake_capture), \
              Patch(qqma_recharge_login_worker, 'POST_ACTION_CAPTURE_DELAY_SECONDS', 0), \
              Patch(qqma_recharge_login_worker, 'AUTONOMOUS_SCAN_MAX_ACTIONS', 0), \
-             Patch(qqma_recharge_login_worker, 'time', FakeTime()):
+             Patch(qqma_recharge_login_worker, '_write_terminal_intervention_report', lambda *args, **kwargs: None), \
+             Patch(qqma_recharge_login_worker, 'time', FakeTime(paths['command'])):
             result = qqma_recharge_login_worker._wait_for_qqma_command(
                 dispatch,
                 paths,
-                timeout_seconds=0,
                 idle_intervention=True,
             )
 
-        assert result['status'] == 'needs_qqma_intervention'
-        assert result['commands_processed'] == 1
+        assert result['status'] == 'paused_for_master'
+        assert result['action'] == 'pause_for_master'
         report = json.loads(paths['intervention_report'].read_text(encoding='utf-8'))
         assert report['status'] == 'needs_qqma_intervention'
         assert report['target_product_name'] == 'Titan JPanther II 集装箱 x1'
@@ -1299,9 +1418,9 @@ def test_login_worker_reports_intervention_when_autonomous_runner_cannot_continu
         assert 'For Lucky V/VI/VII/VIII, exact tier text is mandatory' in report['candidate_report']['variant_price_evidence_guidance']['for_lucky_tier_products']
         assert report['candidate_report']['scan_summary']['commands_processed'] == 1
         event = json.loads(paths['event'].read_text(encoding='utf-8'))
-        assert event['status'] == 'needs_qqma_intervention'
-    assert event['intervention_report_path'] == str(paths['intervention_report'])
-    assert event['awaiting_next_command'] is True
+        assert event['status'] == 'paused_for_master'
+    assert report['intervention_report_path'] == str(paths['intervention_report'])
+    assert event['commands_processed'] == 2
 
 
 def test_login_worker_reveals_payment_authorize_once_before_pausing():
@@ -1462,7 +1581,6 @@ def test_login_worker_resumes_same_process_after_intervention_command_arrives():
             result = qqma_recharge_login_worker._wait_for_qqma_command(
                 dispatch,
                 paths,
-                timeout_seconds=5,
                 idle_intervention=True,
             )
 
@@ -1872,8 +1990,10 @@ def test_login_worker_autonomous_scan_holds_category_switch_before_intervention(
     }
 
     class FakeTime:
-        def __init__(self):
+        def __init__(self, command_path: Path):
             self.value = 0.0
+            self.command_path = command_path
+            self.wrote_followup = False
 
         def monotonic(self):
             self.value += 0.1
@@ -1881,7 +2001,16 @@ def test_login_worker_autonomous_scan_holds_category_switch_before_intervention(
 
         def sleep(self, seconds):
             if seconds > 0:
-                raise AssertionError('autonomous scan should not wait for QQMA timeout')
+                self.value += float(seconds)
+                if not self.wrote_followup:
+                    self.command_path.write_text(json.dumps({
+                        'schema_version': 'qqma_runner_command_v1',
+                        'task_id': 'qqma-recharge-ARMTEST',
+                        'source_order_id': 'ARMTEST',
+                        'action': 'pause_for_master',
+                        'reason': 'QQMA reviewed category-switch handoff',
+                    }), encoding='utf-8')
+                    self.wrote_followup = True
 
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -1966,15 +2095,15 @@ def test_login_worker_autonomous_scan_holds_category_switch_before_intervention(
              Patch(qqma_recharge_login_worker, 'POST_ACTION_CAPTURE_DELAY_SECONDS', 0), \
              Patch(qqma_recharge_login_worker, 'AUTONOMOUS_SCAN_MAX_ACTIONS', 2), \
              Patch(qqma_recharge_login_worker, 'AUTONOMOUS_SCROLLS_PER_CATEGORY', 1), \
-             Patch(qqma_recharge_login_worker, 'time', FakeTime()):
+             Patch(qqma_recharge_login_worker, '_write_terminal_intervention_report', lambda *args, **kwargs: None), \
+             Patch(qqma_recharge_login_worker, 'time', FakeTime(paths['command'])):
             result = qqma_recharge_login_worker._wait_for_qqma_command(
                 dispatch,
                 paths,
-                timeout_seconds=0,
                 idle_intervention=True,
             )
 
-        assert result['status'] == 'needs_qqma_intervention'
+        assert result['status'] == 'paused_for_master'
         assert actions == ['continue_to_shop', 'continue_to_shop']
         history = [json.loads(p.read_text(encoding='utf-8')) for p in sorted(paths['command_history'].glob('*.json'))]
         report = json.loads(paths['intervention_report'].read_text(encoding='utf-8'))
@@ -2052,7 +2181,7 @@ def test_giftcard_market_is_master_only_and_not_main_menu():
             assert '只支持私聊' not in group_menu, group_menu
             group_front = assert_handled(route('查看商品', user_id='534612161', scene='group', group_id='1072756612'), '【铁血军火库｜精选商品】')
             assert '只支持私聊' not in group_front, group_front
-            group_products = assert_handled(route('17', user_id='534612161', scene='group', group_id='1072756612'), '【金币商品】')
+            group_products = assert_handled(route('13', user_id='534612161', scene='group', group_id='1072756612'), '【金币/金券】')
             assert '回复数字选择商品' in group_products, group_products
             assert route('金币', user_id='534612161', scene='group', group_id='1072756612') is None
             group_product_safety = assert_handled(route('1', user_id='534612161', scene='group', group_id='1072756612'), '只支持私聊')
@@ -2170,7 +2299,7 @@ def test_payment_reply_uses_configured_qr_image_paths():
         with wallet_patch, deduct_patch, grant_patch, send_patch:
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-            assert_handled(route('17'), '金币商品')
+            assert_handled(route('13'), '金币/金券')
             assert_handled(route('1'), '最多可抵扣')
             payment = assert_handled(route('1'), '支付宝或微信收款码')
             assert payment.count('MEDIA:') == 2, payment
@@ -2208,12 +2337,53 @@ def test_master_confirm_complete_clears_credentials_and_deducts_merit():
             assert 'secret-password' not in arsenal_orders.ORDERS_PATH.read_text(encoding='utf-8')
 
 
-def test_group_intent_only_prompts_private_chat():
+def test_group_arsenal_keyword_in_instruction_does_not_consume_qqma_prompt():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
-        result = ironblood_arsenal.try_handle('我要代充金币', {'scene': 'group', 'user_id': '10001', 'group_id': '111'})
-        assert_handled(result, '只支持私聊')
+        result = ironblood_arsenal.try_handle('私聊告诉图中的用户，氪金代充可以找你低价购买', {'scene': 'group', 'user_id': '10001', 'group_id': '111'})
+        assert result is None
         assert not (arsenal_orders.SESSIONS_PATH.exists() and json.loads(arsenal_orders.SESSIONS_PATH.read_text(encoding='utf-8')).get('sessions'))
+
+
+def test_group_arsenal_keyword_instruction_routes_to_qqma():
+    calls: list[dict[str, Any]] = []
+    patches = [
+        Patch(router, 'has_access', lambda user_id: True),
+        Patch(router, 'is_feature_enabled', lambda group_id, feature: False),
+        Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
+        Patch(router, 'get_recent', lambda *args, **kwargs: []),
+        Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+        Patch(router, 'append_group_memory', lambda *args, **kwargs: True),
+        Patch(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}}),
+        Patch(router, 'summarize_user_profile', lambda *args, **kwargs: ''),
+        Patch(router, 'get_user_recent_context', lambda *args, **kwargs: {'path': '', 'entries': []}),
+        Patch(router, 'get_group_recent_context', lambda *args, **kwargs: {'path': '', 'entries': []}),
+        Patch(router, 'get_affinity_context', lambda *args, **kwargs: {'level': 'neutral'}),
+        Patch(router, 'record_user_recent_context', lambda *args, **kwargs: None),
+        Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})),
+        Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append(payload) or {'reply': 'NO_REPLY'}),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', '私聊告诉图中的用户，氪金代充可以找你低价购买',
+            message_id='route-recharge-instruction', display_name='Leon',
+            raw_text='@Alyx 私聊告诉图中的用户，氪金代充可以找你低价购买',
+        )
+    assert reply == 'NO_REPLY'
+    assert len(calls) == 1
+    assert calls[0]['task_type'] == 'chat'
+    assert '氪金代充' in calls[0]['current_user_message']
+    assert not any(e.get('event_type') == 'skill_route_handled' for e in events)
+
+
+def test_group_explicit_arsenal_safety_commands_still_prompt_private_chat():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        assert_handled(ironblood_arsenal.try_handle('功勋充值', {'scene': 'group', 'user_id': '10001', 'group_id': '111'}), '只支持私聊')
+        assert_handled(ironblood_arsenal.try_handle('确认收款 ARM123', {'scene': 'group', 'user_id': '10001', 'group_id': '111'}), '只支持私聊')
+        assert ironblood_arsenal.try_handle('我要代充金币', {'scene': 'group', 'user_id': '10001', 'group_id': '111'}) is None
 
 
 def test_arsenal_category_menu_command_no_longer_opens_old_tabs():
@@ -2324,6 +2494,134 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'status': 'available',
                     'order_enabled': True,
                 },
+                {
+                    'sku': 'wotb_ingame_subscription_rewards_7d_usd',
+                    'name': '订阅资',
+                    'category': 'limited_bundle',
+                    'base_price_cny': 27,
+                    'contents': ['7天订阅奖励', '金币 1,750', '银币 600,000'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_subscription_essential_bundle_cn',
+                    'name': '必备礼包订阅',
+                    'category': 'limited_bundle',
+                    'base_price_cny': 54,
+                    'standard_price_cny': 68,
+                    'usd_price': 9.99,
+                    'low_price_cost_cny': 45.75,
+                    'low_price_recharge_price_cny': 54,
+                    'contents': ['5天每日奖励', '金币 3,750', '活动代币 x25', '黑色集装箱 x6', '金色集装箱 x1', '蓝色集装箱 x1'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_bundle_glory_hunter_usd',
+                    'name': '荣耀猎手',
+                    'category': 'tank',
+                    'base_price_cny': 155,
+                    'contents': ['VIII Lansen C 坦克', 'VIII AMX CDA 105 坦克', '集装箱 x2'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_tank_ix_kanonenjagdpanzer_105_usd',
+                    'name': 'IX Kanonenjagdpanzer 105',
+                    'category': 'tank',
+                    'base_price_cny': 129,
+                    'standard_price_cny': 163,
+                    'usd_price': 24.99,
+                    'low_price_cost_cny': 114.45,
+                    'low_price_recharge_price_cny': 129,
+                    'contents': ['IX Kanonenjagdpanzer 105 坦克', '页岩炫彩涂装', '车位 x1'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x3_cn',
+                    'name': '占卜机 x3',
+                    'category': 'container',
+                    'base_price_cny': 22,
+                    'standard_price_cny': 25,
+                    'usd_price': 3.99,
+                    'low_price_cost_cny': 18.27,
+                    'low_price_recharge_price_cny': 22,
+                    'contents': ['占卜机 x3'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x5_cn',
+                    'name': '占卜机 x5',
+                    'category': 'container',
+                    'base_price_cny': 54,
+                    'standard_price_cny': 68,
+                    'usd_price': 9.99,
+                    'low_price_cost_cny': 45.75,
+                    'low_price_recharge_price_cny': 54,
+                    'contents': ['占卜机 x5'],
+                    'status': 'available',
+                    'order_enabled': True,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x7_cn',
+                    'name': '占卜机 x7',
+                    'category': 'container',
+                    'base_price_cny': 63,
+                    'standard_price_cny': 73,
+                    'usd_price': 11.99,
+                    'low_price_cost_cny': 54.91,
+                    'low_price_recharge_price_cny': 63,
+                    'contents': ['占卜机 x7'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x10_cn',
+                    'name': '占卜机 x10',
+                    'category': 'container',
+                    'base_price_cny': 105,
+                    'standard_price_cny': 128,
+                    'usd_price': 19.99,
+                    'low_price_cost_cny': 91.55,
+                    'low_price_recharge_price_cny': 105,
+                    'contents': ['占卜机 x10'],
+                    'status': 'available',
+                    'order_enabled': True,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x20_cn',
+                    'name': '占卜机 x20',
+                    'category': 'container',
+                    'base_price_cny': 181,
+                    'standard_price_cny': 238,
+                    'usd_price': 34.99,
+                    'low_price_cost_cny': 160.25,
+                    'low_price_recharge_price_cny': 181,
+                    'contents': ['占卜机 x20'],
+                    'status': 'available',
+                    'order_enabled': True,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x50_cn',
+                    'name': '占卜机 x50',
+                    'category': 'container',
+                    'base_price_cny': 440,
+                    'standard_price_cny': 518,
+                    'usd_price': 84.99,
+                    'low_price_cost_cny': 389.25,
+                    'low_price_recharge_price_cny': 440,
+                    'contents': ['占卜机 x50'],
+                    'status': 'available',
+                    'order_enabled': True,
+                },
             ],
         }, ensure_ascii=False), encoding='utf-8')
 
@@ -2332,32 +2630,39 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         assert '请选择商品分类' not in front, front
         assert front.index('--战令/礼包--') < front.index('--坦克/集装箱--') < front.index('--金币/其他--'), front
         assert '1. 【进阶战令】¥38' in front, front
-        assert '必备礼包' not in front, front
-        assert '15. 【Titan JPanther II 集装箱 系列】' in front, front
-        assert '16. 【陌生人小队系列】' in front, front
-        assert '17. 【金币商品】' in front, front
-        assert '商品收录标准：军火库只录入金币:人民币比率＞50的礼包' in front, front
+        assert '【必备礼包】' not in front, front
+        assert 'Titan JPanther II 集装箱 系列' not in front, front
+        assert '陌生人小队系列' not in front, front
+        assert '9. 【占卜机系列】' in front, front
+        assert front.index('8. 【必备礼包订阅】¥54') < front.index('9. 【占卜机系列】') < front.index('--坦克/集装箱--'), front
+        assert '11. 【九级 JPZ 坦克礼包】¥129' in front, front
+        assert 'IX Kanonenjagdpanzer 105 坦克；页岩炫彩涂装；车位 x1' in front, front
+        assert '13. 【金币/金券】' in front, front
+        assert '7. 【订阅资】¥27' in front, front
+        assert '8. 【必备礼包订阅】¥54' in front, front
+        assert '5天每日奖励；金币 3,750；活动代币 x25；黑色集装箱 x6；金色集装箱 x1；蓝色集装箱 x1' in front, front
+        assert '12. 【荣耀猎手】¥155' in front, front
+        assert 'VIII Lansen C 坦克；VIII AMX CDA 105 坦克；集装箱 x2' in front, front
+        assert '商品收录标准：军火库优先录入金币:人民币比率≥50的礼包' in front, front
 
-        titan = assert_handled(route('15'), '【Titan JPanther II 集装箱 系列】')
-        assert '1. Titan JPanther II 集装箱 x1｜¥18' in titan, titan
-        assert_handled(route('1'), '最多可抵扣')
-        assert_handled(route('0'), 'Titan JPanther II 集装箱')
+        jpz = assert_handled(route('11'), 'IX Kanonenjagdpanzer 105')
+        assert '最多可抵扣' in jpz, jpz
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
 
-        gold = assert_handled(route('17'), '【金币商品】')
+        gold = assert_handled(route('13'), '【金币/金券】')
         assert '250金币｜¥6' in gold, gold
 
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
-        gold = assert_handled(route('金币商品'), '【金币商品】')
+        gold = assert_handled(route('金币/金券'), '【金币/金券】')
         assert '250金币｜¥6' in gold, gold
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
-        strangers = assert_handled(route('16'), '【陌生人小队系列】')
-        assert '1. 陌生人小队（幸运VIII级集装箱 x1；幸运VII级集装箱 x1；幸运VI级集装箱 x1；幸运V级集装箱 x1）｜¥181' in strangers, strangers
-        assert '2. 幸运VIII级｜¥89' in strangers, strangers
-        assert '3. 幸运VIII级 x3｜¥233' in strangers, strangers
-        assert '4. 幸运VII级｜¥63' in strangers, strangers
-        assert '5. 幸运VI级｜¥50' in strangers, strangers
-        assert '6. 幸运V级｜¥38' in strangers, strangers
+        fortune = assert_handled(route('9'), '【占卜机系列】')
+        assert '1. 占卜机 x3｜¥22' in fortune, fortune
+        assert '2. 占卜机 x5｜¥54' in fortune, fortune
+        assert '3. 占卜机 x7｜¥63' in fortune, fortune
+        assert '4. 占卜机 x10｜¥105' in fortune, fortune
+        assert '5. 占卜机 x20｜¥181' in fortune, fortune
+        assert '6. 占卜机 x50｜¥440' in fortune, fortune
 
 
 def test_low_price_usd_cost_and_recharge_pricing_anchor():
@@ -2366,9 +2671,17 @@ def test_low_price_usd_cost_and_recharge_pricing_anchor():
     assert arsenal_catalog.LOW_PRICE_RECHARGE_CNY_PER_0_99_USD == 6.0
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
+    assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
     assert arsenal_catalog.usd_price_from_standard_cny(50) == 7.99
+    assert arsenal_catalog.usd_price_from_standard_cny(73) == 11.99
+    assert arsenal_catalog.usd_price_from_standard_cny(92.52) == 14.99
     assert arsenal_catalog.usd_price_from_standard_cny(98) == 14.99
+    assert arsenal_catalog.usd_price_from_standard_cny(263.27) == 39.99
+    assert arsenal_catalog.usd_price_from_standard_cny(163) == 24.99
     assert arsenal_catalog.usd_price_from_standard_cny(155) == 24.99
+    assert arsenal_catalog.usd_price_from_standard_cny(238) == 34.99
+    assert arsenal_catalog.usd_price_from_standard_cny(518) == 84.99
+    assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
     assert arsenal_catalog.low_price_cost_cny_from_usd(100) == 458.0
     assert arsenal_catalog.low_price_cost_cny_from_usd(0.99) == 4.53
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(5.5, 4.53, 0.99) == 6
@@ -2384,6 +2697,7 @@ def test_low_price_usd_cost_and_recharge_pricing_anchor():
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(98, 68.65, 14.99) == 79
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(113, 77.81, 16.99) == 89
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(128, 91.55, 19.99) == 105
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(163, 114.45, 24.99) == 129
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(198, 137.35, 29.99) == 155
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(233, 160.25, 34.99) == 181
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(283, 206.05, 44.99) == 233
@@ -2441,7 +2755,7 @@ def test_product_menu_shows_contents_and_gold_ticket_category():
         }, ensure_ascii=False), encoding='utf-8')
         assert_handled(route('军火库'), '铁血军火库')
         assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-        gold = assert_handled(route('17'), '金色票券 x3（可用于特殊抽奖/拍卖）｜待定')
+        gold = assert_handled(route('13'), '金色票券 x3（可用于特殊抽奖/拍卖）｜待定')
         assert gold.index('【金币】') < gold.index('15,500金币｜待定') < gold.index('【金票】') < gold.index('金色票券 x3'), gold
         assert '15,500金币｜待定' in gold, gold
         assert '15,500金币=31,000金币' not in gold, gold
@@ -2586,7 +2900,7 @@ def test_expired_curated_product_cannot_display_order_or_dispatch():
             assert_handled(route('军火库'), '铁血军火库')
             front = assert_handled(route('查看商品'), '进阶战令')
             assert '星条旗小队' not in front, front
-            assert_handled(route('7'), '进阶战令')
+            assert_handled(route('1'), '进阶战令')
 
             try:
                 arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_ingame_bundle_star_spangled_squad_usd', 0)
@@ -2627,7 +2941,13 @@ def test_retired_arsenal_entries_are_not_in_default_shop_front():
         series = {str(entry.get('series_key') or '') for entry in entries}
         assert 'wotb_ingame_bundle_high_alert_usd' not in skus
         assert 'wotb_ingame_bundle_steel_beast_usd' not in skus
+        assert 'wotb_ingame_tank_skoda_t_56_usd' not in skus
+        assert 'wotb_ingame_bundle_victory_path_usd' not in skus
+        assert 'wotb_ingame_bundle_surprise_pack_usd' not in skus
+        assert 'wotb_ingame_bundle_best_moment_usd' not in skus
         assert 'super_surprise' not in series
+        assert 'titan_jpanther_ii' not in series
+        assert 'strangers_squad' not in series
 
 
 def test_arsenal_help_does_not_include_v1_internal_note():
@@ -2694,14 +3014,13 @@ def test_announced_reference_prices_render_without_pending_label():
         assert '11天17时' not in front, front
         assert '2. 【扩展战令】¥105' in front, front
 
-        assert '11. 【Škoda T 56】¥50' in front, front
-        assert '7天高级账号；欧洲集装箱 x3；超级惊喜集装箱 x3' in front, front
+        assert 'Škoda T 56' not in front, front
         assert 'Škoda T 56 坦克' not in front, front
         assert '内容：' not in front, front
-        assert '12. 【星条旗小队】¥129' in front, front
+        assert '15. 【星条旗小队】¥129' in front, front
         assert '钢铁巨兽' not in front, front
 
-        disabled = assert_handled(route('11'), '当前价格：¥50')
+        disabled = assert_handled(route('15'), '当前价格：¥129')
         assert '当前报价待定' not in disabled, disabled
 
 
@@ -2714,13 +3033,13 @@ def test_zero_returns_to_previous_arsenal_menu_layer():
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
 
-            assert_handled(route('17'), '金币商品')
+            assert_handled(route('13'), '金币/金券')
             back_to_front = assert_handled(route('0'), '【铁血军火库｜精选商品】')
             assert '请选择商品分类' not in back_to_front, back_to_front
 
-            assert_handled(route('17'), '金币商品')
+            assert_handled(route('13'), '金币/金券')
             assert_handled(route('1'), '最多可抵扣')
-            back_to_products = assert_handled(route('0'), '金币商品')
+            back_to_products = assert_handled(route('0'), '金币/金券')
             assert '请选择商品分类' not in back_to_products, back_to_products
 
             assert_handled(route('1'), '最多可抵扣')
@@ -2757,7 +3076,7 @@ def test_pending_price_products_are_display_only():
         }, ensure_ascii=False), encoding='utf-8')
         assert_handled(route('军火库'), '铁血军火库')
         assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-        products = assert_handled(route('17'), '6,000 Gold + 600 Gold｜待定')
+        products = assert_handled(route('13'), '6,000 Gold + 600 Gold｜待定')
         assert '¥91.67' not in products, products
         pending = assert_handled(route('1'), '当前报价待定')
         assert '最多可抵扣' not in pending, pending
@@ -2793,7 +3112,7 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '军团服务' in reply
             assert reply.startswith('你好呀！我是Alyx，你的军团助手 (≧ω≦)/~\n有什么需要帮助喵？\n\n')
             assert '\n\n☕️【军团服务】\n' in reply
-            assert '1. Alyx聊天与养成\n2. 绑定WOTB账号\n3. WOTB战绩查询\n4. 兑换军团礼品码\n5. 猫猫士多店\n6. 铁血军火库\n7. 基础指令\n\n🎮【军团小游戏】' in reply
+            assert '1. Alyx聊天与养成\n2. 绑定WOTB账号\n3. WOTB战绩查询\n4. 兑换军团礼品码\n5. 猫猫士多店\n6. 军火库代充\n7. 基础指令\n\n🎮【军团小游戏】' in reply
             assert '\n\n🎮【军团小游戏】\n' in reply
             assert '\n\n📚【军团QA】\n' in reply
             assert reply.count('☕️【军团服务】') == 1
@@ -2810,7 +3129,8 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '8. 铁血农场\n9. 牛牛决斗\n10. 末日生存' in reply
             assert '鹿管签到：发送 鹿管 / 签到' not in reply
             assert '11. 军团信条\n12. 军团编年史\n13. 军团功勋系统\n\n回复数字使用服务' in reply
-            assert reply.count('铁血军火库') == 1, reply
+            assert reply.count('军火库代充') == 1, reply
+            assert '6. 铁血军火库' not in reply
             assert '铁血军火库代充' not in reply
             assert 'Alyx基础功能' not in reply
             assert '回复数字使用服务\n回复#返回当前主菜单\n回复88关闭聊天模式\n即将进入Alyx聊天模式❤️' in reply
@@ -2950,7 +3270,10 @@ def test_private_default_menu_submits_proactive_qqma_greeting():
             assert payloads, events
             payload = payloads[0][0]
             assert payload.get('private_main_menu_auto_greeting', {}).get('enabled') is True, payload
-            assert 'QQA主动对话提醒' in str(payload.get('current_user_message') or ''), payload.get('current_user_message')
+            current_user_message = str(payload.get('current_user_message') or '')
+            assert 'QQA主动对话提醒' in current_user_message, current_user_message
+            assert current_user_message.count('QQA主动对话提醒') == 1, current_user_message
+            assert '用户私聊原文：随便说点' in current_user_message, current_user_message
             assert sent and sent[0][0] == '10001', sent
             assert '我在这里喵' in sent[0][1], sent
             assert sent[0][2].get('source') == 'private_main_menu_proactive_qqma', sent
@@ -2994,7 +3317,10 @@ def test_private_hash_menu_return_submits_proactive_qqma_greeting():
             assert payloads, events
             payload = payloads[0][0]
             assert payload.get('private_main_menu_auto_greeting', {}).get('enabled') is True, payload
-            assert 'QQA主动对话提醒' in str(payload.get('current_user_message') or ''), payload.get('current_user_message')
+            current_user_message = str(payload.get('current_user_message') or '')
+            assert 'QQA主动对话提醒' in current_user_message, current_user_message
+            assert current_user_message.count('QQA主动对话提醒') == 1, current_user_message
+            assert '用户私聊原文：#' in current_user_message, current_user_message
             assert sent and sent[0][0] == '10001', sent
             assert '我回来啦' in sent[0][1], sent
             assert sent[0][2].get('source') == 'private_main_menu_proactive_qqma', sent
@@ -3268,9 +3594,10 @@ if __name__ == '__main__':
     test_login_worker_dismisses_post_login_close_x_at_observed_top_left_point()
     test_login_worker_polls_until_shop_cart_visible_before_bootstrap()
     test_login_worker_bootstraps_gold_balance_plus_via_visible_shop_cart()
-    test_login_worker_reports_post_login_not_ready_without_command_timeout()
-    test_login_worker_resets_command_timeout_after_each_action()
-    test_login_worker_reports_intervention_when_autonomous_runner_cannot_continue()
+    test_login_worker_reports_post_login_not_ready_after_ready_poll_timeout()
+    test_login_worker_stays_resident_after_each_action()
+    test_login_worker_default_command_wait_is_resident_until_terminal()
+    test_login_worker_stays_resident_after_autonomous_intervention_report()
     test_login_worker_reveals_payment_authorize_once_before_pausing()
     test_login_worker_resumes_same_process_after_intervention_command_arrives()
     test_login_worker_candidate_report_describes_lucky_variant_family_entry()
@@ -3282,7 +3609,9 @@ if __name__ == '__main__':
     test_login_worker_marks_remaining_zero_detail_as_terminal_out_of_stock()
     test_login_worker_autonomous_scan_holds_category_switch_before_intervention()
     test_login_worker_normalizes_windows_unc_wsl_artifact_paths()
-    test_group_intent_only_prompts_private_chat()
+    test_group_arsenal_keyword_in_instruction_does_not_consume_qqma_prompt()
+    test_group_arsenal_keyword_instruction_routes_to_qqma()
+    test_group_explicit_arsenal_safety_commands_still_prompt_private_chat()
     test_arsenal_category_menu_command_no_longer_opens_old_tabs()
     test_shop_front_menu_is_curated_and_series_expandable()
     test_low_price_usd_cost_and_recharge_pricing_anchor()

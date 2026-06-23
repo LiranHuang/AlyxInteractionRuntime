@@ -199,8 +199,8 @@ groups:
         join_welcome: true
         ironblood_farm: false
         zombie_base: false
-        deer_checkin: false
-        niuniu_duel: false
+        deer_checkin: true
+        niuniu_duel: true
 roles:
   leaders: []
   deputies: []
@@ -379,6 +379,8 @@ wotb_identity:
   - HHC-K
   - HHC-L
   - HHC-M
+  - HHC-R
+  - HHC-S
   - HHC-V
   - HCSR
   division_clan_map:
@@ -401,6 +403,10 @@ wotb_identity:
     M团:
     - HHC
     - HHC-M
+    R团:
+    - HHC-R
+    S团:
+    - HHC-S
     V团:
     - HHC-V
     HCSR:
@@ -469,7 +475,7 @@ join_welcome:
         追团、投诉、争议复盘请自备录像、截图或战斗记录；没有材料又持续挑衅、带节奏或人身攻击的，默认按滋事处理，管理员可直接处理。
 
 
-        发送 help / 帮助 可以查看 Alyx 功能。
+        添加我为好友可以获取军团助手服务哦；发送 help / 帮助 可以查看 Alyx 功能。
 
         '
 join_card_rename:
@@ -490,6 +496,7 @@ wotb_news:
   target_group_ids:
   - '1072756612'
   - '111840729'
+  - '894271601'
   worker_endpoint: http://127.0.0.1:18916/generate
   min_confidence: 0.75
   max_new_items_per_run: 1

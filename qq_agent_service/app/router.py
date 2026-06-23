@@ -26,9 +26,9 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.manager_core import classify_task_type, get_help_reply, is_persona_question, parse_help_command
+from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
-from qq_agent_service.app.observed_forward_policy import is_arsenal_recharge_keyword_message
 from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -79,9 +79,12 @@ WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
 OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
 CUTSCENE_TIMEOUT_MS = 240000
-PRIVATE_MENU_PROACTIVE_QQMA_PROMPT = (
+PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
-    '请以 Alyx 的身份主动发起一句简短自然的开场，不要复述主菜单，不要编造用户已经说过的话。'
+    '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
+)
+PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX = (
+    '请以 Alyx 的身份主动发起一句简短自然的开场。'
     '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用菜单服务，发送 # 返回主菜单。'
 )
 ALYX_CUTSCENE_IDENTITY_PROMPT = (
@@ -660,7 +663,6 @@ def _submit_observed_non_at_to_qqma(
     media: dict | None = None,
     message_segments: list[dict] | None = None,
     force_team_match_tool: bool = False,
-    arsenal_recharge_keyword_hit: bool = False,
     forward_image_segments: list[dict] | None = None,
     high_frequency_context: dict[str, Any] | None = None,
     raw_message_id: str = '',
@@ -695,7 +697,6 @@ def _submit_observed_non_at_to_qqma(
             'decision_mode': 'autonomous_reply_or_silent',
             'source': 'qqa_observed_non_at_special',
             'team_match_keyword_hit': bool(force_team_match_tool),
-            'arsenal_recharge_keyword_hit': bool(arsenal_recharge_keyword_hit),
         },
         'team_match_tool': team_tool_context,
         'reply_delivery': {
@@ -751,8 +752,6 @@ def _submit_observed_non_at_to_qqma(
     payload['observed_subsession_lane'] = observed_lane
     payload['observed_group_chat']['subsession_lane'] = observed_lane
     payload['observed_group_chat']['short_lifecycle'] = {'enabled': True, 'ttl_seconds': 180, 'writeback': 'group_memory_and_turn_correlation_only'}
-    if arsenal_recharge_keyword_hit:
-        payload['observed_group_chat']['arsenal_recharge_hint'] = '该旁路消息触及氪金/代充/购买/充值相关意图；如果自然合适，可提示用户发送“军火库”指令，查看军团提供的代充服务。不要代替用户下单，不要要求付款或索要账号信息。'
     if isinstance(high_frequency_context, dict) and bool(high_frequency_context.get('triggered')):
         payload['observed_group_chat']['high_frequency_user_notice'] = {
             'enabled': True,
@@ -814,7 +813,6 @@ def _submit_selected_observed_non_at(
     media: dict | None,
     message_segments: list[dict] | None,
     team_match_keyword_hit: bool,
-    arsenal_recharge_keyword_hit: bool,
     has_group_image: bool,
     has_forward_card: bool,
     forward_image_segments: list[dict] | None,
@@ -838,9 +836,7 @@ def _submit_selected_observed_non_at(
         audit_events.append({'event_type': 'observed_non_at_image_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
     if team_match_keyword_hit:
         audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
-    if arsenal_recharge_keyword_hit:
-        audit_events.append({'event_type': 'arsenal_recharge_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
-    elif submit_reason != 'high_frequency':
+    if submit_reason != 'high_frequency':
         audit_events.append({'event_type': 'observed_non_at_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': submit_reason, 'forward_card': bool(has_forward_card), 'has_image': bool(has_group_image)}})
     observed_forward_text = _text_with_at_mentions(str(raw_text or content or ''), message_segments) or str(content or cleaned or '')
     audit_events.extend(_submit_observed_non_at_to_qqma(
@@ -859,7 +855,6 @@ def _submit_selected_observed_non_at(
         media=media,
         message_segments=message_segments,
         force_team_match_tool=team_match_keyword_hit,
-        arsenal_recharge_keyword_hit=arsenal_recharge_keyword_hit,
         forward_image_segments=forward_image_segments,
         high_frequency_context=high_frequency_context,
     ))
@@ -987,6 +982,7 @@ def _submit_private_main_menu_proactive_qqma(
     display_name: str,
     sender_card: str,
     nickname: str,
+    originating_user_text: str,
     dry_run: bool,
     debug_backend: str,
     debug_force_persistent_fail: bool,
@@ -998,7 +994,8 @@ def _submit_private_main_menu_proactive_qqma(
         ret = {'submitted': False, 'reason': 'missing_user_id'}
         audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
         return ret
-    content = PRIVATE_MENU_PROACTIVE_QQMA_PROMPT
+    user_text = str(originating_user_text or '').strip()
+    content = f'{PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX}\n用户私聊原文：{user_text or "（空）"}\n{PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX}'
     payload = build_manager_payload(content=content, recent=recent, user_id=uid, role='user', group_id='', allowed=True)
     payload['private_main_menu_auto_greeting'] = {
         'enabled': True,
@@ -1086,22 +1083,11 @@ def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
 
 
 def _text_with_at_mentions(text: str, message_segments: list[dict] | None) -> str:
-    parts: list[str] = []
-    for seg in message_segments or []:
-        if not isinstance(seg, dict):
-            continue
-        seg_type = str(seg.get('type') or '')
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        if seg_type == 'text':
-            parts.append(str(data.get('text') or ''))
-        elif seg_type == 'at':
-            qq = str(data.get('qq') or '').strip()
-            name = str(data.get('name') or data.get('display') or '').strip()
-            label = name or qq
-            if label:
-                parts.append(f' @{label} ')
-    rendered = ''.join(parts).strip()
-    return re.sub(r'\s+', ' ', rendered or str(text or '')).strip()
+    return render_text_with_at_mentions(text, message_segments)
+
+
+def _text_with_non_bot_at_mentions(text: str, message_segments: list[dict] | None, self_id: str) -> str:
+    return render_text_preserving_non_bot_mentions(text, message_segments, self_id)
 
 
 def _is_leader_or_above(user_id: str | None) -> bool:
@@ -1914,7 +1900,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'observed_non_at_team_match_direct_handled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'action': 'team_match', 'has_reply': True}})
                 _append_conversation_turn(user_id, group_id, 'assistant', direct_team_match)
                 return direct_team_match, audit_events
-        arsenal_recharge_keyword_hit = is_arsenal_recharge_keyword_message(cleaned)
         if high_frequency_triggered:
             group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_high_frequency')
             current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
@@ -1936,7 +1921,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 media=media,
                 message_segments=message_segments,
                 team_match_keyword_hit=team_match_keyword_hit,
-                arsenal_recharge_keyword_hit=arsenal_recharge_keyword_hit,
                 has_group_image=has_group_image,
                 has_forward_card=any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or [])),
                 forward_image_segments=_forward_image_segments,
@@ -1964,7 +1948,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
-        if not (team_match_keyword_hit or arsenal_recharge_keyword_hit or has_group_image or has_forward_context):
+        if not (team_match_keyword_hit or has_group_image or has_forward_context):
             audit_events.append({'event_type': 'observed_non_at_skipped_tick_owned', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': 'ordinary_non_at_replaced_by_proactive_scheduler'}})
             return '__NO_REPLY__', audit_events
         group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_non_at')
@@ -1986,7 +1970,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             media=media,
             message_segments=message_segments,
             team_match_keyword_hit=team_match_keyword_hit,
-            arsenal_recharge_keyword_hit=arsenal_recharge_keyword_hit,
             has_group_image=has_group_image,
             has_forward_card=has_forward_context,
             forward_image_segments=_forward_image_segments,
@@ -2074,7 +2057,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if persona_intent:
         audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
     recent = get_recent(user_id, group_id, limit=3)
-    _append_conversation_turn(user_id, group_id, 'user', content)
+    user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
+    _append_conversation_turn(user_id, group_id, 'user', user_context_text)
     try:
         update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
     except Exception:
@@ -2208,6 +2192,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 display_name=display_name,
                 sender_card=sender_card,
                 nickname=nickname,
+                originating_user_text=content,
                 dry_run=dry_run,
                 debug_backend=debug_backend,
                 debug_force_persistent_fail=debug_force_persistent_fail,
@@ -2234,6 +2219,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             display_name=display_name,
             sender_card=sender_card,
             nickname=nickname,
+            originating_user_text=content,
             dry_run=dry_run,
             debug_backend=debug_backend,
             debug_force_persistent_fail=debug_force_persistent_fail,
@@ -2335,6 +2321,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         else:
             audit_events.append({'event_type': 'quoted_context_absent', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
         current_text = str(content or '').strip()
+        segment_current_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id)
+        if segment_current_text:
+            current_text = segment_current_text
         payload, payload_context = _build_qqma_prompt_payload(
             base_payload=payload,
             task_type=task_type,
@@ -2550,7 +2539,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 group_id=group_id,
                 user_id=user_id,
                 message_id=str(message_id or ''),
-                current_text=str(content or ''),
+                current_text=current_text,
                 current_speaker=current_speaker,
             )
             audit_events.append({'event_type': 'qqma_user_followup_scheduled_after_main_path', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'delay_seconds': USER_FOLLOWUP_SECONDS, 'delivery': 'direct'}})

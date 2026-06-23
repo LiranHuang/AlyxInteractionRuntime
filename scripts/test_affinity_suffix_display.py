@@ -52,6 +52,10 @@ def _segment_text(segments):
     return ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
 
 
+def _segment_ats(segments):
+    return [seg.get('data', {}).get('qq') for seg in segments if seg.get('type') == 'at']
+
+
 def test_private_qqma_reply_does_not_get_affinity_suffix():
     def run(fake, _td):
         res = outbound.send_private_reply('1040395659', '收到喵', source='qqma_session_mirror', context={'qqma_reply': True})
@@ -86,6 +90,57 @@ def test_group_qqma_reply_strips_affinity_suffix():
         )
         assert res['success'] is True
         assert fake.group_msgs == [('1072756612', '已经处理啦')]
+    _with_fake(run)
+
+
+def test_group_reply_numeric_inline_at_becomes_napcat_at_segment():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '@1149413828 R团长 KousakaRe1na，有人找你喵。',
+            source='test_numeric_inline_at',
+            context={'sender_user_id': '534612161', 'qqma_reply': True},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == []
+        assert len(fake.group_segments) == 1
+        segments = fake.group_segments[0][1]
+        assert _segment_ats(segments) == ['1149413828']
+        assert '@1149413828' not in _segment_text(segments)
+        assert 'R团长 KousakaRe1na，有人找你喵。' in _segment_text(segments)
+    _with_fake(run)
+
+
+def test_group_reply_cq_at_becomes_napcat_at_segment():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '查到了，R团团长是 `R团长 KousakaRe1na`，QQ `1149413828`。\n[CQ:at,qq=1149413828] YK 找你喵。',
+            source='test_cq_at_directive',
+            context={'sender_user_id': '534612161', 'qqma_reply': True},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == []
+        assert len(fake.group_segments) == 1
+        segments = fake.group_segments[0][1]
+        assert _segment_ats(segments) == ['1149413828']
+        text = _segment_text(segments)
+        assert '[CQ:at' not in text
+        assert 'YK 找你喵。' in text
+    _with_fake(run)
+
+
+def test_group_reply_plain_name_at_stays_text_not_segment():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '@R团 Kv2smasher R团长 KousakaRe1na，有人找你喵。',
+            source='test_plain_name_at_not_segment',
+            context={'sender_user_id': '534612161', 'qqma_reply': True},
+        )
+        assert res['success'] is True
+        assert fake.group_segments == []
+        assert fake.group_msgs == [('1072756612', '@R团 Kv2smasher R团长 KousakaRe1na，有人找你喵。')]
     _with_fake(run)
 
 

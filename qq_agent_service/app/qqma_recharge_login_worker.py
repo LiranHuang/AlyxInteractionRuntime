@@ -35,7 +35,6 @@ PURCHASE_PLANNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'
 GRID_OVERLAY_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_grid_overlay.py'
 STEAM_WOTB_APP_ID = '444200'
 COMMAND_POLL_INTERVAL_SECONDS = 1
-DEFAULT_COMMAND_TIMEOUT_SECONDS = 180
 
 
 def _load_dispatch_override(order_id: str, operator_user_id: str) -> dict[str, Any] | None:
@@ -138,6 +137,10 @@ def _event_payload(
     if extra:
         payload.update(extra)
     return payload
+
+
+def _resident_command_wait_metadata() -> dict[str, Any]:
+    return {'command_wait_mode': 'resident_until_terminal'}
 
 
 def _powershell_bin() -> str:
@@ -646,6 +649,26 @@ def _archive_consumed_command(paths: dict[str, Path], command: dict[str, Any]) -
     except FileNotFoundError:
         archived.write_text(json.dumps(command, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     return str(archived)
+
+
+def _startup_command_is_resumable(dispatch: dict[str, Any], paths: dict[str, Path]) -> bool:
+    command_path = paths['command']
+    if not command_path.exists():
+        return False
+    try:
+        command = _load_command(command_path)
+    except Exception:
+        return False
+    ok, _blockers, _normalized = validate_runner_command(command, dispatch)
+    if not ok:
+        return False
+
+    newest_runner_context = 0.0
+    for key in ('event', 'intervention_report'):
+        path = paths.get(key)
+        if isinstance(path, Path) and path.exists():
+            newest_runner_context = max(newest_runner_context, path.stat().st_mtime)
+    return newest_runner_context > 0 and command_path.stat().st_mtime >= newest_runner_context
 
 
 def _logout_marker_path(paths: dict[str, Path]) -> Path:
@@ -1876,10 +1899,8 @@ def _wait_for_qqma_command(
     dispatch: dict[str, Any],
     paths: dict[str, Path],
     *,
-    timeout_seconds: int,
     idle_intervention: bool = False,
 ) -> dict[str, Any]:
-    deadline = time.monotonic() + max(0, int(timeout_seconds))
     commands_processed = 0
     last_result: dict[str, Any] | None = None
     autonomous_state: dict[str, Any] = {}
@@ -1950,7 +1971,6 @@ def _wait_for_qqma_command(
             if _is_terminal_command_result(result):
                 _write_terminal_intervention_report(dispatch, paths, result, commands_processed=commands_processed)
                 return result
-            deadline = time.monotonic() + max(0, int(timeout_seconds))
             continue
         if idle_intervention and commands_processed > 0:
             autonomous_command = _build_autonomous_next_command(dispatch, paths, last_result, autonomous_state)
@@ -1979,31 +1999,8 @@ def _wait_for_qqma_command(
                     last_result=last_result,
                     autonomous_state=autonomous_state,
                 )
-                deadline = time.monotonic() + max(0, int(timeout_seconds))
-            if time.monotonic() >= deadline:
-                intervention_result['timeout_seconds'] = int(timeout_seconds)
-                intervention_result['waiting_timed_out'] = True
-                return intervention_result
             time.sleep(COMMAND_POLL_INTERVAL_SECONDS)
             continue
-        if time.monotonic() >= deadline:
-            result = {
-                'status': 'command_timeout',
-                'timeout_seconds': int(timeout_seconds),
-                'commands_processed': commands_processed,
-            }
-            if last_result:
-                result['last_command_result'] = last_result
-            write_runner_event(paths['event'], _event_payload(
-                dispatch,
-                phase='command',
-                screen_class='not_observed',
-                status='command_timeout',
-                recommended_actions=['pause_for_master'],
-                risk='medium',
-                extra=result,
-            ))
-            return result
         time.sleep(COMMAND_POLL_INTERVAL_SECONDS)
 
 
@@ -2012,14 +2009,14 @@ def run(
     operator_user_id: str,
     *,
     wait_launch_seconds: int = DEFAULT_WAIT_LOGIN_READY_SECONDS,
-    command_timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     dispatch = _load_dispatch_override(order_id, operator_user_id) or arsenal_orders.create_qqma_recharge_dispatch(order_id, operator_user_id)
     task_id = str(dispatch.get('task_id') or '')
     paths = _artifact_paths(task_id)
     paths['dispatch'].parent.mkdir(parents=True, exist_ok=True)
     if paths['command'].exists():
-        _archive_consumed_command(paths, {'action': 'stale_startup_command'})
+        if not _startup_command_is_resumable(dispatch, paths):
+            _archive_consumed_command(paths, {'action': 'stale_startup_command'})
     for stale_key in ('purchase_plan', 'timing', 'intervention_report', 'login_agent_review'):
         try:
             paths[stale_key].unlink()
@@ -2111,13 +2108,12 @@ def run(
                 extra={
                     'timing_path': str(paths['timing']),
                     'login_agent_review_path': str(paths.get('login_agent_review') or ''),
-                    'command_timeout_seconds': int(command_timeout_seconds),
+                    **_resident_command_wait_metadata(),
                 },
             ))
             command_result = _wait_for_qqma_command(
                 dispatch,
                 paths,
-                timeout_seconds=command_timeout_seconds,
                 idle_intervention=False,
             )
             status['command_result'] = command_result
@@ -2142,7 +2138,7 @@ def run(
                 risk='medium',
                 extra={
                     'post_login_observation': post_login,
-                    'command_timeout_seconds': int(command_timeout_seconds),
+                    **_resident_command_wait_metadata(),
                 },
             ))
             status['intervention_report'] = _write_intervention_report(
@@ -2153,6 +2149,14 @@ def run(
                 last_result=last_result,
                 autonomous_state={},
             )
+            submission = status['intervention_report'].get('qqma_intervention_submission') if isinstance(status.get('intervention_report'), dict) else {}
+            if isinstance(submission, dict) and submission.get('submitted') is True:
+                command_result = _wait_for_qqma_command(
+                    dispatch,
+                    paths,
+                    idle_intervention=True,
+                )
+                status['command_result'] = command_result
             write_runner_status(paths['status'], status)
             return status
         bootstrap_command = _write_post_login_bootstrap_command(dispatch, paths, post_login)
@@ -2168,7 +2172,7 @@ def run(
             recommended_actions=['continue_to_shop', 'pause_for_master'],
             extra={
                 'timing_path': str(paths['timing']),
-                'command_timeout_seconds': int(command_timeout_seconds),
+                **_resident_command_wait_metadata(),
                 'post_login_observation': post_login,
                 'post_login_bootstrap_command': bootstrap_command,
                 'autonomous_policy': 'runner executes safe local weak-vision steps first; QQMA is asked only when the runner cannot continue safely',
@@ -2182,12 +2186,11 @@ def run(
             status='awaiting_qqma_command',
             recommended_actions=['retry_login', 'abort_with_report'],
             risk='medium',
-            extra={'returncode': result.returncode, 'timing_exists': timing_exists, 'command_timeout_seconds': int(command_timeout_seconds)},
+            extra={'returncode': result.returncode, 'timing_exists': timing_exists, **_resident_command_wait_metadata()},
         ))
     command_result = _wait_for_qqma_command(
         dispatch,
         paths,
-        timeout_seconds=command_timeout_seconds,
         idle_intervention=status['status'] == 'login_submitted',
     )
     status['command_result'] = command_result
@@ -2200,7 +2203,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--order-id', required=True)
     parser.add_argument('--operator-user-id', required=True)
     parser.add_argument('--wait-launch-seconds', type=int, default=DEFAULT_WAIT_LOGIN_READY_SECONDS)
-    parser.add_argument('--command-timeout-seconds', type=int, default=DEFAULT_COMMAND_TIMEOUT_SECONDS)
     return parser.parse_args()
 
 
@@ -2211,7 +2213,6 @@ def main() -> int:
             args.order_id,
             args.operator_user_id,
             wait_launch_seconds=args.wait_launch_seconds,
-            command_timeout_seconds=args.command_timeout_seconds,
         )
         print(json.dumps(status, ensure_ascii=False, indent=2, sort_keys=True))
         return 0 if status.get('status') == 'login_submitted' else 2

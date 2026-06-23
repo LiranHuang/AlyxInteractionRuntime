@@ -199,12 +199,12 @@ def test_non_at_group_arsenal_routes_to_private_safety() -> None:
     products = _reply(non_at_group_commands.route('1', _group_ctx()))
     assert '【铁血军火库｜精选商品】' in products, products
     assert '定制头衔卡' not in products, products
-    gold = _reply(non_at_group_commands.route('14', _group_ctx()))
-    assert '【金币商品】' in gold, gold
+    gold = _reply(non_at_group_commands.route('17', _group_ctx()))
+    assert '【金币/金券】' in gold, gold
     back = _reply(non_at_group_commands.route('0', _group_ctx()))
     assert '【铁血军火库｜精选商品】' in back, back
     gold_shortcut = _reply(non_at_group_commands.route('金币商品', _group_ctx()))
-    assert '【金币商品】' in gold_shortcut, gold_shortcut
+    assert '【金币/金券】' in gold_shortcut, gold_shortcut
     shortcut_back = _reply(non_at_group_commands.route('0', _group_ctx()))
     assert '【铁血军火库｜精选商品】' in shortcut_back, shortcut_back
     assert non_at_group_commands.route('金币', _group_ctx()) is None

@@ -296,14 +296,20 @@ def test_group_media_caption_can_be_kept_by_explicit_skill_opt_in():
                 f'注入成功\nMEDIA:{image}',
                 source='test_media_caption_opt_in',
                 context={'display_name': 'Leon', 'allow_group_media_caption': True},
+                mention_user_ids=['534612161'],
+                mention_sender=True,
             )
         finally:
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         _gid, segments = fake.group_calls[0]
+        assert segments[:2] == [
+            {'type': 'at', 'data': {'qq': '534612161'}},
+            {'type': 'text', 'data': {'text': ' '}},
+        ]
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
-        assert text == '注入成功'
+        assert text == ' 注入成功'
         assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
 
 def test_private_media_directives_are_sent_as_image_segments():

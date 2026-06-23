@@ -176,6 +176,41 @@ def run() -> dict:
         finally:
             nf.generate_reply = orig_generate
 
+    def t_external_join_notice_prompt_is_cute_and_mentions_recharge_dm():
+        captured: list[dict] = []
+        orig_generate = nf.generate_reply
+        try:
+            nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}
+            result = nf.submit_join_notice(group_id='894271601', user_id='HondaDreamWing')
+            assert result.get('submitted') is True, result
+            assert captured, captured
+            message = captured[-1]['current_user_message']
+            assert '语气可爱亲切' in message, message
+            assert '喵～' in message, message
+            assert '军团+游戏昵称' in message, message
+            assert '按图中二维码提示申请主群' in message, message
+            assert '需要氪金可以私聊我哦' in message, message
+            assert '不明文发主群号' not in message, message
+            assert '这里不明文发主群号' not in message, message
+        finally:
+            nf.generate_reply = orig_generate
+
+    def t_main_group_join_notice_mentions_recharge_dm_once():
+        captured: list[dict] = []
+        orig_generate = nf.generate_reply
+        try:
+            nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}
+            result = nf.submit_join_notice(group_id='111840729', user_id='NewMainMember')
+            assert result.get('submitted') is True, result
+            assert captured, captured
+            message = captured[-1]['current_user_message']
+            assert 'x团+【个性名】+游戏昵称' in message, message
+            assert '需要氪金可以私聊我哦' in message, message
+            assert message.count('需要氪金可以私聊我哦') == 1, message
+            assert '按图中二维码提示申请主群' not in message, message
+        finally:
+            nf.generate_reply = orig_generate
+
     def t_router_newcomer_non_at_bypasses_observed_lane():
         submitted: list[dict] = []
         orig_has_access = router.has_access
@@ -306,6 +341,8 @@ def run() -> dict:
     test_case('join_welcome_submits_qqma_notice', t_join_welcome_submits_qqma_notice)
     test_case('join_welcome_forwards_join_request_comment_to_qqma', t_join_welcome_forwards_join_request_comment_to_qqma)
     test_case('submit_join_notice_includes_join_request_comment_in_payload', t_submit_join_notice_includes_join_request_comment_in_payload)
+    test_case('external_join_notice_prompt_is_cute_and_mentions_recharge_dm', t_external_join_notice_prompt_is_cute_and_mentions_recharge_dm)
+    test_case('main_group_join_notice_mentions_recharge_dm_once', t_main_group_join_notice_mentions_recharge_dm_once)
     test_case('router_newcomer_non_at_bypasses_observed_lane', t_router_newcomer_non_at_bypasses_observed_lane)
     test_case('router_newcomer_direct_mention_bypasses_quota_gate', t_router_newcomer_direct_mention_bypasses_quota_gate)
     return out

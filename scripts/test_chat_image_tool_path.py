@@ -194,11 +194,11 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
     system_prompt = backend._extra_system_prompt_for_payload(payload)
     assert 'attachments' not in req
     assert req['source_facts'][0]['path'] == '/tmp/a.jpg'
-    assert 'QQMA image content moderation requirement' in system_prompt
-    assert system_prompt.count('Keep benign image safety-review results internal') == 1
-    assert 'do not add visible "image read/safe/no risk" audit lines' in system_prompt
-    assert 'scams/ads' in system_prompt
-    assert 'MUST use the image tool' in system_prompt
+    assert 'extra_system_prompt' in req
+    assert 'Output contract for QQMA' in system_prompt
+    assert 'QQMA image content moderation requirement' not in system_prompt
+    assert 'MUST use the image tool' not in system_prompt
+    assert '【QQMA运行提示】' not in req['message']
 
 
 def test_observed_non_at_image_without_text_waits_for_pairing() -> None:

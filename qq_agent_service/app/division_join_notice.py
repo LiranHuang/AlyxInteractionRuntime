@@ -15,7 +15,7 @@ CADRE_GROUP_ID = '469117293'
 EXTERNAL_GROUP_ID = '894271601'
 NOTICE_TTL_SECONDS = 6 * 60 * 60
 
-DIVISION_PATTERN = re.compile(r'(?:数据够|达到|符合|可申请|够)\s*(总部|[ABCKLMV]团|HHC总部|HHC-[ABCKLMV])\s*(?:线|门槛|要求|申请)?')
+DIVISION_PATTERN = re.compile(r'(?:数据够|达到|符合|可申请|够)\s*(总部|[A-Z]团|HHC总部|HHC-[A-Z])\s*(?:线|门槛|要求|申请)?')
 GAME_ID_PATTERNS = (
     re.compile(r'查到了喵[:：]\s*\n?\s*([A-Za-z0-9_][A-Za-z0-9_.-]{2,31})\s*/', re.I),
     re.compile(r'游戏昵称[:：]\s*([A-Za-z0-9_][A-Za-z0-9_.-]{2,31})', re.I),
@@ -43,10 +43,10 @@ def _normalize_division(value: str) -> str:
     raw = str(value or '').strip().upper().replace(' ', '').replace('_', '-')
     if raw in {'总部', 'HHC总部', 'HHC'}:
         return '总部'
-    m = re.fullmatch(r'HHC-?([ABCKLMV])', raw)
+    m = re.fullmatch(r'HHC-?([A-Z])', raw)
     if m:
         return f'{m.group(1)}团'
-    m = re.fullmatch(r'([ABCKLMV])团', raw)
+    m = re.fullmatch(r'([A-Z])团', raw)
     if m:
         return f'{m.group(1)}团'
     return ''

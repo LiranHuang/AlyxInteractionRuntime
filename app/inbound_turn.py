@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions
+
 
 def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     raw = str(content or '').strip()
@@ -73,20 +75,7 @@ def build_inbound_turn(envelope: dict[str, Any], body: dict[str, Any], bridge_cf
             for seg in message_segments
         )
         if qq_at_segment_hit:
-            kept_parts: list[str] = []
-            for seg in message_segments:
-                if not isinstance(seg, dict):
-                    continue
-                seg_type = seg.get('type')
-                data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-                if seg_type == 'text':
-                    kept_parts.append(str(data.get('text', '')))
-                elif seg_type == 'at':
-                    qq = str(data.get('qq', '') or '').strip()
-                    if qq and qq != self_id:
-                        name = str(data.get('name') or data.get('display') or qq).strip() or qq
-                        kept_parts.append(f' @{name} ')
-            clean_content = ''.join(kept_parts).strip()
+            clean_content = render_text_preserving_non_bot_mentions(raw_text, message_segments, self_id)
             mention_source = 'qq_at_segment'
         else:
             textual_hit, textual_source, matched_prefix, textual_clean = extract_textual_bot_mention(raw_text)

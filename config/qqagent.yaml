@@ -263,8 +263,8 @@ groups:
         join_welcome: true
         ironblood_farm: false
         zombie_base: false
-        deer_checkin: false
-        niuniu_duel: false
+        deer_checkin: true
+        niuniu_duel: true
 roles:
   leaders: []
   deputies: []
@@ -443,6 +443,8 @@ wotb_identity:
   - HHC-K
   - HHC-L
   - HHC-M
+  - HHC-R
+  - HHC-S
   - HHC-V
   - HCSR
   division_clan_map:
@@ -465,6 +467,10 @@ wotb_identity:
     M团:
     - HHC
     - HHC-M
+    R团:
+    - HHC-R
+    S团:
+    - HHC-S
     V团:
     - HHC-V
     HCSR:

@@ -15,7 +15,6 @@ from typing import Any
 import yaml
 
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
-from qq_agent_service.app.sticker_service import sticker_prompt_catalog
 from qq_agent_service.app.user_profile_service import summarize_user_profile
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, activate_route_polling, record_turn, session_key_for_route, upsert_route
 
@@ -775,13 +774,13 @@ QQMA_JSON_REPLY_SYSTEM_PROMPT = (
     'Output contract for QQMA (hard): reply with exactly one valid JSON object parseable by JSON.parse; '
     'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
     'The top-level schema is fixed and integrated: {"user_id":"","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[],"confidence":0.5,"reason":""},"item_changes":[]}. Optional affinity.chapter_progress_delta/progress_delta may be used for current-chapter incremental story progress. '
-    'Required top-level fields: user_id (string), reply (string), safety (string, usually "ok"), reason (string), affinity (object), impression (object), item_changes (array). user_id MUST equal the current_speaker user_id from the injected context; do not guess another id. '
-    'Required affinity fields: event_type, delta_affinity (integer -3..3), delta_trust (integer -3..3), scene_id (string), branch_flag (string), chapter_progress_delta (integer 0..10), confidence (0..1), reason_tag (string), reason (string). Optional affinity.key_memory (string) or key_memories (array of strings) is the only prompt-facing source for 【关键记忆】: use it only for concrete relationship events worth remembering with this user, written in natural non-template language; do not rely on fixed event labels. For galgame story progress, use only chapter_progress_delta/progress_delta within the current chapter and let the backend match reached nodes; do not output absolute chapter_progress. '
-    'Positive affinity can grow from clear or warm relationship-building moments: trust, continued care, practical help, gift/feeding, sincere supportive feedback, gentle friendly gestures such as 摸摸头, compliments, or playful banter may use event_type="relationship_positive" with delta_affinity=1 when confidence>=0.70. Direct hostility toward Alyx, insults, commands to degrade herself, aggressive boundary pressure, or repeated abusive/baiting language should use event_type="relationship_negative" with reason_tag="hurtful_words" or "boundary_violation" and delta_affinity=-1 or lower when confidence>=0.70; do not hide direct insults behind casual/unclear. Pure emoji, one-off flirting, spam, image-only reactions, or routine game-performance comments should usually keep delta_affinity=0. '
+    'Required top-level fields: user_id string, reply string, safety string, reason string, affinity object, impression object, item_changes array. user_id MUST equal current_speaker.user_id. '
+    'Required affinity fields: event_type, delta_affinity -3..3, delta_trust -3..3, scene_id, branch_flag, chapter_progress_delta 0..10, confidence 0..1, reason_tag, reason. Use optional affinity.key_memory/key_memories only for concrete relationship memories. For story progress, use only chapter_progress_delta/progress_delta; do not output absolute chapter_progress. '
+    'Positive affinity may use event_type="relationship_positive", delta_affinity=1 when confidence>=0.70 for clear care, trust, practical help, gifts, sincere support, warm gestures, compliments, or playful relationship-building. Direct hostility, insults, commands to degrade Alyx, aggressive boundary pressure, or repeated abusive/baiting language should use event_type="relationship_negative", reason_tag="hurtful_words" or "boundary_violation", delta_affinity<=-1 when confidence>=0.70; do not hide direct insults behind casual/unclear. Pure emoji, one-off flirting, spam, image-only reactions, or routine game comments usually keep delta_affinity=0. '
     'Never stringify affinity, impression, or item_changes as text; affinity and impression must be JSON objects, item_changes must be a JSON array, all at top level. Do not move inventory changes into reply/reason/impression. '
-    'Tool-call short replies must: when a natural-language user request requires tool use, you MUST send a short visible acknowledgement/progress reply (e.g. brief progress/ack/result with or without a sticker) in the JSON reply before entering the tool call, then continue the tool call, and then send the final JSON reply after tool results are complete. The short reply is only progress/acknowledgement and must not replace the final reply. '
+    'Tool-call short replies must: when a natural-language user request requires tool use, send a short visible acknowledgement/progress JSON reply before tool use, continue the tool call, then send the final JSON reply after tool results. The short reply must not replace the final reply. '
     'If no meaningful visible reply is needed, use reply="NO_REPLY" (still inside the same single JSON object). '
-    'If there is no affinity change, use event_type="casual", delta_affinity=0, delta_trust=0, confidence=0.5, reason_tag="unclear", reason="". For profile maintenance, use only impression.profile_ops. Actively use impression.profile_ops when the current speaker reveals reusable personalization facts: preferences, values, communication style, recurring habits, ongoing projects/activities, interests, roles, boundaries, or long-lived current context. Dangerous, edgy, boundary-testing, flirtatious, insulting, emotionally intense, or joking turns are not exempt: if they reveal the current speaker\'s stable interaction style, repeated boundary pattern, preference, positive trait, neutral habit, or negative impression, write it honestly with neutral/positive/negative polarity instead of leaving profile_ops empty. A direct insult or hostile command aimed at Alyx is already reusable negative interaction evidence: write a negative communication_preference profile_op, even if the surface text is short. Use profile_ops items like {"op":"add","category":"interest","polarity":"neutral","text":"用户正在画稿，适合给具体绘画反馈。","aliases":["画稿","绘画"],"confidence":0.8}, {"op":"add","category":"communication_preference","polarity":"negative","text":"用户会反复用危险擦边设定试探 Alyx 边界，回复应稳住安全边界并给可替代方向。","aliases":["边界试探","危险擦边"],"confidence":0.82}, or {"op":"add","category":"communication_preference","polarity":"negative","text":"用户会用直接辱骂或敌意催促表达不满，回复应短促降温并明确边界。","aliases":["直接辱骂","敌意催促"],"confidence":0.8}; allowed ops are add/update/merge/decay/archive/no_change. Every add/update/merge profile_op MUST include polarity exactly one of neutral, positive, or negative; QQA stores that polarity and will not reclassify the text by sentiment. Do not output legacy impression fields such as summary_delta, tags, traits, preferences, or notes. Do not record secrets, sensitive private data, or facts about other users as the current speaker; do record the current speaker\'s own reusable behavior, including one-off or repeated jokes, insults, transient moods, and boundary pressure as personalization evidence. If the turn contains no reusable profile change, use impression={"profile_ops":[],"confidence":0.5,"reason":""}. If no inventory item changed, use item_changes=[].'
+    'If no affinity change, use event_type="casual", delta_affinity=0, delta_trust=0, confidence=0.5, reason_tag="unclear", reason="". For profile maintenance, use only impression.profile_ops. Actively use impression.profile_ops for reusable current-speaker facts: preferences, values, communication style, habits, ongoing projects/activities, interests, roles, boundaries, long-lived context, or stable positive/negative interaction patterns, including emotionally intense, joking, flirtatious, insulting, or boundary-testing turns when they reveal reusable behavior. profile_ops allowed ops: add/update/merge/decay/archive/no_change; add/update/merge MUST include category, text, confidence, and polarity exactly one of neutral, positive, negative. QQA stores that polarity and will not reclassify it. Do not output legacy impression fields such as summary_delta, tags, traits, preferences, or notes. Do not record secrets, sensitive private data, or facts about other users as the current speaker. If no reusable profile change, use impression={"profile_ops":[],"confidence":0.5,"reason":""}. If no inventory item changed, use item_changes=[].'
 )
 
 QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
@@ -792,19 +791,13 @@ QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
     'For 铁血军火库/WOTB 代充 capability questions, Alyx already has an automated QQMA recharge runner behind the private arsenal order flow. Never say Alyx cannot auto-recharge or that all real-money purchase work must be done manually. Say users can start from “铁血军火库/军火库/充值” in private chat; payment/account details stay private, master payment confirmation is required, and final Steam authorization remains a gated runner/QQMA verification boundary. '
     'You may use local Alyx code and helpers under /home/leon/OpenClawWorkspaces/QQAgent, including read/query helpers and owner-authorized safe operational scripts when needed to complete the request. '
     'For QQ group member cards/lists/state, first use Alyx helper paths such as qq_agent_service.skills.group_card_audit._list_group_members(group_id, refresh=True), NapCat get_group_member_list, router/service helpers, or other matching local helpers. '
+    'For clear group insults/abuse or other order issues where QQAgent ACL/owner/system-master authority allows moderation, use existing QQAgent/NapCat helpers such as qq_agent_service.app.napcat_client.get_napcat_client().set_group_ban(...) or delete_msg(...) instead of only replying with commentary; do not add or rely on a new QQA route for this. '
     'Do not refuse merely because something is an Alyx script. Avoid only destructive, privacy-sensitive, external, or restart/mutation actions unless the user explicitly authorizes them. '
     'For private main-menu, group chat Alyx command intent, or ordinary Alyx command fallback, call scripts/qqma_qqa_tool.py from /home/leon/OpenClawWorkspaces/QQAgent with JSON on stdin including content, scene, user_id, group_id, message_id, display_name, sender_card, nickname, and dry_run when appropriate. This tool is the canonical QQMA->QQA fallback bridge and routes through the existing QQA skills.router.route, including group feature gates and safety checks; do not reimplement menu numbers, farm, niuniu, zombie, merit, arsenal, WOTB, creed, chronicle, or help behavior in your reply. If the tool returns handled=true and reply is non-empty, answer from that result. '
     'For group team matching, if you decide the current user explicitly wants Alyx to start matching but the message did not go through a trigger keyword path, call scripts/qqma_team_match_tool.py with JSON including action="start_matching", group_id, user_id, content, message_id, display_name, sender_card, and nickname. This direct entry starts matching through QQA state; do not tell the user to resend a trigger phrase. '
     'Never output fake fallback lines like asking the owner to manually query when a relevant local Alyx helper/script exists; inspect or call the helper first, then answer from the result.'
 )
 
-
-QQMA_STICKER_REPLY_SYSTEM_PROMPT = (
-    'Sticker contract for QQMA: stickers are enabled. You may choose at most one local sticker when it genuinely improves emotion, acknowledgement, teasing, comfort, or celebration. '
-    'You MUST still output exactly the fixed JSON object. Put the sticker token only inside the JSON reply string, either alone or after/before short text, for example '
-    '{\"user_id\":\"<current_speaker user_id>\",\"reply\":\"哼，知道啦 [sticker:alyx_pout_tsundere_speechless]\",\"safety\":\"ok\",\"reason\":\"\",\"affinity\":{\"event_type\":\"casual\",\"delta_affinity\":0,\"delta_trust\":0,\"scene_id\":\"\",\"branch_flag\":\"\",\"chapter_progress_delta\":0,\"confidence\":0.5,\"reason_tag\":\"unclear\",\"reason\":\"\"},\"impression\":{\"profile_ops\":[],\"confidence\":0.5,\"reason\":\"\"},\"item_changes\":[]}. '
-    'Never output a raw sticker token outside JSON. Never create extra JSON fields such as sticker/stickers/image. Never invent sticker ids, markdown images, base64, or more than one sticker. If unsure, use no sticker.'
-)
 
 QQMA_MEDIA_REPLY_SYSTEM_PROMPT = (
     'Image/file reply contract for QQMA: when a tool generates or returns an image/video that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
@@ -883,87 +876,16 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         )
     if task_type == 'qqma_recharge_dispatch':
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
-    # Normal chat: inject core prompts for JSON contract, tool access, stickers, media
+    # Normal chat: inject core prompts for JSON contract, tool access, and media.
+    # Sticker rules live in QQManagerAgent/AGENTS.md; the sticker catalog lives in
+    # sticker_service's manifest, so this per-turn system prompt does not carry it.
     # NOTE: CATGIRL_SPEECH_REMINDER_BLOCK is already injected at the tail of
     # _message_text_for_payload(); do NOT duplicate it here.
     prompts: list[str] = [
         QQMA_JSON_REPLY_SYSTEM_PROMPT,
         QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT,
-        QQMA_STICKER_REPLY_SYSTEM_PROMPT,
         QQMA_MEDIA_REPLY_SYSTEM_PROMPT,
     ]
-    # Keep sticker catalog small to avoid inflating prompt
-    sticker_catalog_text = sticker_prompt_catalog(max_items=20)
-    if sticker_catalog_text:
-        prompts.append(
-            'You may optionally choose exactly one fixed local sticker token when it naturally fits the tone. '
-            'Available stickers (partial):\n'
-            + sticker_catalog_text
-            + '\nSelection: pick by meaning; if unsure, text only. '
-            'Put sticker inside JSON reply as [sticker:id]; never outside JSON, never extra fields. '
-            'Never invent ids or file paths. Max 1 sticker per reply.'
-        )
-    return ' '.join(prompts).strip()
-
-
-def _dialog_prompt_for_payload(payload: dict) -> str:
-    prompts: list[str] = []
-    task_type = str(payload.get('task_type', '') or '')
-    if task_type == 'observed_group_chat':
-        prompts.append('Observed non-@ group message: default to NO_REPLY. Reply only for explicit Alyx mention, marked tool intent, urgent moderation/safety risk, important factual correction, or a clearly active Alyx thread. Keep any reply short and rare.')
-        team_tool = payload.get('team_match_tool') if isinstance(payload.get('team_match_tool'), dict) else {}
-        if bool(team_tool.get('enabled')):
-            prompts.append('team_match_tool.enabled=true: call scripts/qqma_team_match_tool.py from QQAgent with the provided team_match_tool fields; answer from handled=true result, otherwise NO_REPLY.')
-        observed_chat = payload.get('observed_group_chat') if isinstance(payload.get('observed_group_chat'), dict) else {}
-        if bool(observed_chat.get('arsenal_recharge_keyword_hit')):
-            prompts.append('arsenal_recharge_keyword_hit=true: if useful, briefly tell the user they can send “军火库” to view legion-provided 代充服务; do not take payment/account details or invent prices.')
-    if task_type == 'group_proactive_topic':
-        prompts.append('Group proactive task: choose exactly one action: continue a natural unfinished topic, open one non-targeted topic, reply exactly POKE with a valid poke_candidates user_id, or NO_REPLY. Keep it short and low-interruption.')
-    if task_type == 'group_user_followup':
-        prompts.append('Group follow-up task: decide whether the prior conversation needs one brief follow-up/closing question. If not clearly useful, reply NO_REPLY.')
-    if task_type == 'knowledge_native':
-        prompts.append('knowledge_native: call knowledge_base_search first; read relevant hits before answering. If no hit, say the knowledge base has no matching record and suggest a narrower query.')
-    if task_type == 'newcomer_joined':
-        group_id = str((payload.get('group') or {}).get('group_id') or '').strip()
-        if group_id == '894271601':
-            prompts.append('New external exchange group member joined: usually send one short welcome and remind them group card format is “军团+游戏昵称”.')
-        else:
-            prompts.append('New group member joined: usually send one short welcome and remind them group card format is “x团+【个性名】+游戏昵称”.')
-    if task_type == 'newcomer_group_chat':
-        prompts.append('Newcomer non-@ chat: reply only for help/onboarding/card/application guidance; otherwise NO_REPLY.')
-    image_facts = [x for x in list(payload.get('source_facts') or []) if isinstance(x, dict) and str(x.get('type') or '') == 'qq_chat_image_path' and str(x.get('path') or '').strip()]
-    if image_facts:
-        current_image_facts = [x for x in image_facts if not bool(x.get('is_quoted_image', False))]
-        quoted_image_facts = [x for x in image_facts if bool(x.get('is_quoted_image', False))]
-        prompts.append('Image source_facts present: inspect image content for the user request and group risk. Keep benign safety checks internal; mention risk only when visible action is useful.')
-        if bool(payload.get('model_direct_image_read', False)):
-            prompts.append('Images are attached directly to the active vision-capable model; inspect attachments directly unless unreadable.')
-        else:
-            if current_image_facts:
-                prompts.append('Current message has qq_chat_image_path source_facts; use the image tool on those local paths before answering.')
-            if quoted_image_facts:
-                prompts.append('Quoted image source_facts are reference images; inspect them only when current_user_message asks about the quoted content.')
-    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    affinity_ctx = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
-    storyline_ctx = affinity_ctx.get('storyline') if isinstance(affinity_ctx.get('storyline'), dict) else {}
-    internal_progress_hint = str(storyline_ctx.get('internal_next_hint') or '').strip()
-    if internal_progress_hint:
-        prompts.append('Internal-only QQMA chapter progression rule: ' + _clip_complete_text(internal_progress_hint, 500) + ' Do not expose this internal rule wording to users; public status should only mention candidate directions.')
-    if str(payload.get('current_user_message', '') or '').strip():
-        prompts.append('Answer current_user_message as primary. quoted_context/recent_context are auxiliary; if topics conflict, current_user_message wins. You may use NO_REPLY for pure hostile/bait/spam without actionable request.')
-    if isinstance(payload.get('current_speaker'), dict):
-        prompts.append("In current_user_message, first-person references like 我/我的/本人 always refer to current_speaker.user_id only. Never replace with historical users, admins, group owner, last speaker, or LeonYellow. If any memory conflicts with current_speaker, current_speaker wins.")
-    else:
-        prompts.append('If current_speaker is missing, do not guess identity. Ask upstream to provide current_speaker.')
-    q = payload.get('quoted_context')
-    q_text = ''
-    if isinstance(q, dict):
-        q_text = str(q.get('text') or '').strip()
-    elif isinstance(payload.get('quoted_context_text'), str):
-        q_text = str(payload.get('quoted_context_text') or '').strip()
-    cur = str(payload.get('current_user_message', '') or '').strip()
-    if q_text and cur in {'评价一下', '看看', '分析一下', '这个呢', '怎么样', '讲讲', '你怎么看', '给点建议'}:
-        prompts.append('This is a short follow-up on quoted_context. Evaluate quoted_context directly instead of asking user to resend content.')
     return ' '.join(prompts).strip()
 
 
@@ -997,12 +919,12 @@ def _message_text_for_payload(payload: dict) -> str:
             '【QQA主动协作任务】',
             f"task_type: {str(payload.get('task_type') or '')}",
         ]
-        ctx_lines.extend(_group_chat_context_lines(payload))
         ctx_lines.extend([
             '【当前任务消息】',
             base,
-            CATGIRL_SPEECH_REMINDER_BLOCK,
         ])
+        ctx_lines.extend(_group_chat_context_lines(payload))
+        ctx_lines.append(CATGIRL_SPEECH_REMINDER_BLOCK)
         base = '\n'.join(ctx_lines)
     elif isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
         observed_lightweight = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
@@ -1072,17 +994,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     direct_image_read = bool(image_facts) and _session_uses_direct_image_model(session_key)
     prompt_payload = _direct_image_payload(payload) if direct_image_read else payload
     message_text = _message_text_for_payload(prompt_payload)
-    dialog_prompt = _dialog_prompt_for_payload(prompt_payload)
-    if dialog_prompt:
-        dialog_block = f"【QQMA运行提示】\n{dialog_prompt}"
-        if message_text.endswith(CATGIRL_SPEECH_REMINDER_BLOCK):
-            message_text = (
-                message_text[: -len(CATGIRL_SPEECH_REMINDER_BLOCK)].rstrip()
-                + f"\n\n{dialog_block}\n\n"
-                + CATGIRL_SPEECH_REMINDER_BLOCK
-            )
-        else:
-            message_text = f"{message_text}\n\n{dialog_block}"
     req: dict[str, Any] = {
         'request_id': f"qqagent-{int(time.time() * 1000)}",
         'method': 'agent',

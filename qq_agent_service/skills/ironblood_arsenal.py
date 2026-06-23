@@ -15,7 +15,6 @@ from qq_agent_service.app.time_service import beijing_iso
 from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
 from qq_agent_service.skills import help_command, merit_system
 
-TRIGGER_WORDS = ('铁血军火库', '军火库', '代充', '下单', '充值', '当红爆款', '优惠', '资源', '坦克', '金币', '高级账号', '集装箱', '限时礼包', '功勋充值')
 MERIT_RECHARGE_CNY_OPTIONS = (5, 10, 20, 50, 100)
 GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', *GIFTCARD_COMMANDS)
@@ -56,7 +55,7 @@ def private_main_menu_reply() -> str:
         '3. WOTB战绩查询\n'
         '4. 兑换军团礼品码\n'
         '5. 猫猫士多店\n'
-        '6. 铁血军火库\n'
+        '6. 军火库代充\n'
         '7. 基础指令\n\n'
         '🎮【军团小游戏】\n'
         '8. 铁血农场\n'
@@ -87,6 +86,14 @@ def arsenal_menu_reply() -> str:
 
 def _group_safety_reply() -> str:
     return '铁血军火库涉及付款和账号信息，为保护安全，只支持私聊 Alyx 办理喵。\n请私聊发送任意消息打开军团助手主菜单。'
+
+
+def _is_group_safety_command(text: str) -> bool:
+    if text in {'功勋充值', '充值功勋', '我的订单', '查看我的订单'}:
+        return True
+    if text in {'我已付款', '付款', '取消订单', '查看订单', '军火库订单'}:
+        return True
+    return bool(re.match(r'^(确认收款|开始处理|完成订单|驳回付款|清除凭据)\s+\S+', text))
 
 
 def _help_reply() -> str:
@@ -165,9 +172,10 @@ def _product_title(product: dict[str, Any]) -> str:
 def _product_menu(category: str) -> str:
     rows = arsenal_catalog.list_products(category)
     label = arsenal_catalog.category_label(category)
+    title = f'【{label}】' if category == 'gold' else f'【{label}商品】'
     if not rows:
-        return f'【{label}商品】\n当前没有可售商品。\n0. 返回'
-    lines = [f'【{label}商品】']
+        return f'{title}\n当前没有可售商品。\n0. 返回'
+    lines = [title]
     current_group = ''
     for idx, product in enumerate(rows, start=1):
         if category == 'gold':
@@ -179,7 +187,7 @@ def _product_menu(category: str) -> str:
         lines.append(f"{idx}. {_product_title(product)}｜{price}")
     if category == 'gold':
         lines.append('')
-        lines.append('提示：金币商品首次购买可能触发游戏内双倍活动，具体以游戏内结算为准。')
+        lines.append('提示：金币/金券首次购买可能触发游戏内双倍活动，具体以游戏内结算为准。')
     lines.append('0. 返回')
     lines.append('')
     lines.append('回复数字选择商品。')
@@ -207,6 +215,8 @@ def _shop_front_entry_section(entry: dict[str, Any], product: dict[str, Any] | N
     if entry_type == 'product' and product:
         return _shop_front_product_section(product)
     if entry_type == 'series':
+        if str(entry.get('series_key') or '').strip() == 'fortune_machine':
+            return 'pass_bundle'
         return 'tank_container'
     return 'gold_other'
 
@@ -996,7 +1006,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             return {'handled': True, 'reply': _shop_front_menu(), 'action': 'arsenal_shop_front'}
         if text == '商品分类':
             return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
-        if text == '金币商品':
+        if text in {'金币商品', '金币/金券'}:
             return _shop_front_series_reply(user_id, 'gold', 'arsenal_shop_series')
         if text in {'功勋充值', '充值功勋'}:
             _set_session(user_id, 'merit_recharge')
@@ -1010,7 +1020,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             return None
         return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
     if step == 'shop_front':
-        if text == '金币商品':
+        if text in {'金币商品', '金币/金券'}:
             return _shop_front_series_reply(user_id, 'gold', 'arsenal_shop_series')
         entry = arsenal_catalog.shop_front_entry_by_slot(text)
         if not entry:
@@ -1172,7 +1182,7 @@ def _handle_group_session(text: str, ctx: dict[str, Any], user_id: str, session:
         if text == '1':
             _set_session(user_id, 'shop_front')
             return {'handled': True, 'reply': _shop_front_menu(), 'action': 'arsenal_group_shop_front'}
-        if text == '金币商品':
+        if text in {'金币商品', '金币/金券'}:
             return _shop_front_series_reply(user_id, 'gold', 'arsenal_group_shop_series')
         if text in {'功勋充值', '充值功勋'}:
             return {'handled': True, 'reply': _group_safety_reply(), 'action': 'arsenal_group_safety'}
@@ -1182,7 +1192,7 @@ def _handle_group_session(text: str, ctx: dict[str, Any], user_id: str, session:
             return {'handled': True, 'reply': _help_reply(), 'action': 'arsenal_group_help'}
         return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_group_menu'}
     if step == 'shop_front':
-        if text == '金币商品':
+        if text in {'金币商品', '金币/金券'}:
             return _shop_front_series_reply(user_id, 'gold', 'arsenal_group_shop_series')
         entry = arsenal_catalog.shop_front_entry_by_slot(text)
         if not entry:
@@ -1309,13 +1319,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         if text in {'查看商品', '军火库商品'}:
             _set_session(user_id, 'shop_front')
             return {'handled': True, 'reply': _shop_front_menu(), 'action': 'arsenal_group_shop_front'}
-        if text == '金币商品':
+        if text in {'金币商品', '金币/金券'}:
             return _shop_front_series_reply(user_id, 'gold', 'arsenal_group_shop_series')
         if text in {'订单帮助', '军火库帮助'}:
             return {'handled': True, 'reply': _help_reply(), 'action': 'arsenal_group_help'}
-        if text in {'功勋充值', '充值功勋', '我的订单', '查看我的订单', '代充', '充值'}:
-            return {'handled': True, 'reply': _group_safety_reply(), 'action': 'arsenal_group_safety'}
-        if any(word in text for word in ('代充', '下单', '我已付款', '付款', '取消订单', '查看订单', '军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '清除凭据')):
+        if _is_group_safety_command(text):
             return {'handled': True, 'reply': _group_safety_reply(), 'action': 'arsenal_group_safety'}
         return None
     master = _handle_master(text, ctx, user_id)
@@ -1343,7 +1351,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if text in {'当红爆款'}:
         _set_session(user_id, 'product', category='hot')
         return {'handled': True, 'reply': _product_menu('hot'), 'action': 'arsenal_products'}
-    if text == '金币商品':
+    if text in {'金币商品', '金币/金券'}:
         return _shop_front_series_reply(user_id, 'gold', 'arsenal_shop_series')
     if text in {'查看商品', '军火库商品'}:
         _set_session(user_id, 'shop_front')

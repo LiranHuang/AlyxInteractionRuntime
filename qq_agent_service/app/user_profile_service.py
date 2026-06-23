@@ -340,6 +340,20 @@ PROFILE_ITEM_CATEGORY_ORDER = {
     'general': 40,
 }
 
+PROFILE_ITEM_DISPLAY_CATEGORY_ORDER = {
+    'identity': 100,
+    'relationship_fact': 95,
+    'communication_preference': 90,
+    'engineering_preference': 85,
+    'ops_rule': 80,
+    'historical_event': 70,
+    'technical_interest': 60,
+    'interest': 55,
+    'long_term_preference': 45,
+    'general': 40,
+    'tag_index': 25,
+}
+
 
 def _profile_item_category(raw: str) -> str:
     value = _sanitize_impression_text(raw, 40).lower()
@@ -683,6 +697,20 @@ def _rank_profile_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _rank_profile_items_for_display(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        [x for x in items if isinstance(x, dict) and str(x.get('status') or 'active') == 'active' and str(x.get('text') or '').strip()],
+        key=lambda row: (
+            PROFILE_ITEM_DISPLAY_CATEGORY_ORDER.get(_profile_item_category(str(row.get('category') or 'general')), 40),
+            int(row.get('importance', 0) or 0),
+            float(row.get('confidence', 0) or 0),
+            int(row.get('evidence_count', 0) or 0),
+            str(row.get('updated_at') or ''),
+        ),
+        reverse=True,
+    )
+
+
 def maintain_profile_items(profile: dict[str, Any], *, force: bool = False, now: str | None = None) -> dict[str, Any]:
     """Low-frequency deterministic profile maintainer.
 
@@ -773,7 +801,7 @@ PROFILE_ITEM_CATEGORY_PROMPT_LIMITS = {
 
 
 def profile_item_prompt_lines(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT) -> list[str]:
-    ranked = _rank_profile_items(items)
+    ranked = _rank_profile_items_for_display(items)
     speech_values: list[str] = []
     polarity_grouped: dict[str, list[str]] = {'neutral': [], 'positive': [], 'negative': []}
     seen: set[str] = set()
@@ -876,7 +904,14 @@ def _profile_item_status_impressions(profile: dict[str, Any]) -> list[str]:
 
     impressions: list[str] = []
     for polarity, label in (('neutral', '中性'), ('positive', '正面'), ('negative', '负面')):
-        ranked = sorted(buckets.get(polarity) or [], key=status_rank, reverse=True)
+        ranked = sorted(
+            buckets.get(polarity) or [],
+            key=lambda item: (
+                PROFILE_ITEM_DISPLAY_CATEGORY_ORDER.get(_profile_item_category(str(item.get('category') or 'general')), 40),
+                *status_rank(item),
+            ),
+            reverse=True,
+        )
         if not ranked:
             impressions.append(f'{label}：暂无')
             continue

@@ -125,6 +125,24 @@ def test_group_message_at_other_user_stays_observed_not_acl():
     assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
+def test_current_message_preserves_non_bot_mentions_for_qqma():
+    segments = [
+        {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+        {'type': 'text', 'data': {'text': ' 帮我问问 '}},
+        {'type': 'at', 'data': {'qq': '123456789', 'name': '目标用户'}},
+        {'type': 'text', 'data': {'text': ' 今天来不来'}},
+    ]
+    text = router._text_with_non_bot_at_mentions(
+        '@Alyx 帮我问问 @目标用户 今天来不来',
+        segments,
+        '2267236706',
+    )
+
+    assert '@目标用户' in text, text
+    assert '@Alyx' not in text, text
+    assert '帮我问问' in text and '今天来不来' in text, text
+
+
 
 def test_observed_non_at_short_text_is_tick_owned():
     calls: list[dict] = []
@@ -598,10 +616,9 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
         Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
         Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
-        Patch(main, 'is_arsenal_recharge_keyword_message', lambda *args, **kwargs: False),
         Patch(main, '_queue_observed_non_at_group_message', fake_queue),
     ]
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8]:
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
         response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
             'post_type': 'message',
             'message_type': 'group',
@@ -620,6 +637,103 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
     assert capture_calls and capture_calls[0]['group_id'] == '1072756612'
     assert capture_calls[0]['media'] == {'images': [], 'audio': [], 'files': []}
     assert queue_calls and queue_calls[0]['kwargs']['group_memory_recorded'] is True
+
+
+def test_main_group_target_user_image_is_recalled_before_downstream_routes():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_image_recall_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    delete_calls: list[str] = []
+
+    class FakeNapCat:
+        def delete_msg(self, message_id):
+            delete_calls.append(str(message_id))
+            return {'ok': True, 'status_code': 200}
+
+    patches = [
+        Patch(main, 'audit', lambda *args, **kwargs: None),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'staging_outbound_dry_run', lambda: False),
+        Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: (_ for _ in ()).throw(AssertionError('spam guard should not run after target image recall'))),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('group memory should not run after target image recall'))),
+        Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('observed queue should not run after target image recall'))),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 111840729,
+            'user_id': 2742375406,
+            'self_id': 2267236706,
+            'message_id': 2742375406001,
+            'message_format': 'array',
+            'raw_message': '[图片]',
+            'message': [{'type': 'image', 'data': {'url': 'https://example.invalid/image.jpg'}}],
+            'sender': {'nickname': 'Target', 'card': 'TargetCard', 'role': 'member'},
+        })
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload.get('reason') == 'main_group_target_image_recall'
+    assert payload.get('target_image_recall', {}).get('ok') is True
+    assert delete_calls == ['2742375406001']
+
+
+def test_main_group_target_user_text_is_not_recalled():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_text_no_recall_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    delete_calls: list[str] = []
+    queue_calls: list[dict] = []
+
+    class FakeNapCat:
+        def delete_msg(self, message_id):
+            delete_calls.append(str(message_id))
+            return {'ok': True, 'status_code': 200}
+
+    patches = [
+        Patch(main, 'audit', lambda *args, **kwargs: None),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'staging_outbound_dry_run', lambda: False),
+        Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
+        Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: queue_calls.append({'args': args, 'kwargs': kwargs}) or True),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 111840729,
+            'user_id': 2742375406,
+            'self_id': 2267236706,
+            'message_id': 2742375406002,
+            'message_format': 'array',
+            'raw_message': '这是一条普通文字消息',
+            'message': [{'type': 'text', 'data': {'text': '这是一条普通文字消息'}}],
+            'sender': {'nickname': 'Target', 'card': 'TargetCard', 'role': 'member'},
+        })
+
+    assert response.status_code == 200, response.text
+    assert response.json().get('reason') == 'observed_non_at_qqma'
+    assert delete_calls == []
+    assert queue_calls
 
 
 def test_napcat_at_bot_message_is_not_queued_as_observed_non_at():
@@ -1035,14 +1149,14 @@ def test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction():
     assert payload['observed_group_chat']['team_match_keyword_hit'] is True
     assert payload['team_match_tool']['enabled'] is True
     assert payload['team_match_tool']['tool_script'].endswith('scripts/qqma_team_match_tool.py')
-    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
-    assert 'MUST call the Alyx team-match helper script' in prompt
-    assert 'python3 scripts/qqma_team_match_tool.py' in prompt
+    req = openclaw_persistent_backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    assert '【QQMA运行提示】' not in req['message']
+    assert 'extra_system_prompt' in req
     assert any(e.get('event_type') == 'team_match_keyword_forwarded_to_qqma' for e in events)
     assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
-def test_arsenal_recharge_keyword_short_text_forwards_to_qqma_with_arsenal_hint():
+def test_arsenal_recharge_keyword_short_text_stays_tick_owned():
     calls: list[dict] = []
     patches = _base_patches(calls)
     with contextlib.ExitStack() as stack:
@@ -1053,16 +1167,11 @@ def test_arsenal_recharge_keyword_short_text_forwards_to_qqma_with_arsenal_hint(
             message_id='observed-recharge-keyword', display_name='Leon', raw_text='充值',
         )
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    payload = calls[0]['payload']
-    assert payload['task_type'] == 'observed_group_chat'
-    assert payload['observed_group_chat']['arsenal_recharge_keyword_hit'] is True
-    assert '军火库' in payload['observed_group_chat']['arsenal_recharge_hint']
-    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
-    assert 'send “军火库”' in prompt
-    assert '代充服务' in prompt
-    assert any(e.get('event_type') == 'arsenal_recharge_keyword_forwarded_to_qqma' for e in events)
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert calls == []
+    skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
+    assert skipped['payload']['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
+    assert not any(e.get('event_type') == 'arsenal_recharge_keyword_forwarded_to_qqma' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 
 def test_qqma_prompt_knows_arsenal_auto_recharge_capability():
@@ -1113,7 +1222,7 @@ def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record(
     assert queued_event['team_match_keyword_hit'] is True
 
 
-def test_napcat_arsenal_recharge_keyword_short_text_queues_even_without_memory_record():
+def test_napcat_arsenal_recharge_keyword_short_text_stays_tick_owned_without_memory_record():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_recharge_keyword_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1145,11 +1254,11 @@ def test_napcat_arsenal_recharge_keyword_short_text_queues_even_without_memory_r
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
-    assert queued is True
-    assert len(started) == 1
-    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
-    assert queued_event['reason'] == 'arsenal_recharge_keyword'
-    assert queued_event['arsenal_recharge_keyword_hit'] is True
+    assert queued is False
+    assert started == []
+    skipped = next(payload for name, payload in events if name == 'non_at_group_observed_queue_skipped_tick_owned')
+    assert skipped['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
+    assert not any(name == 'non_at_group_observed_queued' for name, _payload in events)
 
 
 if __name__ == '__main__':
@@ -1157,6 +1266,7 @@ if __name__ == '__main__':
     test_group_non_at_text_is_tick_owned_and_not_submitted_to_qqma()
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_group_message_at_other_user_stays_observed_not_acl()
+    test_current_message_preserves_non_bot_mentions_for_qqma()
     test_observed_non_at_short_text_is_tick_owned()
     test_observed_non_at_plain_at_mentions_are_tick_owned()
     test_observed_non_at_skips_chat_gate_identity_but_regular_group_keeps_it()
@@ -1183,8 +1293,8 @@ if __name__ == '__main__':
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_skips_ordinary_text_before_memory_gate()
     test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()
-    test_arsenal_recharge_keyword_short_text_forwards_to_qqma_with_arsenal_hint()
+    test_arsenal_recharge_keyword_short_text_stays_tick_owned()
     test_passive_game_troubleshooting_statement_is_tick_owned()
     test_napcat_team_match_keyword_short_text_queues_even_without_memory_record()
-    test_napcat_arsenal_recharge_keyword_short_text_queues_even_without_memory_record()
+    test_napcat_arsenal_recharge_keyword_short_text_stays_tick_owned_without_memory_record()
     print('OK: observed non-at QQMA forwarding verified')

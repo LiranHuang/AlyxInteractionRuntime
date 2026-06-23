@@ -49,6 +49,46 @@ def _save_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
+def _store_pending_card_update(
+    *,
+    group_id: str,
+    user_id: str,
+    division: str,
+    game_id: str,
+    comment: str,
+    parsed: dict[str, Any],
+    flag: str,
+    status: str,
+    audit,
+) -> dict[str, Any] | None:
+    clean_division = str(division or '').strip()
+    clean_game_id = str(game_id or '').strip()
+    card = f'{clean_division} {clean_game_id}'.strip()
+    if not clean_game_id:
+        _log(audit, 'join_request_review_pending_card_skipped', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'reason': 'missing_game_id', 'status': status})
+        return None
+    pending = _load_json(PENDING_CARD_PATH, {})
+    pending = pending if isinstance(pending, dict) else {}
+    key = f'{group_id}:{user_id}'
+    item = {
+        'group_id': group_id,
+        'user_id': user_id,
+        'division': clean_division,
+        'game_id': clean_game_id,
+        'card': card,
+        'raw_comment': comment[:300],
+        'answer_text': str(parsed.get('answer_text') or '')[:300],
+        'created_at': datetime.utcnow().isoformat(),
+        'expires_at': datetime.utcnow().timestamp() + 86400,
+        'flag': flag,
+        'status': status,
+    }
+    pending[key] = item
+    _save_json(PENDING_CARD_PATH, pending)
+    _log(audit, 'join_request_review_pending_card_created', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'card': card, 'status': status})
+    return item
+
+
 def _append_history(payload: dict[str, Any]) -> None:
     HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     with HISTORY_PATH.open('a', encoding='utf-8') as f:
@@ -132,15 +172,15 @@ def _normalize_division_or_clan_hint(token: str) -> str:
         return ''
     compact = raw.upper().replace('_', '-').replace(' ', '')
     compact = compact.replace('—', '-').replace('–', '-')
-    if re.fullmatch(r'HHC[ABCKLMV]', compact):
+    if re.fullmatch(r'HHC[A-Z]', compact):
         return f'HHC-{compact[-1]}'
-    if re.fullmatch(r'HHV[ABCKLMV]', compact):
+    if re.fullmatch(r'HHV[A-Z]', compact):
         return f'HHV-{compact[-1]}'
     if compact in {'HHC总部', '总部'}:
         return 'HHC总部' if compact == 'HHC总部' else '总部'
-    if re.fullmatch(r'[ABCKLMV]团', compact):
+    if re.fullmatch(r'[A-Z]团', compact):
         return compact
-    if compact in {'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}:
+    if compact == 'HCSR' or re.fullmatch(r'HHC-[A-Z0-9]+', compact):
         return compact
     return raw.strip()
 
@@ -162,7 +202,8 @@ def _is_division_like_candidate(token: str, managed_tags: set[str], tag_to_div: 
     norm = _normalize_division_or_clan_hint(raw).upper()
     if norm in managed_tags or norm in tag_to_div:
         return True
-    return norm in {'HHC总部', '总部', 'A团', 'B团', 'C团', 'K团', 'L团', 'M团', 'V团'}
+    division_names = {str(value or '').strip().upper() for value in tag_to_div.values() if str(value or '').strip()}
+    return norm in division_names or norm in {'HHC总部', '总部'}
 
 
 def _extract_game_id_candidates_from_join_answer(answer_text: str) -> list[str]:
@@ -720,6 +761,17 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
 
     if final_decision != 'auto_approve':
         _log(audit, 'join_request_final_decision_manual_review', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'final_decision': 'manual_review', 'final_reason': final_reason})
+        pending_card = _store_pending_card_update(
+            group_id=group_id,
+            user_id=user_id,
+            division=division,
+            game_id=game_id,
+            comment=comment,
+            parsed=parsed,
+            flag=flag,
+            status='manual_review',
+            audit=audit,
+        )
         qqma_review_for_notice = dict(qqma_review) if isinstance(qqma_review, dict) else {}
         notice = _notify_qqma_manual_review(
             audit=audit,
@@ -745,6 +797,7 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
             'group_id': group_id, 'user_id': user_id, 'status': 'manual_review', 'is_core_strict_group': is_core,
             'raw_comment': comment[:300],
             'answer_text': str(parsed.get('answer_text') or '')[:300],
+            'pending_card_created': bool(pending_card),
             'qqma_review': qqma_conclusion,
             'final_decision': 'manual_review',
             'final_reason': final_reason,
@@ -776,28 +829,24 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
         _save_json(PROCESSED_PATH, processed)
         return {'accepted': True, 'handled': True, 'status': 'failed'}
 
-    pending = _load_json(PENDING_CARD_PATH, {})
-    pending = pending if isinstance(pending, dict) else {}
-    key = f'{group_id}:{user_id}'
-    pending[key] = {
-        'group_id': group_id,
-        'user_id': user_id,
-        'division': division,
-        'game_id': game_id,
-        'card': f'{division} {game_id}'.strip(),
-        'raw_comment': comment[:300],
-        'answer_text': str(parsed.get('answer_text') or '')[:300],
-        'created_at': datetime.utcnow().isoformat(),
-        'expires_at': datetime.utcnow().timestamp() + 86400,
-        'flag': flag,
-    }
-    _save_json(PENDING_CARD_PATH, pending)
+    pending_card = _store_pending_card_update(
+        group_id=group_id,
+        user_id=user_id,
+        division=division,
+        game_id=game_id,
+        comment=comment,
+        parsed=parsed,
+        flag=flag,
+        status='approved',
+        audit=audit,
+    )
 
     processed = processed if isinstance(processed, dict) else {}
     processed[flag] = {
         'group_id': group_id, 'user_id': user_id, 'division': division, 'game_id': game_id, 'status': 'approved', 'approved_at': datetime.utcnow().isoformat(),
         'raw_comment': comment[:300],
         'answer_text': str(parsed.get('answer_text') or '')[:300],
+        'pending_card_created': bool(pending_card),
         'qqma_review': {
             'called': bool(cfg.get('qqma_assist_enabled', True)),
             'suggested_decision': q_decision,
@@ -813,5 +862,4 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
     _save_json(PROCESSED_PATH, processed)
     _append_history({'event': 'approved', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'division': division, 'game_id': game_id, 'final_reason': final_reason})
     _log(audit, 'join_request_review_approved', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-    _log(audit, 'join_request_review_pending_card_created', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'card': f'{division} {game_id}'.strip()})
     return {'accepted': True, 'handled': True, 'status': 'approved'}

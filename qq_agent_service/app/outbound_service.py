@@ -26,6 +26,8 @@ _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
+INLINE_QQ_AT_RE = re.compile(r'(?<!\S)@([1-9]\d{4,11})(?=\s|$)')
+CQ_QQ_AT_RE = re.compile(r'\[CQ:at\s*,\s*qq=([1-9]\d{4,11})\s*\]', re.IGNORECASE)
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
 )
@@ -340,6 +342,35 @@ def _resolve_mentions(context: dict[str, Any] | None, mention_user_ids: list[str
     return out
 
 
+def _append_text_with_group_at_directives(
+    segments: list[dict[str, Any]],
+    text: str,
+    seen_mentions: set[str],
+) -> list[str]:
+    value = str(text or '')
+    text_mentions: list[str] = []
+    pos = 0
+    matches = sorted(
+        list(CQ_QQ_AT_RE.finditer(value)) + list(INLINE_QQ_AT_RE.finditer(value)),
+        key=lambda m: m.start(),
+    )
+    for match in matches:
+        if match.start() < pos:
+            continue
+        if match.start() > pos:
+            segments.append({'type': 'text', 'data': {'text': value[pos:match.start()]}})
+        uid = str(match.group(1) or '').strip()
+        if uid and uid not in seen_mentions:
+            segments.append({'type': 'at', 'data': {'qq': uid}})
+            seen_mentions.add(uid)
+        if uid and uid not in text_mentions:
+            text_mentions.append(uid)
+        pos = match.end()
+    if pos < len(value):
+        segments.append({'type': 'text', 'data': {'text': value[pos:]}})
+    return text_mentions
+
+
 def _elapsed_since_ingress_ms(context: dict[str, Any] | None) -> int | None:
     ctx = context or {}
     try:
@@ -519,7 +550,10 @@ def _affinity_level_for_reply(*, target_id: str = '', is_group: bool = False, co
 
 def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any] | None = None, mention_user_ids: list[str] | None = None, mention_sender: bool = False, target_id: str = '', is_group: bool = False) -> list[dict[str, Any]]:
     segments: list[dict[str, Any]] = []
-    for uid in _resolve_mentions(context, mention_user_ids, mention_sender):
+    resolved_mentions = _resolve_mentions(context, mention_user_ids, mention_sender)
+    seen_mentions = set(resolved_mentions)
+    text_mentions: list[str] = []
+    for uid in resolved_mentions:
         segments.append({'type': 'at', 'data': {'qq': str(uid)}})
         segments.append({'type': 'text', 'data': {'text': ' '}})
     sticker_count = 0
@@ -534,9 +568,14 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
         else:
             value = str(part.get('text') or '')
             if value:
-                segments.append({'type': 'text', 'data': {'text': value}})
+                if is_group:
+                    for uid in _append_text_with_group_at_directives(segments, value, seen_mentions):
+                        if uid not in text_mentions:
+                            text_mentions.append(uid)
+                else:
+                    segments.append({'type': 'text', 'data': {'text': value}})
                 text_count += 1
-    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20], affinity_level=affinity_level)
+    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20], affinity_level=affinity_level, text_mention_user_ids=text_mentions[:8])
     return segments
 
 
@@ -578,6 +617,17 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
+        if allow_caption and (mention_user_ids or mention_sender):
+            prefix_segments = build_reply_segments(
+                '',
+                source=source or 'group_media_reply_mixed',
+                context=context,
+                mention_user_ids=mention_user_ids,
+                mention_sender=mention_sender,
+                target_id=str(group_id or ''),
+                is_group=True,
+            )
+            segments = prefix_segments + segments
         result = send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
         if bool(result.get('success')):
             _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=True)
@@ -789,19 +839,21 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120), recall_attempted=False)
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
     segments: list[dict[str, Any]] = []
+    seen_mentions = set(resolved_mentions)
     for uid in resolved_mentions:
         segments.append({'type': 'at', 'data': {'qq': str(uid)}})
         segments.append({'type': 'text', 'data': {'text': ' '}})
+    text_mentions: list[str] = []
     if prepared:
-        segments.append({'type': 'text', 'data': {'text': prepared}})
-    use_segments = len(resolved_mentions) > 0
+        text_mentions = _append_text_with_group_at_directives(segments, prepared, seen_mentions)
+    use_segments = len(resolved_mentions) > 0 or len(text_mentions) > 0
     quote_id = _quote_message_id_from_context(context)
     if quote_id and not use_segments:
         use_segments = True
     elapsed_since_ingress_ms = _elapsed_since_ingress_ms(context)
     if use_segments:
         segments = _prepend_quote_segment_if_needed(segments, context)
-        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120), quote_message_id=quote_id, inbound_message_id=str((context or {}).get('inbound_message_id') or ''), non_at_handler=str((context or {}).get('non_at_handler') or ''), elapsed_since_ingress_ms=elapsed_since_ingress_ms, handler_elapsed_ms=int((context or {}).get('_handler_elapsed_ms') or 0))
+        audit('outbound_segments_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], text_mention_user_ids=text_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120), quote_message_id=quote_id, inbound_message_id=str((context or {}).get('inbound_message_id') or ''), non_at_handler=str((context or {}).get('non_at_handler') or ''), elapsed_since_ingress_ms=elapsed_since_ingress_ms, handler_elapsed_ms=int((context or {}).get('_handler_elapsed_ms') or 0))
     else:
         audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), non_at_handler=str((context or {}).get('non_at_handler') or ''), elapsed_since_ingress_ms=elapsed_since_ingress_ms, handler_elapsed_ms=int((context or {}).get('_handler_elapsed_ms') or 0))
     outbound_started_at = time.time()
@@ -814,7 +866,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
-        _write_group_outbound_memory(group_id, prepared, body=body, source=source, context=context)
+        _write_group_outbound_memory(group_id, _segments_text(segments) if use_segments else prepared, body=body, source=source, context=context)
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return payload

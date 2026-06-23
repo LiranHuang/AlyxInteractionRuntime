@@ -235,14 +235,13 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
     poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
     message = (
-        'QQA 主动找话题 tick：请阅读近期群上下文，判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话。'
-        '本任务只允许使用 30 分钟内的群消息；超过 30 分钟的上下文不会由 QQA 发送给你。'
-        '如果选择继续某个 user_id 的发言，回复 JSON 的 user_id 必须填该 QQ user_id，运行层会引用该用户最新群消息发送，不会 @ 用户；'
-        '如果是自己新开一个不针对特定用户的话题，user_id 留空。'
-        '按当前群聊上下文选择最自然的一个动作；接旧话题或开新话题自然合适时优先做话题动作，在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择。若选择 poke，只能从 poke_candidates 里选一个 user_id，固定 JSON 的 user_id 填该用户，reply 必须精确写 POKE；运行层只发送 NapCat 拍一拍，不发送文字。'
-        'preferred_poke_user_id 只是在已经决定 POKE 后的候选人建议，最后发言用户权重更高；如果没有明显理由换人，可使用它，但其他 poke_candidates 仍可选。'
+        'QQA 主动找话题 tick：仅基于 30 分钟内的群消息/上下文选择一个动作。'
+        '一级三选一：话题动作 / POKE / NO_REPLY。'
+        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id（运行层引用该用户最新群消息发送，不会 @ 用户）；开新话题 user_id 留空。'
+        '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE，运行层只发送 NapCat 拍一拍。'
+        'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
         f'action_weights: {json.dumps(PROACTIVE_TOPIC_ACTION_WEIGHTS, ensure_ascii=False, sort_keys=True)}。'
-        '每次只能选择一个动作：接旧话题、开新话题、POKE、NO_REPLY，不能同时做多个。没有合适话题且随机选择 NO_REPLY、没有可拍一拍候选、或群里气氛不需要 Alyx 插话时，reply 必须是 NO_REPLY。'
+        '每次只能选择一个动作；无合适插话、无可拍候选、或选择静默时，reply 必须是 NO_REPLY。'
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
     )
@@ -256,13 +255,13 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
         'group_proactive_topic': {
-            'decision_mode': 'reply_poke_or_silent',
+            'decision_mode': 'topic_poke_or_silent_then_topic_subtype',
             'allowed_actions': ['continue_topic', 'new_topic', 'poke', 'no_reply'],
             'action_weights': dict(PROACTIVE_TOPIC_ACTION_WEIGHTS),
             'poke_candidates': poke_candidates,
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
-            'poke_rule': 'choose the most natural single action from context; when no continue_topic or new_topic action fits, randomly choose between POKE and NO_REPLY; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only NapCat send_poke, no text',
+            'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only NapCat send_poke, no text',
             'quote_rule': 'when replying to a user-specific prior message, set JSON user_id to that QQ user_id so QQA can quote that user latest group message without an at segment',
             'silence_token': 'NO_REPLY',
         },
@@ -288,6 +287,7 @@ def _followup_payload(item: dict[str, Any], recent_ctx: dict[str, Any]) -> dict[
     message = (
         'QQA 180 秒跟进检查：该用户刚刚通过主路径和 Alyx 对话，之后 180 秒内没有继续说话。'
         '请结合该用户最后一条发言、近期群上下文和用户画像判断是否需要追问/补一句。'
+        '用户明显吐槽 Alyx 或攻击 Alyx 时必须回复。'
         '如果需要，回复必须面向该用户，运行层会强制 @ 该用户；如果不需要，reply 必须是 NO_REPLY。'
         f'\n\n目标 user_id: {user_id}'
         f'\n该用户最后一条发言: {current_text}'

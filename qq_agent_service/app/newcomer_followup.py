@@ -157,13 +157,13 @@ def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', j
         card_hint = '军团+游戏昵称'
         content = (
             f'系统通知：新成员 @{uid} 刚加入外部群 {gid}。'
-            f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“{card_hint}”，并告诉新人如果已正式进团，再按图中二维码提示加入主群；不要在外部群明文暴露主群群号或额外转述二维码信息，并邀请新人有问题直接说。'
+            f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，语气可爱亲切，可以轻量使用“喵～”“哦”等语气词，简短欢迎、提醒修改群名片为“{card_hint}”，告诉新人如果已正式进团就按图中二维码提示申请主群，并补一句“需要氪金可以私聊我哦”；不要解释群号展示规则，不要额外转述二维码信息，并邀请新人有问题直接说。'
         )
     else:
         card_hint = 'x团+【个性名】+游戏昵称'
         content = (
             f'系统通知：新成员 @{uid} 刚加入群 {gid}。'
-            f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“{card_hint}”，并邀请新人有问题直接说。'
+            f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“{card_hint}”，补一句“需要氪金可以私聊我哦”，并邀请新人有问题直接说。'
         )
     if welcome_text:
         content += f'\nQQA已经发送的欢迎语：{welcome_text}'

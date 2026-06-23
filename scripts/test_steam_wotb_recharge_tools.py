@@ -2200,7 +2200,7 @@ def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
             worker._run_windows_login = fake_login
             worker._wait_for_post_login_observation = fake_post_login
 
-            result = worker.run("ARM202606040001", "534612161", command_timeout_seconds=1)
+            result = worker.run("ARM202606040001", "534612161")
         finally:
             worker._artifact_paths = original_artifact_paths
             worker.arsenal_orders.create_qqma_recharge_dispatch = original_dispatch

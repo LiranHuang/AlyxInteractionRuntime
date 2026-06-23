@@ -92,8 +92,9 @@ def test_user_followup_submits_after_180s_and_mentions_target() -> None:
     assert payload['reply_delivery']['mention_user_ids'] == ['534612161']
     assert payload['reply_delivery']['mention_sender'] is True
     assert scheduler.USER_FOLLOWUP_SECONDS == 180
-    assert '180 秒后发起的跟进判断任务' in openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
-    assert '60 秒后发起的跟进判断任务' not in openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
+    assert 'QQA 180 秒跟进检查' in payload['current_user_message']
+    assert '用户明显吐槽 Alyx 或攻击 Alyx 时必须回复' in payload['current_user_message']
+    assert '60 秒后发起的跟进判断任务' not in payload['current_user_message']
     message_text = openclaw_persistent_backend._message_text_for_payload(payload)
     assert '【当前用户消息】' in message_text
     assert message_text.count('【猫娘发言提醒】') == 1
@@ -224,8 +225,16 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert sorted(payload['group_proactive_topic']['poke_candidates']) == ['1001', '1002']
     assert payload['group_proactive_topic']['latest_poke_user_id'] == '1002'
     assert payload['group_proactive_topic']['preferred_poke_user_id'] in {'1001', '1002'}
+    assert payload['group_proactive_topic']['decision_mode'] == 'topic_poke_or_silent_then_topic_subtype'
+    assert 'choose one top-level action from topic_action, POKE, and NO_REPLY' in payload['group_proactive_topic']['poke_rule']
+    assert 'if choosing topic_action, then choose continue_topic or new_topic' in payload['group_proactive_topic']['poke_rule']
     assert 'POKE' in payload['current_user_message']
-    assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' in payload['current_user_message']
+    assert '一级三选一：话题动作 / POKE / NO_REPLY' in payload['current_user_message']
+    assert '若选话题动作，再二选一' in payload['current_user_message']
+    assert '接旧话题时 user_id 必须填对应 QQ user_id' in payload['current_user_message']
+    assert '开新话题 user_id 留空' in payload['current_user_message']
+    assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in payload['current_user_message']
+    assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in payload['current_user_message']
     assert 'POKE 优先于 NO_REPLY' not in payload['current_user_message']
     assert '动作权重相等' not in payload['current_user_message']
     assert '不要优先偏向 POKE' not in payload['current_user_message']
@@ -234,25 +243,29 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert payload['current_user_message'].count('action_weights:') == 1
     assert 'preferred_poke_user_id:' in payload['current_user_message']
     assert '{sticker}' in openclaw_persistent_backend._message_text_for_payload(payload)
-    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload(payload)
-    assert '主动找话题任务' in prompt
+    prompt = payload['current_user_message']
+    assert 'QQA 主动找话题 tick' in prompt
     assert '每次只能选择一个动作' in prompt
     assert 'reply 必须精确写 POKE' in prompt
-    assert 'action_weights 是本轮动作偏置' in prompt
-    assert prompt.count('action_weights 是本轮动作偏置') == 1
-    assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' in prompt
+    assert '一级三选一：话题动作 / POKE / NO_REPLY' in prompt
+    assert '若选话题动作，再二选一' in prompt
+    assert '接旧话题时 user_id 必须填对应 QQ user_id' in prompt
+    assert '开新话题 user_id 留空' in prompt
+    assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in prompt
+    assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in prompt
     assert 'POKE 优先于 NO_REPLY' not in prompt
     assert '权重相等' not in prompt
     assert '不要优先偏向 POKE' not in prompt
     assert 'poke 权重高于' not in prompt
     assert '30 分钟内的群消息' in payload['current_user_message']
     assert '1 小时内的群消息' not in payload['current_user_message']
-    assert 'user_id 字段必须填写' in prompt
+    assert 'user_id 必须填' in prompt
     assert '引用该用户最新群消息发送' in prompt
-    assert '@ segment' in prompt
+    assert '不会 @ 用户' in prompt
     assert '真实 @ segment' not in prompt
     message_text = openclaw_persistent_backend._message_text_for_payload(payload)
     assert message_text.count('【群聊上下文】') == 1
+    assert message_text.index('【当前任务消息】') < message_text.index('【群聊上下文】')
     assert '【QQA主动协作任务】' in message_text
     assert message_text.count('【猫娘发言提醒】') == 1
     assert message_text.index('【当前任务消息】') < message_text.index('【猫娘发言提醒】')

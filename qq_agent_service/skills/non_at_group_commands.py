@@ -129,7 +129,7 @@ def _safe_arsenal_try_handle(content: str, context: dict[str, Any] | None = None
         return ironblood_arsenal.try_handle(text, context)
     exact_commands = {
         '铁血军火库', '军火库', '铁血军火库指令', '军火库指令',
-        '查看商品', '军火库商品', '金币商品', '我的订单', '查看我的订单',
+        '查看商品', '军火库商品', '金币商品', '金币/金券', '我的订单', '查看我的订单',
         '订单帮助', '军火库帮助', '功勋充值',
     }
     prefixes = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
