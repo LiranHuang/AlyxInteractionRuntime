@@ -44,6 +44,24 @@ const mixedTranscript = {
   ],
 };
 
+const openAiCompatToolCallWithCommentary = {
+  messages: [
+    {
+      id: 'compat-interim-1',
+      role: 'assistant',
+      timestamp: Date.now() - 700,
+      content: '工具前可见短汇报喵',
+      tool_calls: [{
+        id: 'call_compat_1',
+        type: 'function',
+        function: { name: 'bash', arguments: '{"command":"date +%F"}' },
+      }],
+    },
+    { role: 'toolResult', timestamp: Date.now() - 500, content: [{ type: 'text', text: '2026-06-30' }] },
+    ...finalAssistantJson.messages,
+  ],
+};
+
 const toolImageThenFinalJson = {
   messages: [
     { role: 'assistant', timestamp: Date.now() - 500, content: [{ type: 'toolCall', name: 'image_generate', arguments: {} }] },
@@ -179,6 +197,20 @@ if (outputs[1].text !== 'NO_REPLY') {
 }
 if (!outputs[2].text.includes('"affinity"')) {
   throw new Error(`mirror output lost QQMA affinity metadata: ${JSON.stringify(outputs)}`);
+}
+
+const compatCommentaryOutputs = collectAssistantOutputs(openAiCompatToolCallWithCommentary, 0);
+if (
+  compatCommentaryOutputs.length !== 3 ||
+  compatCommentaryOutputs[0].output_type !== 'assistant_interim' ||
+  compatCommentaryOutputs[0].text !== '工具前可见短汇报喵' ||
+  compatCommentaryOutputs[1].output_type !== 'tool_activity' ||
+  !compatCommentaryOutputs[2].text.includes('审计流失败主人')
+) {
+  throw new Error(`OpenAI-compatible tool-call commentary was not mirrored as interim: ${JSON.stringify(compatCommentaryOutputs)}`);
+}
+if (compatCommentaryOutputs.some((item) => item.text.includes('date +%F') || item.text.includes('call_compat_1'))) {
+  throw new Error(`tool call internals leaked from commentary output: ${JSON.stringify(compatCommentaryOutputs)}`);
 }
 
 

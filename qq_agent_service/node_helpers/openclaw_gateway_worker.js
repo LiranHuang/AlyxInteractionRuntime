@@ -129,6 +129,8 @@ function contentItemLooksToolCall(item) {
 
 function messageHasToolCall(msg) {
   if (!msg || typeof msg !== 'object') return false;
+  if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) return true;
+  if (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) return true;
   if (contentItemLooksToolCall(msg)) return true;
   const content = Array.isArray(msg.content) ? msg.content : [];
   return content.some(contentItemLooksToolCall);
