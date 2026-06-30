@@ -19,6 +19,7 @@ ALLOWED_QQMA_COMMANDS = (
     'dismiss_popup',
     'retry_login',
     'submit_login_controls',
+    'submit_human_verification',
     'retry_server_connect',
     'continue_to_shop',
     'scroll_store',
@@ -59,8 +60,10 @@ RUNNER_OBSERVED_STORE_COMMANDS = {
     'confirm_payment',
     'logout_account',
 }
+QQMA_TOOL_DRIVEN_CONTROLLER_MODE = 'qqma_tool_driven'
 AGENT_DECISION_REQUIRED_COMMANDS = {
     'submit_login_controls',
+    'submit_human_verification',
     'continue_to_shop',
     'scroll_store',
     'adjust_view',
@@ -71,7 +74,23 @@ AGENT_DECISION_REQUIRED_COMMANDS = {
     'switch_purchase_page',
     'click_product_buy',
     'confirm_payment',
-    'logout_account',
+}
+GEOMETRY_REQUIRED_COMMANDS = {
+    'continue_to_shop',
+    'select_product',
+    'select_product_variant',
+    'switch_purchase_page',
+    'click_product_buy',
+    'confirm_payment',
+}
+WHEEL_DELTA_REQUIRED_COMMANDS = {
+    'scroll_store',
+    'adjust_view',
+    'reveal_payment_authorize',
+}
+PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS = {
+    'reveal_payment_authorize',
+    'confirm_payment',
 }
 TARGET_REQUIRED_COMMANDS = {
     'select_product',
@@ -80,6 +99,27 @@ TARGET_REQUIRED_COMMANDS = {
     'click_product_buy',
     'confirm_payment',
 }
+
+
+def _has_agent_geometry(decision: dict[str, Any]) -> bool:
+    point = decision.get('relative_point')
+    if isinstance(point, list) and len(point) == 2:
+        return True
+    return bool(
+        (decision.get('grid_json') or decision.get('visual_grid_json'))
+        and (decision.get('grid_cell') or decision.get('grid_cell_id') or decision.get('cell_id'))
+    )
+
+
+def _append_agent_decision_contract_blockers(action: str, decision: dict[str, Any], blockers: list[str]) -> None:
+    if action in GEOMETRY_REQUIRED_COMMANDS and not _has_agent_geometry(decision):
+        blockers.append(f'agent_decision.relative_point or grid_json+grid_cell is required for {action}')
+    if action in WHEEL_DELTA_REQUIRED_COMMANDS:
+        wheel_delta = decision.get('wheel_delta')
+        if not isinstance(wheel_delta, int) or int(wheel_delta) == 0:
+            blockers.append(f'agent_decision.wheel_delta is required for {action}')
+    if action in PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS and str(decision.get('screen_id') or '') != 'payment_page':
+        blockers.append(f'{action} requires agent_decision.screen_id=payment_page')
 SUCCESS_EVIDENCE_REQUIRED_COMMANDS = {
     'finalize_purchase_success',
 }
@@ -108,11 +148,14 @@ def artifact_paths(task_id: str) -> dict[str, Path]:
 def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[str, Any]:
     paths = artifact_paths(task_id)
     return {
-        'owner': 'QQA local runner',
+        'owner': 'QQMA recharge skill',
         'controller': 'QQMA recharge session',
+        'controller_mode': QQMA_TOOL_DRIVEN_CONTROLLER_MODE,
+        'runner_role': 'login_preparer_and_tool_host',
         'source_order_id': str(source_order_id or ''),
         'event_path': str(paths['event']),
-        'command_path': str(paths['command']),
+        'qqma_recharge_tool': str(QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
+        'legacy_command_path': str(paths['command']),
         'command_history_dir': str(paths['command_history']),
         'purchase_plan_path': str(paths['purchase_plan']),
         'intervention_report_path': str(paths['intervention_report']),
@@ -120,11 +163,12 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'allowed_commands': list(ALLOWED_QQMA_COMMANDS),
         'payment_gate_policy': 'qqma_verified_final_authorize',
         'decision_sla_seconds': 15,
-        'scroll_policy': {
-            'default_wheel_delta': -2400,
-            'payment_page_scrolling': 'runner_bounded_reveal_only',
-            'payment_authorize_reveal_wheel_delta': -360,
-            'manual_adjust_view_payment_wheel_delta_limit': 480,
+            'scroll_policy': {
+                'default_wheel_delta': -2400,
+                'wheel_delta_required_for': sorted(WHEEL_DELTA_REQUIRED_COMMANDS),
+                'payment_page_scrolling': 'runner_bounded_reveal_only',
+                'payment_authorize_reveal_wheel_delta': -360,
+                'manual_adjust_view_payment_wheel_delta_limit': 480,
             'precise_scroll_override': 'agent_decision.precise_scroll=true',
         },
         'terminal_requirements': [
@@ -141,9 +185,13 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
             'forbidden_actions': list(FORBIDDEN_QQMA_COMMANDS),
             'safe_action_required_for': sorted(SAFE_ACTION_REQUIRED_COMMANDS),
             'agent_decision_required_for': sorted(AGENT_DECISION_REQUIRED_COMMANDS),
+            'geometry_required_for': sorted(GEOMETRY_REQUIRED_COMMANDS),
+            'wheel_delta_required_for': sorted(WHEEL_DELTA_REQUIRED_COMMANDS),
+            'payment_page_screen_required_for': sorted(PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS),
             'target_product_name_required_for': sorted(TARGET_REQUIRED_COMMANDS),
             'purchase_success_evidence_required_for': sorted(SUCCESS_EVIDENCE_REQUIRED_COMMANDS),
             'runner_observed_store_actions': sorted(RUNNER_OBSERVED_STORE_COMMANDS),
+            'captcha_text_required_for': ['submit_human_verification'],
         },
     }
 
@@ -176,8 +224,11 @@ def validate_runner_command(command: Any, dispatch: dict[str, Any]) -> tuple[boo
         blockers.append(f'action is not allowed: {action}')
     if action in SAFE_ACTION_REQUIRED_COMMANDS and not isinstance(normalized.get('safe_action'), dict):
         blockers.append(f'safe_action is required for {action}')
-    if action in AGENT_DECISION_REQUIRED_COMMANDS and not isinstance(normalized.get('agent_decision'), dict):
+    decision = normalized.get('agent_decision') if isinstance(normalized.get('agent_decision'), dict) else {}
+    if action in AGENT_DECISION_REQUIRED_COMMANDS and not decision:
         blockers.append(f'agent_decision is required for {action}')
+    if decision:
+        _append_agent_decision_contract_blockers(action, decision, blockers)
     if action in TARGET_REQUIRED_COMMANDS:
         expected_target = str(dispatch.get('target_product_name') or '').strip()
         command_target = str(normalized.get('target_product_name') or '').strip()
@@ -187,6 +238,16 @@ def validate_runner_command(command: Any, dispatch: dict[str, Any]) -> tuple[boo
             blockers.append('target_product_name does not match dispatch')
     if action in SUCCESS_EVIDENCE_REQUIRED_COMMANDS and not isinstance(normalized.get('purchase_success_evidence'), dict):
         blockers.append(f'purchase_success_evidence is required for {action}')
+    if action == 'submit_human_verification':
+        captcha_text = str(normalized.get('captcha_text') or decision.get('captcha_text') or '').strip()
+        if not captcha_text:
+            blockers.append('captcha_text is required for submit_human_verification')
+        has_input = isinstance(decision.get('captcha_input_point') or decision.get('input_point') or decision.get('text_input_point'), list)
+        has_confirm = isinstance(decision.get('confirm_button_point') or decision.get('confirm_point') or decision.get('submit_button_point'), list)
+        if not has_input:
+            blockers.append('agent_decision.captcha_input_point is required for submit_human_verification')
+        if not has_confirm:
+            blockers.append('agent_decision.confirm_button_point is required for submit_human_verification')
     return not blockers, blockers, normalized
 
 

@@ -33,6 +33,7 @@ TASK_SCHEMA_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_qqma_task_schema.py'
 STORE_PAGE_RUNNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_store_page_runner.py'
 PURCHASE_PLANNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'
 GRID_OVERLAY_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_grid_overlay.py'
+HUMAN_VERIFICATION_RUNNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_human_verification.py'
 STEAM_WOTB_APP_ID = '444200'
 COMMAND_POLL_INTERVAL_SECONDS = 1
 
@@ -53,7 +54,9 @@ def _load_dispatch_override(order_id: str, operator_user_id: str) -> dict[str, A
         raise ValueError('dispatch override operator_user_id does not match --operator-user-id')
     return dispatch
 DEFAULT_WAIT_LOGIN_READY_SECONDS = 90
+LOGIN_RUNNER_MAX_ATTEMPTS = 3
 POST_ACTION_CAPTURE_DELAY_SECONDS = 2.0
+POST_LOGIN_BOOTSTRAP_STORE_SCROLL_WHEEL_DELTA = -2400
 POST_LOGIN_READY_TIMEOUT_SECONDS = 75.0
 POST_LOGIN_READY_POLL_INTERVAL_SECONDS = 2.0
 AUTONOMOUS_SCAN_MAX_ACTIONS = 8
@@ -66,6 +69,7 @@ LUCKY_VARIANT_TARGETS = ('幸运V级', '幸运VI级', '幸运VII级', '幸运VII
 TERMINAL_OUT_OF_STOCK_STATUS = 'product_out_of_stock'
 TERMINAL_PURCHASE_COMPLETED_STATUS = 'purchase_completed'
 TERMINAL_AUTHORIZATION_CLICK_SKIPPED_STATUS = 'authorization_click_skipped_no_purchase'
+LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS = 'login_human_verification_required'
 
 
 def _load_task_schema():
@@ -268,6 +272,99 @@ def _looks_like_wotb_login_page(image_path: str) -> bool:
         return False
 
 
+def _looks_like_wotb_logged_out_start_page(image_path: str) -> bool:
+    path = _local_artifact_path(image_path)
+    if not path or not path.exists():
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(path).convert('RGB')
+        width, height = image.size
+        play_crop = image.crop((round(width * 0.30), round(height * 0.66), round(width * 0.70), round(height * 0.79)))
+        login_crop = image.crop((round(width * 0.30), round(height * 0.80), round(width * 0.70), round(height * 0.91)))
+        green_button = 0
+        muted_login_button = 0
+        for red, green, blue in play_crop.getdata():
+            if green >= 115 and red <= 80 and blue <= 90:
+                green_button += 1
+        for red, green, blue in login_crop.getdata():
+            if (
+                45 <= red <= 135
+                and 45 <= green <= 135
+                and 45 <= blue <= 135
+                and max(red, green, blue) - min(red, green, blue) <= 35
+            ):
+                muted_login_button += 1
+        return (
+            green_button > play_crop.width * play_crop.height * 0.18
+            and muted_login_button > login_crop.width * login_crop.height * 0.12
+        )
+    except Exception:
+        return False
+
+
+def _looks_like_wotb_human_verification_page(image_path: str) -> bool:
+    path = _local_artifact_path(image_path)
+    if not path or not path.exists():
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(path).convert('RGB')
+        width, height = image.size
+        prompt_crop = image.crop((round(width * 0.04), round(height * 0.36), round(width * 0.46), round(height * 0.58)))
+        captcha_crop = image.crop((round(width * 0.58), round(height * 0.38), round(width * 0.78), round(height * 0.52)))
+        input_crop = image.crop((round(width * 0.76), round(height * 0.38), round(width * 0.98), round(height * 0.52)))
+        button_crop = image.crop((round(width * 0.58), round(height * 0.50), round(width * 0.98), round(height * 0.66)))
+        prompt_bright = 0
+        captcha_light = 0
+        dark_input = 0
+        green_button = 0
+        for red, green, blue in prompt_crop.getdata():
+            if red >= 180 and green >= 180 and blue >= 180 and max(red, green, blue) - min(red, green, blue) <= 45:
+                prompt_bright += 1
+        for red, green, blue in captcha_crop.getdata():
+            if red >= 170 and green >= 170 and blue >= 170:
+                captcha_light += 1
+        for red, green, blue in input_crop.getdata():
+            if red <= 65 and green <= 65 and blue <= 65:
+                dark_input += 1
+        for red, green, blue in button_crop.getdata():
+            if green >= 105 and red <= 85 and blue <= 95 and green > red + 35:
+                green_button += 1
+        return (
+            prompt_bright > prompt_crop.width * prompt_crop.height * 0.01
+            and captcha_light > captcha_crop.width * captcha_crop.height * 0.10
+            and dark_input > input_crop.width * input_crop.height * 0.18
+            and green_button > button_crop.width * button_crop.height * 0.18
+        )
+    except Exception:
+        return False
+
+
+def _post_login_observation_is_human_verification_page(report: dict[str, Any]) -> bool:
+    capture = _post_login_observation_capture(report)
+    screenshot_path = str(capture.get('screenshot_path') or '').strip()
+    if not screenshot_path:
+        return False
+    return _looks_like_wotb_human_verification_page(screenshot_path)
+
+
+def _human_verification_default_points(image_path: str) -> dict[str, list[int]]:
+    path = _local_artifact_path(image_path)
+    try:
+        from PIL import Image
+
+        width, height = Image.open(path).size if path and path.exists() else (1280, 960)
+    except Exception:
+        width, height = (1280, 960)
+    return {
+        'captcha_input_point': [round(width * 0.88), round(height * 0.45)],
+        'confirm_button_point': [round(width * 0.78), round(height * 0.55)],
+    }
+
+
 def _top_right_shop_cart_point(image_path: str) -> list[int] | None:
     path = _local_artifact_path(image_path)
     if not path or not path.exists():
@@ -343,6 +440,49 @@ def _notify_order_user(order: dict[str, Any], text: str, *, source: str) -> dict
     return send_private_reply(user_id, text, source=source, context={'order_id': str(order.get('order_id') or '')})
 
 
+def _credential_retry_prompt(order: dict[str, Any], status: dict[str, Any]) -> str:
+    acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
+    attempts = len(list(status.get('login_attempts') or []))
+    return (
+        f"你的铁血军火库订单登录失败了喵：{order.get('order_id')}\n"
+        f"Alyx 已让 runner 连续尝试 {attempts or LOGIN_RUNNER_MAX_ATTEMPTS} 次，还是没有登录成功。\n"
+        "请重新确认并发送账号密码，Alyx 会重新接上流程：\n"
+        "第一行：登录账号\n"
+        "第二行：登录密码\n\n"
+        f"当前服务器：{str(acct.get('server') or arsenal_orders.DEFAULT_RECHARGE_SERVER).upper()}\n"
+        "如需切换服务器，回复 3 或“切换服务器”。"
+    )
+
+
+def _login_failure_notice_marker(paths: dict[str, Path]) -> Path:
+    return paths['status'].with_name(paths['status'].stem.replace('_runner_status', '') + '_login_failure_notified.json')
+
+
+def _return_order_to_credential_collection_after_login_failure(
+    order: dict[str, Any],
+    status: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any]:
+    user_id = str(order.get('user_id') or '').strip()
+    order_id = str(order.get('order_id') or status.get('source_order_id') or '').strip()
+    if user_id and order_id:
+        arsenal_orders.set_session(user_id, {'step': 'collect_credentials', 'order_id': order_id})
+    marker = _login_failure_notice_marker(paths)
+    if marker.exists():
+        return {'success': True, 'deduped': True, 'marker_path': str(marker)}
+    sent = _notify_order_user(order, _credential_retry_prompt(order, status), source='qqma_recharge_login_failed')
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({
+        'order_id': order_id,
+        'user_id': user_id,
+        'status': 'login_failed_credentials_requested',
+        'attempts': len(list(status.get('login_attempts') or [])),
+        'notified_at': datetime.now(timezone.utc).isoformat(),
+        'send_result': sent,
+    }, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    return sent
+
+
 def _agent_point_arg(agent_decision: dict[str, Any], *names: str) -> str:
     value: Any = None
     for name in names:
@@ -355,6 +495,25 @@ def _agent_point_arg(agent_decision: dict[str, Any], *names: str) -> str:
         return f'{int(round(float(value[0])))},{int(round(float(value[1])))}'
     except (TypeError, ValueError) as exc:
         raise RuntimeError(f'agent_decision point must be numeric for {names}') from exc
+
+
+def _login_control_points_from_timing(timing_payload: dict[str, Any]) -> dict[str, Any]:
+    controls = timing_payload.get('controls') if isinstance(timing_payload.get('controls'), dict) else {}
+    points: dict[str, Any] = {}
+    for source_name, target_name in (
+        ('email', 'email_point'),
+        ('password', 'password_point'),
+        ('login_button', 'login_button_point'),
+    ):
+        item = controls.get(source_name) if isinstance(controls.get(source_name), dict) else {}
+        center = item.get('center')
+        if not isinstance(center, list) or len(center) != 2:
+            return {}
+        try:
+            points[target_name] = [int(round(float(center[0]))), int(round(float(center[1])))]
+        except (TypeError, ValueError):
+            return {}
+    return points
 
 
 def _run_windows_login(
@@ -480,6 +639,41 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
     )
 
 
+def _run_windows_human_verification(command: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    captcha_text = str(command.get('captcha_text') or decision.get('captcha_text') or command.get('verification_text') or '').strip()
+    input_point = _agent_point_arg(decision, 'captcha_input_point', 'input_point', 'text_input_point')
+    confirm_point = _agent_point_arg(decision, 'confirm_button_point', 'confirm_point', 'submit_button_point')
+    cwd = _windows_path(QQAGENT_ROOT)
+    command_text = (
+        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
+        'python scripts\\steam_wotb_human_verification.py '
+        f'--window-title-keyword "Blitz" '
+        f'--input-point {_cmd_quote(input_point)} '
+        f'--confirm-button-point {_cmd_quote(confirm_point)}; '
+        'exit $LASTEXITCODE'
+    )
+    return subprocess.run(
+        [_powershell_bin(), '-NoProfile', '-Command', command_text],
+        input=captcha_text,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=30,
+    )
+    return subprocess.run(
+        [_powershell_bin(), '-NoProfile', '-Command', command_text],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=45,
+    )
+
+
 def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.CompletedProcess[str]:
     cwd = _windows_path(QQAGENT_ROOT)
     command_text = (
@@ -526,29 +720,8 @@ def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
         report['close_x_detected'] = False
         report['close_x_skipped_reason'] = 'shop_cart_already_visible'
         return report
-    if not report['close_x_detected'] or not first_capture.get('metadata_path'):
-        return report
-    grid_path = paths['event'].with_name(f'{paths["event"].stem.replace("_runner_event", "")}_close_x_grid.json')
-    grid_path.write_text(json.dumps({'version': 1, 'cells': []}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    command = {
-        'safe_action': {
-            'grid_json': _windows_path(grid_path),
-            'metadata_json': _windows_path(_local_artifact_path(first_capture.get('metadata_path') or '') or QQAGENT_ROOT),
-            'action': 'dismiss_popup_after_auth',
-            'relative_point': '49,77',
-        },
-    }
-    dismiss = _run_windows_safe_action(command)
-    report['dismiss_action'] = {
-        'ok': dismiss.returncode == 0,
-        'returncode': dismiss.returncode,
-        'stdout_tail': dismiss.stdout[-1000:],
-        'stderr_tail': dismiss.stderr[-1000:],
-    }
-    if dismiss.returncode == 0:
-        report['dismissed'] = True
-        time.sleep(POST_ACTION_CAPTURE_DELAY_SECONDS)
-        report['post_dismiss_capture'] = _capture_payload(_run_windows_capture_current_page(paths))
+    if report['close_x_detected']:
+        report['close_x_skipped_reason'] = 'top_left_close_auto_dismiss_disabled'
     return report
 
 
@@ -565,6 +738,14 @@ def _post_login_observation_capture(report: dict[str, Any]) -> dict[str, Any]:
         if isinstance(capture, dict) and (capture.get('screenshot_path') or capture.get('metadata_path') or capture.get('screen_id')):
             return dict(capture)
     return {}
+
+
+def _post_login_observation_is_login_page(report: dict[str, Any]) -> bool:
+    capture = _post_login_observation_capture(report)
+    screenshot_path = str(capture.get('screenshot_path') or '').strip()
+    if not screenshot_path:
+        return False
+    return _looks_like_wotb_login_page(screenshot_path)
 
 
 def _wait_for_post_login_observation(paths: dict[str, Path]) -> dict[str, Any]:
@@ -627,6 +808,168 @@ def _write_post_login_bootstrap_command(
         'screenshot_path': screenshot_path,
         'relative_point': shop_cart_point,
     }
+
+
+def _run_post_login_shop_bootstrap(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    post_login: dict[str, Any],
+) -> dict[str, Any]:
+    bootstrap = _write_post_login_bootstrap_command(dispatch, paths, post_login)
+    if not bootstrap.get('written'):
+        return {
+            'status': 'post_login_shop_bootstrap_skipped',
+            'executed': False,
+            'bootstrap_command': bootstrap,
+        }
+    command = _load_command(paths['command'])
+    ok, blockers, normalized = validate_runner_command(command, dispatch)
+    archived_command_path = _archive_consumed_command(paths, normalized if isinstance(normalized, dict) else command)
+    if not ok:
+        return {
+            'status': 'post_login_shop_bootstrap_rejected',
+            'executed': False,
+            'blockers': blockers,
+            'action': str(normalized.get('action') or ''),
+            'archived_command_path': archived_command_path,
+            'bootstrap_command': bootstrap,
+        }
+    write_runner_event(paths['event'], _event_payload(
+        dispatch,
+        phase='purchase_preparation',
+        screen_class='lobby_page',
+        status='post_login_shop_bootstrap_started',
+        recommended_actions=['pause_for_master'],
+        risk='low',
+        extra={
+            'action': normalized.get('action'),
+            'reason': normalized.get('reason'),
+            'archived_command_path': archived_command_path,
+            'bootstrap_command': bootstrap,
+            'autonomous_policy': 'runner executes the deterministic post-login shop entry before handing product navigation to QQMA',
+        },
+    ))
+    result = _execute_command(dispatch, paths, normalized, command_path=Path(archived_command_path))
+    result['archived_command_path'] = archived_command_path
+    status = str(result.get('status') or '')
+    initial_scroll = {}
+    if status == 'store_page_action_executed':
+        initial_scroll = _run_post_login_initial_store_scroll(dispatch, paths, result)
+    return {
+        'status': (
+            'post_login_shop_bootstrap_executed'
+            if status == 'store_page_action_executed' and initial_scroll.get('executed')
+            else 'post_login_shop_bootstrap_failed'
+        ),
+        'executed': status == 'store_page_action_executed' and bool(initial_scroll.get('executed')),
+        'bootstrap_command': bootstrap,
+        'result': result,
+        'initial_store_scroll': initial_scroll,
+    }
+
+
+def _run_post_login_initial_store_scroll(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    shop_entry_result: dict[str, Any],
+) -> dict[str, Any]:
+    """Run the first safe product-navigation action in the same runner handoff."""
+    capture = shop_entry_result.get('post_action_capture') if isinstance(shop_entry_result.get('post_action_capture'), dict) else {}
+    screen_id = str(capture.get('screen_id') or '')
+    if screen_id == 'payment_page':
+        return {
+            'status': 'post_login_initial_store_scroll_skipped',
+            'executed': False,
+            'reason': 'post-login shop entry unexpectedly reached payment_page; refusing store scroll',
+        }
+    command = {
+        'schema_version': 'qqma_runner_command_v1',
+        'task_id': str(dispatch.get('task_id') or ''),
+        'source_order_id': str(dispatch.get('source_order_id') or ''),
+        'action': 'scroll_store',
+        'reason': 'deterministic first shop scan bootstrap; runner scrolls immediately after entering shop before QQMA product navigation',
+        'agent_decision': {
+            'screen_id': 'shop_page',
+            'wheel_delta': POST_LOGIN_BOOTSTRAP_STORE_SCROLL_WHEEL_DELTA,
+            'reason': 'entering the shop is complete; perform the first bounded product-list scroll without waiting for QQMA natural latency',
+        },
+    }
+    paths['command'].write_text(json.dumps(command, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    loaded = _load_command(paths['command'])
+    ok, blockers, normalized = validate_runner_command(loaded, dispatch)
+    archived_command_path = _archive_consumed_command(paths, normalized if isinstance(normalized, dict) else loaded)
+    if not ok:
+        return {
+            'status': 'post_login_initial_store_scroll_rejected',
+            'executed': False,
+            'blockers': blockers,
+            'action': str(normalized.get('action') or ''),
+            'archived_command_path': archived_command_path,
+        }
+    write_runner_event(paths['event'], _event_payload(
+        dispatch,
+        phase='purchase_preparation',
+        screen_class='shop_page',
+        status='post_login_initial_store_scroll_started',
+        recommended_actions=['pause_for_master'],
+        risk='low',
+        extra={
+            'action': normalized.get('action'),
+            'reason': normalized.get('reason'),
+            'archived_command_path': archived_command_path,
+            'autonomous_policy': 'runner executes the first deterministic store scroll before handing product selection to QQMA',
+        },
+    ))
+    result = _execute_command(dispatch, paths, normalized, command_path=Path(archived_command_path))
+    result['archived_command_path'] = archived_command_path
+    status = str(result.get('status') or '')
+    return {
+        'status': 'post_login_initial_store_scroll_executed' if status == 'store_page_action_executed' else 'post_login_initial_store_scroll_failed',
+        'executed': status == 'store_page_action_executed',
+        'result': result,
+        'archived_command_path': archived_command_path,
+    }
+
+
+def _submit_qqma_tool_loop(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    *,
+    operator_user_id: str,
+    post_login: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    try:
+        from qq_agent_service.app import qqma_recharge_dispatcher
+
+        submission = qqma_recharge_dispatcher.submit_recharge_dispatch(
+            dispatch,
+            operator_user_id=str(operator_user_id or dispatch.get('operator_user_id') or '534612161'),
+            runner_info={
+                'started': True,
+                'pid': os.getpid(),
+                'login_ready': bool((post_login or {}).get('ready_for_shop_bootstrap')),
+                'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
+            },
+        )
+    except Exception as exc:
+        submission = {'submitted': False, 'reason': f'{exc.__class__.__name__}: {str(exc)[:180]}'}
+    write_runner_event(paths['event'], _event_payload(
+        dispatch,
+        phase='purchase_preparation',
+        screen_class=str(((post_login or {}).get('post_dismiss_capture') or (post_login or {}).get('first_capture') or {}).get('screen_id') or 'unknown'),
+        status='qqma_tool_loop_submitted' if submission.get('submitted') else 'qqma_tool_loop_submit_failed',
+        recommended_actions=['observe_page', 'continue_to_shop', 'scroll_store'],
+        risk='low' if submission.get('submitted') else 'medium',
+        extra={
+            'qqma_tool_loop_submission': submission,
+            'qqma_recharge_tool': str(QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
+            'post_login_observation': post_login or {},
+            'awaiting_next_command': False,
+            'deprecated_command_path': str(paths['command']),
+            'controller_mode': 'qqma_internal_tool_loop',
+        },
+    ))
+    return submission
 
 
 def _json_from_stdout(stdout: str) -> dict[str, Any]:
@@ -778,7 +1121,7 @@ def _logout_capture_verified(result: dict[str, Any]) -> bool:
     screenshot_path = str(capture.get('screenshot_path') or '').strip()
     if not screenshot_path:
         return False
-    return _looks_like_wotb_login_page(screenshot_path) and not _has_top_left_close_x(screenshot_path)
+    return _looks_like_wotb_login_page(screenshot_path) or _looks_like_wotb_logged_out_start_page(screenshot_path)
 
 
 def _write_logout_marker(paths: dict[str, Path], result: dict[str, Any]) -> None:
@@ -792,6 +1135,32 @@ def _write_logout_marker(paths: dict[str, Path], result: dict[str, Any]) -> None
         'recorded_at': datetime.now(timezone.utc).isoformat(),
         'post_action_capture': result.get('post_action_capture') if isinstance(result.get('post_action_capture'), dict) else {},
     }, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _auto_terminal_command_after_verified_logout(dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any] | None:
+    if not _logout_completed(paths):
+        return None
+    if _payment_authorization_click_skipped(paths):
+        return {
+            'schema_version': 'qqma_runner_command_v1',
+            'task_id': str(dispatch.get('task_id') or ''),
+            'source_order_id': str(dispatch.get('source_order_id') or ''),
+            'action': 'finalize_purchase_success',
+            'reason': 'runner verified logout after skip-click authorization boundary; close terminal state without waiting for another QQMA round',
+            'operator_user_id': str(dispatch.get('operator_user_id') or '534612161'),
+            'purchase_success_evidence': {'summary': 'authorization boundary verified; skip_click_execution=true; logout verified'},
+        }
+    if _payment_authorization_completed(paths):
+        return {
+            'schema_version': 'qqma_runner_command_v1',
+            'task_id': str(dispatch.get('task_id') or ''),
+            'source_order_id': str(dispatch.get('source_order_id') or ''),
+            'action': 'finalize_purchase_success',
+            'reason': 'runner verified logout after recorded payment execution; close terminal state without waiting for another QQMA round',
+            'operator_user_id': str(dispatch.get('operator_user_id') or '534612161'),
+            'purchase_success_evidence': {'summary': 'payment execution marker recorded; logout verified'},
+        }
+    return None
 
 
 def _terminal_requires_logout(action: str) -> bool:
@@ -919,8 +1288,28 @@ def _execute_command(
             post_login = _wait_for_post_login_observation(paths)
             report['post_login_observation'] = post_login
             if post_login.get('ready_for_shop_bootstrap'):
-                report['status'] = 'autonomous_purchase_started'
-                report['post_login_bootstrap_command'] = _write_post_login_bootstrap_command(dispatch, paths, post_login)
+                shop_bootstrap = _run_post_login_shop_bootstrap(dispatch, paths, post_login)
+                report['status'] = str(shop_bootstrap.get('status') or 'post_login_shop_bootstrap_failed')
+                report['post_login_shop_bootstrap'] = shop_bootstrap
+        return report
+    if action == 'submit_human_verification':
+        result = _run_windows_human_verification(command)
+        report: dict[str, Any] = {
+            'status': 'human_verification_submitted' if result.returncode == 0 else 'human_verification_failed',
+            'action': action,
+            'returncode': result.returncode,
+            'stdout_tail': result.stdout[-1000:],
+            'stderr_tail': result.stderr[-1000:],
+        }
+        if result.returncode == 0:
+            post_login = _wait_for_post_login_observation(paths)
+            report['post_login_observation'] = post_login
+            if _post_login_observation_is_human_verification_page(post_login):
+                report['status'] = LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS
+            elif post_login.get('ready_for_shop_bootstrap'):
+                shop_bootstrap = _run_post_login_shop_bootstrap(dispatch, paths, post_login)
+                report['status'] = str(shop_bootstrap.get('status') or 'post_login_shop_bootstrap_failed')
+                report['post_login_shop_bootstrap'] = shop_bootstrap
         return report
     if action in SAFE_ACTION_REQUIRED_COMMANDS:
         result = _run_windows_safe_action(command)
@@ -951,6 +1340,12 @@ def _execute_command(
                 'executed': bool(payload.get('executed')),
             }
             purchase_plan = payload.get('purchase_plan') if isinstance(payload.get('purchase_plan'), dict) else {}
+            post_buy_reveal = purchase_plan.get('post_buy_payment_reveal') if isinstance(purchase_plan.get('post_buy_payment_reveal'), dict) else {}
+            if post_buy_reveal:
+                report['store_action']['post_buy_payment_reveal'] = post_buy_reveal
+            post_variant_reveal = purchase_plan.get('post_variant_payment_reveal') if isinstance(purchase_plan.get('post_variant_payment_reveal'), dict) else {}
+            if post_variant_reveal:
+                report['store_action']['post_variant_payment_reveal'] = post_variant_reveal
             if action == 'confirm_payment' and result.returncode == 0 and (bool(payload.get('executed')) or bool(purchase_plan.get('skip_click_execution'))):
                 _write_payment_authorization_marker(paths, report, payload)
         if result.returncode == 0:
@@ -968,6 +1363,11 @@ def _execute_command(
             }
             if action == 'logout_account':
                 _write_logout_marker(paths, report)
+                terminal_command = _auto_terminal_command_after_verified_logout(dispatch, paths)
+                if terminal_command:
+                    terminal_result = _execute_command(dispatch, paths, terminal_command)
+                    report['auto_terminal_result'] = terminal_result
+                    report['status'] = str(terminal_result.get('status') or report['status'])
         return report
     return {'status': 'command_ignored', 'action': action}
 
@@ -990,7 +1390,9 @@ def _recommended_actions_after_result(result: dict[str, Any]) -> list[str]:
     if action in RUNNER_OBSERVED_STORE_COMMANDS:
         return ['adjust_view', 'return_to_shop', 'continue_to_shop', 'scroll_store', 'select_product', 'select_product_variant', 'switch_purchase_page', 'click_product_buy', 'confirm_payment', 'pause_for_master']
     if action == 'submit_login_controls':
-        return ['continue_to_shop', 'pause_for_master']
+        return ['continue_to_shop', 'submit_human_verification', 'pause_for_master']
+    if action == 'submit_human_verification':
+        return ['submit_human_verification', 'retry_login', 'pause_for_master']
     if action in SAFE_ACTION_REQUIRED_COMMANDS:
         return ['continue_to_shop', 'retry_server_connect', 'pause_for_master']
     return ['pause_for_master']
@@ -1855,6 +2257,104 @@ def _write_intervention_report(
     }
 
 
+def _write_human_verification_intervention_report(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    post_login: dict[str, Any],
+) -> dict[str, Any]:
+    observation = _post_login_observation_capture(post_login)
+    screenshot_path = str(observation.get('screenshot_path') or '')
+    control = dispatch.get('qqma_runner_control') if isinstance(dispatch.get('qqma_runner_control'), dict) else {}
+    intervention_report_path = paths.get('intervention_report') or paths['event'].with_name(f'{paths["event"].stem.replace("_runner_event", "")}_intervention_report.json')
+    suggested_points = _human_verification_default_points(screenshot_path)
+    visual_grid = _visual_grid_for_screenshot(screenshot_path)
+    report = {
+        'schema_version': 'qqma_intervention_report_v1',
+        'status': 'needs_qqma_intervention',
+        'reason': 'runner clicked login and WOTB requested image-code human verification; QQMA must read the current screenshot and submit the code through submit_human_verification',
+        'source_order_id': str(dispatch.get('source_order_id') or ''),
+        'task_id': str(dispatch.get('task_id') or ''),
+        'target_product_name': str(dispatch.get('target_product_name') or ''),
+        'product_category': str(dispatch.get('product_category') or ''),
+        'expected_usd_price': dispatch.get('expected_usd_price'),
+        'max_usd_price': dispatch.get('max_usd_price'),
+        'screen_id': 'human_verification_page',
+        'screenshot_path': screenshot_path,
+        'metadata_path': str(observation.get('metadata_path') or ''),
+        'visual_grid': visual_grid,
+        'purchase_plan_path': str(paths['purchase_plan']),
+        'command_path': str(paths['command']),
+        'event_path': str(paths['event']),
+        'commands_processed': 0,
+        'blockers': ['human_verification_required'],
+        'recommended_actions': ['submit_human_verification', 'retry_login', 'abort_with_report'],
+        'candidate_report': {
+            'screen_id': 'human_verification_page',
+            'screenshot_path': screenshot_path,
+            'metadata_path': str(observation.get('metadata_path') or ''),
+            'suggested_agent_decision': (
+                'Read the captcha image from the current screenshot, then call submit_human_verification with '
+                'captcha_text plus captcha_input_point and confirm_button_point. Do not ask the customer for password again.'
+            ),
+            'suggested_points': suggested_points,
+            'qqma_decision_options': ['submit_human_verification', 'retry_login', 'abort_with_report', 'pause_for_master'],
+            'qqma_command_mapping': {
+                'submit_human_verification': (
+                    'call recharge tool submit_human_verification with captcha_text and agent_decision containing '
+                    'captcha_input_point plus confirm_button_point from the current screenshot'
+                ),
+                'retry_login': 'use only if the verification page disappears back to the login form or the captcha cannot be read after refresh',
+                'abort_with_report': 'use only for unrecoverable verification loop or unsafe screen state',
+            },
+        },
+        'post_login_observation': post_login,
+        'allowed_commands': list(control.get('allowed_commands') or []),
+        'last_command_result': {
+            'status': LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS,
+            'action': 'login_submit',
+            'post_action_capture': observation,
+        },
+        'purchase_plan': {},
+        'qqma_intervention': {
+            'needed': True,
+            'write_next_command_to': str(paths['command']),
+            'use_current_screenshot': screenshot_path,
+            'safe_boundary': 'human verification text entry only; no payment or purchase action is allowed on this screen',
+            'command_contract': control.get('command_contract') or {},
+        },
+        'checked_at': datetime.now(timezone.utc).isoformat(),
+    }
+    intervention_report_path.parent.mkdir(parents=True, exist_ok=True)
+    report['intervention_report_path'] = str(intervention_report_path)
+    intervention_report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    try:
+        from qq_agent_service.app import qqma_recharge_dispatcher
+
+        submission = qqma_recharge_dispatcher.submit_intervention_report(
+            report,
+            operator_user_id=str(dispatch.get('operator_user_id') or '534612161'),
+        )
+    except Exception as exc:
+        submission = {'submitted': False, 'reason': f'{exc.__class__.__name__}: {str(exc)[:180]}'}
+    report['qqma_intervention_submission'] = submission
+    intervention_report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    write_runner_event(paths['event'], _event_payload(
+        dispatch,
+        phase='login',
+        screen_class='human_verification_page',
+        status='needs_qqma_intervention',
+        recommended_actions=['submit_human_verification', 'retry_login', 'abort_with_report'],
+        risk='medium',
+        extra={**report, 'awaiting_next_command': True, **_resident_command_wait_metadata()},
+    ))
+    return {
+        'status': 'needs_qqma_intervention',
+        'reason': 'human_verification_required',
+        'intervention_report_path': str(intervention_report_path),
+        'post_login_observation': post_login,
+    }
+
+
 def _write_terminal_intervention_report(
     dispatch: dict[str, Any],
     paths: dict[str, Path],
@@ -2072,26 +2572,100 @@ def run(
         status='login_runner_started',
         recommended_actions=['pause_for_master'],
     ))
+    login_attempts: list[dict[str, Any]] = []
+    post_login: dict[str, Any] = {}
+    result: subprocess.CompletedProcess[str] | None = None
+    retry_login_control_points: dict[str, Any] = {}
     try:
-        result = _run_windows_login(
-            username=username,
-            password=password,
-            timing_path=paths['timing'],
-            wait_launch_seconds=wait_launch_seconds,
-            agent_review_path=paths.get('login_agent_review'),
-        )
+        for attempt in range(1, LOGIN_RUNNER_MAX_ATTEMPTS + 1):
+            try:
+                paths['timing'].unlink()
+            except FileNotFoundError:
+                pass
+            result = _run_windows_login(
+                username=username,
+                password=password,
+                timing_path=paths['timing'],
+                wait_launch_seconds=wait_launch_seconds if attempt == 1 else 5,
+                agent_review_path=paths.get('login_agent_review'),
+                agent_decision=retry_login_control_points if attempt > 1 else None,
+                launch_game=attempt == 1,
+            )
+            timing_exists = paths['timing'].exists()
+            timing_payload: dict[str, Any] = {}
+            if timing_exists:
+                try:
+                    timing_payload = json.loads(paths['timing'].read_text(encoding='utf-8'))
+                except Exception:
+                    timing_payload = {}
+            attempt_report = {
+                'attempt': attempt,
+                'returncode': result.returncode,
+                'timing_exists': timing_exists,
+                'submitted': timing_payload.get('submitted'),
+                'login_form_exited': timing_payload.get('login_form_exited'),
+            }
+            if not retry_login_control_points:
+                retry_login_control_points = _login_control_points_from_timing(timing_payload)
+            if retry_login_control_points:
+                attempt_report['reused_login_control_points'] = attempt > 1
+            login_attempts.append(attempt_report)
+            status.update({
+                'status': 'login_submitted' if result.returncode == 0 and timing_exists else 'login_failed',
+                'returncode': result.returncode,
+                'timing_exists': timing_exists,
+                'stdout_tail': result.stdout[-1000:],
+                'stderr_tail': result.stderr[-1000:],
+                'login_attempts': login_attempts,
+            })
+            write_runner_status(paths['status'], status)
+            login_form_still_visible = timing_payload.get('submitted') is True and timing_payload.get('login_form_exited') is False
+            if status['status'] != 'login_submitted' or login_form_still_visible:
+                attempt_report['retry_reason'] = 'login_form_still_visible' if login_form_still_visible else 'login_runner_failed'
+                if attempt < LOGIN_RUNNER_MAX_ATTEMPTS:
+                    write_runner_event(paths['event'], _event_payload(
+                        dispatch,
+                        phase='login',
+                        screen_class=str(attempt_report['retry_reason']),
+                        status='login_retry_scheduled',
+                        recommended_actions=['retry_login'],
+                        risk='medium',
+                        extra={'login_attempts': login_attempts},
+                    ))
+                    continue
+                status['status'] = 'login_failed'
+                break
+            post_login = _wait_for_post_login_observation(paths)
+            attempt_report['post_login_ready'] = bool(post_login.get('ready_for_shop_bootstrap'))
+            attempt_report['post_login_still_login_page'] = _post_login_observation_is_login_page(post_login)
+            attempt_report['post_login_human_verification_required'] = _post_login_observation_is_human_verification_page(post_login)
+            status['post_login_observation'] = post_login
+            write_runner_status(paths['status'], status)
+            if attempt_report['post_login_human_verification_required']:
+                status['status'] = LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS
+                status['intervention_report'] = _write_human_verification_intervention_report(dispatch, paths, post_login)
+                write_runner_status(paths['status'], status)
+                return status
+            if attempt_report['post_login_still_login_page']:
+                attempt_report['retry_reason'] = 'post_login_still_on_login_page'
+                if attempt < LOGIN_RUNNER_MAX_ATTEMPTS:
+                    write_runner_event(paths['event'], _event_payload(
+                        dispatch,
+                        phase='login',
+                        screen_class='login_page_after_submit',
+                        status='login_retry_scheduled',
+                        recommended_actions=['retry_login'],
+                        risk='medium',
+                        extra={'login_attempts': login_attempts, 'post_login_observation': post_login},
+                    ))
+                    continue
+                status['status'] = 'login_failed'
+                break
+            break
     finally:
         password = ''
-    timing_exists = paths['timing'].exists()
-    status.update({
-        'status': 'login_submitted' if result.returncode == 0 and timing_exists else 'login_failed',
-        'returncode': result.returncode,
-        'timing_exists': timing_exists,
-        'stdout_tail': result.stdout[-1000:],
-        'stderr_tail': result.stderr[-1000:],
-    })
-    write_runner_status(paths['status'], status)
-    if status['status'] == 'login_submitted':
+
+    if status['status'] == 'login_submitted' and post_login and not _post_login_observation_is_login_page(post_login):
         timing_payload: dict[str, Any] = {}
         try:
             timing_payload = json.loads(paths['timing'].read_text(encoding='utf-8'))
@@ -2119,7 +2693,6 @@ def run(
             status['command_result'] = command_result
             write_runner_status(paths['status'], status)
             return status
-        post_login = _wait_for_post_login_observation(paths)
         if not post_login.get('ready_for_shop_bootstrap'):
             status['status'] = 'post_login_not_ready'
             status['post_login_observation'] = post_login
@@ -2149,52 +2722,46 @@ def run(
                 last_result=last_result,
                 autonomous_state={},
             )
-            submission = status['intervention_report'].get('qqma_intervention_submission') if isinstance(status.get('intervention_report'), dict) else {}
-            if isinstance(submission, dict) and submission.get('submitted') is True:
-                command_result = _wait_for_qqma_command(
-                    dispatch,
-                    paths,
-                    idle_intervention=True,
-                )
-                status['command_result'] = command_result
             write_runner_status(paths['status'], status)
             return status
-        bootstrap_command = _write_post_login_bootstrap_command(dispatch, paths, post_login)
-        screen_class = str(
-            (post_login.get('post_dismiss_capture') or post_login.get('first_capture') or {}).get('screen_id')
-            or 'login_submitted'
-        )
-        write_runner_event(paths['event'], _event_payload(
+        shop_bootstrap = _run_post_login_shop_bootstrap(dispatch, paths, post_login)
+        post_login['shop_bootstrap'] = shop_bootstrap
+        if not shop_bootstrap.get('executed'):
+            status['status'] = str(shop_bootstrap.get('status') or 'post_login_shop_bootstrap_failed')
+            status['post_login_observation'] = post_login
+            status['post_login_shop_bootstrap'] = shop_bootstrap
+            write_runner_status(paths['status'], status)
+            return status
+        submission = _submit_qqma_tool_loop(
             dispatch,
-            phase='purchase_preparation',
-            screen_class=screen_class,
-            status='autonomous_purchase_started',
-            recommended_actions=['continue_to_shop', 'pause_for_master'],
-            extra={
-                'timing_path': str(paths['timing']),
-                **_resident_command_wait_metadata(),
-                'post_login_observation': post_login,
-                'post_login_bootstrap_command': bootstrap_command,
-                'autonomous_policy': 'runner executes safe local weak-vision steps first; QQMA is asked only when the runner cannot continue safely',
-            },
-        ))
+            paths,
+            operator_user_id=operator_user_id,
+            post_login=post_login,
+        )
+        status['status'] = 'qqma_tool_loop_submitted' if submission.get('submitted') else 'qqma_tool_loop_submit_failed'
+        status['qqma_tool_loop_submission'] = submission
+        status['post_login_observation'] = post_login
+        status['post_login_shop_bootstrap'] = shop_bootstrap
+        write_runner_status(paths['status'], status)
+        return status
     else:
+        status['status'] = 'login_failed_credentials_requested'
+        status['user_notification'] = _return_order_to_credential_collection_after_login_failure(order, status, paths)
+        write_runner_status(paths['status'], status)
         write_runner_event(paths['event'], _event_payload(
             dispatch,
             phase='login',
             screen_class='login_failed',
-            status='awaiting_qqma_command',
-            recommended_actions=['retry_login', 'abort_with_report'],
+            status='login_failed_credentials_requested',
+            recommended_actions=[],
             risk='medium',
-            extra={'returncode': result.returncode, 'timing_exists': timing_exists, **_resident_command_wait_metadata()},
+            extra={
+                'returncode': result.returncode if result is not None else None,
+                'timing_exists': bool(paths['timing'].exists()),
+                'login_attempts': login_attempts,
+                'user_session_step': 'collect_credentials',
+            },
         ))
-    command_result = _wait_for_qqma_command(
-        dispatch,
-        paths,
-        idle_intervention=status['status'] == 'login_submitted',
-    )
-    status['command_result'] = command_result
-    write_runner_status(paths['status'], status)
     return status
 
 

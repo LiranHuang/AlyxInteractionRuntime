@@ -244,6 +244,23 @@ def _napcat_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: 
     return False
 
 
+def _napcat_sendmsg_timeout_false_negative(result: dict[str, Any] | None) -> bool:
+    if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
+        return False
+    body = result.get('body') if isinstance(result.get('body'), dict) else {}
+    try:
+        status_code = int(result.get('status_code') or 0)
+    except Exception:
+        status_code = 0
+    retcode = result.get('retcode') if result.get('retcode') is not None else body.get('retcode')
+    status = str(result.get('status') if result.get('status') is not None else body.get('status') or '').strip().lower()
+    try:
+        retcode_int = int(retcode)
+    except Exception:
+        retcode_int = -1
+    return status_code == 200 and retcode_int == 200 and status == 'failed' and _sendmsg_timeout_detail(result)
+
+
 def _finalize_dedupe_after_failed_send(result: dict[str, Any], target_id: str, source: str, text: str, key: str, *, ttl_seconds: int, is_group: bool) -> dict[str, Any]:
     if _napcat_delivery_status_unknown(result, is_group=is_group):
         _dedupe_mark_delivery_unknown(target_id, source, text, key, ttl_seconds=ttl_seconds)
@@ -406,6 +423,24 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'outbound_elapsed_ms': outbound_elapsed_ms,
         'napcat_duration_ms': napcat_duration_ms,
     }
+
+
+def _normalize_delivery_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return payload
+    if _napcat_sendmsg_timeout_false_negative(payload):
+        payload['success'] = True
+        payload['delivery_status'] = 'unknown'
+        payload['delivery_status_unknown'] = True
+        payload['delivery_status_reason'] = 'napcat_sendmsg_timeout_false_negative'
+        return payload
+    if bool(payload.get('success')):
+        payload['delivery_status'] = 'success'
+        payload['delivery_status_unknown'] = False
+    else:
+        payload['delivery_status'] = 'failed'
+        payload['delivery_status_unknown'] = False
+    return payload
 
 
 def _outbound_message_id(body: dict[str, Any]) -> str:
@@ -597,12 +632,6 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             stripped = True
         if stripped:
             audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
-        allow_caption = bool((context or {}).get('allow_group_media_caption'))
-        # QQ group image replies are image-only by default: no caption, no @,
-        # no leftover model text. Explicit skill opt-in keeps text+image for
-        # native features that require a mixed reply.
-        if not allow_caption:
-            text_body = ''
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if not claimed:
@@ -617,7 +646,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-        if allow_caption and (mention_user_ids or mention_sender):
+        if mention_user_ids or mention_sender:
             prefix_segments = build_reply_segments(
                 '',
                 source=source or 'group_media_reply_mixed',
@@ -675,9 +704,9 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     normalized = _normalize_outbound_segments(segments, source=source or 'private_segments', drop_at_segments=True)
     audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
     res = get_napcat_client().send_private_segments(user_id, normalized)
-    ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context)
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context))
+    ok = bool(payload.get('success'))
     audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
     return payload
 
@@ -740,9 +769,9 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
     nodes = _forward_text_nodes(title, text)
     audit('outbound_private_forward_text_attempt', source=str(source or ''), user_id=safe_user_id(user_id), title=preview_text(title, 120), node_count=len(nodes), text_chars=len(str(text or '')))
     res = get_napcat_client().send_private_forward_msg(user_id, nodes)
-    ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0))
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    ok = bool(payload.get('success'))
     payload['node_count'] = len(nodes)
     payload['title'] = str(title or '').strip()
     audit('outbound_private_forward_text_result' if ok else 'outbound_private_forward_text_failed', **payload)
@@ -859,10 +888,10 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     outbound_started_at = time.time()
     res = get_napcat_client().send_group_segments(group_id, segments) if use_segments else get_napcat_client().send_group_msg(group_id, prepared)
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
-    ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _result_payload(source, ok, body, status_code, str(group_id or ''), True, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0))
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(group_id or ''), True, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    ok = bool(payload.get('success'))
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
@@ -896,10 +925,10 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     outbound_started_at = time.time()
     res = get_napcat_client().send_private_msg(user_id, prepared)
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
-    ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _result_payload(source, ok, body, status_code, str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0))
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
@@ -915,9 +944,9 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     outbound_started_at = time.time()
     res = get_napcat_client().send_group_segments(group_id, segments)
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
-    ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0))
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
         _write_group_outbound_memory(group_id, _segments_text(segments), body=body, source=source, context=context)

@@ -105,7 +105,7 @@ def run() -> dict:
         def t2():
             send_calls.clear()
             m.wotb_stats.resolve_wotb_player = lambda *a, **k: {'selected': {'canonical_nickname': '', 'clan_tag': '', 'region': 'asia'}}
-            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'manual_review', 'confidence': 0.82, 'parsed': {'division_hint': 'V团', 'game_id': ''}, 'risk_flags': ['missing_game_id'], 'reason': '缺ID', 'recommended_card': ''}, ensure_ascii=False)}
+            m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'manual_review', 'confidence': 0.82, 'parsed': {'division_hint': 'V团', 'game_id': ''}, 'risk_flags': ['missing_game_id'], 'reason': 'WOTB未确认其属于受管军团，需人工复核', 'recommended_card': ''}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u2', 'flag': 'f2', 'comment': 'V团'}, audit=audit)
             assert r.get('status') == 'manual_review'
             assert r.get('qqma_review', {}).get('suggested_decision') == 'manual_review'
@@ -115,8 +115,11 @@ def run() -> dict:
             assert '入群审核：需要人工确认' in notice
             assert '申请：群 111840729 / QQ u2 / flag f2' in notice
             assert '回答：V团' in notice
-            assert '风险：missing_game_id；缺口：游戏ID未识别、WOTB未验证' in notice
-            assert '理由：缺ID' in notice
+            assert '核对项：missing_game_id、游戏ID未识别' in notice
+            assert '理由：WOTB未确认其属于受管军团，需人工复核' in notice
+            assert '风险' not in notice
+            assert 'WOTB：' not in notice
+            assert '未验证' not in notice
             for stale in ('QQMA 返回 manual_review', '申请内容：', '解析：', '管理军团=', 'QQMA结论：', 'QQMA理由：', '最终原因：'):
                 assert stale not in notice, stale
             pending = json.loads(m.PENDING_CARD_PATH.read_text(encoding='utf-8')) if m.PENDING_CARD_PATH.exists() else {}

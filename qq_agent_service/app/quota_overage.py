@@ -254,5 +254,5 @@ def daily_access_insufficient_text(access_context: dict[str, Any] | None = None,
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
     return_text = '\n回复#返回主菜单' if include_private_menu_return else ''
-    text = append_merit_balance_hint(f'功勋余额不足喵，解锁本轮 10 次对话需要1功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。')
+    text = append_merit_balance_hint(f'功勋余额不足喵，解锁本轮 10 次对话需要1功勋，或私聊免费对话，{balance_text}发送“签到/鹿/🦌”可获得今日功勋。')
     return f'{text}{return_text}'

@@ -541,6 +541,84 @@ def test_item_story_progress_decision_uses_target_progress_window():
     assert expired['reason'] == 'item_story_target_expired'
 
 
+def test_manual_affinity_set_updates_canonical_score_fields():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        ret = ups.set_affinity_score('20006-manual-set', 100, 'manual regression')
+        assert ret['updated'] is True
+        assert ret['new_score'] == 100
+
+        profile = ups.load_user_profile('20006-manual-set')
+        aff = ups._ensure_affinity(profile)
+        assert aff['score'] == 100
+        assert aff['affinity_score'] == 100
+        assert ups.get_affinity_context(profile)['score'] == 100
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_progress_waits_for_next_chapter_requirements():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups._default_profile('20007-gated-chapter')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 55
+        aff['affinity_score'] = 55
+        aff['trust_score'] = 54
+        aff['chapter_progress'] = 19
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            '20007-gated-chapter',
+            delta=0,
+            delta_trust=0,
+            event_type='relationship_positive',
+            scene_id='',
+            chapter_progress_delta=10,
+            confidence=0.9,
+            reason_tag='trust_build',
+            reason='next chapter must wait for requirements',
+        )
+        assert ret['updated'] is True
+        assert ret['chapter_progress'] == 19
+        assert ret['chapter_progress_delta'] == 0
+        assert ret['scene_id'] == ''
+        assert ups.get_affinity_context(ups.load_user_profile('20007-gated-chapter'))['storyline']['target_chapter'] == 2
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_delta_unlocks_all_crossed_story_nodes():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        ret = ups.apply_affinity_delta(
+            user_id='20008-crossed-nodes',
+            delta=0,
+            delta_trust=0,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='large progress delta should preserve crossed memories',
+            event_type='relationship_positive',
+            chapter_progress_delta=10,
+        )
+        assert ret['chapter_progress'] == 10
+        assert ret['scene_id'] == 'first_familiar_scent'
+        profile = ups.load_user_profile('20008-crossed-nodes')
+        album_ids = [x.get('scene_id') for x in ups._ensure_affinity(profile).get('memory_album', [])]
+        assert 'first_normal_interaction' in album_ids
+        assert 'cat_feed_dried_fish' in album_ids
+        assert 'first_familiar_scent' in album_ids
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 
 def test_storyline_node_hints_are_stage_specific_for_same_trigger_tag():
     chapter1 = next(ch for ch in ups.CHAPTER_STORYLINE if int(ch.get('chapter', 0) or 0) == 1)
@@ -720,6 +798,9 @@ if __name__ == '__main__':
     test_boundary_status_uses_next_reachable_story_item_chapter()
     test_chapter_progress_delta_crosses_storyline_boundary()
     test_item_story_progress_decision_uses_target_progress_window()
+    test_manual_affinity_set_updates_canonical_score_fields()
+    test_chapter_progress_waits_for_next_chapter_requirements()
+    test_chapter_delta_unlocks_all_crossed_story_nodes()
     test_storyline_node_hints_are_stage_specific_for_same_trigger_tag()
     test_all_story_nodes_with_shared_tags_have_distinct_public_hints()
     test_storyline_keeps_repair_node_when_conflict_is_unrepaired()

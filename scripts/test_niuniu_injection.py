@@ -52,7 +52,6 @@ def run() -> dict:
                 }
                 ret = n.try_handle('注入', ctx)
                 assert ret and ret.get('handled') is True
-                assert ret.get('allow_group_media_caption') is True
                 reply = ret.get('reply') or ''
                 assert '【注入】' in reply
                 assert '本次注入：' in reply
@@ -74,7 +73,6 @@ def run() -> dict:
                 local = non_at_group_route('注入', ctx)
                 assert local and local.get('handled') is True
                 assert local.get('source') == 'niuniu_duel_non_at'
-                assert local.get('allow_group_media_caption') is True
                 rank = n._inject_rank_reply('g1')
                 assert '今日注入排行榜' in rank
                 assert '【输出榜】' in rank and '【吃货榜】' in rank
@@ -183,7 +181,13 @@ def run() -> dict:
                 assert ret and ret.get('handled') is True
                 reply = ret.get('reply') or ''
                 assert '累趴了' in reply
+                assert '疲劳值 0/20' in reply
                 assert 'MEDIA:' not in reply
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    actor = data['groups'][n.GLOBAL_GROUP_ID]['users']['10001']
+                    assert actor['fatigue']['value'] == 0
+                    assert actor.get('daily_injections_done', {}) == {}
             finally:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
@@ -224,14 +228,14 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
 
-    def t_non_at_injection_preserves_group_media_caption_opt_in():
+    def t_non_at_injection_reply_context_has_no_media_caption_switch():
         ctx = app_main._local_group_reply_context(
-            {'allow_group_media_caption': True},
+            {'handled': True, 'reply': '注入成功\nMEDIA:/tmp/avatar.jpg'},
             envelope={'message_id': 'mid-1'},
             user_id='10001',
             handler_name='niuniu_duel',
         )
-        assert ctx['allow_group_media_caption'] is True
+        assert 'allow_group_media_caption' not in ctx
         assert ctx['non_at_handler'] == 'niuniu_duel'
         assert ctx['media_first'] is False
 
@@ -285,7 +289,7 @@ def run() -> dict:
     test_case('targeted_injection_insufficient_merit_does_not_mutate_niuniu_state', t_targeted_injection_insufficient_merit_does_not_mutate_niuniu_state)
     test_case('injection_is_blocked_when_actor_fatigue_empty', t_injection_is_blocked_when_actor_fatigue_empty)
     test_case('inject_rank_uses_event_ledger_for_actor_and_target_top_five', t_inject_rank_uses_event_ledger_for_actor_and_target_top_five)
-    test_case('non_at_injection_preserves_group_media_caption_opt_in', t_non_at_injection_preserves_group_media_caption_opt_in)
+    test_case('non_at_injection_reply_context_has_no_media_caption_switch', t_non_at_injection_reply_context_has_no_media_caption_switch)
     test_case('non_at_injection_is_wotb_gated_before_local_command_route', t_non_at_injection_is_wotb_gated_before_local_command_route)
     test_case('mentions_and_resolved_targets_prefer_sender_card_over_nickname', t_mentions_and_resolved_targets_prefer_sender_card_over_nickname)
     return out

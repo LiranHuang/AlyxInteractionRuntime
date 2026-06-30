@@ -23,10 +23,30 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     join_prompt = backend._extra_system_prompt_for_payload({'task_type': 'join_request_review'})
     runner_prompt = backend._extra_system_prompt_for_payload({'task_type': 'qqma_recharge_dispatch'})
     assert 'join-request review helper' in join_prompt
-    assert 'QQMA recharge runner-control task' in runner_prompt
+    assert 'QQMA recharge controller task' in runner_prompt
+    assert 'dedicated minimal recharge prompt' in runner_prompt
+    assert 'do not read full reports' in runner_prompt
+    assert '已学充值经验' in runner_prompt
+
+
+def test_recharge_payload_bypasses_normal_context_wrapping() -> None:
+    payload = {
+        'task_type': 'qqma_recharge_dispatch',
+        'current_user_message': '【QQMA recharge minimal task v1】\ncommand_path: /tmp/cmd.json',
+        'current_speaker': {'user_id': '534612161', 'nickname': 'Leon'},
+        'user_profile_context': {'user_id': '534612161', 'summary': 'should not appear'},
+        'quoted_context': {'present': True, 'text': 'quoted should not appear'},
+    }
+    req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:recharge', False, 'test', {'timeout_seconds': 45})
+    assert req['message'] == payload['current_user_message']
+    assert '【当前发言人】' not in req['message']
+    assert 'should not appear' not in req['message']
+    assert 'quoted should not appear' not in req['message']
+    assert 'dedicated minimal recharge prompt' in req['extra_system_prompt']
 
 
 if __name__ == '__main__':
     test_normal_qqma_turn_keeps_extra_system_prompt_without_runtime_hint_block()
     test_machine_tasks_keep_narrow_system_prompt()
+    test_recharge_payload_bypasses_normal_context_wrapping()
     print('ok')

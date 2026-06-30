@@ -28,11 +28,18 @@ LOCK_PATH = ARSENAL_DIR / 'orders.lock'
 SECRET_PATH = ARSENAL_DIR / 'secret.key'
 
 MERIT_PER_CNY = 10
-MAX_DISCOUNT_CNY = 10.0
+MAX_DISCOUNT_CNY = 5.0
 MAX_DISCOUNT_MERIT = int(MAX_DISCOUNT_CNY * MERIT_PER_CNY)
 MIN_PAYABLE_CNY = 0.01
 MERIT_RECHARGE_PER_CNY = 10
 DEFAULT_RECHARGE_SERVER = 'asia'
+RECHARGE_MINUTES_PER_ORDER = 15
+FIRST_ORDER_DISCOUNT_STRATEGY = 'first_order_10_percent'
+MERIT_DISCOUNT_STRATEGY = 'merit_discount'
+FIRST_ORDER_DISCOUNT_RATE = 0.9
+FIRST_ORDER_DISCOUNT_CAMPAIGN_START = '2026-06-28T00:00:00+08:00'
+FIRST_ORDER_DISCOUNT_CAMPAIGN_END = '2026-07-06T00:00:00+08:00'
+USER_SCOPED_PURCHASE_LIMITS_ENABLED = False
 
 OPEN_STATUSES = {
     'pending_pay',
@@ -218,6 +225,111 @@ def calculate_discount(price_cny: float, available_merit: int, requested_merit: 
     }
 
 
+def calculate_first_order_discount(price_cny: float) -> dict[str, Any]:
+    price = round(float(price_cny or 0), 2)
+    payable = round(max(MIN_PAYABLE_CNY, price * FIRST_ORDER_DISCOUNT_RATE), 2)
+    return {
+        'discount_cny': round(max(0.0, price - payable), 2),
+        'payable_cny': payable,
+    }
+
+
+def _first_order_campaign_bounds() -> tuple[datetime, datetime]:
+    start = _parse_order_time(FIRST_ORDER_DISCOUNT_CAMPAIGN_START)
+    end = _parse_order_time(FIRST_ORDER_DISCOUNT_CAMPAIGN_END)
+    if start is None or end is None:
+        raise ArsenalOrderError('invalid first order discount campaign window')
+    return start, end
+
+
+def _time_in_first_order_campaign(value: Any) -> bool:
+    timestamp = _parse_order_time(value)
+    if timestamp is None:
+        return False
+    start, end = _first_order_campaign_bounds()
+    return start <= timestamp < end
+
+
+def _order_is_completed_product_in_first_order_campaign(order: dict[str, Any]) -> bool:
+    if str(order.get('order_type') or '') == 'merit_recharge':
+        return False
+    if str(order.get('status') or '') != 'completed':
+        return False
+    return _time_in_first_order_campaign(order.get('completed_at'))
+
+
+def _user_has_completed_product_order_in_first_order_campaign_unlocked(data: dict[str, Any], user_id: str) -> bool:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return False
+    for order in (data.get('orders') or {}).values():
+        if not isinstance(order, dict):
+            continue
+        if str(order.get('user_id') or '') != uid:
+            continue
+        if _order_is_completed_product_in_first_order_campaign(order):
+            return True
+    return False
+
+
+def first_order_discount_available(user_id: str) -> bool:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return False
+    with ArsenalLock():
+        data = _read_json(ORDERS_PATH, _empty_orders())
+        return not _user_has_completed_product_order_in_first_order_campaign_unlocked(data, uid)
+
+
+def _product_purchase_limit(product: dict[str, Any]) -> int | None:
+    try:
+        limit = int(product.get('purchase_limit_remaining'))
+    except (TypeError, ValueError):
+        return None
+    return max(0, limit)
+
+
+def _order_reserves_purchase_limit(order: dict[str, Any]) -> bool:
+    status = str(order.get('status') or '').strip()
+    return status not in {'cancelled'}
+
+
+def _user_product_order_count_unlocked(data: dict[str, Any], user_id: str, sku: str) -> int:
+    uid = str(user_id or '').strip()
+    target_sku = str(sku or '').strip()
+    if not uid or not target_sku:
+        return 0
+    total = 0
+    for order in (data.get('orders') or {}).values():
+        if not isinstance(order, dict):
+            continue
+        if str(order.get('order_type') or '') == 'merit_recharge':
+            continue
+        if str(order.get('user_id') or '') != uid:
+            continue
+        if str(order.get('sku') or '') != target_sku:
+            continue
+        if _order_reserves_purchase_limit(order):
+            total += 1
+    return total
+
+
+def user_product_purchase_remaining(user_id: str, product: dict[str, Any]) -> int | None:
+    limit = _product_purchase_limit(product)
+    if limit is None:
+        return None
+    if not USER_SCOPED_PURCHASE_LIMITS_ENABLED:
+        return limit
+    uid = str(user_id or '').strip()
+    if not uid:
+        return limit
+    sku = str(product.get('sku') or '').strip()
+    with ArsenalLock():
+        data = _read_json(ORDERS_PATH, _empty_orders())
+        used = _user_product_order_count_unlocked(data, uid, sku)
+    return max(0, limit - used)
+
+
 def new_order_id() -> str:
     stamp = re.sub(r'[^0-9]', '', beijing_iso())[:14]
     return f'ARM{stamp}{secrets.token_hex(2).upper()}'
@@ -265,6 +377,64 @@ def list_orders(user_id: str | None = None, *, limit: int = 10, open_only: bool 
     return rows[:max(1, int(limit or 10))]
 
 
+def _parse_order_time(value: Any) -> datetime | None:
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        normalized = text.replace('Z', '+00:00')
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
+def _is_recharge_order(order: dict[str, Any]) -> bool:
+    return str(order.get('order_type') or '') != 'merit_recharge'
+
+
+def recharge_queue_estimate(order: dict[str, Any] | str | None = None) -> dict[str, Any]:
+    data = load_orders()
+    rows = [dict(o) for o in (data.get('orders') or {}).values() if isinstance(o, dict) and _is_recharge_order(o)]
+    if isinstance(order, str):
+        current = (data.get('orders') or {}).get(str(order or '').strip())
+        current_order = dict(current) if isinstance(current, dict) else {}
+    else:
+        current_order = dict(order or {})
+    current_id = str(current_order.get('order_id') or '').strip()
+    current_created = _parse_order_time(current_order.get('created_at'))
+
+    queued_users: set[str] = set()
+    current_user_id = str(current_order.get('user_id') or '').strip() or current_id
+    if current_user_id:
+        queued_users.add(current_user_id)
+    queued_order_count = 0
+    for row in rows:
+        if str(row.get('order_id') or '') == current_id:
+            continue
+        if str(row.get('status') or '') not in OPEN_STATUSES:
+            continue
+        row_created = _parse_order_time(row.get('created_at'))
+        if current_created and row_created and row_created > current_created:
+            continue
+        queued_order_count += 1
+        uid = str(row.get('user_id') or '').strip() or str(row.get('order_id') or '').strip()
+        if uid:
+            queued_users.add(uid)
+
+    queue_user_count = len(queued_users)
+    estimated_order_count = queue_user_count
+    return {
+        'queue_user_count': queue_user_count,
+        'queue_order_count': queued_order_count,
+        'minutes_per_order': RECHARGE_MINUTES_PER_ORDER,
+        'estimated_order_count': estimated_order_count,
+        'estimated_minutes': estimated_order_count * RECHARGE_MINUTES_PER_ORDER,
+    }
+
+
 def set_session(user_id: str, session: dict[str, Any] | None) -> None:
     uid = str(user_id or '').strip()
     if not uid:
@@ -285,7 +455,14 @@ def get_session(user_id: str) -> dict[str, Any] | None:
     return dict(row) if isinstance(row, dict) else None
 
 
-def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> dict[str, Any]:
+def create_order(
+    user_id: str,
+    user_display: str,
+    sku: str,
+    merit_used: int,
+    *,
+    pricing_strategy: str = MERIT_DISCOUNT_STRATEGY,
+) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     product = arsenal_catalog.get_product(sku)
     if not uid:
@@ -293,7 +470,17 @@ def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> 
     if not product or not arsenal_catalog.product_is_available(product):
         raise ArsenalOrderError('product unavailable')
     wallet = get_wallet(uid)
-    pricing = calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0), int(merit_used or 0))
+    strategy = str(pricing_strategy or MERIT_DISCOUNT_STRATEGY).strip()
+    if strategy == FIRST_ORDER_DISCOUNT_STRATEGY:
+        if int(merit_used or 0) != 0:
+            raise ArsenalOrderError('first order discount cannot combine with merit')
+        pricing = calculate_first_order_discount(float(product.get('base_price_cny') or 0))
+        priced_merit = 0
+    elif strategy == MERIT_DISCOUNT_STRATEGY:
+        pricing = calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0), int(merit_used or 0))
+        priced_merit = int(pricing['merit_used'])
+    else:
+        raise ArsenalOrderError('unsupported pricing strategy')
     qr = arsenal_catalog.payment_qr()
     now = beijing_iso()
     order = {
@@ -305,7 +492,9 @@ def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> 
         'item_name': str(product.get('name') or ''),
         'price_cny': round(float(product.get('base_price_cny') or 0), 2),
         'merit_available_snapshot': int(wallet.get('available') or 0),
-        'merit_used': int(pricing['merit_used']),
+        'pricing_strategy': strategy,
+        'first_order_discount': strategy == FIRST_ORDER_DISCOUNT_STRATEGY,
+        'merit_used': priced_merit,
         'discount_cny': float(pricing['discount_cny']),
         'payable_cny': float(pricing['payable_cny']),
         'payment_method': str(qr.get('payment_method') or 'qr_alipay'),
@@ -323,6 +512,12 @@ def create_order(user_id: str, user_display: str, sku: str, merit_used: int) -> 
         'merit_deducted': False,
     }
     with ArsenalLock():
+        data = _read_json(ORDERS_PATH, _empty_orders())
+        if strategy == FIRST_ORDER_DISCOUNT_STRATEGY and _user_has_completed_product_order_in_first_order_campaign_unlocked(data, uid):
+            raise ArsenalOrderError('first order discount already used')
+        limit = _product_purchase_limit(product)
+        if USER_SCOPED_PURCHASE_LIMITS_ENABLED and limit is not None and _user_product_order_count_unlocked(data, uid, str(product.get('sku') or '')) >= limit:
+            raise ArsenalOrderError('product purchase limit reached')
         saved = _save_order_unlocked(order)
     _append_audit('order_created', {'order_id': saved['order_id'], 'user_id': uid, 'sku': saved['sku'], 'payable_cny': saved['payable_cny'], 'merit_used': saved['merit_used']})
     return saved
@@ -524,7 +719,12 @@ def _ingame_shop_category_hint(product: dict[str, Any]) -> str:
     return ''
 
 
-def build_qqma_recharge_dispatch(order: dict[str, Any], operator_user_id: str) -> dict[str, Any]:
+def build_qqma_recharge_dispatch(
+    order: dict[str, Any],
+    operator_user_id: str,
+    *,
+    skip_final_authorization_click: bool = False,
+) -> dict[str, Any]:
     if str(order.get('order_type') or '') == 'merit_recharge':
         raise ArsenalOrderError('merit recharge orders do not dispatch to QQMA recharge')
     if str(order.get('status') or '') != 'paid_confirmed':
@@ -547,6 +747,14 @@ def build_qqma_recharge_dispatch(order: dict[str, Any], operator_user_id: str) -
     ingame_shop_category_hint = _ingame_shop_category_hint(product)
     task_id = f'qqma-recharge-{source_order_id}'
     from qq_agent_service.app import qqma_recharge_runner
+
+    final_purchase_execution = {
+        'authorized': True,
+        'mode': 'live',
+        'authorized_by': 'qqma_verified_final_authorize',
+    }
+    if skip_final_authorization_click:
+        final_purchase_execution['skip_click_execution'] = True
 
     return {
         'schema_version': 'steam_wotb_qqma_task_v1',
@@ -576,29 +784,43 @@ def build_qqma_recharge_dispatch(order: dict[str, Any], operator_user_id: str) -
             'expires_at': _iso_utc_after(2),
             'whitelist_product_id': str(order.get('sku') or ''),
         },
-        'final_purchase_execution': {
-            'authorized': True,
-            'mode': 'live',
-            'authorized_by': 'qqma_verified_final_authorize',
-            'skip_click_execution': True,
-        },
+        'final_purchase_execution': final_purchase_execution,
         'credential_resolution': {
             'owner': 'QQAgent arsenal_orders',
             'order_id': source_order_id,
             'password_ciphertext_present': True,
         },
+        'recharge_controller': {
+            'owner': 'QQMA recharge skill',
+            'runner_role': 'tool_host',
+            'flow': 'QQA confirms order and submits task; QQMA chooses each recharge tool command; runner executes only validated qqma_runner_command_v1 actions.',
+        },
         'qqma_runner_control': qqma_recharge_runner.build_runner_control_contract(task_id, source_order_id),
     }
 
 
-def create_qqma_recharge_dispatch(order_id: str, operator_user_id: str) -> dict[str, Any]:
+def _dispatch_skip_click_enabled(dispatch: dict[str, Any]) -> bool:
+    final_execution = dispatch.get('final_purchase_execution') if isinstance(dispatch.get('final_purchase_execution'), dict) else {}
+    return bool(final_execution.get('skip_click_execution') or dispatch.get('skip_click_execution'))
+
+
+def create_qqma_recharge_dispatch(
+    order_id: str,
+    operator_user_id: str,
+    *,
+    skip_final_authorization_click: bool = False,
+) -> dict[str, Any]:
     order = get_order(order_id)
     if not order:
         raise ArsenalOrderError('order not found')
     existing = _existing_qqma_recharge_dispatch(str(order_id or ''))
-    if existing:
+    if existing and _dispatch_skip_click_enabled(existing) == bool(skip_final_authorization_click):
         return existing
-    dispatch = build_qqma_recharge_dispatch(order, operator_user_id)
+    dispatch = build_qqma_recharge_dispatch(
+        order,
+        operator_user_id,
+        skip_final_authorization_click=skip_final_authorization_click,
+    )
     envelope = {
         'event_type': 'qqma_recharge_dispatch_ready',
         'order_id': str(order_id or ''),

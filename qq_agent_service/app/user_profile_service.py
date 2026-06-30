@@ -798,10 +798,143 @@ PROFILE_ITEM_CATEGORY_PROMPT_LIMITS = {
     'technical_interest': 3,
     'general': 4,
 }
+PROFILE_ITEM_PROMPT_CORE_LIMIT = 10
+PROFILE_ITEM_PROMPT_RELEVANT_LIMIT = 8
+PROFILE_ITEM_RELEVANCE_MIN_SCORE = 8
 
 
-def profile_item_prompt_lines(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT) -> list[str]:
-    ranked = _rank_profile_items_for_display(items)
+def _profile_query_tokens(*values: Any) -> list[str]:
+    text = ' '.join(str(value or '') for value in values)
+    raw_parts = re.findall(r'[A-Za-z0-9_+\-.#]{2,}|[\u4e00-\u9fff]{2,}', text.lower())
+    tokens: list[str] = []
+    seen: set[str] = set()
+    expanded: list[str] = []
+    for raw in raw_parts:
+        expanded.append(raw)
+        if re.fullmatch(r'[\u4e00-\u9fff]{5,}', raw):
+            for size in (2, 3, 4):
+                expanded.extend(raw[i:i + size] for i in range(0, max(0, len(raw) - size + 1)))
+    for raw in expanded:
+        token = raw.strip(' ，,;；。.!！?？:：、"\'“”‘’（）()[]【】<>《》')
+        if len(token) < 2 or token in seen:
+            continue
+        seen.add(token)
+        tokens.append(token)
+    return tokens[:32]
+
+
+def _profile_item_relevance_score(item: dict[str, Any], query_tokens: list[str], *, current_text: str = '', task_type: str = '') -> int:
+    if not query_tokens:
+        return 0
+    category = _profile_item_category(str(item.get('category') or 'general'))
+    haystack = _profile_item_norm(' '.join([
+        str(item.get('text') or ''),
+        ' '.join(str(x or '') for x in list(item.get('aliases') or [])),
+        str(item.get('semantic_key') or ''),
+        category,
+    ]))
+    if not haystack:
+        return 0
+    score = 0
+    for token in query_tokens:
+        norm = _profile_item_norm(token)
+        if not norm:
+            continue
+        if norm in haystack:
+            score += 12 if len(norm) >= 4 else 8
+        elif len(norm) >= 4 and any(norm[:4] in part or part[:4] in norm for part in haystack.split()):
+            score += 3
+    current_norm = _profile_item_norm(current_text)
+    task_norm = _profile_item_norm(task_type)
+    if category == 'communication_preference' and any(x in current_norm for x in ('回复', '说话', '表情', '语气', '风格')):
+        score += 8
+    if category == 'engineering_preference' and any(x in current_norm for x in ('修复', '优化', '代码', '系统', '测试', '断言')):
+        score += 8
+    if category == 'technical_interest' and any(x in current_norm for x in ('代码', '脚本', '服务', '测试', '断言')):
+        score += 6
+    if category == 'ops_rule' and any(x in task_norm + current_norm for x in ('group', 'private', '权限', '规则', '路径', '审批')):
+        score += 6
+    return score
+
+
+def select_profile_items_for_prompt(
+    profile: dict[str, Any],
+    *,
+    current_text: str = '',
+    task_type: str = '',
+    group_id: str = '',
+    limit: int = PROFILE_ITEM_PROMPT_LIMIT,
+    core_limit: int = PROFILE_ITEM_PROMPT_CORE_LIMIT,
+    relevant_limit: int = PROFILE_ITEM_PROMPT_RELEVANT_LIMIT,
+) -> list[dict[str, Any]]:
+    """Select prompt-facing profile_items with a small always-on core plus task-relevant items."""
+    items = _rank_profile_items_for_display(_ensure_profile_items(profile))
+    active = [
+        item for item in items
+        if _profile_item_category(str(item.get('category') or 'general')) != 'tag_index'
+    ]
+    max_total = max(1, int(limit or PROFILE_ITEM_PROMPT_LIMIT))
+    core_categories = {'identity', 'communication_preference', 'ops_rule'}
+    core: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
+    for item in active:
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        if category not in core_categories:
+            continue
+        item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+        if not item_id or item_id in selected_ids:
+            continue
+        core.append(item)
+        selected_ids.add(item_id)
+        if len(core) >= min(max_total, max(0, int(core_limit or 0))):
+            break
+
+    tokens = _profile_query_tokens(current_text, task_type, group_id)
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for item in active:
+        item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+        if item_id in selected_ids:
+            continue
+        score = _profile_item_relevance_score(item, tokens, current_text=current_text, task_type=task_type)
+        if score >= PROFILE_ITEM_RELEVANCE_MIN_SCORE:
+            scored.append((score, item))
+    scored.sort(
+        key=lambda pair: (
+            pair[0],
+            PROFILE_ITEM_DISPLAY_CATEGORY_ORDER.get(_profile_item_category(str(pair[1].get('category') or 'general')), 40),
+            int(pair[1].get('importance', 0) or 0),
+            float(pair[1].get('confidence', 0) or 0),
+            int(pair[1].get('evidence_count', 0) or 0),
+            str(pair[1].get('updated_at') or ''),
+        ),
+        reverse=True,
+    )
+    relevant: list[dict[str, Any]] = []
+    for _, item in scored:
+        if len(core) + len(relevant) >= max_total or len(relevant) >= max(0, int(relevant_limit or 0)):
+            break
+        item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+        if not item_id or item_id in selected_ids:
+            continue
+        relevant.append(item)
+        selected_ids.add(item_id)
+
+    if not core and not relevant:
+        return active[:max_total]
+    if len(core) + len(relevant) < max_total:
+        for item in active:
+            if len(core) + len(relevant) >= max_total:
+                break
+            item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+            if not item_id or item_id in selected_ids:
+                continue
+            relevant.append(item)
+            selected_ids.add(item_id)
+    return (core + relevant)[:max_total]
+
+
+def profile_item_prompt_lines(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT, preserve_order: bool = False) -> list[str]:
+    ranked = list(items) if preserve_order else _rank_profile_items_for_display(items)
     speech_values: list[str] = []
     polarity_grouped: dict[str, list[str]] = {'neutral': [], 'positive': [], 'negative': []}
     seen: set[str] = set()
@@ -842,8 +975,40 @@ def profile_item_prompt_lines(items: list[dict[str, Any]], *, limit: int = PROFI
     return lines
 
 
-def _render_profile_item_line(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT) -> str:
-    return '\n'.join(profile_item_prompt_lines(items, limit=limit))
+def _render_profile_item_line(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT, preserve_order: bool = False) -> str:
+    return '\n'.join(profile_item_prompt_lines(items, limit=limit, preserve_order=preserve_order))
+
+
+def render_profile_for_user(profile: dict[str, Any], *, page: int = 1, page_size: int = 12) -> str:
+    """Render a paged, user-visible profile detail view without feeding it to the model prompt."""
+    uid = str(profile.get('user_id') or '').strip()
+    items = _rank_profile_items_for_display(_ensure_profile_items(profile))
+    active = [
+        item for item in items
+        if _profile_item_category(str(item.get('category') or 'general')) != 'tag_index'
+    ]
+    size = max(1, min(30, int(page_size or 12)))
+    total = len(active)
+    pages = max(1, (total + size - 1) // size)
+    page_no = max(1, min(pages, int(page or 1)))
+    start = (page_no - 1) * size
+    current = active[start:start + size]
+    lines = [f'【用户画像详情】{uid}', f'第 {page_no}/{pages} 页 · 共 {total} 条']
+    if not current:
+        lines.append('暂无画像项目。')
+        return '\n'.join(lines)
+    for item in current:
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        label = PROFILE_ITEM_CATEGORY_LABELS.get(category, PROFILE_ITEM_CATEGORY_LABELS['general'])
+        polarity = _profile_item_polarity(item.get('polarity') or 'neutral')
+        text = _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+        confidence = float(item.get('confidence', 0) or 0)
+        evidence_count = int(item.get('evidence_count', 0) or 0)
+        item_id = str(item.get('id') or '')[:16]
+        lines.append(f'- {item_id} [{label}/{polarity}] {text} (confidence={confidence:.2f}, evidence={evidence_count})')
+    if page_no < pages:
+        lines.append(f'发送“我的画像 {page_no + 1}”查看下一页。')
+    return '\n'.join(lines)
 
 
 def _profile_item_status_tags(profile: dict[str, Any], *, limit: int = 4) -> list[str]:
@@ -1474,12 +1639,25 @@ def _current_chapter_storyline_for_delta(aff: dict[str, Any], old_cp: int) -> di
     return _chapter_storyline_for_progress(old_cp)
 
 
-def _reached_story_node_for_delta(aff: dict[str, Any], chapter: dict[str, Any], old_cp: int, new_cp: int) -> dict[str, Any] | None:
-    reached = [
+def _story_chapter_available(aff: dict[str, Any], chapter: dict[str, Any]) -> bool:
+    score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
+    trust = int(aff.get('trust_score', 50) or 50)
+    return (
+        score >= int(chapter.get('required_affinity', 50) or 50)
+        and trust >= int(chapter.get('required_trust', 50) or 50)
+    )
+
+
+def _reached_story_nodes_for_delta(aff: dict[str, Any], chapter: dict[str, Any], old_cp: int, new_cp: int) -> list[dict[str, Any]]:
+    return [
         n for n in _chapter_nodes(chapter)
         if old_cp < int(n.get('progress', 0) or 0) <= new_cp
         and _story_node_available(aff, n)
     ]
+
+
+def _reached_story_node_for_delta(aff: dict[str, Any], chapter: dict[str, Any], old_cp: int, new_cp: int) -> dict[str, Any] | None:
+    reached = _reached_story_nodes_for_delta(aff, chapter, old_cp, new_cp)
     return reached[-1] if reached else None
 
 
@@ -2058,7 +2236,9 @@ def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user
     if _is_pinned_soulmate_user(uid):
         if int(aff.get('score', 0) or 0) != 101 or str(aff.get('level') or '') != 'soulmate':
             aff['score'] = 101
+            aff['affinity_score'] = 101
             aff['level'] = 'soulmate'
+            aff['stage'] = 'soulmate'
             aff['updated_at'] = _now_iso()
             profile['affinity'] = aff
             save_user_profile(profile)
@@ -2066,7 +2246,9 @@ def set_affinity_score(user_id: str, score: Any, reason: str = '', operator_user
     cap = _affinity_score_cap(uid)
     old = int(aff.get('score', 50) or 50)
     aff['score'] = value
+    aff['affinity_score'] = value
     aff['level'] = _affinity_level(value)
+    aff['stage'] = _story_stage_from_scores(value, int(aff.get('trust_score', 50) or 50))
     aff['updated_at'] = _now_iso()
     aff['last_delta'] = value - old
     aff['last_reason'] = str(reason or '')[:120]
@@ -2262,6 +2444,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     cp = old_cp
     progress_mode = 'none'
     auto_scene_id = ''
+    auto_album_scene_ids: list[str] = []
     if chapter_progress_delta is not None:
         try:
             requested_delta = int(chapter_progress_delta)
@@ -2270,12 +2453,18 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         requested_delta = max(0, min(10, requested_delta))
         if requested_delta > 0:
             current_chapter = _current_chapter_storyline_for_delta(aff, old_cp)
-            low, high = current_chapter.get('progress_range', (0, 100))
-            chapter_high = int(high)
-            cp = max(old_cp, min(chapter_high, old_cp + requested_delta))
-            reached_node = _reached_story_node_for_delta(aff, current_chapter, old_cp, cp)
-            if reached_node:
-                auto_scene_id = str(reached_node.get('scene_id') or '')
+            if _story_chapter_available(aff, current_chapter):
+                low, high = current_chapter.get('progress_range', (0, 100))
+                chapter_high = int(high)
+                cp = max(old_cp, min(chapter_high, old_cp + requested_delta))
+                reached_nodes = _reached_story_nodes_for_delta(aff, current_chapter, old_cp, cp)
+                auto_album_scene_ids = [
+                    str(node.get('scene_id') or '').strip()
+                    for node in reached_nodes
+                    if str(node.get('scene_id') or '').strip()
+                ]
+                if auto_album_scene_ids:
+                    auto_scene_id = auto_album_scene_ids[-1]
             progress_mode = 'delta'
     cp = max(0, min(100, int(cp)))
 
@@ -2299,11 +2488,21 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         bh.append({'ts': _now_iso(), 'scene_id': str(scene_for_album or '')[:64], 'branch_flag': str(branch_flag or '')[:64], 'event_type': evt, 'progress_mode': progress_mode})
         aff['branch_history'] = bh[-200:]
 
-    if scene_for_album:
+    scene_ids_for_album = auto_album_scene_ids if progress_mode == 'delta' else ([scene_for_album] if scene_for_album else [])
+    scene_ids_for_album = [scene for scene in scene_ids_for_album if scene]
+    if scene_ids_for_album:
         album = list(aff.get('memory_album', []) or [])
-        scene = str(scene_for_album or '')[:64]
-        if scene and all(str(x.get('scene_id') or '') != scene for x in album if isinstance(x, dict)):
-            chapter_for_scene = int(aff.get('chapter', 1) or 1)
+        existing_scene_ids = {
+            str(x.get('scene_id') or '')
+            for x in album
+            if isinstance(x, dict)
+        }
+        for raw_scene in scene_ids_for_album:
+            scene = str(raw_scene or '')[:64]
+            if not scene or scene in existing_scene_ids:
+                continue
+            scene_chapter, _scene_node = _story_node_by_id(scene)
+            chapter_for_scene = int((scene_chapter or {}).get('chapter', aff.get('chapter', 1)) or 1)
             rarity = 'rare' if evt in {'relationship_positive', 'relationship_negative'} else 'common'
             album.append({
                 'scene_id': scene,
@@ -2313,6 +2512,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
                 'unlocked_at': _now_iso(),
                 'week_key': datetime.now().astimezone().strftime('%Y-W%W'),
             })
+            existing_scene_ids.add(scene)
             aff['memory_album'] = album[-120:]
 
     key_memories_written = _append_affinity_key_memories(
@@ -2550,7 +2750,14 @@ def add_user_interest(user_id: str, topic: str, confidence: float, group_id: str
 
 
 
-def summarize_user_profile(profile: dict[str, Any], include_private: bool = False) -> str:
+def summarize_user_profile(
+    profile: dict[str, Any],
+    include_private: bool = False,
+    *,
+    current_text: str = '',
+    task_type: str = '',
+    group_id: str = '',
+) -> str:
     wotb = profile.get('wotb') if isinstance(profile.get('wotb'), dict) else {}
     roles = profile.get('roles') if isinstance(profile.get('roles'), dict) else {}
     prefs = profile.get('preferences') if isinstance(profile.get('preferences'), dict) else {}
@@ -2579,7 +2786,14 @@ def summarize_user_profile(profile: dict[str, Any], include_private: bool = Fals
     reply_style = [str(x).strip() for x in list(prefs.get('reply_style') or []) if str(x).strip()]
     if reply_style:
         lines.append('沟通偏好: ' + '、'.join(reply_style[:6]))
-    profile_item_line = _render_profile_item_line(_ensure_profile_items(profile), limit=PROFILE_ITEM_PROMPT_LIMIT)
+    prompt_items = select_profile_items_for_prompt(
+        profile,
+        current_text=current_text,
+        task_type=task_type,
+        group_id=group_id,
+        limit=PROFILE_ITEM_PROMPT_LIMIT,
+    )
+    profile_item_line = _render_profile_item_line(prompt_items, limit=PROFILE_ITEM_PROMPT_LIMIT, preserve_order=True)
     if profile_item_line:
         lines.append(profile_item_line)
     return '\n'.join(lines)[:1500]

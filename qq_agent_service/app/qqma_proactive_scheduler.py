@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import json
 import random
+import hashlib
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.group_recent_context_service import get_group_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app import qqma_recharge_watchdog
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -20,21 +22,22 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 
-TOPIC_PROBE_MIN_SECONDS = 600
-TOPIC_PROBE_MAX_SECONDS = 1800
-USER_FOLLOWUP_SECONDS = 180
+TOPIC_PROBE_MIN_SECONDS = 300
+TOPIC_PROBE_MAX_SECONDS = 900
 TICK_SECONDS = 15
 TOPIC_RECENT_WINDOW_SECONDS = 1800
-USER_FOLLOWUP_MAX_AGE_SECONDS = 1800
 PROACTIVE_TOPIC_ACTION_WEIGHTS = {
     'continue_topic': 1,
     'new_topic': 1,
     'poke': 1,
     'no_reply': 1,
 }
+ATTACK_REPLY_RULE = (
+    '若近期群上下文或目标用户最后一条发言包含对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，必须回复，'
+    '不得选择 NO_REPLY 或 POKE；回复应按比例使用 sharp-tongue 嘴炮语气，若同时构成秩序问题则遵守群管规则。'
+)
 
 _TOPIC_TASK = 'group_proactive_topic'
-_FOLLOWUP_TASK = 'group_user_followup'
 
 
 def _now() -> float:
@@ -79,10 +82,6 @@ def _next_topic_due(now: float | None = None) -> float:
     return base + random.randint(TOPIC_PROBE_MIN_SECONDS, TOPIC_PROBE_MAX_SECONDS)
 
 
-def _followup_key(group_id: str, user_id: str) -> str:
-    return f'{_safe_id(group_id)}:{_safe_id(user_id)}'
-
-
 def _compact_recent_lines(entries: list[dict[str, Any]], *, limit: int = 12) -> str:
     rows: list[str] = []
     for item in list(entries or [])[-limit:]:
@@ -95,42 +94,6 @@ def _compact_recent_lines(entries: list[dict[str, Any]], *, limit: int = 12) -> 
             continue
         rows.append(f'- {role} user_id={uid}: {text}')
     return '\n'.join(rows) if rows else '- none'
-
-
-def _latest_user_text_from_recent_context(recent_ctx: dict[str, Any], user_id: str) -> str:
-    target_uid = _safe_id(user_id)
-    if not target_uid:
-        return ''
-    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
-    for item in reversed(entries):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('role') or '').strip() != 'user':
-            continue
-        if _safe_id(item.get('user_id')) != target_uid:
-            continue
-        text = str(item.get('text') or '').strip()
-        if text:
-            return preview_text(text, 500)
-    return ''
-
-
-def _latest_user_message_id_from_recent_context(recent_ctx: dict[str, Any], user_id: str) -> str:
-    target_uid = _safe_id(user_id)
-    if not target_uid:
-        return ''
-    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
-    for item in reversed(entries):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('role') or '').strip() != 'user':
-            continue
-        if _safe_id(item.get('user_id')) != target_uid:
-            continue
-        mid = str(item.get('message_id') or item.get('inbound_message_id') or '').strip()
-        if mid.isdigit():
-            return mid
-    return ''
 
 
 def _active_user_ids_from_recent_context(recent_ctx: dict[str, Any], *, limit: int = 8) -> list[str]:
@@ -160,6 +123,29 @@ def _latest_active_user_id_from_recent_context(recent_ctx: dict[str, Any]) -> st
         uid = _safe_id(item.get('user_id'))
         if uid:
             return uid
+    return ''
+
+
+def _latest_user_context_marker(recent_ctx: dict[str, Any]) -> str:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    for item in reversed(entries):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('role') or '').strip() != 'user':
+            continue
+        message_id = str(item.get('message_id') or '').strip()
+        if message_id:
+            return f'message:{message_id}'
+        raw = json.dumps(
+            {
+                'ts': str(item.get('ts') or ''),
+                'user_id': str(item.get('user_id') or ''),
+                'text': str(item.get('text') or ''),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        return 'entry:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
     return ''
 
 
@@ -241,6 +227,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE，运行层只发送 NapCat 拍一拍。'
         'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
         f'action_weights: {json.dumps(PROACTIVE_TOPIC_ACTION_WEIGHTS, ensure_ascii=False, sort_keys=True)}。'
+        f'{ATTACK_REPLY_RULE}'
         '每次只能选择一个动作；无合适插话、无可拍候选、或选择静默时，reply 必须是 NO_REPLY。'
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
@@ -277,53 +264,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _followup_payload(item: dict[str, Any], recent_ctx: dict[str, Any]) -> dict[str, Any]:
-    group_id = _safe_id(item.get('group_id'))
-    user_id = _safe_id(item.get('user_id'))
-    scheduled_text = str(item.get('current_text') or '').strip()
-    latest_user_text = _latest_user_text_from_recent_context(recent_ctx, user_id)
-    latest_user_message_id = _latest_user_message_id_from_recent_context(recent_ctx, user_id)
-    current_text = latest_user_text or scheduled_text
-    message = (
-        'QQA 180 秒跟进检查：该用户刚刚通过主路径和 Alyx 对话，之后 180 秒内没有继续说话。'
-        '请结合该用户最后一条发言、近期群上下文和用户画像判断是否需要追问/补一句。'
-        '用户明显吐槽 Alyx 或攻击 Alyx 时必须回复。'
-        '如果需要，回复必须面向该用户，运行层会强制 @ 该用户；如果不需要，reply 必须是 NO_REPLY。'
-        f'\n\n目标 user_id: {user_id}'
-        f'\n该用户最后一条发言: {current_text}'
-    )
-    speaker = item.get('current_speaker') if isinstance(item.get('current_speaker'), dict) else {}
-    return {
-        'task_type': _FOLLOWUP_TASK,
-        'content': message,
-        'raw_content': message,
-        'current_user_message': message,
-        'message_id': f'proactive-followup-{group_id}-{user_id}-{int(_now() * 1000)}',
-        'current_speaker': speaker,
-        'user': {'user_id': user_id, 'role': 'user'},
-        'group': {'group_id': group_id, 'allowed': True},
-        'group_recent_context': recent_ctx,
-        'group_user_followup': {
-            'decision_mode': 'follow_up_or_silent',
-            'target_user_id': user_id,
-            'original_message_id': str(item.get('message_id') or ''),
-            'latest_user_message_id': latest_user_message_id,
-            'scheduled_main_path_text': scheduled_text,
-            'latest_user_text': current_text,
-            'silence_token': 'NO_REPLY',
-        },
-        'reply_delivery': {
-            'proactive_user_followup': True,
-            'mention_sender': True,
-            'mention_user_ids': [user_id],
-        },
-    }
-
-
 def record_group_activity(*, group_id: str | None, user_id: str | None, message_id: str = '', text: str = '') -> None:
     gid = _safe_id(group_id)
-    uid = _safe_id(user_id)
-    if not gid or not uid:
+    if not gid:
         return
     now = _now()
     with _LOCK:
@@ -331,81 +274,8 @@ def record_group_activity(*, group_id: str | None, user_id: str | None, message_
         groups = data.setdefault('groups', {})
         group = groups.setdefault(gid, {})
         group.setdefault('next_topic_probe_at', _next_topic_due(now))
-        activity = data.setdefault('activity', {})
-        activity[_followup_key(gid, uid)] = {
-            'group_id': gid,
-            'user_id': uid,
-            'message_id': str(message_id or ''),
-            'text_preview': preview_text(text, 160),
-            'last_message_at': now,
-        }
         _write_state(data)
     _WAKE.set()
-
-
-def schedule_user_followup_after_main_path(
-    *,
-    group_id: str | None,
-    user_id: str | None,
-    message_id: str = '',
-    current_text: str = '',
-    current_speaker: dict[str, Any] | None = None,
-) -> None:
-    gid = _safe_id(group_id)
-    uid = _safe_id(user_id)
-    if not gid or not uid or not str(current_text or '').strip():
-        return
-    now = _now()
-    key = _followup_key(gid, uid)
-    with _LOCK:
-        data = _read_state()
-        data.setdefault('followups', {})[key] = {
-            'group_id': gid,
-            'user_id': uid,
-            'message_id': str(message_id or ''),
-            'current_text': preview_text(current_text, 500),
-            'current_speaker': current_speaker if isinstance(current_speaker, dict) else {},
-            'scheduled_at': now,
-            'due_at': now + USER_FOLLOWUP_SECONDS,
-            'expires_at': now + USER_FOLLOWUP_MAX_AGE_SECONDS,
-        }
-        data.setdefault('activity', {})[key] = {
-            'group_id': gid,
-            'user_id': uid,
-            'message_id': str(message_id or ''),
-            'text_preview': preview_text(current_text, 160),
-            'last_message_at': now,
-        }
-        data.setdefault('groups', {}).setdefault(gid, {}).setdefault('next_topic_probe_at', _next_topic_due(now))
-        _write_state(data)
-    audit('qqma_user_followup_scheduled', group_id=safe_group_id(gid), user_id=safe_user_id(uid), message_id=str(message_id or ''), due_in_seconds=USER_FOLLOWUP_SECONDS)
-    _WAKE.set()
-
-
-def _process_due_followups(data: dict[str, Any], now: float) -> tuple[dict[str, Any], int]:
-    followups = data.get('followups') if isinstance(data.get('followups'), dict) else {}
-    activity = data.get('activity') if isinstance(data.get('activity'), dict) else {}
-    due_items = [(key, item) for key, item in followups.items() if isinstance(item, dict) and float(item.get('due_at') or 0) <= now]
-    submitted = 0
-    for key, item in due_items:
-        act = activity.get(key) if isinstance(activity.get(key), dict) else {}
-        if float(act.get('last_message_at') or 0) > float(item.get('scheduled_at') or 0):
-            followups.pop(key, None)
-            audit('qqma_user_followup_cancelled_user_continued', group_id=safe_group_id(item.get('group_id', '')), user_id=safe_user_id(item.get('user_id', '')), message_id=str(item.get('message_id') or ''))
-            continue
-        scheduled_at = float(item.get('scheduled_at') or 0)
-        expires_at = float(item.get('expires_at') or 0) or (scheduled_at + USER_FOLLOWUP_MAX_AGE_SECONDS)
-        if not scheduled_at or now > expires_at or now - scheduled_at > USER_FOLLOWUP_MAX_AGE_SECONDS:
-            followups.pop(key, None)
-            audit('qqma_user_followup_expired_no_submit', group_id=safe_group_id(item.get('group_id', '')), user_id=safe_user_id(item.get('user_id', '')), message_id=str(item.get('message_id') or ''), age_seconds=int(now - scheduled_at) if scheduled_at else 0, max_age_seconds=USER_FOLLOWUP_MAX_AGE_SECONDS)
-            continue
-        gid = _safe_id(item.get('group_id'))
-        recent_ctx = get_group_recent_context(gid, limit=16)
-        ret = _submit_payload(_followup_payload(item, recent_ctx), source='qqma_user_followup_180s')
-        submitted += 1 if ret.get('submitted') else 0
-        followups.pop(key, None)
-    data['followups'] = followups
-    return data, submitted
 
 
 def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[str, Any], int]:
@@ -424,13 +294,20 @@ def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[st
         recent_ctx = _topic_recent_context_within_window(recent_ctx, now=now)
         entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
         user_entries = [x for x in entries if isinstance(x, dict) and str(x.get('role') or '') == 'user']
-        if len(user_entries) < 2:
+        if len(user_entries) < 1:
             item['next_topic_probe_at'] = _next_topic_due(now)
             audit('qqma_group_topic_probe_skipped_no_recent_context', group_id=safe_group_id(gid), entries=len(entries), user_entries=len(user_entries), recent_window_seconds=TOPIC_RECENT_WINDOW_SECONDS)
+            continue
+        latest_marker = _latest_user_context_marker(recent_ctx)
+        if latest_marker and str(item.get('last_topic_probe_activity_marker') or '') == latest_marker:
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            audit('qqma_group_topic_probe_skipped_no_new_group_message', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))
             continue
         ret = _submit_payload(_topic_payload(gid, recent_ctx), source='qqma_group_topic_probe')
         submitted += 1 if ret.get('submitted') else 0
         item['last_topic_probe_at'] = now
+        if ret.get('submitted') and latest_marker:
+            item['last_topic_probe_activity_marker'] = latest_marker
         item['next_topic_probe_at'] = _next_topic_due(now)
     data['groups'] = groups
     return data, submitted
@@ -440,11 +317,13 @@ def run_once() -> dict[str, Any]:
     now = _now()
     with _LOCK:
         data = _read_state()
-        data, followups = _process_due_followups(data, now)
+        data.pop('followups', None)
+        data.pop('activity', None)
         data, topics = _process_due_topic_probes(data, now)
+        recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
         _write_state(data)
-    return {'followups_submitted': followups, 'topic_probes_submitted': topics}
+    return {'topic_probes_submitted': topics, **recharge_watchdog}
 
 
 def _loop() -> None:

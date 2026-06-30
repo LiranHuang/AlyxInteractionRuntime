@@ -45,17 +45,16 @@ ACCOUNT_SCOPED_STOCK_FIELDS = (
 )
 ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 
-LOW_PRICE_USD_COST_CNY_PER_100_USD = 458.0
+LOW_PRICE_USD_COST_CNY_PER_100_USD = 498.0
 LOW_PRICE_USD_COST_CNY_PER_USD = LOW_PRICE_USD_COST_CNY_PER_100_USD / 100.0
-LOW_PRICE_RECHARGE_LINEAR_USD_CEILING = 2.99
+LOW_PRICE_RECHARGE_LINEAR_USD_CEILING = 4.99
 LOW_PRICE_RECHARGE_CNY_PER_0_99_USD = 6.0
 LOW_PRICE_RECHARGE_LINEAR_CNY_PER_USD = LOW_PRICE_RECHARGE_CNY_PER_0_99_USD / 0.99
 LOW_PRICE_RECHARGE_MARKUP_BY_USD_TIER: tuple[tuple[float | None, float], ...] = (
-    (4.99, 1.19),
-    (7.99, 1.18),
-    (9.99, 1.17),
-    (19.99, 1.15),
-    (None, 1.13),
+    (7.99, 1.12),
+    (9.99, 1.10),
+    (19.99, 1.08),
+    (None, 1.08),
 )
 STANDARD_CNY_TO_USD_PRICE_TABLE: tuple[tuple[float, float], ...] = (
     (6.0, 0.99),
@@ -69,7 +68,7 @@ STANDARD_CNY_TO_USD_PRICE_TABLE: tuple[tuple[float, float], ...] = (
     (50.0, 7.99),
     (60.0, 8.99),
     (68.0, 9.99),
-    (73.0, 11.99),
+    (73.0, 10.99),
     (78.0, 11.99),
     (98.0, 14.99),
     (92.52, 14.99),
@@ -81,14 +80,14 @@ STANDARD_CNY_TO_USD_PRICE_TABLE: tuple[tuple[float, float], ...] = (
     (198.0, 29.99),
     (223.0, 32.99),
     (233.0, 34.99),
-    (238.0, 34.99),
+    (238.0, 35.99),
     (258.0, 39.99),
     (263.27, 39.99),
     (268.0, 41.99),
     (283.0, 44.99),
     (318.0, 49.99),
     (488.0, 74.99),
-    (518.0, 84.99),
+    (518.0, 79.99),
     (548.0, 84.99),
     (644.28, 99.99),
     (818.0, 124.99),
@@ -217,26 +216,15 @@ DEFAULT_SHOP_FRONT = {
     'entries': [
         {'slot': 1, 'type': 'product', 'sku': 'wotb_ingame_pass_advanced_usd'},
         {'slot': 2, 'type': 'product', 'sku': 'wotb_ingame_pass_extended_usd'},
-        {'slot': 3, 'type': 'product', 'sku': 'wotb_ingame_bundle_heroes_choice_usd', 'show_contents': True},
-        {'slot': 4, 'type': 'product', 'sku': 'wotb_ingame_bundle_strategic_choice_usd', 'show_contents': True},
-        {'slot': 5, 'type': 'product', 'sku': 'wotb_ingame_hot_rich_offer_gold', 'show_contents': True},
-        {'slot': 6, 'type': 'product', 'sku': 'wotb_ingame_bundle_first_class_collection_usd', 'show_contents': True},
-        {'slot': 10, 'type': 'product', 'sku': 'wotb_ingame_bundle_deadly_duo_usd', 'show_contents': True},
-        {'slot': 15, 'type': 'product', 'sku': 'wotb_ingame_bundle_star_spangled_squad_usd', 'show_contents': True},
-        {'slot': 16, 'type': 'product', 'sku': 'wotb_ingame_tank_ix_char_futur_4_usd', 'show_contents': True},
-        {'slot': 11, 'type': 'product', 'sku': 'wotb_ingame_tank_ix_kanonenjagdpanzer_105_usd', 'title': '九级 JPZ 坦克礼包', 'show_contents': True},
-        {'slot': 17, 'type': 'product', 'sku': 'wotb_ingame_tank_x_kampfpanzer_usd', 'title': 'X Kampfpanzer 50t'},
-        {'slot': 7, 'type': 'product', 'sku': 'wotb_ingame_subscription_rewards_7d_usd', 'show_contents': True},
-        {'slot': 8, 'type': 'product', 'sku': 'wotb_ingame_subscription_essential_bundle_cn', 'show_contents': True},
-        {'slot': 12, 'type': 'product', 'sku': 'wotb_ingame_bundle_glory_hunter_usd', 'show_contents': True},
-        {'slot': 13, 'type': 'category_series', 'series_key': 'gold', 'title': '金币/金券', 'category': 'gold'},
-        {'slot': 14, 'type': 'merit_recharge', 'title': '军团功勋充值'},
+        {'slot': 3, 'type': 'product', 'sku': 'wotb_ingame_subscription_rewards_7d_usd', 'show_contents': True},
+        {'slot': 4, 'type': 'product', 'sku': 'wotb_ingame_subscription_essential_bundle_cn', 'show_contents': True},
         {
-            'slot': 9,
+            'slot': 5,
             'type': 'series',
             'series_key': 'fortune_machine',
             'title': '占卜机系列',
             'skus': [
+                'wotb_ingame_fortune_machine_x1_cn',
                 'wotb_ingame_fortune_machine_x3_cn',
                 'wotb_ingame_fortune_machine_x5_cn',
                 'wotb_ingame_fortune_machine_x7_cn',
@@ -245,6 +233,9 @@ DEFAULT_SHOP_FRONT = {
                 'wotb_ingame_fortune_machine_x50_cn',
             ],
         },
+        {'slot': 6, 'type': 'product', 'sku': 'wotb_ingame_tank_ix_erich_konzept_i_usd', 'show_contents': True},
+        {'slot': 7, 'type': 'category_series', 'series_key': 'gold', 'title': '金币/金券', 'category': 'gold'},
+        {'slot': 8, 'type': 'merit_recharge', 'title': '军团功勋充值'},
     ],
 }
 

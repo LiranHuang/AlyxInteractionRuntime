@@ -37,7 +37,7 @@ from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_a
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
 from qq_agent_service.app.group_recent_context_service import get_group_recent_context, record_group_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
-from qq_agent_service.app.qqma_proactive_scheduler import USER_FOLLOWUP_SECONDS, record_group_activity as record_qqma_group_activity, schedule_user_followup_after_main_path
+from qq_agent_service.app.qqma_proactive_scheduler import record_group_activity as record_qqma_group_activity
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
 from qq_agent_service.skills import all_members_counter, ironblood_arsenal, team_match, wotb_stats
@@ -414,7 +414,14 @@ def _build_qqma_prompt_payload(
         if audit_events is not None:
             audit_events.append({'event_type': 'user_profile_context_missing_minimal_used', 'payload': {'sender_user_id': sender_uid, 'profile_user_id_loaded': loaded_profile_user_id, 'match': False}})
 
-    profile_summary = summarize_user_profile(user_profile, include_private=True)
+    effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
+    profile_summary = summarize_user_profile(
+        user_profile,
+        include_private=True,
+        current_text=current_text,
+        task_type=effective_task_type,
+        group_id=str(group_id or ''),
+    )
     recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
     affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
     user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
@@ -430,7 +437,6 @@ def _build_qqma_prompt_payload(
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
     groups_seen = list((user_profile.get('groups_seen') or {}).keys()) if isinstance(user_profile.get('groups_seen'), dict) else []
 
-    effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
     payload.update({
         '_ingress_started_at': time.time(),
         'task_type': effective_task_type,
@@ -1675,6 +1681,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         raw_hit, raw_source, raw_prefix, raw_clean = _extract_textual_bot_mention(raw_text)
         if raw_hit:
             textual_hit, textual_source, matched_prefix = raw_hit, raw_source, raw_prefix
+            clean_content = raw_clean
             if not str(content or '').strip() and str(raw_clean or '').strip():
                 content = str(raw_clean or '').strip()
     has_bot_mention = bool(qq_at_segment_hit or textual_hit)
@@ -1688,8 +1695,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'textual_bot_mention_detected', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(clean_content or '')[:200], 'mention_source': mention_source, 'matched_prefix': matched_prefix[:40]}})
             audit_events.append({'event_type': 'bot_mention_normalized', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(clean_content or '')[:200], 'mention_source': mention_source, 'matched_prefix': matched_prefix[:40]}})
             content = clean_content or ''
-            if not str(content or '').strip():
-                content = 'help'
         else:
             if re.search(r'alyx', str(content or ''), flags=re.I):
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(content or '')[:200], 'mention_source': 'none', 'matched_prefix': ''}})
@@ -2178,8 +2183,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
-        if bool(skill_reply.get('allow_group_media_caption')):
-            audit_events.append({'event_type': 'skill_group_media_caption_allowed', 'payload': {'message_id': str(message_id or ''), 'skill_reply_media_caption': True}})
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
@@ -2322,7 +2325,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'quoted_context_absent', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
         current_text = str(content or '').strip()
         segment_current_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id)
-        if segment_current_text:
+        if segment_current_text and current_text and qq_at_segment_hit:
             current_text = segment_current_text
         payload, payload_context = _build_qqma_prompt_payload(
             base_payload=payload,
@@ -2412,18 +2415,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             reply = '__NO_REPLY__'
             audit_events.append({'event_type': 'qqma_submit_suppressed_for_mirror_delivery', 'payload': {'message_id': str(message_id or ''), 'session_key': str(result.get('session_key') or ''), 'run_id': str(result.get('run_id') or ''), 'reason': str(result.get('reason', '') or '')}})
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
-            if scene == 'group' and has_bot_mention:
-                try:
-                    schedule_user_followup_after_main_path(
-                        group_id=group_id,
-                        user_id=user_id,
-                        message_id=str(message_id or ''),
-                        current_text=current_text,
-                        current_speaker=current_speaker,
-                    )
-                    audit_events.append({'event_type': 'qqma_user_followup_scheduled_after_main_path', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'delay_seconds': USER_FOLLOWUP_SECONDS, 'delivery': 'mirror'}})
-                except Exception as exc:
-                    audit_events.append({'event_type': 'qqma_user_followup_schedule_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'delivery': 'mirror'}})
             return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
         qqma_direct_reply = True
@@ -2533,17 +2524,5 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     reply = _append_billing_note(final_outbound_text_guard(reply), qqma_quota_info)
     if qqma_direct_reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
         audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'reply_user_id': qqma_reply_user_id, 'message_id': str(message_id or '')}})
-    if scene == 'group' and has_bot_mention and qqma_direct_reply:
-        try:
-            schedule_user_followup_after_main_path(
-                group_id=group_id,
-                user_id=user_id,
-                message_id=str(message_id or ''),
-                current_text=current_text,
-                current_speaker=current_speaker,
-            )
-            audit_events.append({'event_type': 'qqma_user_followup_scheduled_after_main_path', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'delay_seconds': USER_FOLLOWUP_SECONDS, 'delivery': 'direct'}})
-        except Exception as exc:
-            audit_events.append({'event_type': 'qqma_user_followup_schedule_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
     _append_conversation_turn(user_id, group_id, 'assistant', reply)
     return reply, audit_events

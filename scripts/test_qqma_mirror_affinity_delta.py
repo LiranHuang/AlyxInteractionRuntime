@@ -496,7 +496,7 @@ def test_group_media_send_failure_releases_delivery_signature():
         mirror.release_route_delivery_signature = old_release
     assert delivered == 0
     assert len(calls['send']) == 1
-    assert calls['send'][0][2]['context']['allow_group_media_caption'] is True
+    assert 'allow_group_media_caption' not in calls['send'][0][2]['context']
     assert calls['released']
     assert calls['released'][0][0] == 'group:111840729'
 

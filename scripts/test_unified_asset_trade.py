@@ -52,7 +52,6 @@ def main() -> None:
             cat_reply = str(cat.get('reply') or '')
             assert '购买成功：小鱼干×2' in cat_reply
             assert 'MEDIA:' in cat_reply and cat_reply.endswith('cat_store_items/dried_fish.png')
-            assert cat.get('allow_group_media_caption') is True
 
             niuniu = non_at_group_commands.route('购买 护裆', ctx)
             assert isinstance(niuniu, dict) and niuniu.get('handled')
@@ -60,13 +59,16 @@ def main() -> None:
             assert '购买成功：护裆×1' in niuniu_reply
             assert '【牛牛决斗】' in niuniu_reply
             assert 'MEDIA:' in niuniu_reply and niuniu_reply.endswith('asset_items/niuniu_guard.png')
-            assert niuniu.get('allow_group_media_caption') is True
+            lock_alias = non_at_group_commands.route('购买 锁牛卡', ctx)
+            assert isinstance(lock_alias, dict) and lock_alias.get('handled')
+            lock_alias_reply = str(lock_alias.get('reply') or '')
+            assert '购买成功：锁长卡×1' in lock_alias_reply
+            assert '【牛牛决斗】' in lock_alias_reply
             no_icon = non_at_group_commands.route('购买 反弹卡', ctx)
             assert isinstance(no_icon, dict) and no_icon.get('handled')
             no_icon_reply = str(no_icon.get('reply') or '')
             assert '购买成功：反弹卡×1' in no_icon_reply
             assert 'MEDIA:' not in no_icon_reply
-            assert no_icon.get('allow_group_media_caption') is not True
 
             viagra = non_at_group_commands.route('购买 伟哥', ctx)
             assert isinstance(viagra, dict) and viagra.get('handled')
@@ -80,7 +82,7 @@ def main() -> None:
             assert '伟哥' not in old_reply
 
             econ = merit_economy.load_economy_unlocked()
-            assert econ['fund']['balance'] == merit_economy.INITIAL_LEGION_FUND + 11, econ['fund']
+            assert econ['fund']['balance'] == merit_economy.INITIAL_LEGION_FUND + 14, econ['fund']
             assert any(row.get('target') == '军团基金' and row.get('type') == 'store_purchase' and row.get('amount') == 2 for row in econ.get('transactions', [])), econ.get('transactions')
 
             assert merit_system.try_handle('牛牛购买 护裆', ctx) is None, 'old feature-specific buy path must not purchase or redirect'

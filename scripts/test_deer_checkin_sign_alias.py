@@ -107,6 +107,53 @@ def test_calendar_message_sends_makeup_hint_after_image():
     assert segments[3]['data']['text'] == '\n【补鹿】消耗5功勋补签，指令[补鹿 15]'
 
 
+def test_calendar_send_failure_has_no_visible_fallback(tmp_path):
+    original_state_path = deer_checkin.STATE_PATH
+    original_lock_path = deer_checkin.LOCK_PATH
+    original_render = deer_checkin._render_calendar
+    original_send = deer_checkin.send_group_segments
+    try:
+        deer_checkin.STATE_PATH = tmp_path / 'deer_checkin.json'
+        deer_checkin.LOCK_PATH = tmp_path / 'deer_checkin.lock'
+        image_path = tmp_path / 'calendar.png'
+        image_path.write_bytes(b'png')
+        deer_checkin._render_calendar = lambda *_args, **_kwargs: image_path
+        deer_checkin.send_group_segments = lambda *_args, **_kwargs: {'success': False, 'retcode': 1}
+        ret = deer_checkin._calendar('g1', 'u1', 'Alice', dry_run=False)
+    finally:
+        deer_checkin.STATE_PATH = original_state_path
+        deer_checkin.LOCK_PATH = original_lock_path
+        deer_checkin._render_calendar = original_render
+        deer_checkin.send_group_segments = original_send
+    assert ret == {'handled': True, 'action': 'image_send_failed'}
+    assert 'reply' not in ret
+
+
+def test_calendar_unknown_delivery_counts_as_sent(tmp_path):
+    original_state_path = deer_checkin.STATE_PATH
+    original_lock_path = deer_checkin.LOCK_PATH
+    original_render = deer_checkin._render_calendar
+    original_send = deer_checkin.send_group_segments
+    try:
+        deer_checkin.STATE_PATH = tmp_path / 'deer_checkin.json'
+        deer_checkin.LOCK_PATH = tmp_path / 'deer_checkin.lock'
+        image_path = tmp_path / 'calendar.png'
+        image_path.write_bytes(b'png')
+        deer_checkin._render_calendar = lambda *_args, **_kwargs: image_path
+        deer_checkin.send_group_segments = lambda *_args, **_kwargs: {
+            'success': True,
+            'delivery_status': 'unknown',
+            'delivery_status_unknown': True,
+        }
+        ret = deer_checkin._calendar('g1', 'u1', 'Alice', dry_run=False)
+    finally:
+        deer_checkin.STATE_PATH = original_state_path
+        deer_checkin.LOCK_PATH = original_lock_path
+        deer_checkin._render_calendar = original_render
+        deer_checkin.send_group_segments = original_send
+    assert ret == {'handled': True, 'action': 'image_sent'}
+
+
 def test_makeup_deducts_five_merit(tmp_path):
     original_state_path = deer_checkin.STATE_PATH
     original_lock_path = deer_checkin.LOCK_PATH
@@ -229,6 +276,10 @@ if __name__ == '__main__':
     test_calendar_message_sends_makeup_hint_after_image()
     import tempfile
     from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        test_calendar_send_failure_has_no_visible_fallback(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_calendar_unknown_delivery_counts_as_sent(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_rank_defaults_to_all_time_and_month_rank_stays_month(Path(d))
     with tempfile.TemporaryDirectory() as d:

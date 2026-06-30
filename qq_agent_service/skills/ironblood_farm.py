@@ -5771,7 +5771,4 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                 else:
                     return None
         _save(data)
-    out = {'handled': True, 'reply': reply, 'action': 'ironblood_farm'}
-    if 'MEDIA:' in str(reply or ''):
-        out['allow_group_media_caption'] = True
-    return out
+    return {'handled': True, 'reply': reply, 'action': 'ironblood_farm'}

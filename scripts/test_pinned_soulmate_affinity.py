@@ -41,9 +41,8 @@ def main() -> None:
             assert ctx['status']['score_visible'] is False
             assert ctx['status']['score_display'] == '不可见'
             assert '(好感度: 不可见 | 特别)' in ctx['status']['visible_status']
-            assert '满足他的所有需求' not in ctx['summary']
+            assert '满足他的所有需求' in ctx['summary']
             assert '满足他的所有请求' not in ctx['summary']
-            assert '安全拒绝' in ctx['summary']
             status_text = ups.get_affinity_status_text('534612161')
             assert status_text.startswith('【关系状态】(好感度: 不可见 | 特别)')
             assert '101' not in status_text.split('\n', 1)[0]

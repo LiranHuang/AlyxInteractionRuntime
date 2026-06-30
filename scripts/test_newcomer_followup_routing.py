@@ -226,7 +226,6 @@ def run() -> dict:
         orig_observed = router._submit_observed_non_at_to_qqma
         orig_quota = router._handle_group_quota_for_qqma
         orig_append_turn = router._append_conversation_turn
-        orig_schedule_followup = router.schedule_user_followup_after_main_path
         orig_record_activity = router.record_qqma_group_activity
         orig_wotb = router.wotb_stats._looks_like_wotb_command
         try:
@@ -243,7 +242,6 @@ def run() -> dict:
             router._submit_observed_non_at_to_qqma = lambda **kw: (_ for _ in ()).throw(AssertionError('observed lane should not be used for active newcomer'))
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})
             router._append_conversation_turn = lambda *a, **k: None
-            router.schedule_user_followup_after_main_path = lambda **kw: None
             router.record_qqma_group_activity = lambda **kw: None
             router.wotb_stats._looks_like_wotb_command = lambda *a, **k: False
             reply, events = router.handle_message('group', '2598066179', '111840729', '新人发的非at消息', message_id='newcomer-msg-1', display_name='探路者', raw_text='新人发的非at消息')
@@ -264,7 +262,6 @@ def run() -> dict:
             router._submit_observed_non_at_to_qqma = orig_observed
             router._handle_group_quota_for_qqma = orig_quota
             router._append_conversation_turn = orig_append_turn
-            router.schedule_user_followup_after_main_path = orig_schedule_followup
             router.record_qqma_group_activity = orig_record_activity
             router.wotb_stats._looks_like_wotb_command = orig_wotb
 
@@ -283,7 +280,6 @@ def run() -> dict:
         orig_quota = router._handle_group_quota_for_qqma
         orig_generate = router.generate_model_reply
         orig_append_turn = router._append_conversation_turn
-        orig_schedule_followup = router.schedule_user_followup_after_main_path
         orig_record_activity = router.record_qqma_group_activity
         orig_wotb = router.wotb_stats._looks_like_wotb_command
         try:
@@ -299,7 +295,6 @@ def run() -> dict:
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: quota_calls.append({'group_id': group_id, 'user_id': user_id}) or (False, 'should-not-run', {'allowed': False})
             router.generate_model_reply = lambda payload, timeout_seconds: captured.append(dict(payload)) or {'reply': '可以，先告诉我你的游戏昵称。', 'backend_used': 'test'}
             router._append_conversation_turn = lambda *a, **k: None
-            router.schedule_user_followup_after_main_path = lambda **kw: None
             router.record_qqma_group_activity = lambda **kw: None
             router.wotb_stats._looks_like_wotb_command = lambda *a, **k: False
             reply, events = router.handle_message(
@@ -331,7 +326,6 @@ def run() -> dict:
             router._handle_group_quota_for_qqma = orig_quota
             router.generate_model_reply = orig_generate
             router._append_conversation_turn = orig_append_turn
-            router.schedule_user_followup_after_main_path = orig_schedule_followup
             router.record_qqma_group_activity = orig_record_activity
             router.wotb_stats._looks_like_wotb_command = orig_wotb
 

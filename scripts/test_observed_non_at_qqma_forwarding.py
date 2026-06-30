@@ -143,6 +143,42 @@ def test_current_message_preserves_non_bot_mentions_for_qqma():
     assert '帮我问问' in text and '今天来不来' in text, text
 
 
+def test_group_bot_at_only_forwards_to_qqma_with_blank_current_message():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    bot_id = router._bot_self_id()
+    segments = [
+        {'type': 'at', 'data': {'qq': bot_id, 'name': 'Alyx'}},
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group',
+            '534612161',
+            '1072756612',
+            '',
+            message_id='group-at-only',
+            display_name='Leon',
+            raw_text=f'[CQ:at,qq={bot_id}]',
+            message_segments=segments,
+            debug_sync=True,
+            debug_skip_cache=True,
+        )
+
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['current_user_message'] == ''
+    assert payload['user_input_with_user_id'].endswith('当前用户消息：')
+    assert payload['reply_delivery']['direct_bot_mention'] is True
+    assert payload['reply_delivery']['mention_source'] == 'qq_at_segment'
+    assert any(e.get('event_type') == 'persistent_direct_dispatch' for e in events)
+    current_event = next(e for e in events if e.get('event_type') == 'persistent_payload_current_message')
+    assert current_event['payload']['preview'] == ''
+    assert not any(e.get('event_type') == 'help_path_hit' for e in events)
+
+
 
 def test_observed_non_at_short_text_is_tick_owned():
     calls: list[dict] = []
@@ -784,6 +820,60 @@ def test_napcat_at_bot_message_is_not_queued_as_observed_non_at():
     assert queued is False
     assert started == []
     assert any(name == 'observed_non_at_queue_skipped_bot_mention' for name, _ in events)
+
+
+def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_at_only_webhook_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    started: list[dict] = []
+    events: list[tuple[str, dict]] = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+        def start(self):
+            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+
+    patches = [
+        Patch(main, 'threading', type('ThreadModule', (), {'Thread': FakeThread})),
+        Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: False),
+        Patch(main, 'staging_outbound_dry_run', lambda: False),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10001,
+            'self_id': 2267236706,
+            'message_id': 15989099,
+            'message_format': 'array',
+            'raw_message': '[CQ:at,qq=2267236706]',
+            'message': [{'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}}],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+
+    assert response.status_code == 200, response.text
+    assert response.json().get('queued') is True
+    assert response.json().get('reason') != 'empty_mentioned_message'
+    assert len(started) == 1
+    assert started[0]['target'] is main._process_napcat_message_async
+    assert started[0]['args'][4] == ''
+    normalized = next(payload for name, payload in events if name == 'inbound_text_normalized')
+    assert normalized['is_at_bot'] is True
+    assert normalized['clean_content'] == ''
+    assert not any(name == 'empty_mentioned_message_suppressed' for name, _ in events)
 
 
 

@@ -98,14 +98,12 @@ def main() -> None:
             reply = str(bought.get('reply') or '')
             assert '购买成功' in reply and '小鱼干×2' in reply
             assert 'MEDIA:' in reply and reply.endswith('cat_store_items/dried_fish.png')
-            assert bought.get('allow_group_media_caption') is True
 
             niuniu_bought = merit_system.try_handle('购买 护裆', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(niuniu_bought, dict) and niuniu_bought.get('handled')
             niuniu_reply = str(niuniu_bought.get('reply') or '')
             assert '购买成功' in niuniu_reply and '【牛牛决斗】' in niuniu_reply
             assert 'MEDIA:' in niuniu_reply and niuniu_reply.endswith('asset_items/niuniu_guard.png')
-            assert niuniu_bought.get('allow_group_media_caption') is True
             sold = merit_system.try_handle('出售 护裆', {'user_id': 'u-cat', 'group_id': 'g1'})
             assert isinstance(sold, dict) and sold.get('handled')
             assert '暂不支持出售' in str(sold.get('reply') or '')

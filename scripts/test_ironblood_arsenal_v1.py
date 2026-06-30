@@ -5,8 +5,10 @@ import json
 import os
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_ROOT = ROOT / 'qq_agent_service'
@@ -107,16 +109,25 @@ def test_private_menu_and_full_order_flow():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
         wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
-        with wallet_patch, deduct_patch, grant_patch, send_patch:
+        time_patch = Patch(
+            ironblood_arsenal,
+            'beijing_now',
+            lambda: datetime(2026, 6, 29, 15, 0, tzinfo=ZoneInfo('Asia/Shanghai')),
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, time_patch:
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-            assert_handled(route('13'), '金币/金券')
-            assert_handled(route('1'), '最多可抵扣')
+            assert_handled(route('金币/金券'), '金币/金券')
+            discount = assert_handled(route('1'), '4. 首单九折购买')
+            assert '最多可抵扣' not in discount, discount
+            assert '预计实付' not in discount, discount
             payment = assert_handled(route('1'), '订单已创建')
-            assert '应付：¥60' in payment, payment
+            assert '应付：¥63' in payment, payment
+            assert '付款备注请填写登录账号' in payment, payment
+            assert '付款备注请填写登录账号或订单号' not in payment, payment
             order = only_order()
             assert order['status'] == 'pending_pay'
-            assert order['merit_used'] == 80
+            assert order['merit_used'] == 50
 
             credential_prompt = assert_handled(route('1'), '请按两行发送登录账号和登录密码')
             assert '第一行：登录账号' in credential_prompt
@@ -131,7 +142,9 @@ def test_private_menu_and_full_order_flow():
             assert '第二行：登录密码' in retry_prompt
             assert '534612161@qq.com' not in retry_prompt
             assert 'Leon123456q.' not in retry_prompt
-            assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '账号信息已收到')
+            credentials_reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '账号信息已收到')
+            assert '等待 master 核验付款' in credentials_reply, credentials_reply
+            assert '人工处理' not in credentials_reply, credentials_reply
 
             order = only_order()
             assert order['status'] == 'credentials_submitted'
@@ -143,6 +156,8 @@ def test_private_menu_and_full_order_flow():
             assert calls['private'], calls
             assert 'secret-password' in calls['private'][0][1]
             assert '游戏昵称' not in calls['private'][0][1]
+            assert '等待核验付款' in calls['private'][0][1]
+            assert '人工代充' not in calls['private'][0][1]
 
 
 def test_wotb_order_defaults_asia_and_server_menu_is_explicit_only():
@@ -150,7 +165,12 @@ def test_wotb_order_defaults_asia_and_server_menu_is_explicit_only():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
         wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
-        with wallet_patch, deduct_patch, grant_patch, send_patch:
+        time_patch = Patch(
+            ironblood_arsenal,
+            'beijing_now',
+            lambda: datetime(2026, 6, 29, 15, 0, tzinfo=ZoneInfo('Asia/Shanghai')),
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, time_patch:
             order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
             assert order['wotb_account']['server'] == 'asia'
             arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
@@ -175,9 +195,9 @@ def test_arsenal_entry_menu_includes_discount_policy_once():
         reset_paths(Path(d))
         reply = assert_handled(route('军火库'), '【铁血军火库】')
         assert '每10功勋可抵扣1元' in reply, reply
-        assert '抵扣上限10元' in reply, reply
+        assert '抵扣上限5元' in reply, reply
         assert reply.count('每10功勋可抵扣1元') == 1, reply
-        assert reply.count('抵扣上限10元') == 1, reply
+        assert reply.count('抵扣上限5元') == 1, reply
         assert '1. 查看商品' in reply, reply
         assert '2. 我的订单' in reply, reply
         assert '3. 订单帮助' in reply, reply
@@ -191,7 +211,7 @@ def test_arsenal_entry_menu_includes_discount_policy_once():
         assert '定制头衔卡' not in reply, reply
 
 
-def test_arsenal_payment_discount_cap_is_ten_cny():
+def test_arsenal_payment_discount_cap_is_five_cny():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
@@ -199,20 +219,101 @@ def test_arsenal_payment_discount_cap_is_ten_cny():
         with wallet_patch, deduct_patch, grant_patch, send_patch:
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-            assert_handled(route('13'), '金币/金券')
-            discount = assert_handled(route('1'), '最多可抵扣：¥10')
-            assert '预计实付：¥58' in discount, discount
-            custom_prompt = assert_handled(route('3'), '最多 100 功勋')
-            assert '最多 50 功勋' not in custom_prompt, custom_prompt
-            custom_retry = assert_handled(route('abc'), '最多 100 功勋')
-            assert '最多 50 功勋' not in custom_retry, custom_retry
+            assert_handled(route('金币/金券'), '金币/金券')
+            discount = assert_handled(route('1'), '4. 首单九折购买')
+            assert '最多可抵扣' not in discount, discount
+            assert '预计实付' not in discount, discount
+            custom_prompt = assert_handled(route('3'), '最多 50 功勋')
+            custom_retry = assert_handled(route('abc'), '最多 50 功勋')
             payment = assert_handled(route('150'), '订单已创建')
-            assert '应付：¥58' in payment, payment
-            assert '功勋抵扣：100功勋 / ¥10' in payment, payment
+            assert '应付：¥63' in payment, payment
+            assert '功勋抵扣：50功勋 / ¥5' in payment, payment
             order = only_order()
-            assert order['merit_used'] == 100
-            assert order['discount_cny'] == 10.0
-            assert order['payable_cny'] == 58.0
+            assert order['merit_used'] == 50
+            assert order['discount_cny'] == 5.0
+            assert order['payable_cny'] == 63.0
+
+
+def test_first_order_discount_option_uses_campaign_completed_orders_and_not_merit_stackable():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls, available=150)
+        with wallet_patch, deduct_patch, grant_patch, send_patch:
+            assert_handled(route('军火库'), '铁血军火库')
+            assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
+            assert_handled(route('金币/金券'), '金币/金券')
+            discount = assert_handled(route('1'), '4. 首单九折购买')
+            assert '最多可抵扣' not in discount, discount
+            assert '预计实付' not in discount, discount
+
+            payment = assert_handled(route('4'), '订单已创建')
+            assert '应付：¥61.2' in payment, payment
+            assert '首单九折：-¥6.8' in payment, payment
+            assert '功勋抵扣' not in payment, payment
+            order = only_order()
+            assert order['pricing_strategy'] == arsenal_orders.FIRST_ORDER_DISCOUNT_STRATEGY
+            assert order['first_order_discount'] is True
+            assert order['merit_used'] == 0
+            assert order['discount_cny'] == 6.8
+            assert order['payable_cny'] == 61.2
+
+            assert_handled(route('2'), '订单已取消')
+            assert_handled(route('军火库'), '铁血军火库')
+            assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
+            assert_handled(route('金币/金券'), '金币/金券')
+            second_discount = assert_handled(route('1'), '4. 首单九折购买')
+
+            try:
+                arsenal_orders.create_order(
+                    '10001',
+                    'LeonYellow',
+                    'wotb_gold_8500',
+                    50,
+                    pricing_strategy=arsenal_orders.FIRST_ORDER_DISCOUNT_STRATEGY,
+                )
+            except arsenal_orders.ArsenalOrderError as exc:
+                assert 'cannot combine with merit' in str(exc), exc
+            else:
+                raise AssertionError('first order discount accepted merit stack')
+
+            arsenal_orders.create_merit_recharge_order('recharge-user', 'RechargeUser', 5)
+            assert arsenal_orders.first_order_discount_available('recharge-user') is True
+            pending_order = arsenal_orders.create_order('normal-user', 'NormalUser', 'wotb_gold_8500', 0)
+            assert arsenal_orders.first_order_discount_available('normal-user') is True
+            pending_order['status'] = 'completed'
+            pending_order['completed_at'] = '2026-06-28T12:00:00+08:00'
+            arsenal_orders.update_order(pending_order, 'test_completed_in_campaign')
+            assert arsenal_orders.first_order_discount_available('normal-user') is False
+            assert_handled(route('军火库', user_id='normal-user'), '铁血军火库')
+            assert_handled(route('查看商品', user_id='normal-user'), '【铁血军火库｜精选商品】')
+            assert_handled(route('金币/金券', user_id='normal-user'), '金币/金券')
+            normal_discount = assert_handled(route('1', user_id='normal-user'), '请选择下单方式')
+            assert '4. 首单九折购买' not in normal_discount, normal_discount
+            try:
+                arsenal_orders.create_order(
+                    'normal-user',
+                    'NormalUser',
+                    'wotb_gold_8500',
+                    0,
+                    pricing_strategy=arsenal_orders.FIRST_ORDER_DISCOUNT_STRATEGY,
+                )
+            except arsenal_orders.ArsenalOrderError as exc:
+                assert 'already used' in str(exc), exc
+            else:
+                raise AssertionError('first order discount accepted after campaign completed product order')
+
+            before_campaign = arsenal_orders.create_order('old-user', 'OldUser', 'wotb_gold_8500', 0)
+            before_campaign['status'] = 'completed'
+            before_campaign['completed_at'] = '2026-06-27T23:59:59+08:00'
+            arsenal_orders.update_order(before_campaign, 'test_completed_before_campaign')
+            assert arsenal_orders.first_order_discount_available('old-user') is True
+
+            after_campaign = arsenal_orders.create_order('late-user', 'LateUser', 'wotb_gold_8500', 0)
+            after_campaign['status'] = 'completed'
+            after_campaign['completed_at'] = '2026-07-06T00:00:00+08:00'
+            arsenal_orders.update_order(after_campaign, 'test_completed_after_campaign')
+            assert arsenal_orders.first_order_discount_available('late-user') is True
 
 
 def test_old_category_menu_is_removed_and_shortcuts_still_work():
@@ -364,7 +465,12 @@ def test_master_notice_includes_next_order_commands():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
         wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
-        with wallet_patch, deduct_patch, grant_patch, send_patch:
+        time_patch = Patch(
+            ironblood_arsenal,
+            'beijing_now',
+            lambda: datetime(2026, 6, 29, 15, 0, tzinfo=ZoneInfo('Asia/Shanghai')),
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, time_patch:
             order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 0)
             oid = order['order_id']
             arsenal_orders.declare_paid(oid, '10001')
@@ -426,10 +532,10 @@ def test_master_confirm_generates_qqma_dispatch_json_for_usd_product():
             arsenal_orders.set_account_field(oid, '10001', 'server', 'asia')
             arsenal_orders.set_login_credentials(oid, '10001', 'leon@example.com', 'secret-password')
 
-            reply = assert_handled(route(f'确认收款 {oid}', user_id='534612161'), 'QQMA派发JSON已生成')
+            reply = assert_handled(route(f'确认收款 {oid}', user_id='534612161', dry_run=False), 'QQMA派发JSON已生成')
             assert f'qqma-recharge-{oid}' in reply, reply
-            assert 'QQMA执行会话已提交' in reply, reply
-            assert 'QQMA登录runner已启动' in reply, reply
+            assert 'QQMA主体执行会话已提交' in reply, reply
+            assert 'runner工具宿主已启动' in reply, reply
             assert submissions and submissions[0]['dispatch']['source_order_id'] == oid
             assert runners and runners[0]['dispatch']['source_order_id'] == oid
             assert submissions[0]['runner_info']['started'] is True
@@ -449,12 +555,13 @@ def test_master_confirm_generates_qqma_dispatch_json_for_usd_product():
             assert dispatch['order_authorization']['authorized'] is True
             assert dispatch['final_purchase_execution']['authorized'] is True
             assert dispatch['final_purchase_execution']['mode'] == 'live'
-            assert dispatch['final_purchase_execution']['skip_click_execution'] is True
+            assert dispatch['final_purchase_execution'].get('skip_click_execution') is not True
             assert dispatch['username_secret_ref'] == f'arsenal_order:{oid}:login_account'
             assert dispatch['password_secret_ref'] == f'arsenal_order:{oid}:password_ciphertext'
             control = dispatch['qqma_runner_control']
-            assert control['owner'] == 'QQA local runner'
+            assert control['owner'] == 'QQMA recharge skill'
             assert control['controller'] == 'QQMA recharge session'
+            assert control['runner_role'] == 'login_preparer_and_tool_host'
             assert control['payment_gate_policy'] == 'qqma_verified_final_authorize'
             assert control['decision_sla_seconds'] == 15
             assert 'stale_event_seconds' not in control
@@ -479,7 +586,7 @@ def test_master_confirm_generates_qqma_dispatch_json_for_usd_product():
             assert 'reveal_payment_authorize' in control['command_contract']['agent_decision_required_for']
             assert 'select_product' in control['command_contract']['target_product_name_required_for']
             assert str(control['event_path']).endswith(f'qqma-recharge-{oid}_runner_event.json')
-            assert str(control['command_path']).endswith(f'qqma-recharge-{oid}_qqma_command.json')
+            assert str(control['legacy_command_path']).endswith(f'qqma-recharge-{oid}_qqma_command.json')
             assert str(control['purchase_plan_path']).endswith(f'qqma-recharge-{oid}_purchase_plan.json')
             assert str(control['event_path']).startswith(str(ROOT / 'artifacts/qqma_recharge_runs'))
             assert 'b11_front_owner' not in str(control['event_path'])
@@ -577,31 +684,25 @@ def test_qqma_recharge_prompt_makes_qqma_controlled_runner_commander():
     assert captured['session_key'] == 'agent:qqmanageragent:recharge:ARMTEST'
     content = captured['content']
     assert '## 任务' in content, content
-    assert '你只在 runner 上报 needs_qqma_intervention 时介入' in content, content
-    assert '禁止 QQ 聊天 JSON：user_id/reply/safety/affinity/impression/item_changes' in content, content
-    assert '唯一有效动作：写入 command_path 的 qqma_runner_command_v1 JSON' in content, content
-    assert 'event_path: /tmp/ARMTEST_runner_event.json' in content, content
-    assert 'command_path: /tmp/ARMTEST_qqma_command.json' in content, content
-    assert 'intervention_report_path: /tmp/ARMTEST_intervention_report.json' in content, content
-    assert 'purchase_plan_path: /tmp/ARMTEST_purchase_plan.json' in content, content
-    assert 'allowed_commands: submit_login_controls, continue_to_shop, scroll_store, reveal_payment_authorize, select_product, click_product_buy, confirm_payment, logout_account, finalize_purchase_success, pause_for_master' in content, content
+    assert '登录由 QQA runner 准备；登录后的购买链路由你在本 session 内连续调用 recharge tool 完成。' in content, content
+    assert '不要写 command_path，不要返回 qqma_runner_command_v1 给对话，不要输出 QQ 聊天 JSON。' in content, content
+    assert '## 内部工具' in content, content
+    assert 'tool_script: /home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_recharge_tool.py' in content, content
+    assert 'tool_names: observe_page' in content, content
+    assert '每个工具结果都会返回 terminal、suggested_next_tools、current_screen_summary。' in content, content
     assert 'product_category: gold' in content, content
     assert 'ingame_shop_category_hint: discount' in content, content
     assert 'store_entry_hint: gold_balance_plus' in content, content
-    assert 'grid_json+grid_cell' in content, content
     assert '购买链路唯一出口：先 logout_account' in content, content
-    assert '需要等待/中止时写入 pause_for_master 或 abort_with_report' not in content, content
-    assert 'agent_decision 必须来自当前 runner 截图' in content, content
+    assert 'agent_decision.screen_id 必须使用 current_screen_summary.screen_id' in content, content
     assert '提取 USD 候选' not in content, content
     assert content.count('DISPLAY/WAYLAND') == 0, content
-    assert '不要直接操作桌面' in content, content
-    assert '不要运行 shell/runner 脚本' in content, content
-    assert 'confirm_payment 只允许在 Steam 授权页商品名、订单目标、USD、授权按钮全部一致且可见时写入' in content, content
-    assert '保持 NO_REPLY' in content, content
+    assert 'confirm_payment 只允许在 Steam 授权页商品名、订单目标、USD、授权按钮全部一致且可见时调用。' in content, content
+    assert '最终回复 NO_REPLY' in content, content
     assert '不要向 QQ 端输出内部状态' not in content, content
     assert 'qqma_task_accepted_runner_owned' not in content, content
     assert 'awaiting_runner_event' not in content, content
-    assert content.count('## 输出') == 1, content
+    assert content.count('## 内部工具') == 1, content
     assert content.count('## 决策') == 1, content
 
 
@@ -1038,7 +1139,7 @@ def test_login_worker_skips_left_close_x_when_shop_cart_already_visible():
     assert report['close_x_skipped_reason'] == 'shop_cart_already_visible'
 
 
-def test_login_worker_dismisses_post_login_close_x_at_observed_top_left_point():
+def test_login_worker_does_not_auto_click_post_login_top_left_close_x():
     captured: dict[str, Any] = {}
 
     def fake_capture(paths):
@@ -1061,8 +1162,10 @@ def test_login_worker_dismisses_post_login_close_x_at_observed_top_left_point():
              Patch(qqma_recharge_login_worker, '_run_windows_safe_action', fake_safe_action):
             report = qqma_recharge_login_worker._dismiss_post_login_close_x(paths)
 
-    assert report['dismissed'] is True
-    assert captured['command']['safe_action']['relative_point'] == '49,77'
+    assert report['dismissed'] is False
+    assert report['close_x_detected'] is True
+    assert report['close_x_skipped_reason'] == 'top_left_close_auto_dismiss_disabled'
+    assert captured == {}
 
 
 def test_login_worker_polls_until_shop_cart_visible_before_bootstrap():
@@ -1478,6 +1581,76 @@ def test_login_worker_reveals_payment_authorize_once_before_pausing():
     assert second['action'] == 'reveal_payment_authorize'
     assert third is None
     assert state['payment_confirmation_handoff']['required_agent_command'] == 'confirm_payment'
+
+
+def test_login_worker_detects_human_verification_page_and_builds_handoff():
+    from PIL import Image, ImageDraw
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        image_path = root / 'captcha.png'
+        image = Image.new('RGB', (1280, 960), (24, 24, 24))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((82, 470, 360, 492), fill=(235, 235, 235))
+        draw.rectangle((810, 400, 980, 460), fill=(235, 235, 235))
+        draw.text((830, 415), 'fqph2Wz', fill=(40, 40, 40))
+        draw.rectangle((1000, 400, 1250, 460), fill=(16, 16, 16))
+        draw.rectangle((750, 500, 1250, 560), fill=(24, 132, 28))
+        image.save(image_path)
+
+        assert qqma_recharge_login_worker._looks_like_wotb_human_verification_page(str(image_path))
+        points = qqma_recharge_login_worker._human_verification_default_points(str(image_path))
+        assert points['captcha_input_point'] == [1126, 432]
+        assert points['confirm_button_point'] == [998, 528]
+
+
+def test_login_worker_human_verification_intervention_report_wakes_qqma():
+    dispatch = {
+        'task_id': 'qqma-recharge-ARMTEST',
+        'source_order_id': 'ARMTEST',
+        'target_product_name': '金币和强化器',
+        'product_category': 'gold',
+        'max_usd_price': 0.99,
+        'qqma_runner_control': {
+            'allowed_commands': ['submit_human_verification', 'retry_login', 'abort_with_report'],
+            'command_contract': {'schema_version': 'qqma_runner_command_v1'},
+        },
+    }
+
+    submissions: list[dict[str, Any]] = []
+
+    def fake_submit(report, *, operator_user_id):
+        submissions.append({'report': report, 'operator_user_id': operator_user_id})
+        return {'submitted': True, 'session_key': 'agent:qqmanageragent:recharge:ARMTEST'}
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        paths = {
+            'event': root / 'qqma-recharge-ARMTEST_runner_event.json',
+            'command': root / 'qqma-recharge-ARMTEST_qqma_command.json',
+            'purchase_plan': root / 'qqma-recharge-ARMTEST_purchase_plan.json',
+            'intervention_report': root / 'qqma-recharge-ARMTEST_intervention_report.json',
+        }
+        post_login = {
+            'first_capture': {
+                'screen_id': 'unknown',
+                'screenshot_path': '/tmp/captcha.png',
+                'metadata_path': '/tmp/captcha.json',
+            },
+            'ready_for_shop_bootstrap': False,
+        }
+        with Patch(qqma_recharge_dispatcher, 'submit_intervention_report', fake_submit):
+            result = qqma_recharge_login_worker._write_human_verification_intervention_report(dispatch, paths, post_login)
+
+        report = json.loads(paths['intervention_report'].read_text(encoding='utf-8'))
+        event = json.loads(paths['event'].read_text(encoding='utf-8'))
+
+    assert result['status'] == 'needs_qqma_intervention'
+    assert submissions and submissions[0]['report']['screen_id'] == 'human_verification_page'
+    assert report['recommended_actions'][0] == 'submit_human_verification'
+    assert report['candidate_report']['suggested_points']['captcha_input_point']
+    assert event['screen_class'] == 'human_verification_page'
+    assert event['awaiting_next_command'] is True
 
 
 def test_login_worker_resumes_same_process_after_intervention_command_arrives():
@@ -2299,9 +2472,11 @@ def test_payment_reply_uses_configured_qr_image_paths():
         with wallet_patch, deduct_patch, grant_patch, send_patch:
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-            assert_handled(route('13'), '金币/金券')
-            assert_handled(route('1'), '最多可抵扣')
+            assert_handled(route('金币/金券'), '金币/金券')
+            assert_handled(route('1'), '4. 首单九折购买')
             payment = assert_handled(route('1'), '支付宝或微信收款码')
+            assert '付款备注请填写登录账号' in payment, payment
+            assert '订单号' not in payment.split('付款备注', 1)[1].split('\n', 1)[0], payment
             assert payment.count('MEDIA:') == 2, payment
             assert 'MEDIA:/tmp/alipay.jpg' in payment, payment
             assert 'MEDIA:/tmp/wechat.jpg' in payment, payment
@@ -2309,6 +2484,35 @@ def test_payment_reply_uses_configured_qr_image_paths():
             default_qr = payment_qr['payment_qr']['default']
             assert 'image_paths' in default_qr, default_qr
             assert 'image_path' not in default_qr, default_qr
+
+
+def test_confirm_payment_notice_includes_recharge_queue_and_eta():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, grant_patch, send_patch:
+            first = arsenal_orders.create_order('first-user', 'FirstUser', 'wotb_gold_8500', 0)
+            single_queue = arsenal_orders.recharge_queue_estimate(first)
+            assert single_queue['queue_user_count'] == 1, single_queue
+            assert single_queue['estimated_minutes'] == 15, single_queue
+            arsenal_orders.cancel_order(str(first.get('order_id') or ''), 'first-user', 'test queue reset')
+
+            arsenal_orders.create_order('queue-a', 'QueueA', 'wotb_gold_8500', 0)
+            arsenal_orders.create_order('queue-b', 'QueueB', 'wotb_gold_8500', 0)
+            arsenal_orders.create_order('queue-a', 'QueueA', 'wotb_gold_8500', 0)
+
+            current = arsenal_orders.create_order('current-user', 'CurrentUser', 'wotb_gold_8500', 0)
+            payment = ironblood_arsenal._payment_reply(current)  # noqa: SLF001
+            assert '当前排队用户：' not in payment, payment
+            assert '预计用时：' not in payment, payment
+
+            arsenal_orders.declare_paid(str(current.get('order_id') or ''), 'current-user')
+            assert_handled(route(f"确认收款 {current.get('order_id')}", user_id='534612161', dry_run=False), '已确认收款')
+            notice = calls['private'][0][1]
+            assert '人工处理' not in notice, notice
+            assert '当前排队用户：3人' in notice, notice
+            assert '预计用时：约45分钟' in notice, notice
 
 
 def test_master_confirm_complete_clears_credentials_and_deducts_merit():
@@ -2498,7 +2702,7 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_subscription_rewards_7d_usd',
                     'name': '订阅资',
                     'category': 'limited_bundle',
-                    'base_price_cny': 27,
+                    'base_price_cny': 30,
                     'contents': ['7天订阅奖励', '金币 1,750', '银币 600,000'],
                     'status': 'available',
                     'order_enabled': True,
@@ -2508,11 +2712,11 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_subscription_essential_bundle_cn',
                     'name': '必备礼包订阅',
                     'category': 'limited_bundle',
-                    'base_price_cny': 54,
+                    'base_price_cny': 50,
                     'standard_price_cny': 68,
                     'usd_price': 9.99,
                     'low_price_cost_cny': 45.75,
-                    'low_price_recharge_price_cny': 54,
+                    'low_price_recharge_price_cny': 50,
                     'contents': ['5天每日奖励', '金币 3,750', '活动代币 x25', '黑色集装箱 x6', '金色集装箱 x1', '蓝色集装箱 x1'],
                     'status': 'available',
                     'order_enabled': True,
@@ -2532,12 +2736,27 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_tank_ix_kanonenjagdpanzer_105_usd',
                     'name': 'IX Kanonenjagdpanzer 105',
                     'category': 'tank',
-                    'base_price_cny': 129,
+                    'base_price_cny': 124,
                     'standard_price_cny': 163,
                     'usd_price': 24.99,
                     'low_price_cost_cny': 114.45,
-                    'low_price_recharge_price_cny': 129,
+                    'low_price_recharge_price_cny': 124,
                     'contents': ['IX Kanonenjagdpanzer 105 坦克', '页岩炫彩涂装', '车位 x1'],
+                    'status': 'available',
+                    'order_enabled': True,
+                    'purchase_limit_remaining': 1,
+                },
+                {
+                    'sku': 'wotb_ingame_fortune_machine_x1_cn',
+                    'name': '占卜机 x1',
+                    'category': 'container',
+                    'base_price_cny': 12,
+                    'standard_price_cny': 12,
+                    'usd_price': 1.99,
+                    'low_price_cost_cny': 9.11,
+                    'low_price_recharge_price_cny': 12,
+                    'contents': ['占卜机 x1'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                     'purchase_limit_remaining': 1,
@@ -2546,12 +2765,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_fortune_machine_x3_cn',
                     'name': '占卜机 x3',
                     'category': 'container',
-                    'base_price_cny': 22,
+                    'base_price_cny': 24,
                     'standard_price_cny': 25,
                     'usd_price': 3.99,
                     'low_price_cost_cny': 18.27,
-                    'low_price_recharge_price_cny': 22,
+                    'low_price_recharge_price_cny': 24,
                     'contents': ['占卜机 x3'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                     'purchase_limit_remaining': 1,
@@ -2560,12 +2780,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_fortune_machine_x5_cn',
                     'name': '占卜机 x5',
                     'category': 'container',
-                    'base_price_cny': 54,
+                    'base_price_cny': 50,
                     'standard_price_cny': 68,
                     'usd_price': 9.99,
                     'low_price_cost_cny': 45.75,
-                    'low_price_recharge_price_cny': 54,
+                    'low_price_recharge_price_cny': 50,
                     'contents': ['占卜机 x5'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                 },
@@ -2573,12 +2794,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_fortune_machine_x7_cn',
                     'name': '占卜机 x7',
                     'category': 'container',
-                    'base_price_cny': 63,
+                    'base_price_cny': 54,
                     'standard_price_cny': 73,
-                    'usd_price': 11.99,
-                    'low_price_cost_cny': 54.91,
-                    'low_price_recharge_price_cny': 63,
+                    'usd_price': 10.99,
+                    'low_price_cost_cny': 50.33,
+                    'low_price_recharge_price_cny': 54,
                     'contents': ['占卜机 x7'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                     'purchase_limit_remaining': 1,
@@ -2587,12 +2809,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_fortune_machine_x10_cn',
                     'name': '占卜机 x10',
                     'category': 'container',
-                    'base_price_cny': 105,
+                    'base_price_cny': 99,
                     'standard_price_cny': 128,
                     'usd_price': 19.99,
                     'low_price_cost_cny': 91.55,
-                    'low_price_recharge_price_cny': 105,
+                    'low_price_recharge_price_cny': 99,
                     'contents': ['占卜机 x10'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                 },
@@ -2600,12 +2823,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_fortune_machine_x20_cn',
                     'name': '占卜机 x20',
                     'category': 'container',
-                    'base_price_cny': 181,
+                    'base_price_cny': 178,
                     'standard_price_cny': 238,
-                    'usd_price': 34.99,
-                    'low_price_cost_cny': 160.25,
-                    'low_price_recharge_price_cny': 181,
+                    'usd_price': 35.99,
+                    'low_price_cost_cny': 164.83,
+                    'low_price_recharge_price_cny': 178,
                     'contents': ['占卜机 x20'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                 },
@@ -2613,12 +2837,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
                     'sku': 'wotb_ingame_fortune_machine_x50_cn',
                     'name': '占卜机 x50',
                     'category': 'container',
-                    'base_price_cny': 440,
+                    'base_price_cny': 396,
                     'standard_price_cny': 518,
-                    'usd_price': 84.99,
-                    'low_price_cost_cny': 389.25,
-                    'low_price_recharge_price_cny': 440,
+                    'usd_price': 79.99,
+                    'low_price_cost_cny': 366.35,
+                    'low_price_recharge_price_cny': 396,
                     'contents': ['占卜机 x50'],
+                    'image_paths': ['/tmp/fortune_machine_series.jpg'],
                     'status': 'available',
                     'order_enabled': True,
                 },
@@ -2628,79 +2853,77 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         assert_handled(route('军火库'), '铁血军火库')
         front = assert_handled(route('1'), '【铁血军火库｜精选商品】')
         assert '请选择商品分类' not in front, front
-        assert front.index('--战令/礼包--') < front.index('--坦克/集装箱--') < front.index('--金币/其他--'), front
+        assert front.index('--战令/礼包--') < front.index('--金币/其他--'), front
         assert '1. 【进阶战令】¥38' in front, front
         assert '【必备礼包】' not in front, front
         assert 'Titan JPanther II 集装箱 系列' not in front, front
         assert '陌生人小队系列' not in front, front
-        assert '9. 【占卜机系列】' in front, front
-        assert front.index('8. 【必备礼包订阅】¥54') < front.index('9. 【占卜机系列】') < front.index('--坦克/集装箱--'), front
-        assert '11. 【九级 JPZ 坦克礼包】¥129' in front, front
-        assert 'IX Kanonenjagdpanzer 105 坦克；页岩炫彩涂装；车位 x1' in front, front
-        assert '13. 【金币/金券】' in front, front
-        assert '7. 【订阅资】¥27' in front, front
-        assert '8. 【必备礼包订阅】¥54' in front, front
+        assert '--坦克/集装箱--' not in front, front
+        assert '5. 【占卜机系列】' in front, front
+        assert front.index('4. 【必备礼包订阅】¥50') < front.index('5. 【占卜机系列】') < front.index('--金币/其他--'), front
+        assert '7. 【金币/金券】' in front, front
+        assert '3. 【订阅资】¥30' in front, front
+        assert '4. 【必备礼包订阅】¥50' in front, front
         assert '5天每日奖励；金币 3,750；活动代币 x25；黑色集装箱 x6；金色集装箱 x1；蓝色集装箱 x1' in front, front
-        assert '12. 【荣耀猎手】¥155' in front, front
-        assert 'VIII Lansen C 坦克；VIII AMX CDA 105 坦克；集装箱 x2' in front, front
         assert '商品收录标准：军火库优先录入金币:人民币比率≥50的礼包' in front, front
 
-        jpz = assert_handled(route('11'), 'IX Kanonenjagdpanzer 105')
-        assert '最多可抵扣' in jpz, jpz
-        assert_handled(route('0'), '【铁血军火库｜精选商品】')
-
-        gold = assert_handled(route('13'), '【金币/金券】')
+        gold = assert_handled(route('7'), '【金币/金券】')
         assert '250金币｜¥6' in gold, gold
 
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
         gold = assert_handled(route('金币/金券'), '【金币/金券】')
         assert '250金币｜¥6' in gold, gold
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
-        fortune = assert_handled(route('9'), '【占卜机系列】')
-        assert '1. 占卜机 x3｜¥22' in fortune, fortune
-        assert '2. 占卜机 x5｜¥54' in fortune, fortune
-        assert '3. 占卜机 x7｜¥63' in fortune, fortune
-        assert '4. 占卜机 x10｜¥105' in fortune, fortune
-        assert '5. 占卜机 x20｜¥181' in fortune, fortune
-        assert '6. 占卜机 x50｜¥440' in fortune, fortune
+        fortune = assert_handled(route('5'), '【占卜机系列】')
+        assert '1. 占卜机 x1｜¥12' in fortune, fortune
+        assert '2. 占卜机 x3｜¥24' in fortune, fortune
+        assert '3. 占卜机 x5｜¥50' in fortune, fortune
+        assert '4. 占卜机 x7｜¥54' in fortune, fortune
+        assert '5. 占卜机 x10｜¥99' in fortune, fortune
+        assert '6. 占卜机 x20｜¥178' in fortune, fortune
+        assert '7. 占卜机 x50｜¥396' in fortune, fortune
+        selected = assert_handled(route('1'), '占卜机 x1')
+        assert 'MEDIA:/tmp/fortune_machine_series.jpg' in selected, selected
 
 
 def test_low_price_usd_cost_and_recharge_pricing_anchor():
-    assert arsenal_catalog.LOW_PRICE_USD_COST_CNY_PER_100_USD == 458.0
-    assert arsenal_catalog.LOW_PRICE_RECHARGE_LINEAR_USD_CEILING == 2.99
+    assert arsenal_catalog.LOW_PRICE_USD_COST_CNY_PER_100_USD == 498.0
+    assert arsenal_catalog.LOW_PRICE_RECHARGE_LINEAR_USD_CEILING == 4.99
     assert arsenal_catalog.LOW_PRICE_RECHARGE_CNY_PER_0_99_USD == 6.0
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
     assert arsenal_catalog.usd_price_from_standard_cny(50) == 7.99
-    assert arsenal_catalog.usd_price_from_standard_cny(73) == 11.99
+    assert arsenal_catalog.usd_price_from_standard_cny(73) == 10.99
     assert arsenal_catalog.usd_price_from_standard_cny(92.52) == 14.99
     assert arsenal_catalog.usd_price_from_standard_cny(98) == 14.99
     assert arsenal_catalog.usd_price_from_standard_cny(263.27) == 39.99
     assert arsenal_catalog.usd_price_from_standard_cny(163) == 24.99
     assert arsenal_catalog.usd_price_from_standard_cny(155) == 24.99
-    assert arsenal_catalog.usd_price_from_standard_cny(238) == 34.99
-    assert arsenal_catalog.usd_price_from_standard_cny(518) == 84.99
+    assert arsenal_catalog.usd_price_from_standard_cny(238) == 35.99
+    assert arsenal_catalog.usd_price_from_standard_cny(518) == 79.99
     assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
-    assert arsenal_catalog.low_price_cost_cny_from_usd(100) == 458.0
-    assert arsenal_catalog.low_price_cost_cny_from_usd(0.99) == 4.53
+    assert arsenal_catalog.low_price_cost_cny_from_usd(100) == 498.0
+    assert arsenal_catalog.low_price_cost_cny_from_usd(0.99) == 4.93
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(5.5, 4.53, 0.99) == 6
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(9, 9.11, 1.99) == 12
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(18, 13.69, 2.99) == 18
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(25, 18.27, 3.99) == 22
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(30, 22.85, 4.99) == 27
-    assert arsenal_catalog.low_price_cost_cny_from_usd(6.99) == 32.01
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(45, 32.01, 6.99) == 38
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(60, 41.17, 8.99) == 48
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(68, 45.75, 9.99) == 54
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(78, 54.91, 11.99) == 63
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(98, 68.65, 14.99) == 79
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(113, 77.81, 16.99) == 89
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(128, 91.55, 19.99) == 105
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(163, 114.45, 24.99) == 129
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(198, 137.35, 29.99) == 155
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(233, 160.25, 34.99) == 181
-    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(283, 206.05, 44.99) == 233
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(25, 18.27, 3.99) == 24
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(30, 22.85, 4.99) == 30
+    assert arsenal_catalog.low_price_cost_cny_from_usd(6.99) == 34.81
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(45, 34.81, 6.99) == 39
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(60, 44.77, 8.99) == 49
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(68, 49.75, 9.99) == 55
+    assert arsenal_catalog.low_price_cost_cny_from_usd(10.99) == 54.73
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(73, 54.73, 10.99) == 59
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(98, 74.65, 14.99) == 81
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(113, 84.61, 16.99) == 91
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(128, 99.55, 19.99) == 108
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(163, 124.45, 24.99) == 134
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(198, 149.35, 29.99) == 161
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(238, 179.23, 35.99) == 194
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(518, 398.35, 79.99) == 430
+    assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(283, 224.05, 44.99) == 242
     assert arsenal_catalog.recharge_price_cny_from_standard_and_cost(45, 45) == 45
     assert arsenal_catalog.low_price_cost_cny_from_usd(None) is None
 
@@ -2755,7 +2978,7 @@ def test_product_menu_shows_contents_and_gold_ticket_category():
         }, ensure_ascii=False), encoding='utf-8')
         assert_handled(route('军火库'), '铁血军火库')
         assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-        gold = assert_handled(route('13'), '金色票券 x3（可用于特殊抽奖/拍卖）｜待定')
+        gold = assert_handled(route('7'), '金色票券 x3（可用于特殊抽奖/拍卖）｜待定')
         assert gold.index('【金币】') < gold.index('15,500金币｜待定') < gold.index('【金票】') < gold.index('金色票券 x3'), gold
         assert '15,500金币｜待定' in gold, gold
         assert '15,500金币=31,000金币' not in gold, gold
@@ -3017,11 +3240,8 @@ def test_announced_reference_prices_render_without_pending_label():
         assert 'Škoda T 56' not in front, front
         assert 'Škoda T 56 坦克' not in front, front
         assert '内容：' not in front, front
-        assert '15. 【星条旗小队】¥129' in front, front
+        assert '星条旗小队' not in front, front
         assert '钢铁巨兽' not in front, front
-
-        disabled = assert_handled(route('15'), '当前价格：¥129')
-        assert '当前报价待定' not in disabled, disabled
 
 
 def test_zero_returns_to_previous_arsenal_menu_layer():
@@ -3033,18 +3253,18 @@ def test_zero_returns_to_previous_arsenal_menu_layer():
             assert_handled(route('军火库'), '铁血军火库')
             assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
 
-            assert_handled(route('13'), '金币/金券')
+            assert_handled(route('金币/金券'), '金币/金券')
             back_to_front = assert_handled(route('0'), '【铁血军火库｜精选商品】')
             assert '请选择商品分类' not in back_to_front, back_to_front
 
-            assert_handled(route('13'), '金币/金券')
-            assert_handled(route('1'), '最多可抵扣')
+            assert_handled(route('金币/金券'), '金币/金券')
+            assert_handled(route('1'), '4. 首单九折购买')
             back_to_products = assert_handled(route('0'), '金币/金券')
             assert '请选择商品分类' not in back_to_products, back_to_products
 
-            assert_handled(route('1'), '最多可抵扣')
-            assert_handled(route('3'), '请输入要抵扣的功勋数量')
-            back_to_discount = assert_handled(route('0'), '最多可抵扣')
+            assert_handled(route('1'), '4. 首单九折购买')
+            assert_handled(route('3'), '想抵扣多少功勋')
+            back_to_discount = assert_handled(route('0'), '4. 首单九折购买')
             assert '铁血军火库】\n请选择服务' not in back_to_discount, back_to_discount
 
             assert_handled(route('1'), '订单已创建')
@@ -3076,7 +3296,7 @@ def test_pending_price_products_are_display_only():
         }, ensure_ascii=False), encoding='utf-8')
         assert_handled(route('军火库'), '铁血军火库')
         assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-        products = assert_handled(route('13'), '6,000 Gold + 600 Gold｜待定')
+        products = assert_handled(route('金币/金券'), '6,000 Gold + 600 Gold｜待定')
         assert '¥91.67' not in products, products
         pending = assert_handled(route('1'), '当前报价待定')
         assert '最多可抵扣' not in pending, pending
@@ -3565,11 +3785,124 @@ def test_private_qqma_master_bypasses_daily_access_charge():
             assert not any(e.get('event_type') in {'private_qqma_daily_access_charged', 'private_qqma_daily_access_reused'} for e in events)
 
 
+def test_arsenal_auto_confirms_payment_and_dispatches_during_beijing_morning_window():
+    calls: dict = {}
+    submissions: list[dict] = []
+    runners: list[dict] = []
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        arsenal_catalog.CATALOG_PATH.write_text(json.dumps({
+            'version': 1,
+            'products': [{
+                'sku': 'wotb_auto_usd_test',
+                'name': '自动确认测试礼包',
+                'category': 'discount',
+                'base_price_cny': 36,
+                'usd_price': 6.99,
+                'status': 'available',
+                'order_enabled': True,
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
+        submit_patch = Patch(
+            qqma_recharge_dispatcher,
+            'submit_recharge_dispatch',
+            lambda dispatch, *, operator_user_id, runner_info=None: submissions.append({
+                'dispatch': dict(dispatch),
+                'operator_user_id': operator_user_id,
+                'runner_info': dict(runner_info or {}),
+            }) or {'submitted': True, 'session_key': 'auto-session', 'run_id': 'auto-run'},
+        )
+        runner_patch = Patch(
+            qqma_recharge_runner,
+            'start_login_runner',
+            lambda dispatch, *, operator_user_id: runners.append({'dispatch': dict(dispatch), 'operator_user_id': operator_user_id}) or {
+                'started': True,
+                'pid': 24680,
+            },
+        )
+        time_patch = Patch(
+            ironblood_arsenal,
+            'beijing_now',
+            lambda: datetime(2026, 6, 29, 7, 30, tzinfo=ZoneInfo('Asia/Shanghai')),
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, submit_patch, runner_patch, time_patch:
+            order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_auto_usd_test', 0)
+            arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
+            assert_handled(route('1', dry_run=False), '请按两行发送登录账号和登录密码')
+
+            reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '正在拉起游戏内购买')
+            assert '正在拉起游戏内购买' in reply, reply
+            assert '当前排队用户：1人' in reply, reply
+            assert '预计用时：约15分钟' in reply, reply
+            assert '自动执行窗口' not in reply, reply
+            assert '已跳过 master 手动确认收款' not in reply, reply
+            assert 'QQMA派发JSON' not in reply, reply
+            assert 'QQMA主体执行会话' not in reply, reply
+            assert 'runner工具宿主' not in reply, reply
+            saved = arsenal_orders.get_order(order['order_id']) or {}
+            assert saved['status'] == 'paid_confirmed'
+            assert saved['paid_confirmed_at']
+            assert saved['master_note'].endswith('北京时间 06:00-14:00 自动确认收款'), saved
+            assert runners and runners[0]['operator_user_id'] == ironblood_arsenal.AUTO_PAYMENT_CONFIRM_OPERATOR
+            assert submissions and submissions[0]['operator_user_id'] == ironblood_arsenal.AUTO_PAYMENT_CONFIRM_OPERATOR
+            assert not calls.get('private'), calls
+
+
+def test_arsenal_purchase_limit_display_is_static_and_not_order_scoped():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        arsenal_catalog.CATALOG_PATH.write_text(json.dumps({
+            'version': 1,
+            'products': [{
+                'sku': 'limited_pass_one',
+                'name': '限购战令',
+                'category': 'discount',
+                'base_price_cny': 30,
+                'contents': ['本期战令'],
+                'status': 'available',
+                'order_enabled': True,
+                'purchase_limit_remaining': 1,
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
+            'version': 1,
+            'collection_standard': '测试精选',
+            'entries': [{'slot': 1, 'type': 'product', 'sku': 'limited_pass_one', 'show_contents': True}],
+        }, ensure_ascii=False), encoding='utf-8')
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, grant_patch, send_patch:
+            menu = assert_handled(route('查看商品', user_id='user-a'), '限购战令')
+            assert '可购：剩余1' in menu, menu
+
+            order = arsenal_orders.create_order('user-a', '用户A', 'limited_pass_one', 0)
+            arsenal_orders.set_session('user-a', None)
+            menu_after = assert_handled(route('查看商品', user_id='user-a'), '限购战令')
+            assert '可购：剩余1' in menu_after, menu_after
+            selected = assert_handled(route('1', user_id='user-a'), 'Alyx 已选中：限购战令')
+            assert '可购买数量已经是 0' not in selected, selected
+
+            other_user_menu = assert_handled(route('查看商品', user_id='user-b'), '限购战令')
+            assert '可购：剩余1' in other_user_menu, other_user_menu
+
+            other_user_order = arsenal_orders.create_order('user-b', '用户B', 'limited_pass_one', 0)
+            assert other_user_order.get('order_id') != order.get('order_id')
+            second = arsenal_orders.create_order('user-a', '用户A', 'limited_pass_one', 0)
+            assert second.get('order_id') != order.get('order_id')
+
+            arsenal_orders.cancel_order(str(order.get('order_id') or ''), 'user-a', '测试取消')
+            arsenal_orders.set_session('user-a', None)
+            released_menu = assert_handled(route('查看商品', user_id='user-a'), '限购战令')
+            assert '可购：剩余1' in released_menu, released_menu
+
+
 if __name__ == '__main__':
     test_private_menu_and_full_order_flow()
     test_wotb_order_defaults_asia_and_server_menu_is_explicit_only()
     test_arsenal_entry_menu_includes_discount_policy_once()
-    test_arsenal_payment_discount_cap_is_ten_cny()
+    test_arsenal_payment_discount_cap_is_five_cny()
+    test_first_order_discount_option_uses_campaign_completed_orders_and_not_merit_stackable()
     test_old_category_menu_is_removed_and_shortcuts_still_work()
     test_hot_category_and_blitz_time_resource_catalog_entries()
     test_merit_recharge_fixed_and_custom_orders_complete_to_merit_grant()
@@ -3591,7 +3924,7 @@ if __name__ == '__main__':
     test_login_worker_detects_fullscreen_shop_cart_badge_at_top_edge()
     test_login_worker_does_not_click_resource_plus_as_shop_cart()
     test_login_worker_skips_left_close_x_when_shop_cart_already_visible()
-    test_login_worker_dismisses_post_login_close_x_at_observed_top_left_point()
+    test_login_worker_does_not_auto_click_post_login_top_left_close_x()
     test_login_worker_polls_until_shop_cart_visible_before_bootstrap()
     test_login_worker_bootstraps_gold_balance_plus_via_visible_shop_cart()
     test_login_worker_reports_post_login_not_ready_after_ready_poll_timeout()
@@ -3599,6 +3932,8 @@ if __name__ == '__main__':
     test_login_worker_default_command_wait_is_resident_until_terminal()
     test_login_worker_stays_resident_after_autonomous_intervention_report()
     test_login_worker_reveals_payment_authorize_once_before_pausing()
+    test_login_worker_detects_human_verification_page_and_builds_handoff()
+    test_login_worker_human_verification_intervention_report_wakes_qqma()
     test_login_worker_resumes_same_process_after_intervention_command_arrives()
     test_login_worker_candidate_report_describes_lucky_variant_family_entry()
     test_login_worker_holds_lucky_container_scan_before_unrelated_categories()
@@ -3635,4 +3970,6 @@ if __name__ == '__main__':
     test_private_qqma_passthrough_uses_daily_free_access()
     test_private_qqma_insufficient_merit_reply_includes_menu_return_hint()
     test_private_qqma_master_bypasses_daily_access_charge()
+    test_arsenal_auto_confirms_payment_and_dispatches_during_beijing_morning_window()
+    test_arsenal_purchase_limit_display_is_static_and_not_order_scoped()
     print('ok')

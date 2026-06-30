@@ -44,6 +44,13 @@ def _reply(result) -> str:
     return str(result.get('reply') or '')
 
 
+def _shop_front_slot(series_key: str) -> str:
+    for entry in ironblood_arsenal.arsenal_catalog.shop_front_entries():
+        if str(entry.get('series_key') or '') == series_key:
+            return str(entry.get('slot'))
+    raise AssertionError(f'missing shop front series: {series_key}')
+
+
 def _qqma_qqa_tool(content: str, *, scene: str = 'private', user_id: str = '123456') -> dict:
     payload = {
         'content': content,
@@ -199,7 +206,7 @@ def test_non_at_group_arsenal_routes_to_private_safety() -> None:
     products = _reply(non_at_group_commands.route('1', _group_ctx()))
     assert '【铁血军火库｜精选商品】' in products, products
     assert '定制头衔卡' not in products, products
-    gold = _reply(non_at_group_commands.route('17', _group_ctx()))
+    gold = _reply(non_at_group_commands.route(_shop_front_slot('gold'), _group_ctx()))
     assert '【金币/金券】' in gold, gold
     back = _reply(non_at_group_commands.route('0', _group_ctx()))
     assert '【铁血军火库｜精选商品】' in back, back

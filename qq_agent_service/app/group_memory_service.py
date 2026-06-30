@@ -16,6 +16,7 @@ LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
 
 SENSITIVE_WORDS = ['密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥', 'password']
 ALLOWED_FILE_PATH_ROOTS = [Path('/home/leon/.openclaw/media/inbound').resolve()]
+MAX_GROUP_MEMORY_TEXT_CHARS = 300
 
 
 @dataclass
@@ -79,7 +80,7 @@ def sanitize_group_memory_text(text: str) -> tuple[str, bool]:
     value = ' '.join(str(text or '').split())
     if _has_sensitive(value):
         return '用户发送了一条包含敏感字段的消息，已跳过正文记录。', True
-    return value[:280], False
+    return value, False
 
 
 def parse_group_memory_entries(text: str, *, default_group_id: str = '') -> list[GroupMemoryEntry]:
@@ -223,6 +224,9 @@ def append_group_memory(
     clean, sensitive = sanitize_group_memory_text(text)
     if sensitive:
         _log('group_memory_write_skipped_sensitive', {'group_id': gid, 'user_id': uid, 'message_id': msg_id, 'source': source})
+        return False
+    if len(clean) > MAX_GROUP_MEMORY_TEXT_CHARS:
+        _log('group_memory_write_skipped_long', {'group_id': gid, 'user_id': uid, 'message_id': msg_id, 'source': source, 'chars': len(clean), 'max_chars': MAX_GROUP_MEMORY_TEXT_CHARS})
         return False
     if not clean or len(clean) <= 4:
         _log('group_memory_write_skipped_short', {'group_id': gid, 'user_id': uid, 'message_id': msg_id, 'source': source, 'chars': len(clean)})

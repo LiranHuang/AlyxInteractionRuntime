@@ -226,9 +226,10 @@ def _related_fresh_candidate(item: dict[str, Any], original_id: str, original_fi
 
 def sticker_catalog(max_items: int = 20, *, affinity_level: str | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    limit = max(1, int(max_items or 20))
     stickers = _manifest_stickers()
     for category_id, raw_ids in sorted(_manifest_categories().items()):
-        if len(out) >= max(1, int(max_items or 20)):
+        if len(out) >= limit:
             break
         cid = str(category_id or '').strip().lower()
         if not re.fullmatch(r'[a-z0-9_-]{1,64}', cid) or not isinstance(raw_ids, list):
@@ -302,6 +303,8 @@ def sticker_catalog(max_items: int = 20, *, affinity_level: str | None = None) -
             if identity_label and identity_label not in group['identity_labels']:
                 group['identity_labels'].append(identity_label)
     for _tag, group in sorted(tag_groups.items(), key=lambda kv: (-int(kv[1].get('candidate_count', 0) or 0), kv[0])):
+        if len(out) >= limit:
+            break
         if int(group.get('candidate_count', 0) or 0) < 2:
             continue
         labels = group.pop('identity_labels', []) if isinstance(group.get('identity_labels'), list) else []
@@ -312,12 +315,10 @@ def sticker_catalog(max_items: int = 20, *, affinity_level: str | None = None) -
         elif labels:
             group['identity_label'] = '混合'
         out.append(group)
-        if len(out) >= max(1, int(max_items or 20)):
-            break
     if out:
         return out
     for sid, item in sorted(_manifest_stickers().items()):
-        if len(out) >= max(1, int(max_items or 20)):
+        if len(out) >= limit:
             break
         if not re.fullmatch(r'[a-z0-9_-]{1,64}', str(sid or '')):
             continue

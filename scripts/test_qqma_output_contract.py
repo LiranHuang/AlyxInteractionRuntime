@@ -14,6 +14,7 @@ def test_metadata_defaults_are_structured() -> None:
     normalized = normalize_model_reply_with_metadata('{"user_id":"534612161","reply":"收到喵","safety":"ok","reason":""}')
     assert normalized['reply'] == '收到喵'
     assert normalized['metadata']['user_id'] == '534612161'
+    assert normalized['metadata']['message_confidence'] == {'score': 0.5, 'stance': 'uncertain', 'reason': ''}
     assert normalized['metadata']['affinity']['event_type'] == 'casual'
     assert normalized['metadata']['affinity']['delta_affinity'] == 0
     assert normalized['metadata']['affinity']['delta_trust'] == 0
@@ -32,6 +33,7 @@ def test_stringified_affinity_impression_and_item_changes_are_parsed() -> None:
     raw = {
         'user_id': '534612161',
         'reply': '吃掉了喵',
+        'message_confidence': '{"score":0.82,"stance":"believe","reason":"符合用户长期发言风格和上下文"}',
         'safety': 'ok',
         'reason': '',
         'affinity': '{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"scene_id":"quiet_accompany_01","branch_flag":"accepted_care","chapter_progress":99,"chapter_progress_delta":2,"confidence":0.91,"reason_tag":"gift_feed","reason":"确实投喂并陪伴","key_memory":"用户第一次认真投喂Alyx","key_memories":["一起完成一次关键修复"]}',
@@ -40,6 +42,9 @@ def test_stringified_affinity_impression_and_item_changes_are_parsed() -> None:
     }
     normalized = normalize_model_reply_with_metadata(raw)
     meta = normalized['metadata']
+    assert meta['message_confidence']['score'] == 0.82
+    assert meta['message_confidence']['stance'] == 'believe'
+    assert meta['message_confidence']['reason'] == '符合用户长期发言风格和上下文'
     assert meta['affinity']['event_type'] == 'relationship_positive'
     assert meta['affinity']['delta_affinity'] == 1
     assert meta['affinity']['delta_trust'] == 1
@@ -54,9 +59,10 @@ def test_stringified_affinity_impression_and_item_changes_are_parsed() -> None:
 
 
 def test_empty_reply_keeps_structured_metadata() -> None:
-    raw = '{"user_id":"534612161","reply":"","safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}'
+    raw = '{"user_id":"534612161","reply":"","message_confidence":0.2,"safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}'
     normalized = normalize_model_reply_with_metadata(raw)
     assert normalized['reply'] == 'NO_REPLY'
+    assert normalized['metadata']['message_confidence'] == {'score': 0.2, 'stance': 'uncertain', 'reason': ''}
     assert normalized['metadata']['affinity']['event_type'] == 'casual'
     assert normalized['metadata']['impression'] == EMPTY_IMPRESSION
     assert normalized['metadata']['item_changes'] == []

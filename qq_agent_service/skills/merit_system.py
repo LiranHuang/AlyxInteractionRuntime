@@ -588,10 +588,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
             return {'handled': True, 'reply': title_reply}
         asset_reply = _buy_asset_item(user_id, text)
         if asset_reply:
-            out = {'handled': True, 'reply': asset_reply}
-            if 'MEDIA:' in str(asset_reply):
-                out['allow_group_media_caption'] = True
-            return out
+            return {'handled': True, 'reply': asset_reply}
         if product_name and find_product(product_name):
             return {'handled': True, 'reply': '这个军火库商品暂不支持购买喵。发送“铁血军火库”查看当前商品。'}
         return None

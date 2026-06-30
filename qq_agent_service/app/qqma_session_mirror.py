@@ -546,7 +546,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     'output_id': output_id,
                     'speaker_user_id': speaker_user_id,
                     'qqma_reply': True,
-                    'allow_group_media_caption': 'MEDIA:' in text,
                     'task_type': 'observed_group_chat' if observed_non_at else task_type,
                     'lane': 'observed' if observed_non_at else str((turn_context or {}).get('lane') or ''),
                     'inbound_message_id': str((turn_context or {}).get('inbound_message_id') or ''),

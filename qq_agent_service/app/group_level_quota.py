@@ -26,6 +26,9 @@ UNLIMITED_QUOTA = -1
 LEADER_DAILY_QUOTA = 10
 DEPUTY_DAILY_QUOTA = 5
 PAID_MEMBER_DAILY_QUOTA = 0
+GROUP_DAILY_QUOTA_OVERRIDES = {
+    '1051881741': 5,
+}
 
 SELF_QUERY_COMMANDS = {'查我的群等级', '我的群等级'}
 RULES_COMMANDS = {'群等级额度', '每日对话次数规则'}
@@ -209,6 +212,8 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
     level_available = bool(level_info.get('ok')) and level is not None
     acl_role, quota = _acl_role_quota(uid)
     is_master = acl_role == ROLE_SYSTEM_MASTER
+    if not is_master and gid in GROUP_DAILY_QUOTA_OVERRIDES:
+        quota = max(int(quota or 0), int(GROUP_DAILY_QUOTA_OVERRIDES[gid]))
     day = current_quota_day()
     usage = _load_json(USAGE_PATH, {})
     day_bucket = usage.get(day, {}) if isinstance(usage, dict) else {}
@@ -275,6 +280,7 @@ def quota_rules_text() -> str:
     lines.append('master：不限额度，不扣功勋')
     lines.append(f'团长：{LEADER_DAILY_QUOTA} 次/天免费额度')
     lines.append(f'副团长：{DEPUTY_DAILY_QUOTA} 次/天免费额度')
+    lines.append('1051881741 群：每人 5 次/天免费额度')
     lines.append('其他群友：当天第 1、11、21… 次 Alyx 对话各自动扣除 1 功勋')
     return '\n'.join(lines)[:1400]
 

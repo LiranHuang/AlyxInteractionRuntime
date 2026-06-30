@@ -73,13 +73,21 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     user_id = str(ctx.get('user_id') or '').strip()
     if not user_id:
         return {'handled': True, 'reply': '用户信息不完整，不能使用道具喵。'}
+    scene = str(ctx.get('scene') or '')
+    group_id = str(ctx.get('group_id') or '').strip()
+    niuniu_parsed = niuniu_duel._parse(text, ctx)
+    if niuniu_parsed and niuniu_parsed.get('kind') == 'use_item' and str(niuniu_parsed.get('item_text') or '') in niuniu_duel.SHOP_ITEM_ALIASES:
+        if scene == 'group' and not is_feature_enabled(group_id, niuniu_duel.FEATURE_NAME):
+            return {'handled': True, 'reply': '本群暂未开启牛牛决斗喵。', 'mentions': [user_id], 'action': 'use_item_niuniu_disabled'}
+        niuniu_result = niuniu_duel.try_handle(text, ctx)
+        if niuniu_result is not None:
+            if isinstance(niuniu_result, dict):
+                niuniu_result.setdefault('action', 'use_item_niuniu')
+            return niuniu_result
     item, count = request
     if not item:
         return {'handled': True, 'reply': '格式：使用道具 <道具名> 或 使用 <道具名>，例如：使用 护裆 / 使用 高级鱼饵。'}
     name = str(ctx.get('display_name') or ctx.get('sender_name') or user_id)
-
-    scene = str(ctx.get('scene') or '')
-    group_id = str(ctx.get('group_id') or '').strip()
 
     if item in niuniu_duel.SHOP_ITEM_ALIASES:
         if scene == 'group' and not is_feature_enabled(group_id, niuniu_duel.FEATURE_NAME):

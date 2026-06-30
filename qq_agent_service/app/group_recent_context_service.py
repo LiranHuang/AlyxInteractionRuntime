@@ -7,7 +7,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
 
-MAX_TEXT_CHARS = 320
+MAX_TEXT_CHARS = 300
 MAX_ENTRIES = 120
 RECENT_KEEP = 12
 SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
@@ -33,7 +33,7 @@ def _trim_text(text: str | None) -> str:
     if any(marker.lower() in lowered for marker in SENSITIVE_MARKERS):
         return ''
     if len(value) > MAX_TEXT_CHARS:
-        return value[: MAX_TEXT_CHARS - 1].rstrip() + '…'
+        return ''
     return value
 
 

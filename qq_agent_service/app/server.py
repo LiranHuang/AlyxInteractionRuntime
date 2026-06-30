@@ -137,8 +137,6 @@ def _bridge_reply_payload(reply: str, *, scene: str, user_id: str, display_name:
         is_group=scene == 'group',
     )
     segments: list[dict] = []
-    if scene == 'group' and not bool(ctx.get('allow_group_media_caption')):
-        text_body = ''
     if text_body:
         if scene == 'group':
             if str(user_id or '').strip():
@@ -153,7 +151,6 @@ def _bridge_reply_payload(reply: str, *, scene: str, user_id: str, display_name:
             path,
             source='bridge_inbound',
             log_event='bridge_media_segment_normalized',
-            local_file_payload='file',
         )
         segments.append(image_seg)
     reply_text = _format_group_reply(text_body, user_id, scene, display_name) if text_body else ''
@@ -251,11 +248,6 @@ async def bridge_inbound(request: Request):
                 'sender_card': str(body.get('sender_card', '') or ''),
                 'nickname': str(body.get('nickname', '') or ''),
                 'inbound_message_id': message_id,
-                'allow_group_media_caption': any(
-                    isinstance(event, dict)
-                    and event.get('event_type') == 'skill_group_media_caption_allowed'
-                    for event in audit_events
-                ),
             },
         )
         if not bridge_payload.get('reply') and not bridge_payload.get('segments'):

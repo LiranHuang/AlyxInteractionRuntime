@@ -24,6 +24,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 BASE = Path('/home/leon/OpenClawWorkspaces/QQAgent').resolve()
+QQMA_BASE = BASE.parent / 'QQManagerAgent'
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 if str(QQ_SERVICE_BASE) not in sys.path:
     sys.path.insert(0, str(QQ_SERVICE_BASE))
@@ -51,8 +52,10 @@ from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app import qqma_proactive_scheduler  # type: ignore
+from qq_agent_service.app import arsenal_catalog  # type: ignore
 from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news_once  # type: ignore
+from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -1202,19 +1205,6 @@ def _resolve_target_id(body: dict[str, Any], scene: str) -> str:
         return conv_id or target_id or str(((body.get('media') or {}) if isinstance(body.get('media'), dict) else {}).get('target', '') or '').strip()
     return conv_id or target_id
 
-
-
-def _events_allow_group_media_caption(audit_events: list[dict]) -> bool:
-    for event in audit_events or []:
-        if not isinstance(event, dict):
-            continue
-        if str(event.get('event_type') or '') == 'skill_group_media_caption_allowed':
-            payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-            if bool(payload.get('skill_reply_media_caption')):
-                return True
-    return False
-
-
 def _local_group_reply_context(
     local: dict[str, Any],
     *,
@@ -1237,8 +1227,6 @@ def _local_group_reply_context(
         '_ingress_started_at': float(ingress_started_at or 0.0),
         '_handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0) if isinstance(local, dict) else 0,
     }
-    if bool(local.get('allow_group_media_caption')):
-        context['allow_group_media_caption'] = True
     return context
 
 
@@ -1420,7 +1408,6 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
     qqma_direct_reply = _events_mark_qqma_direct_reply(audit_events)
-    allow_group_media_caption = _events_allow_group_media_caption(audit_events)
     qqma_direct_reply_user_id = _qqma_direct_reply_user_id(audit_events)
     segments_to_send = [final_reply]
     sent = []
@@ -1457,8 +1444,6 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
             reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}
-            if allow_group_media_caption:
-                reply_context['allow_group_media_caption'] = True
             mention_user_ids = None
             mention_sender = True
             if qqma_direct_reply:
@@ -1727,12 +1712,19 @@ def _group_increase_operator_id(body: dict[str, Any]) -> str:
     return ''
 
 
+def _group_increase_is_invite(body: dict[str, Any]) -> bool:
+    return str(body.get('sub_type') or '').strip().lower() == 'invite'
+
+
 def _handle_main_group_unauthorized_inviter(body: dict[str, Any]) -> dict[str, Any]:
     group_id = str(body.get('group_id') or '').strip()
     user_id = str(body.get('user_id') or '').strip()
     operator_id = _group_increase_operator_id(body)
     if group_id != MAIN_GROUP_ID:
         return {'handled': False, 'status': 'not_main_group'}
+    if not _group_increase_is_invite(body):
+        audit('main_group_invite_guard_skipped', {'group_id': group_id, 'user_id': user_id, 'reason': 'not_invite_increase', 'sub_type': str(body.get('sub_type') or ''), 'operator_id': operator_id})
+        return {'handled': False, 'status': 'not_invite_increase', 'operator_id': operator_id}
     if not user_id:
         audit('main_group_invite_guard_skipped', {'group_id': group_id, 'reason': 'missing_user_id', 'operator_id': operator_id})
         return {'handled': False, 'status': 'missing_user_id'}
@@ -1962,7 +1954,7 @@ async def napcat_webhook(request: Request):
         'current_text': str(clean_content or '')[:300],
         'current_text_chars': len(str(clean_content or '')),
     })
-    if mentioned and not str(clean_content or '').strip():
+    if scene != 'group' and mentioned and not str(clean_content or '').strip():
         audit('empty_mentioned_message_suppressed', {
             'scene': scene,
             'message_id': str(envelope.get('message_id', '') or ''),
@@ -2288,6 +2280,204 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     return True
 
 
+ADMIN_FEATURES: tuple[dict[str, Any], ...] = (
+    {'id': 'runtime', 'name': '运行时 / 群功能开关', 'summary': 'QQA 主配置、群功能开关、ACL、限流和模型后端。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['runtime_config'], 'log_keywords': ['admin_', 'inbound_', 'outbound_', 'runtime']},
+    {'id': 'arsenal', 'name': '铁血军火库 / 我的资产', 'summary': '商品目录、精选前台、付款码、订单与功勋充值。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['arsenal_catalog', 'arsenal_shop_front', 'arsenal_payment_qr'], 'log_keywords': ['arsenal', 'merit', 'order']},
+    {'id': 'niuniu', 'name': '牛牛决斗', 'summary': '牛牛长度、爆缸、道具商店、通缉与战报。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['niuniu_state', 'warehouse_catalog'], 'log_keywords': ['niuniu']},
+    {'id': 'deer', 'name': '鹿管签到', 'summary': '签到、鹿榜、牛牛锻炼联动与每日功勋入口。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['merit_state'], 'log_keywords': ['deer', 'sign', 'merit']},
+    {'id': 'farm', 'name': '铁血农场', 'summary': '农场状态、商店、图鉴、偷菜与资产联动。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['farm_state'], 'log_keywords': ['farm']},
+    {'id': 'zombie', 'name': '最后据点 / 末日基地', 'summary': '末日基地玩法状态、背包、任务与排行。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['zombie_state'], 'log_keywords': ['zombie', 'base']},
+    {'id': 'team', 'name': '组队匹配', 'summary': '组队意图、主动/被动候选、匹配历史与 tick 状态。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['team_active', 'team_passive', 'team_pending'], 'log_keywords': ['team_match']},
+    {'id': 'weekly', 'name': '军团周报', 'summary': '周报截图、生成状态、分团配置、结算与转发。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['weekly_subgroups', 'weekly_pending_uploads'], 'log_keywords': ['weekly_report', 'weekly_']},
+    {'id': 'join', 'name': '入群审核 / 名片', 'summary': '入群请求、自动审批、名片预览和整改提醒。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['join_history'], 'log_keywords': ['join_request', 'join_notice', 'card']},
+    {'id': 'knowledge', 'name': '知识库 / 军团档案', 'summary': '知识库索引、军团信条、编年史与私聊文档。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['knowledge_manifest'], 'log_keywords': ['knowledge', 'group_memory']},
+    {'id': 'wotb', 'name': 'WOTB 账号 / 战绩', 'summary': '账号绑定、战绩查询、成员识别和新闻监听。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['runtime_config'], 'log_keywords': ['wotb']},
+    {'id': 'profile', 'name': '用户画像 / 好感度', 'summary': '画像注入、群记忆、近期上下文和好感度状态。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['group_recent_context'], 'log_keywords': ['profile', 'affinity', 'group_memory']},
+    {'id': 'qqma', 'name': 'QQMA 持久后端', 'summary': 'QQMA prompt 注入、会话镜像、主动调度和输出契约。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['qqma_daily_access', 'qqma_proactive'], 'log_keywords': ['qqma', 'persistent_backend']},
+)
+
+ADMIN_RESOURCE_DEFS: dict[str, dict[str, Any]] = {
+    'runtime_config': {'label': '运行配置', 'path': BASE / 'config/config.yaml', 'format': 'yaml', 'write': True},
+    'arsenal_catalog': {'label': '军火库商品目录', 'path': arsenal_catalog.CATALOG_PATH, 'format': 'json', 'write': True},
+    'arsenal_shop_front': {'label': '军火库精选前台', 'path': arsenal_catalog.SHOP_FRONT_PATH, 'format': 'json', 'write': True},
+    'arsenal_payment_qr': {'label': '军火库付款码', 'path': arsenal_catalog.PAYMENT_QR_PATH, 'format': 'json', 'write': True},
+    'niuniu_state': {'label': '牛牛状态', 'path': BASE / 'qq_agent_service/state/niuniu_duel.json', 'format': 'json', 'write': True},
+    'warehouse_catalog': {'label': '资产道具目录', 'path': BASE / 'qq_agent_service/app/user_warehouse.py', 'format': 'text', 'write': False},
+    'merit_state': {'label': '功勋账本状态', 'path': BASE / 'qq_agent_service/state/merit', 'format': 'directory', 'write': False},
+    'farm_state': {'label': '农场状态', 'path': BASE / 'qq_agent_service/state/farm', 'format': 'directory', 'write': False},
+    'zombie_state': {'label': '末日基地状态', 'path': BASE / 'qq_agent_service/state/zombie', 'format': 'directory', 'write': False},
+    'team_active': {'label': '组队主动请求', 'path': BASE / 'qq_agent_service/state/team_match/active_requests.json', 'format': 'json', 'write': True},
+    'team_passive': {'label': '组队被动候选', 'path': BASE / 'qq_agent_service/state/team_match/passive_candidates.json', 'format': 'json', 'write': True},
+    'team_pending': {'label': '组队待确认', 'path': BASE / 'qq_agent_service/state/team_match/pending_confirm.json', 'format': 'json', 'write': True},
+    'weekly_subgroups': {'label': '周报分团配置', 'path': QQMA_BASE / 'knowledge_base/军团战略/subgroups.json', 'format': 'json', 'write': True},
+    'weekly_pending_uploads': {'label': '周报待上传意图', 'path': BASE / 'qq_agent_service/state/weekly_reports/pending_upload_intents.json', 'format': 'json', 'write': True},
+    'join_history': {'label': '入群处理历史', 'path': BASE / 'qq_agent_service/state/join_requests/history.jsonl', 'format': 'jsonl', 'write': False},
+    'knowledge_manifest': {'label': '知识库清单', 'path': QQMA_BASE / 'knowledge_base/manifest.json', 'format': 'json', 'write': False},
+    'group_recent_context': {'label': '群近期上下文', 'path': BASE / 'qq_agent_service/state/group_recent_context', 'format': 'directory', 'write': False},
+    'qqma_daily_access': {'label': 'QQMA 每日额度', 'path': BASE / 'qq_agent_service/state/merit/qqma_daily_access.json', 'format': 'json', 'write': True},
+    'qqma_proactive': {'label': 'QQMA 主动调度', 'path': BASE / 'qq_agent_service/state/qqma_proactive', 'format': 'directory', 'write': False},
+}
+
+
+def _admin_relative_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(BASE))
+    except Exception:
+        return str(path)
+
+
+def _admin_feature_by_id(feature_id: str) -> dict[str, Any]:
+    key = str(feature_id or '').strip()
+    for feature in ADMIN_FEATURES:
+        if feature['id'] == key:
+            return dict(feature)
+    raise HTTPException(status_code=404, detail='unknown_feature')
+
+
+def _admin_resource_def(resource_id: str) -> dict[str, Any]:
+    key = str(resource_id or '').strip()
+    if key.startswith('feature_list_'):
+        feature_id = key.removeprefix('feature_list_')
+        feature = _admin_feature_by_id(feature_id)
+        return {
+            'id': key,
+            'label': f"{feature['name']} 维护列表",
+            'path': BASE / 'qq_agent_service/state/admin_feature_lists' / f'{feature_id}.json',
+            'format': 'json',
+            'write': True,
+        }
+    item = ADMIN_RESOURCE_DEFS.get(key)
+    if not item:
+        raise HTTPException(status_code=404, detail='unknown_resource')
+    row = dict(item)
+    row['id'] = key
+    row['path'] = Path(row['path'])
+    return row
+
+
+def _admin_feature_payload(feature: dict[str, Any]) -> dict[str, Any]:
+    row = dict(feature)
+    resource_ids = list(dict.fromkeys(list(row.get('parameters') or []) + list(row.get('lists') or [])))
+    resource_ids.append(f"feature_list_{row['id']}")
+    resources = []
+    for resource_id in resource_ids:
+        try:
+            resource = _admin_resource_def(resource_id)
+        except HTTPException:
+            continue
+        path = Path(resource['path'])
+        resources.append({
+            'id': resource['id'],
+            'label': resource['label'],
+            'format': resource['format'],
+            'write': bool(resource.get('write', False)),
+            'path': _admin_relative_path(path),
+            'exists': path.exists(),
+        })
+    row['resources'] = resources
+    return row
+
+
+def _admin_read_text(path: Path, limit_bytes: int = 768_000) -> str:
+    if path.is_dir():
+        listing = []
+        for item in sorted(path.glob('*'))[:200]:
+            listing.append({'name': item.name, 'type': 'dir' if item.is_dir() else 'file'})
+        return json.dumps({'path': _admin_relative_path(path), 'entries': listing}, ensure_ascii=False, indent=2)
+    if not path.exists():
+        return ''
+    return path.read_bytes()[:limit_bytes].decode('utf-8', errors='replace')
+
+
+def _admin_write_resource(resource: dict[str, Any], content: str) -> None:
+    if not bool(resource.get('write', False)):
+        raise HTTPException(status_code=403, detail='resource_read_only')
+    path = Path(resource['path'])
+    fmt = str(resource.get('format') or '')
+    if fmt == 'json':
+        parsed = json.loads(content or '{}')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + '.tmp')
+        tmp.write_text(json.dumps(parsed, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        tmp.replace(path)
+        return
+    if fmt == 'yaml':
+        yaml.safe_load(content or '{}')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + '.tmp')
+        tmp.write_text(content, encoding='utf-8')
+        tmp.replace(path)
+        return
+    raise HTTPException(status_code=400, detail='unsupported_resource_format')
+
+
+def _feature_log_lines(feature: dict[str, Any], limit: int = 120) -> list[str]:
+    keywords = [str(x).lower() for x in list(feature.get('log_keywords') or []) if str(x or '').strip()]
+    lines = safe_log_excerpt(AUDIT_PATH, limit=800) + safe_log_excerpt(QQ_LOG_PATH, limit=800)
+    if keywords:
+        lines = [line for line in lines if any(keyword in line.lower() for keyword in keywords)]
+    return lines[-limit:]
+
+
+def _admin_load_arsenal_catalog() -> dict[str, Any]:
+    arsenal_catalog.ensure_defaults()
+    data = arsenal_catalog._read_json(arsenal_catalog.CATALOG_PATH, {'version': 1, 'products': []})
+    return data if isinstance(data, dict) else {'version': 1, 'products': []}
+
+
+def _admin_save_arsenal_catalog(data: dict[str, Any]) -> None:
+    data['updated_at'] = beijing_iso()
+    arsenal_catalog._write_json(arsenal_catalog.CATALOG_PATH, data)
+
+
+def _normalize_admin_product(raw: dict[str, Any]) -> dict[str, Any]:
+    product = dict(raw)
+    sku = str(product.get('sku') or '').strip()
+    name = str(product.get('name') or '').strip()
+    category = str(product.get('category') or '').strip()
+    if not sku or not name or not category:
+        raise HTTPException(status_code=400, detail='sku_name_category_required')
+    product['sku'] = sku
+    product['name'] = name
+    product['category'] = category
+    product['status'] = str(product.get('status') or 'available').strip() or 'available'
+    if 'base_price_cny' in product and product.get('base_price_cny') not in ('', None):
+        try:
+            product['base_price_cny'] = float(product.get('base_price_cny'))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail='base_price_cny_invalid')
+    raw_paths = product.get('image_paths')
+    if isinstance(raw_paths, str):
+        product['image_paths'] = [line.strip() for line in raw_paths.splitlines() if line.strip()]
+    elif isinstance(raw_paths, list):
+        product['image_paths'] = [str(item or '').strip() for item in raw_paths if str(item or '').strip()]
+    else:
+        product['image_paths'] = []
+    product.setdefault('source', 'manual')
+    product.setdefault('source_detail', '管理后台维护')
+    product['updated_at'] = beijing_iso()
+    return product
+
+
+def _admin_remove_sku_from_shop_front(sku: str) -> None:
+    config = arsenal_catalog.shop_front_config()
+    entries = []
+    for entry in config.get('entries') if isinstance(config.get('entries'), list) else []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get('sku') or '') == sku:
+            continue
+        if isinstance(entry.get('skus'), list):
+            row = dict(entry)
+            row['skus'] = [item for item in row['skus'] if str(item or '') != sku]
+            entries.append(row)
+            continue
+        entries.append(entry)
+    config['entries'] = entries
+    config['updated_at'] = beijing_iso()
+    arsenal_catalog._write_json(arsenal_catalog.SHOP_FRONT_PATH, config)
+
+
 @app.get('/admin', response_class=HTMLResponse)
 async def admin_home():
     if not admin_enabled():
@@ -2298,112 +2488,213 @@ async def admin_home():
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Alyx 管理后台</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Alyx Control</title>
   <style>
-    :root { color-scheme: light; }
-    body { font-family: sans-serif; margin: 24px; color: #111827; background: #f3f4f6; }
-    .card { background: #ffffff; border-radius: 12px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 16px; }
-    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    :root {
+      color-scheme: dark;
+      --bg: #101217;
+      --panel: #171a22;
+      --panel-2: #20242f;
+      --line: #323746;
+      --text: #eceff6;
+      --muted: #9aa4b5;
+      --accent: #df6f9f;
+      --accent-2: #67d7c7;
+      --warn: #f4b86a;
+      --danger: #ff6b7a;
+      --ok: #74df95;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    button, input, textarea, select { font: inherit; }
+    button { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); padding: 8px 11px; border-radius: 8px; cursor: pointer; }
+    button.primary { border-color: color-mix(in srgb, var(--accent) 65%, var(--line)); background: color-mix(in srgb, var(--accent) 24%, var(--panel-2)); }
+    button.danger { border-color: color-mix(in srgb, var(--danger) 65%, var(--line)); color: #ffd7dc; }
+    input, textarea, select { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #0d0f14; color: var(--text); padding: 9px 10px; min-width: 0; }
+    textarea { min-height: 220px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.45; }
+    h1, h2, h3 { margin: 0; letter-spacing: 0; }
+    h1 { font-size: 20px; }
+    h2 { font-size: 18px; }
+    h3 { font-size: 15px; color: var(--muted); font-weight: 600; }
+    .hidden { display: none !important; }
+    .login { max-width: 420px; margin: 12vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 22px; }
+    .login h1 { margin-bottom: 8px; }
+    .login form { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 18px; }
+    .shell { min-height: 100vh; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
+    .side { border-right: 1px solid var(--line); background: #0d0f14; padding: 16px; position: sticky; top: 0; height: 100vh; overflow: auto; }
+    .brand { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .brand-mark { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: grid; place-items: center; color: #0d0f14; font-weight: 800; }
+    .nav { display: grid; gap: 6px; }
+    .nav button { text-align: left; display: grid; gap: 3px; padding: 10px; background: transparent; }
+    .nav button.active { background: var(--panel); border-color: color-mix(in srgb, var(--accent) 58%, var(--line)); }
+    .nav-name { font-weight: 650; }
+    .nav-meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .main { min-width: 0; padding: 18px; }
+    .topbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .hidden { display: none; }
-    .status-ok { color: #166534; }
-    .status-error { color: #b91c1c; }
-    .muted { color: #6b7280; }
-    input { min-width: 320px; padding: 8px 10px; }
-    button { padding: 8px 12px; cursor: pointer; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-    .metric { background: #f9fafb; border-radius: 10px; padding: 12px; }
-    .metric .label { font-size: 12px; color: #6b7280; margin-bottom: 4px; }
+    .status-ok { color: var(--ok); }
+    .status-error { color: var(--danger); }
+    .muted { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+    .metric { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+    .metric .label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
     .metric .value { font-size: 16px; font-weight: 600; word-break: break-word; }
-    pre { white-space: pre-wrap; word-break: break-word; background: #111827; color: #e5e7eb; padding: 12px; border-radius: 10px; min-height: 72px; }
+    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin: 14px 0; overflow-x: auto; }
+    .tabs button { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; white-space: nowrap; }
+    .tabs button.active { background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+    .split { display: grid; grid-template-columns: minmax(240px, 360px) minmax(0, 1fr); gap: 12px; }
+    .resource-list { display: grid; gap: 8px; }
+    .resource-list button { text-align: left; }
+    .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; min-width: 820px; }
+    th, td { border-bottom: 1px solid var(--line); padding: 9px; text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; background: #12151c; }
+    .thumb { width: 72px; height: 54px; border: 1px dashed var(--line); border-radius: 8px; display: grid; place-items: center; color: var(--muted); font-size: 12px; background: #0d0f14; }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .form-grid label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+    .form-wide { grid-column: 1 / -1; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #090b10; color: #dce4f2; padding: 12px; border-radius: 8px; min-height: 80px; max-height: 520px; overflow: auto; }
+    @media (max-width: 840px) {
+      .shell { grid-template-columns: 1fr; }
+      .side { position: static; height: auto; }
+      .split, .form-grid { grid-template-columns: 1fr; }
+      .login { margin: 18px; }
+      .login form { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
-  <h1>Alyx 管理后台</h1>
-  <p class="muted">管理接口使用 <code>X-QQAgent-Admin-Token</code> 请求头进行鉴权。</p>
-
-  <section id="loginPanel" class="card">
-    <h2>登录</h2>
-    <form id="loginForm" class="row">
-      <input id="adminToken" type="password" placeholder="管理口令" autocomplete="off" />
-      <button id="loginButton" type="submit">登录</button>
+  <section id="loginPanel" class="login">
+    <h1>Alyx Control</h1>
+    <div class="muted">QQAgent 功能维护台</div>
+    <form id="loginForm">
+      <input id="adminToken" type="password" placeholder="Admin Token" autocomplete="off" />
+      <button class="primary" id="loginButton" type="submit">登录</button>
     </form>
-    <p id="loginMessage" class="muted">请输入管理口令以进入控制台。</p>
+    <p id="loginMessage" class="muted"></p>
   </section>
 
-  <section id="dashboardPanel" class="card hidden">
-    <div class="row" style="justify-content: space-between; align-items: flex-start;">
-      <div>
-        <h2 style="margin: 0 0 8px 0;">控制台</h2>
-        <div id="sessionState" class="status-ok">已登录</div>
+  <section id="dashboardPanel" class="shell hidden">
+    <aside class="side">
+      <div class="brand">
+        <div class="row"><div class="brand-mark">A</div><div><h1>Alyx</h1><div class="muted">QQAgent Admin</div></div></div>
       </div>
-      <div class="row">
-        <button type="button" id="reloadStatusButton">刷新状态</button>
-        <button type="button" id="logoutButton">退出登录</button>
+      <div id="featureNav" class="nav"></div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div>
+          <h2 id="featureTitle">控制台</h2>
+          <div id="featureSummary" class="muted">已登录</div>
+        </div>
+        <div class="row">
+          <button type="button" id="reloadStatusButton">刷新</button>
+          <button type="button" id="logoutButton">退出</button>
+        </div>
       </div>
-    </div>
 
-    <h3>系统状态</h3>
-    <div id="statusGrid" class="grid">
-      <div class="metric"><div class="label">服务</div><div class="value" id="serviceValue">-</div></div>
-      <div class="metric"><div class="label">后端模式</div><div class="value" id="backendModeValue">-</div></div>
-      <div class="metric"><div class="label">会话模式</div><div class="value" id="conversationModeValue">-</div></div>
-      <div class="metric"><div class="label">异步回复</div><div class="value" id="asyncEnabledValue">-</div></div>
-      <div class="metric"><div class="label">持久后端</div><div class="value" id="persistentBackendValue">-</div></div>
-      <div class="metric"><div class="label">NapCat 状态</div><div class="value" id="napcatHealthValue">-</div></div>
-    </div>
+      <section id="overviewPanel" class="panel">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <h3>运行状态</h3>
+          <span id="sessionState" class="status-ok">已登录</span>
+        </div>
+        <div id="statusGrid" class="grid">
+          <div class="metric"><div class="label">服务</div><div class="value" id="serviceValue">-</div></div>
+          <div class="metric"><div class="label">后端模式</div><div class="value" id="backendModeValue">-</div></div>
+          <div class="metric"><div class="label">会话模式</div><div class="value" id="conversationModeValue">-</div></div>
+          <div class="metric"><div class="label">异步回复</div><div class="value" id="asyncEnabledValue">-</div></div>
+          <div class="metric"><div class="label">持久后端</div><div class="value" id="persistentBackendValue">-</div></div>
+          <div class="metric"><div class="label">NapCat</div><div class="value" id="napcatHealthValue">-</div></div>
+        </div>
+      </section>
 
-    <h3>快捷操作</h3>
-    <div class="row">
-      <button type="button" id="viewLogsButton">查看日志</button>
-      <button type="button" id="weeklyStatusButton">周报状态</button>
-      <button type="button" id="knowledgeStatusButton">知识库状态</button>
-    </div>
+      <div class="tabs">
+        <button type="button" id="tabResources" class="active">参数 / 列表</button>
+        <button type="button" id="tabArsenal">军火库商品</button>
+        <button type="button" id="tabLogs">日志</button>
+      </div>
 
-    <h3>原始响应</h3>
-    <pre id="apiOutput">等待操作。</pre>
+      <section id="resourcesPanel" class="split">
+        <div class="panel">
+          <h3>维护资源</h3>
+          <div id="resourceList" class="resource-list" style="margin-top: 10px;"></div>
+        </div>
+        <div class="panel">
+          <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+            <h3 id="resourceTitle">请选择资源</h3>
+            <div class="row">
+              <button type="button" id="reloadResourceButton">重载</button>
+              <button type="button" class="primary" id="saveResourceButton">保存</button>
+            </div>
+          </div>
+          <textarea id="resourceEditor" spellcheck="false"></textarea>
+          <div id="resourceMeta" class="muted" style="margin-top: 8px;"></div>
+        </div>
+      </section>
+
+      <section id="arsenalPanel" class="hidden">
+        <div class="panel">
+          <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+            <h3>商品维护</h3>
+            <button type="button" class="primary" id="newProductButton">新商品</button>
+          </div>
+          <div class="form-grid">
+            <label>SKU<input id="productSku" /></label>
+            <label>名称<input id="productName" /></label>
+            <label>分类<select id="productCategory"></select></label>
+            <label>人民币价格<input id="productPrice" inputmode="decimal" /></label>
+            <label>状态<select id="productStatus"><option value="available">available</option><option value="expired">expired</option><option value="hidden">hidden</option></select></label>
+            <label>自助下单<select id="productOrderEnabled"><option value="">默认</option><option value="true">true</option><option value="false">false</option></select></label>
+            <label class="form-wide">图片路径，每行一个<textarea id="productImages" style="min-height: 82px;"></textarea></label>
+            <label class="form-wide">商品 JSON<textarea id="productJson" style="min-height: 120px;"></textarea></label>
+          </div>
+          <div class="row" style="margin-bottom: 12px;">
+            <button type="button" class="primary" id="saveProductButton">保存商品</button>
+            <button type="button" class="danger" id="deleteProductButton">删除商品</button>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>图</th><th>SKU</th><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>图片路径</th><th>操作</th></tr></thead><tbody id="productRows"></tbody></table></div>
+        </div>
+      </section>
+
+      <section id="logsPanel" class="hidden panel">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <h3>功能日志</h3>
+          <button type="button" id="reloadLogsButton">刷新日志</button>
+        </div>
+        <pre id="logOutput">等待加载。</pre>
+      </section>
+
+      <section class="panel" style="margin-top: 12px;">
+        <h3>原始响应</h3>
+        <pre id="apiOutput">等待操作。</pre>
+      </section>
+    </main>
   </section>
 
   <script>
     const TOKEN_KEY = 'qqagent_admin_token';
+    let features = [];
+    let currentFeatureId = 'runtime';
+    let currentResourceId = '';
+    let currentTab = 'resources';
+    let arsenalProducts = [];
+    let editingSku = '';
 
-    function el(id) {
-      return document.getElementById(id);
+    function el(id) { return document.getElementById(id); }
+    function setText(id, value) { const node = el(id); if (node) node.textContent = value; }
+    function getStoredToken() { return sessionStorage.getItem(TOKEN_KEY) || ''; }
+    function setStoredToken(token) { sessionStorage.setItem(TOKEN_KEY, token); }
+    function clearStoredToken() { sessionStorage.removeItem(TOKEN_KEY); }
+    function request(path, options = {}) {
+      const headers = Object.assign({ 'X-QQAgent-Admin-Token': getStoredToken() }, options.headers || {});
+      return fetch(path, Object.assign({}, options, { headers }));
     }
-
-    function setText(id, value) {
-      const node = el(id);
-      if (node) {
-        node.textContent = value;
-      }
-    }
-
-    function getStoredToken() {
-      return sessionStorage.getItem(TOKEN_KEY) || '';
-    }
-
-    function setStoredToken(token) {
-      sessionStorage.setItem(TOKEN_KEY, token);
-    }
-
-    function clearStoredToken() {
-      sessionStorage.removeItem(TOKEN_KEY);
-    }
-
-    function showLogin(message, isError) {
-      el('loginPanel').classList.remove('hidden');
-      el('dashboardPanel').classList.add('hidden');
-      const node = el('loginMessage');
-      node.textContent = message || '请输入管理口令以进入控制台。';
-      node.className = isError ? 'status-error' : 'muted';
-      setText('apiOutput', '等待操作。');
-    }
-
-    function showDashboard(message) {
-      el('loginPanel').classList.add('hidden');
-      el('dashboardPanel').classList.remove('hidden');
-      setText('sessionState', message || '已登录');
-    }
-
+    async function readText(res) { try { return await res.text(); } catch (e) { return String(e); } }
+    function output(status, text) { setText('apiOutput', '状态: ' + status + '\\n\\n' + text); }
     function formatValue(value) {
       if (value === true) return '是';
       if (value === false) return '否';
@@ -2412,7 +2703,18 @@ async def admin_home():
       if (value === 'degraded') return '异常';
       return String(value ?? '-');
     }
-
+    function showLogin(message, isError) {
+      el('loginPanel').classList.remove('hidden');
+      el('dashboardPanel').classList.add('hidden');
+      const node = el('loginMessage');
+      node.textContent = message || '请输入管理口令。';
+      node.className = isError ? 'status-error' : 'muted';
+    }
+    function showDashboard(message) {
+      el('loginPanel').classList.add('hidden');
+      el('dashboardPanel').classList.remove('hidden');
+      setText('sessionState', message || '已登录');
+    }
     function renderStatus(data) {
       setText('serviceValue', formatValue(data.service));
       setText('backendModeValue', formatValue(data.backend_mode));
@@ -2421,136 +2723,268 @@ async def admin_home():
       setText('persistentBackendValue', formatValue(data.persistent_backend_enabled));
       setText('napcatHealthValue', formatValue(data.napcat_api_health));
     }
-
-    async function requestWithStoredToken(path) {
-      const token = getStoredToken();
-      return fetch(path, {
-        method: 'GET',
-        headers: { 'X-QQAgent-Admin-Token': token }
+    function renderFeatures() {
+      const nav = el('featureNav');
+      nav.innerHTML = '';
+      for (const feature of features) {
+        const btn = document.createElement('button');
+        btn.className = feature.id === currentFeatureId ? 'active' : '';
+        btn.innerHTML = '<span class="nav-name"></span><span class="nav-meta"></span>';
+        btn.querySelector('.nav-name').textContent = feature.name;
+        btn.querySelector('.nav-meta').textContent = feature.summary;
+        btn.addEventListener('click', () => selectFeature(feature.id));
+        nav.appendChild(btn);
+      }
+    }
+    function activeFeature() {
+      return features.find(item => item.id === currentFeatureId) || features[0] || {};
+    }
+    function renderFeatureDetail() {
+      const feature = activeFeature();
+      setText('featureTitle', feature.name || '控制台');
+      setText('featureSummary', feature.summary || '');
+      el('tabArsenal').classList.toggle('hidden', currentFeatureId !== 'arsenal');
+      if (currentFeatureId !== 'arsenal' && currentTab === 'arsenal') currentTab = 'resources';
+      showTab(currentTab);
+      const list = el('resourceList');
+      list.innerHTML = '';
+      for (const resource of feature.resources || []) {
+        const btn = document.createElement('button');
+        btn.textContent = resource.label + ' · ' + resource.format + (resource.write ? ' · 可写' : ' · 只读');
+        btn.addEventListener('click', () => loadResource(resource.id));
+        list.appendChild(btn);
+      }
+      if ((feature.resources || []).length) {
+        loadResource(feature.resources[0].id);
+      } else {
+        setText('resourceTitle', '无维护资源');
+        el('resourceEditor').value = '';
+      }
+      loadLogs();
+      if (currentFeatureId === 'arsenal') loadArsenal();
+    }
+    function selectFeature(id) {
+      currentFeatureId = id;
+      renderFeatures();
+      renderFeatureDetail();
+    }
+    function showTab(tab) {
+      currentTab = tab;
+      el('resourcesPanel').classList.toggle('hidden', tab !== 'resources');
+      el('arsenalPanel').classList.toggle('hidden', tab !== 'arsenal');
+      el('logsPanel').classList.toggle('hidden', tab !== 'logs');
+      el('tabResources').classList.toggle('active', tab === 'resources');
+      el('tabArsenal').classList.toggle('active', tab === 'arsenal');
+      el('tabLogs').classList.toggle('active', tab === 'logs');
+    }
+    async function loadFeatures() {
+      const res = await request('/admin/api/features');
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
+      if (res.status !== 200) throw new Error(text);
+      const data = JSON.parse(text);
+      features = data.features || [];
+      renderFeatures();
+      renderFeatureDetail();
+    }
+    async function loadResource(resourceId) {
+      currentResourceId = resourceId || currentResourceId;
+      if (!currentResourceId) return;
+      const res = await request('/admin/api/resources/' + encodeURIComponent(currentResourceId));
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
+      if (res.status !== 200) return;
+      const data = JSON.parse(text);
+      setText('resourceTitle', data.label || data.id);
+      setText('resourceMeta', (data.path || '') + ' · ' + (data.format || '') + (data.write ? ' · 可写' : ' · 只读'));
+      el('resourceEditor').value = data.content || '';
+      el('saveResourceButton').disabled = !data.write;
+    }
+    async function saveResource() {
+      if (!currentResourceId) return;
+      const res = await request('/admin/api/resources/' + encodeURIComponent(currentResourceId), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: el('resourceEditor').value })
       });
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
     }
-
-    async function readResponseText(res) {
-      try {
-        return await res.text();
-      } catch (e) {
-        return '读取响应内容失败: ' + (e && e.message ? e.message : String(e));
+    async function loadLogs() {
+      const res = await request('/admin/api/features/' + encodeURIComponent(currentFeatureId) + '/logs');
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
+      if (res.status !== 200) return;
+      const data = JSON.parse(text);
+      setText('logOutput', (data.lines || []).join('\\n') || '暂无日志。');
+    }
+    function renderProductOptions(categories) {
+      el('productCategory').innerHTML = '';
+      for (const row of categories || []) {
+        const opt = document.createElement('option');
+        opt.value = row.id;
+        opt.textContent = row.label + ' (' + row.id + ')';
+        el('productCategory').appendChild(opt);
       }
     }
-
-    async function login(event) {
-      if (event) {
-        event.preventDefault();
-      }
-      const token = (el('adminToken').value || '').trim();
-      if (!token) {
-        showLogin('管理口令无效', true);
-        return;
-      }
-      setText('loginMessage', '正在登录...');
-      try {
-        const res = await fetch('/admin/api/status', {
-          method: 'GET',
-          headers: { 'X-QQAgent-Admin-Token': token }
+    function renderProducts() {
+      const body = el('productRows');
+      body.innerHTML = '';
+      for (const product of arsenalProducts) {
+        const tr = document.createElement('tr');
+        const images = Array.isArray(product.image_paths) ? product.image_paths.filter(Boolean) : [];
+        const cells = [
+          '<div class="thumb">' + (images.length ? '已配置' : '图片位') + '</div>',
+          product.sku || '',
+          product.name || '',
+          product.category || '',
+          product.base_price_cny ?? '',
+          product.status || '',
+          images.join('\\n'),
+          ''
+        ];
+        cells.forEach((value, idx) => {
+          const td = document.createElement('td');
+          if (idx === 0) td.innerHTML = value; else td.textContent = String(value);
+          tr.appendChild(td);
         });
-        const text = await readResponseText(res);
+        const edit = document.createElement('button');
+        edit.textContent = '编辑';
+        edit.addEventListener('click', () => editProduct(product));
+        tr.lastChild.appendChild(edit);
+        body.appendChild(tr);
+      }
+    }
+    function editProduct(product) {
+      editingSku = product.sku || '';
+      el('productSku').value = product.sku || '';
+      el('productName').value = product.name || '';
+      el('productCategory').value = product.category || 'tank';
+      el('productPrice').value = product.base_price_cny ?? '';
+      el('productStatus').value = product.status || 'available';
+      el('productOrderEnabled').value = product.order_enabled === true ? 'true' : product.order_enabled === false ? 'false' : '';
+      el('productImages').value = Array.isArray(product.image_paths) ? product.image_paths.join('\\n') : '';
+      el('productJson').value = JSON.stringify(product, null, 2);
+    }
+    function newProduct() {
+      editingSku = '';
+      const product = { sku: '', name: '', category: 'tank', base_price_cny: '', status: 'available', order_enabled: false, image_paths: [] };
+      editProduct(product);
+    }
+    async function loadArsenal() {
+      const res = await request('/admin/api/arsenal/catalog');
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
+      if (res.status !== 200) return;
+      const data = JSON.parse(text);
+      renderProductOptions(data.categories || []);
+      arsenalProducts = data.products || [];
+      renderProducts();
+      if (!editingSku && arsenalProducts[0]) editProduct(arsenalProducts[0]);
+    }
+    function productFromForm() {
+      let product = {};
+      try { product = JSON.parse(el('productJson').value || '{}'); } catch (e) { product = {}; }
+      product.sku = el('productSku').value.trim();
+      product.name = el('productName').value.trim();
+      product.category = el('productCategory').value;
+      product.status = el('productStatus').value;
+      product.image_paths = el('productImages').value.split('\\n').map(x => x.trim()).filter(Boolean);
+      if (el('productPrice').value.trim()) product.base_price_cny = Number(el('productPrice').value.trim());
+      const enabled = el('productOrderEnabled').value;
+      if (enabled === 'true') product.order_enabled = true;
+      if (enabled === 'false') product.order_enabled = false;
+      return product;
+    }
+    async function saveProduct() {
+      const product = productFromForm();
+      const res = await request('/admin/api/arsenal/products', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(product)
+      });
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
+      if (res.status === 200) { editingSku = product.sku; await loadArsenal(); }
+    }
+    async function deleteProduct() {
+      const sku = el('productSku').value.trim();
+      if (!sku || !confirm('删除商品 ' + sku + '？')) return;
+      const res = await request('/admin/api/arsenal/products/' + encodeURIComponent(sku), { method: 'DELETE' });
+      const text = await readText(res);
+      output(res.status + ' ' + res.statusText, text);
+      if (res.status === 200) { editingSku = ''; newProduct(); await loadArsenal(); }
+    }
+    async function login(event) {
+      if (event) event.preventDefault();
+      const token = (el('adminToken').value || '').trim();
+      if (!token) { showLogin('管理口令无效', true); return; }
+      try {
+        const res = await fetch('/admin/api/status', { headers: { 'X-QQAgent-Admin-Token': token } });
+        const text = await readText(res);
+        output(res.status + ' ' + res.statusText, text);
         if (res.status === 200) {
           setStoredToken(token);
-          let data = {};
-          try {
-            data = JSON.parse(text);
-          } catch (e) {
-            data = { raw: text };
-          }
           showDashboard('已登录');
-          renderStatus(data);
-          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          renderStatus(JSON.parse(text));
           el('adminToken').value = '';
-          return;
-        }
-        if (res.status === 401 || res.status === 403) {
-          clearStoredToken();
-          showLogin('管理口令无效', true);
-          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          await loadFeatures();
           return;
         }
         clearStoredToken();
-        showLogin('登录失败', true);
-        setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+        showLogin('管理口令无效', true);
       } catch (e) {
         clearStoredToken();
         showLogin('登录请求失败', true);
-        setText('apiOutput', '请求失败: ' + (e && e.message ? e.message : String(e)));
       }
     }
-
     async function reloadStatus() {
-      if (!getStoredToken()) {
-        showLogin('请输入管理口令以进入控制台。', false);
-        return;
-      }
-      setText('sessionState', '已登录，正在刷新状态...');
+      if (!getStoredToken()) { showLogin('请输入管理口令。', false); return; }
       try {
-        const res = await requestWithStoredToken('/admin/api/status');
-        const text = await readResponseText(res);
+        const res = await request('/admin/api/status');
+        const text = await readText(res);
+        output(res.status + ' ' + res.statusText, text);
         if (res.status === 200) {
-          const data = JSON.parse(text);
           showDashboard('已登录');
-          renderStatus(data);
-          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
+          renderStatus(JSON.parse(text));
           return;
         }
         if (res.status === 401 || res.status === 403) {
           clearStoredToken();
           showLogin('管理口令无效', true);
-          setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
           return;
         }
         setText('sessionState', '已登录，但刷新状态失败');
-        setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
       } catch (e) {
         setText('sessionState', '已登录，但请求失败');
-        setText('apiOutput', '请求失败: ' + (e && e.message ? e.message : String(e)));
       }
     }
-
-    async function loadJsonIntoOutput(path) {
-      try {
-        const res = await requestWithStoredToken(path);
-        const text = await readResponseText(res);
-        if (res.status === 401 || res.status === 403) {
-          clearStoredToken();
-          showLogin('管理口令无效', true);
-        }
-        setText('apiOutput', '状态: ' + res.status + ' ' + res.statusText + '\\n\\n响应体:\\n' + text);
-      } catch (e) {
-        setText('apiOutput', '请求失败: ' + (e && e.message ? e.message : String(e)));
-      }
-    }
-
     function logout() {
       clearStoredToken();
       el('adminToken').value = '';
       showLogin('已退出登录。', false);
     }
-
     window.addEventListener('error', function (e) {
       setText('apiOutput', '脚本错误: ' + (e && e.message ? e.message : String(e)));
     });
-
-    document.getElementById('loginForm').addEventListener('submit', login);
-    document.getElementById('reloadStatusButton').addEventListener('click', reloadStatus);
-    document.getElementById('logoutButton').addEventListener('click', logout);
-    document.getElementById('viewLogsButton').addEventListener('click', function () { loadJsonIntoOutput('/admin/api/logs'); });
-    document.getElementById('weeklyStatusButton').addEventListener('click', function () { loadJsonIntoOutput('/admin/api/weekly-report'); });
-    document.getElementById('knowledgeStatusButton').addEventListener('click', function () { loadJsonIntoOutput('/admin/api/knowledge'); });
-
+    el('loginForm').addEventListener('submit', login);
+    el('reloadStatusButton').addEventListener('click', async () => { await reloadStatus(); await loadFeatures(); });
+    el('logoutButton').addEventListener('click', logout);
+    el('tabResources').addEventListener('click', () => showTab('resources'));
+    el('tabArsenal').addEventListener('click', () => { showTab('arsenal'); loadArsenal(); });
+    el('tabLogs').addEventListener('click', () => { showTab('logs'); loadLogs(); });
+    el('reloadResourceButton').addEventListener('click', () => loadResource(currentResourceId));
+    el('saveResourceButton').addEventListener('click', saveResource);
+    el('reloadLogsButton').addEventListener('click', loadLogs);
+    el('newProductButton').addEventListener('click', newProduct);
+    el('saveProductButton').addEventListener('click', saveProduct);
+    el('deleteProductButton').addEventListener('click', deleteProduct);
     window.addEventListener('load', function () {
       if (getStoredToken()) {
-        showDashboard('已登录，正在恢复会话...');
-        reloadStatus();
+        showDashboard('已登录');
+        reloadStatus().then(loadFeatures).catch(() => showLogin('会话恢复失败', true));
       } else {
-        showLogin('请输入管理口令以进入控制台。', false);
+        showLogin('请输入管理口令。', false);
       }
     });
   </script>
@@ -2600,6 +3034,101 @@ async def admin_logs(request: Request):
     }
 
 
+@app.get('/admin/api/features')
+async def admin_features(request: Request):
+    ensure_admin_request(request)
+    return {'features': [_admin_feature_payload(feature) for feature in ADMIN_FEATURES]}
+
+
+@app.get('/admin/api/features/{feature_id}/logs')
+async def admin_feature_logs(feature_id: str, request: Request):
+    ensure_admin_request(request)
+    feature = _admin_feature_by_id(feature_id)
+    return {'feature': feature['id'], 'lines': _feature_log_lines(feature)}
+
+
+@app.get('/admin/api/resources/{resource_id}')
+async def admin_resource_get(resource_id: str, request: Request):
+    ensure_admin_request(request)
+    resource = _admin_resource_def(resource_id)
+    path = Path(resource['path'])
+    return {
+        'id': resource['id'],
+        'label': resource['label'],
+        'format': resource['format'],
+        'write': bool(resource.get('write', False)),
+        'path': _admin_relative_path(path),
+        'exists': path.exists(),
+        'content': _admin_read_text(path),
+    }
+
+
+@app.put('/admin/api/resources/{resource_id}')
+async def admin_resource_put(resource_id: str, request: Request):
+    ensure_admin_request(request)
+    resource = _admin_resource_def(resource_id)
+    body = await request.json()
+    content = str(body.get('content') if isinstance(body, dict) else '')
+    _admin_write_resource(resource, content)
+    audit('admin_resource_updated', {'resource_id': resource['id'], 'path': _admin_relative_path(Path(resource['path']))})
+    return {'ok': True, 'resource_id': resource['id']}
+
+
+@app.get('/admin/api/arsenal/catalog')
+async def admin_arsenal_catalog(request: Request):
+    ensure_admin_request(request)
+    data = _admin_load_arsenal_catalog()
+    rows = data.get('products') if isinstance(data.get('products'), list) else []
+    products = [dict(row) for row in rows if isinstance(row, dict)]
+    products.sort(key=lambda item: (str(item.get('category') or ''), str(item.get('sku') or '')))
+    return {
+        'categories': [{'id': key, 'label': arsenal_catalog.category_label(key)} for key in arsenal_catalog.CATEGORY_ORDER],
+        'products': products,
+        'shop_front': arsenal_catalog.shop_front_config(),
+    }
+
+
+@app.post('/admin/api/arsenal/products')
+async def admin_arsenal_product_save(request: Request):
+    ensure_admin_request(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='product_object_required')
+    product = _normalize_admin_product(body)
+    data = _admin_load_arsenal_catalog()
+    rows = data.get('products') if isinstance(data.get('products'), list) else []
+    products = [dict(row) for row in rows if isinstance(row, dict)]
+    replaced = False
+    for idx, row in enumerate(products):
+        if str(row.get('sku') or '') == product['sku']:
+            products[idx] = product
+            replaced = True
+            break
+    if not replaced:
+        products.append(product)
+    data['products'] = products
+    _admin_save_arsenal_catalog(data)
+    audit('admin_arsenal_product_saved', {'sku': product['sku'], 'replaced': replaced})
+    return {'ok': True, 'sku': product['sku'], 'replaced': replaced, 'product': product}
+
+
+@app.delete('/admin/api/arsenal/products/{sku}')
+async def admin_arsenal_product_delete(sku: str, request: Request):
+    ensure_admin_request(request)
+    key = str(sku or '').strip()
+    if not key:
+        raise HTTPException(status_code=400, detail='sku_required')
+    data = _admin_load_arsenal_catalog()
+    rows = data.get('products') if isinstance(data.get('products'), list) else []
+    before = len(rows) if isinstance(rows, list) else 0
+    data['products'] = [dict(row) for row in rows if isinstance(row, dict) and str(row.get('sku') or '') != key]
+    removed = before != len(data['products'])
+    _admin_save_arsenal_catalog(data)
+    _admin_remove_sku_from_shop_front(key)
+    audit('admin_arsenal_product_deleted', {'sku': key, 'removed': removed})
+    return {'ok': True, 'sku': key, 'removed': removed}
+
+
 @app.get('/admin/api/weekly-report')
 async def admin_weekly_report(request: Request):
     ensure_admin_request(request)
@@ -2621,7 +3150,7 @@ async def admin_weekly_report(request: Request):
 @app.get('/admin/api/knowledge')
 async def admin_knowledge(request: Request):
     ensure_admin_request(request)
-    manifest = BASE / 'QQManagerAgent/knowledge_base/manifest.json'
+    manifest = QQMA_BASE / 'knowledge_base/manifest.json'
     listing = {}
     if manifest.exists():
         try:

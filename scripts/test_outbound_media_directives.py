@@ -81,6 +81,14 @@ class SendMsgTimeoutNapcat(FakeNapcat):
             'body': {'retcode': 200, 'status': 'failed', 'message': self._timeout, 'wording': self._timeout},
         }
 
+    def send_private_msg(self, user_id, message):
+        self.private_text_calls.append((user_id, message))
+        return {
+            'ok': False,
+            'status_code': 200,
+            'body': {'retcode': 200, 'status': 'failed', 'message': self._timeout, 'wording': self._timeout},
+        }
+
 
 def test_private_file_upload_uses_napcat_file_uri_resource():
     with tempfile.TemporaryDirectory() as td:
@@ -156,9 +164,10 @@ def test_group_media_directives_are_sent_as_image_segments():
         assert result['success'] is True
         assert len(fake.group_calls) == 1
         _gid, segments = fake.group_calls[0]
-        assert not any(seg.get('type') == 'at' for seg in segments)
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
-        assert text == ''
+        assert '这些猫猫给主人看看喵' in text
+        assert '1. 好奇小猫' in text
+        assert 'MEDIA:' not in text
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         file_value = str(images[0]['data']['file'])
@@ -219,10 +228,13 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
         assert result['success'] is True
         assert len(fake.group_calls) == 1
         _gid, segments = fake.group_calls[0]
-        assert not any(seg.get('type') == 'at' for seg in segments)
+        assert segments[:2] == [
+            {'type': 'at', 'data': {'qq': '534612161'}},
+            {'type': 'text', 'data': {'text': ' '}},
+        ]
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
         assert 'MEDIA:' not in text
-        assert text == ''
+        assert text == ' '
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         file_value = str(images[0]['data']['file'])
@@ -251,7 +263,7 @@ def test_inline_media_wording_is_sent_as_plain_text():
         assert fake.group_calls == [('123456', reply)]
 
 
-def test_group_media_caption_is_dropped_for_pure_image_format():
+def test_group_media_directives_keep_caption_when_sender_name_matches_context():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
@@ -274,14 +286,17 @@ def test_group_media_caption_is_dropped_for_pure_image_format():
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         _gid, segments = fake.group_calls[0]
-        assert not any(seg.get('type') == 'at' for seg in segments)
+        assert segments[:2] == [
+            {'type': 'at', 'data': {'qq': '534612161'}},
+            {'type': 'text', 'data': {'text': ' '}},
+        ]
         text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
-        assert text == ''
+        assert text == ' 图来了'
         assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
 
 
 
-def test_group_media_caption_can_be_kept_by_explicit_skill_opt_in():
+def test_group_media_directives_keep_text_and_image_segments():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
@@ -294,8 +309,8 @@ def test_group_media_caption_can_be_kept_by_explicit_skill_opt_in():
             result = outbound.send_group_reply(
                 '123456',
                 f'注入成功\nMEDIA:{image}',
-                source='test_media_caption_opt_in',
-                context={'display_name': 'Leon', 'allow_group_media_caption': True},
+                source='test_media_caption_default',
+                context={'display_name': 'Leon'},
                 mention_user_ids=['534612161'],
                 mention_sender=True,
             )
@@ -377,7 +392,6 @@ def test_group_and_private_media_use_same_original_segment_path():
                 '111840729',
                 f'图来了\nMEDIA:{image}',
                 source='test_same_media_path_group',
-                context={'allow_group_media_caption': True},
             )
             private_result = outbound.send_private_reply(
                 '534612161',
@@ -510,6 +524,7 @@ def test_unknown_private_media_send_preserves_claim_and_suppresses_retry():
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result1['success'] is False
         assert result1['delivery_status'] == 'unknown'
+        assert result1['delivery_status_unknown'] is True
         assert result2['success'] is True and result2['skipped'] is True
         assert len(first.private_calls) == 1
         assert len(second.private_calls) == 0
@@ -532,8 +547,9 @@ def test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_ret
         finally:
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
-        assert result1['success'] is False
+        assert result1['success'] is True
         assert result1['delivery_status'] == 'unknown'
+        assert result1['delivery_status_unknown'] is True
         assert result2['success'] is True and result2['skipped'] is True
         assert len(first.private_calls) == 1
         assert len(second.private_calls) == 0
@@ -709,9 +725,31 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert result1['success'] is False
     assert result1['delivery_status'] == 'unknown'
+    assert result1['delivery_status_unknown'] is True
     assert result2['success'] is True and result2['skipped'] is True
     assert len(first.group_calls) == 1
     assert len(second.group_calls) == 0
+
+
+def test_direct_group_segments_sendmsg_timeout_reports_unknown_success():
+    first = SendMsgTimeoutNapcat()
+    old_client = outbound.get_napcat_client
+    try:
+        outbound.get_napcat_client = lambda: first
+        result = outbound.send_group_segments(
+            '111840729',
+            [{'type': 'image', 'data': {'file': 'base64://ZmFrZS1qcGc='}}],
+            source='deer_checkin',
+        )
+    finally:
+        outbound.get_napcat_client = old_client
+    assert result['success'] is True
+    assert result['delivery_status'] == 'unknown'
+    assert result['delivery_status_unknown'] is True
+    assert result['delivery_status_reason'] == 'napcat_sendmsg_timeout_false_negative'
+    assert result['retcode'] == 200
+    assert result['status'] == 'failed'
+    assert len(first.group_calls) == 1
 
 
 def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
@@ -741,8 +779,9 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
         finally:
             outbound.get_napcat_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
-    assert result1['success'] is False
+    assert result1['success'] is True
     assert result1['delivery_status'] == 'unknown'
+    assert result1['delivery_status_unknown'] is True
     assert result2['success'] is True and result2['skipped'] is True
     assert len(first.group_calls) == 1
     assert len(second.group_calls) == 0
@@ -752,7 +791,7 @@ if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
     test_inline_media_wording_is_sent_as_plain_text()
-    test_group_media_caption_is_dropped_for_pure_image_format()
+    test_group_media_directives_keep_caption_when_sender_name_matches_context()
     test_private_media_directives_are_sent_as_image_segments()
     test_local_images_are_sent_as_original_file_without_jpeg_conversion()
     test_local_image_original_file_uses_base64_media_payload()
@@ -770,5 +809,6 @@ if __name__ == '__main__':
     test_group_sticker_reply_claims_dedupe_before_send_completes()
     test_group_media_reply_releases_dedupe_claim_on_send_failure()
     test_unknown_group_media_send_preserves_claim_and_suppresses_retry()
+    test_direct_group_segments_sendmsg_timeout_reports_unknown_success()
     test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry()
     print('OK: outbound MEDIA directives verified')

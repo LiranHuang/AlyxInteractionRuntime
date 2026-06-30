@@ -26,6 +26,9 @@ DEFAULT_CLICK_SETTLE_SECONDS = 0.06
 DEFAULT_FIELD_FOCUS_SETTLE_SECONDS = 0.18
 DEFAULT_FIELD_SWITCH_SETTLE_SECONDS = 0.75
 DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS = 0.75
+DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS = 5.0
+DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS = 5.0
+LOGIN_FORM_EXIT_STABLE_MISSES = 3
 
 
 def require_windows() -> None:
@@ -793,11 +796,18 @@ def fill_field(
 
 def wait_for_login_form_exit(hwnd: int, timeout_seconds: float) -> bool:
     deadline = time.perf_counter() + timeout_seconds
+    consecutive_missing_controls = 0
     while time.perf_counter() < deadline:
-        try:
-            detect_login_controls(capture_window_image(hwnd))
-        except RuntimeError:
+        image = capture_window_image(hwnd)
+        if has_top_right_green_shop_cart(image):
             return True
+        try:
+            detect_login_controls(image)
+            consecutive_missing_controls = 0
+        except RuntimeError:
+            consecutive_missing_controls += 1
+            if consecutive_missing_controls >= LOGIN_FORM_EXIT_STABLE_MISSES:
+                return True
         time.sleep(0.5)
     return False
 
@@ -813,8 +823,14 @@ def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple
                 return hwnd, image, None
             if has_top_left_close_x(image):
                 return hwnd, image, None
-            controls = detect_login_controls(image)
-            return hwnd, image, controls
+            try:
+                controls = detect_login_controls(image)
+                return hwnd, image, controls
+            except Exception as detect_exc:
+                last_error = str(detect_exc)
+            if time.perf_counter() >= deadline:
+                raise RuntimeError(f"login controls not ready within {timeout_seconds:.1f}s: {last_error}")
+            time.sleep(0.5)
         except Exception as exc:
             last_error = str(exc)
             try:
@@ -925,6 +941,11 @@ def main() -> int:
     )
     timing.mark("fill_email", step)
     email = ""
+
+    step = time.perf_counter()
+    time.sleep(DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS)
+    timing.mark("settle_after_email_input", step)
+
     press_tab()
     time.sleep(DEFAULT_FIELD_SWITCH_SETTLE_SECONDS)
 
@@ -941,7 +962,11 @@ def main() -> int:
     )
     timing.mark("fill_password", step)
     password = ""
-    time.sleep(0.2)
+
+    step = time.perf_counter()
+    time.sleep(DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS)
+    timing.mark("settle_before_login_submit", step)
+
     if args.no_submit:
         write_timing_report(
             args.timing_output,

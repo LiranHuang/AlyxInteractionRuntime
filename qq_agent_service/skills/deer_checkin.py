@@ -1029,7 +1029,7 @@ def _calendar(group_id: str, target_id: str, target_name: str, *, dry_run: bool,
     res = send_group_segments(group_id, segments, source='deer_checkin')
     audit('deer_calendar_send_result', group_id=safe_group_id(group_id), user_id=safe_user_id(target_id), success=bool(res.get('success')), result=preview_text(str(res), 300))
     if not res.get('success'):
-        return {'handled': True, 'reply': '日历图生成好了，但发送图片失败了喵。'}
+        return {'handled': True, 'action': 'image_send_failed'}
     return {'handled': True, 'action': 'image_sent'}
 
 

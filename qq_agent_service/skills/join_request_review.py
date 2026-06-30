@@ -326,8 +326,6 @@ def _manual_review_notice_text(*, group_id: str, user_id: str, flag: str, commen
     q_risks = [str(x).strip() for x in (qqma_review.get('risk_flags') if isinstance(qqma_review.get('risk_flags'), list) else []) if str(x).strip()]
     parsed_division = str(parsed.get('division_hint') or q_parsed.get('division_hint') or '').strip()
     parsed_game_id = str(parsed.get('selected_game_id') or q_parsed.get('game_id') or '').strip()
-    wotb_player = str(wotb.get('canonical_nickname') or '').strip()
-    wotb_clan = str(wotb.get('clan_tag') or '').strip()
     reason = str(qqma_review.get('reason') or '').strip()
     card = str(qqma_review.get('recommended_card') or '').strip()
     answer, _ = _extract_answer_text(comment)
@@ -336,22 +334,20 @@ def _manual_review_notice_text(*, group_id: str, user_id: str, flag: str, commen
         gaps.append('游戏ID未识别')
     if not parsed_division:
         gaps.append('分团未识别')
-    if not bool(wotb.get('success')):
-        gaps.append('WOTB未验证')
-    risk_text = '、'.join(q_risks[:5]) if q_risks else '无'
-    if gaps:
-        risk_text = f'{risk_text}；缺口：{"、".join(gaps)}' if risk_text != '无' else f'缺口：{"、".join(gaps)}'
-    wotb_text = f'已验证：{wotb_player or "未知玩家"}' + (f' / {wotb_clan}' if wotb_clan else '') if bool(wotb.get('success')) else '未验证'
+    review_items = [item for item in q_risks[:5] if 'wotb' not in item.lower() and '验证' not in item and '未确认' not in item]
+    review_items.extend(gap for gap in gaps if gap not in review_items)
+    raw_reason = reason or final_reason or '需要人工核对申请信息。'
     lines = [
         '入群审核：需要人工确认',
         f'申请：群 {group_id} / QQ {user_id} / flag {flag}',
         f'回答：{answer[:120] or "无"}',
-        f'WOTB：{wotb_text}',
-        f'风险：{risk_text}',
-        f'理由：{reason or final_reason or "无"}',
+        f'理由：{raw_reason}',
     ]
     if parsed_game_id or parsed_division:
         lines.insert(3, f'识别：{parsed_division or "分团未识别"} / {parsed_game_id or "游戏ID未识别"}')
+    if review_items:
+        insert_at = 4 if parsed_game_id or parsed_division else 3
+        lines.insert(insert_at, f'核对项：{"、".join(review_items)}')
     if card:
         lines.append(f'建议名片：{card}')
     return '\n'.join(lines)

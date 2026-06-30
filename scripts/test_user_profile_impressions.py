@@ -238,6 +238,56 @@ def test_display_prioritizes_identity_over_tool_configuration_preferences() -> N
         assert summary.index('LeonYellow是系统主人身份') < summary.index('用户要求Alyx生成私聊成人图片')
 
 
+def test_prompt_selection_keeps_relevant_profile_items_inside_budget() -> None:
+    with ProfileTemp():
+        profile = ups.load_user_profile('10016')
+        profile['profile_items'] = [
+            {'id': 'comm', 'category': 'communication_preference', 'polarity': 'neutral', 'text': '偏好简洁直接的回复', 'semantic_key': 'communication_preference:reply_style_short', 'confidence': 0.9, 'importance': 80, 'status': 'active', 'evidence_count': 2, 'updated_at': '2026-06-01T00:00:00+02:00'},
+            {'id': 'identity', 'category': 'identity', 'polarity': 'neutral', 'text': '当前发言人身份必须按 user_id 绑定', 'semantic_key': 'identity:current_speaker_first_person_binding', 'confidence': 0.9, 'importance': 80, 'status': 'active', 'evidence_count': 2, 'updated_at': '2026-06-01T00:00:00+02:00'},
+            {'id': 'profile_system', 'category': 'technical_interest', 'polarity': 'neutral', 'text': '关注用户画像系统展示不全与模型输入负担的平衡', 'semantic_key': 'technical_interest:user_profile_budget', 'confidence': 0.88, 'importance': 45, 'status': 'active', 'evidence_count': 1, 'updated_at': '2026-06-01T00:00:00+02:00'},
+        ]
+        for i in range(1, 30):
+            profile['profile_items'].append({
+                'id': f'unrelated{i}',
+                'category': 'relationship_fact',
+                'polarity': 'positive',
+                'text': f'无关关系事实{i}',
+                'semantic_key': f'relationship_fact:unrelated{i}',
+                'confidence': 0.99,
+                'importance': 95,
+                'status': 'active',
+                'evidence_count': 5,
+                'updated_at': f'2026-06-01T00:00:{i:02d}+02:00',
+            })
+        summary = ups.summarize_user_profile(
+            profile,
+            include_private=True,
+            current_text='评估用户画像系统展示不全，但完整展示会增加模型输入负担',
+            task_type='chat',
+            group_id='1072756612',
+        )
+        assert '关注用户画像系统展示不全与模型输入负担的平衡' in summary
+        assert '偏好简洁直接的回复' in summary
+        assert '当前发言人身份必须按 user_id 绑定' in summary
+        assert '无关关系事实1' not in summary
+
+
+def test_render_profile_for_user_paginates_full_profile_without_prompt_budget() -> None:
+    with ProfileTemp():
+        profile = ups.load_user_profile('10017')
+        profile['profile_items'] = [
+            {'id': f'item{i}', 'category': 'general', 'polarity': 'neutral', 'text': f'完整画像项目{i}', 'semantic_key': f'general:item{i}', 'confidence': 0.8, 'importance': 50, 'status': 'active', 'evidence_count': 1, 'updated_at': f'2026-06-01T00:00:{i:02d}+02:00'}
+            for i in range(1, 15)
+        ]
+        page1 = ups.render_profile_for_user(profile, page=1, page_size=6)
+        page3 = ups.render_profile_for_user(profile, page=3, page_size=6)
+        assert '【用户画像详情】10017' in page1
+        assert '第 1/3 页 · 共 14 条' in page1
+        assert '发送“我的画像 2”查看下一页。' in page1
+        assert '第 3/3 页 · 共 14 条' in page3
+        assert '完整画像项目1' in page3
+
+
 def test_empty_and_low_confidence_impressions_are_ignored() -> None:
     with ProfileTemp() as root:
         ret = ups.apply_user_impression_delta('10004', {'profile_ops': [], 'confidence': 0.5}, message_id='m4')
@@ -257,5 +307,7 @@ if __name__ == '__main__':
     test_profile_maintainer_weekly_merges_category_similar_items()
     test_affinity_status_tags_use_profile_items_only()
     test_display_prioritizes_identity_over_tool_configuration_preferences()
+    test_prompt_selection_keeps_relevant_profile_items_inside_budget()
+    test_render_profile_for_user_paginates_full_profile_without_prompt_budget()
     test_empty_and_low_confidence_impressions_are_ignored()
     print('OK: user profile impressions')

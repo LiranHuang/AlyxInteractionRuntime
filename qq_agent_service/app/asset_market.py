@@ -19,7 +19,7 @@ NIUNIU_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
     'viagra': ('伟哥',),
     'guard': ('护裆', '护裆卡'),
     'steal': ('偷牛卡',),
-    'lock': ('锁长卡',),
+    'lock': ('锁长卡', '锁牛卡', '锁长', '锁牛'),
     'reflect': ('反弹卡',),
 }
 

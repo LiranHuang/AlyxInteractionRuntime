@@ -111,6 +111,38 @@ def test_item_usage_routes_supply_crate_to_farm_usage() -> None:
     assert unrelated_result is None
 
 
+def test_item_usage_routes_targeted_lock_card_to_niuniu_usage() -> None:
+    calls: list[tuple[str, str, str, str, str, str]] = []
+
+    def fake_use_item(group_id: str, user_id: str, name: str, item: str, *, target_id: str = '', target_name: str = '') -> str:
+        calls.append((group_id, user_id, name, item, target_id, target_name))
+        return f'niuniu {item} -> {target_id}'
+
+    ctx = {
+        'user_id': 'u1',
+        'display_name': 'Tester',
+        'scene': 'group',
+        'group_id': 'g1',
+        'message_segments': [
+            {'type': 'text', 'data': {'text': '使用 锁牛卡'}},
+            {'type': 'at', 'data': {'qq': '2105272244', 'name': '总部团副 ICECAY 最好的py冰冰人总部'}},
+        ],
+    }
+    patches = [
+        Patch(item_usage, 'is_feature_enabled', lambda _group_id, feature: feature == 'niuniu_duel'),
+        Patch(item_usage.niuniu_duel, 'is_feature_enabled', lambda _group_id, feature: feature == 'niuniu_duel'),
+        Patch(item_usage.niuniu_duel, '_use_item_reply', fake_use_item),
+        Patch(item_usage.niuniu_duel, '_resolve_group_member_display_name', lambda _group_id, _target_id, fallback='': fallback),
+    ]
+    with patches[0], patches[1], patches[2], patches[3]:
+        result = item_usage.try_handle('使用 锁牛卡@2105272244', ctx)
+    assert result is not None
+    assert result['handled'] is True
+    assert result['action'] == 'use_item_niuniu'
+    assert result['reply'] == 'niuniu 锁牛卡 -> 2105272244'
+    assert calls == [('g1', 'u1', 'Tester', '锁牛卡', '2105272244', '总部团副 ICECAY 最好的py冰冰人总部')]
+
+
 def test_item_usage_batches_repeatable_farm_items_with_count_suffix() -> None:
     calls: list[tuple[str, str, str]] = []
 
@@ -199,6 +231,7 @@ if __name__ == '__main__':
     test_supply_crate_loot_table_matches_requested_probabilities()
     test_use_supply_crate_consumes_crate_and_adds_reward()
     test_item_usage_routes_supply_crate_to_farm_usage()
+    test_item_usage_routes_targeted_lock_card_to_niuniu_usage()
     test_item_usage_batches_repeatable_farm_items_with_count_suffix()
     test_energy_drink_daily_use_limit_reuses_auto_care_style_date_counter()
     test_non_at_route_accepts_short_use_alias()

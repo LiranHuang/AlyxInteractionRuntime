@@ -10,7 +10,7 @@ RECHARGE_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts' / 'qqma_recharge_runs'
 
 
 def _recharge_session_key_for_order(source_order_id: str) -> str:
-    order_id = str(source_order_id or '').strip()
+    order_id = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '-' for ch in str(source_order_id or '').strip())
     return f'{RECHARGE_SESSION_KEY_PREFIX}:{order_id}' if order_id else RECHARGE_SESSION_KEY_PREFIX
 
 
@@ -26,6 +26,7 @@ def _submit_to_recharge_session(
     session_key = _recharge_session_key_for_order(source_order_id)
     payload = {
         'task_type': 'qqma_recharge_dispatch',
+        'recharge_prompt_mode': 'minimal_runner_tool_v1',
         'content': content,
         'raw_content': content,
         'current_user_message': content,
@@ -91,30 +92,42 @@ def submit_recharge_dispatch(
 
     runner_started = bool((runner_info or {}).get('started'))
     runner_pid = str((runner_info or {}).get('pid') or '').strip()
-    runner_line = f'runner：已启动 pid={runner_pid}' if runner_started else 'runner：启动状态未知'
+    runner_line = f'login runner：已启动 pid={runner_pid}' if runner_started else 'login runner：等待 QQA 启动'
     control = dispatch.get('qqma_runner_control') if isinstance(dispatch.get('qqma_runner_control'), dict) else {}
-    allowed_commands = ', '.join(str(item) for item in (control.get('allowed_commands') or []))
+    tool_script = str(control.get('qqma_recharge_tool') or (QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'))
     message = _lines(
-        '【QQMA recharge task】',
+        '【QQMA recharge tool-loop task v1】',
         '',
         '## 任务',
-        '你只在 runner 上报 needs_qqma_intervention 时介入；其他状态保持 NO_REPLY。',
-        '不要直接操作桌面，不要运行 shell/runner 脚本。',
+        '你只处理这一个代充订单。登录由 QQA runner 准备；登录后的购买链路由你在本 session 内连续调用 recharge tool 完成。',
+        '不要写 command_path，不要返回 qqma_runner_command_v1 给对话，不要输出 QQ 聊天 JSON。',
         '',
-        '## 输出',
-        '唯一有效动作：写入 command_path 的 qqma_runner_command_v1 JSON。',
-        '禁止 QQ 聊天 JSON：user_id/reply/safety/affinity/impression/item_changes。',
-        '写命令前必须重读 event_path；若 awaiting_next_command=false 或已终态，停止写命令。',
+        '## 内部工具',
+        f'tool_script: {tool_script}',
+        '调用方式：在 /home/leon/OpenClawWorkspaces/QQAgent 下运行 python scripts/qqma_recharge_tool.py --tool <tool_name>，stdin 传工具参数 JSON。',
+        'tool_names: observe_page, submit_human_verification, continue_to_shop, scroll_store, adjust_view, return_to_shop, reveal_payment_authorize, select_product, select_product_variant, switch_purchase_page, click_product_buy, confirm_payment, logout_account, finalize_purchase_success, abort_with_report',
+        '先调用 observe_page 获取当前截图/页面状态；再按 suggested_next_tools 连续调用下一个工具。',
+        '每个工具结果都会返回 terminal、suggested_next_tools、current_screen_summary。',
+        'terminal=false 时，必须在同一次 assistant run 内继续调用 suggested_next_tools 里的下一个工具；不要结束本轮，不要回复 NO_REPLY。',
+        '只有 terminal=true 时，才允许停止 tool-loop 并最终回复 NO_REPLY。',
         '',
         '## 决策',
-        'agent_decision 必须来自当前 runner 截图。',
-        '点击类命令必须给 screen_id、reason，以及 relative_point 或 visual_grid 的 grid_json+grid_cell。',
-        'select_product/select_product_variant/switch_purchase_page/click_product_buy/confirm_payment 必须带 target_product_name，且等于订单目标。',
-        '非支付页判断不足：pause_for_master。支付边界判断不足：先 adjust_view，小步恢复失败后 logout_account。',
+        '所有点击/滑动动作必须基于最新 observe_page 返回的截图；截图过期就重新 observe_page。',
+        'agent_decision.screen_id 必须使用 current_screen_summary.screen_id；不要写 unknown。',
+        'agent_decision.relative_point 必须使用当前截图/窗口内像素坐标 [x,y]；不要使用 0-1 归一化坐标。',
+        'scroll_store、adjust_view、reveal_payment_authorize 必须显式提供 agent_decision.wheel_delta；缺 wheel_delta 的滑动命令会被工具入口直接拒绝。',
+        'reveal_payment_authorize 和 confirm_payment 必须显式提供 agent_decision.screen_id=payment_page；unknown 不允许用于支付页动作。',
+        '从 lobby/profile 进入商店时，continue_to_shop 以右上角绿色购物车入口为目标；工具层会把入店点击归一到该购物车锚点。',
+        '商品/支付动作必须带 target_product_name 且等于订单目标。',
+        '阶段顺序必须是 select_product 打开商品详情 -> observe_page 确认当前页 -> click_product_buy；不要在商店页把商品卡片当购买按钮。',
+        '非支付页目标不可见时继续在安全动作内找商品，不要 pause_for_master。',
         '',
         '## 付款边界',
-        'confirm_payment 只允许在 Steam 授权页商品名、订单目标、USD、授权按钮全部一致且可见时写入。',
+        'confirm_payment 只允许在 Steam 授权页商品名、订单目标、USD、授权按钮全部一致且可见时调用。',
+        'Steam 授权页商品/USD 已匹配但授权按钮未露出时，优先调用 reveal_payment_authorize；不要用泛化 adjust_view 反复小滚动。',
+        'click_product_buy 工具会在点击绿色购买后由 runner 同操作执行一次固定小下滑；买后先 observe_page/confirm_payment，不要再默认补一轮 reveal。',
         'live 通道默认可点击 Steam 授权；如果 final_purchase_execution.skip_click_execution=true，则只记录已核对授权页，不执行点击。',
+        'skip_click_execution=true 的 confirm_payment 之后只能调用 logout_account，直到工具返回 verified_logout=true；不要 observe/continue_to_shop/adjust_view/finalize。',
         '购买链路唯一出口：先 logout_account；登出成功后再 abort_with_report 或 finalize_purchase_success。',
         '',
         '## 任务数据',
@@ -125,16 +138,55 @@ def submit_recharge_dispatch(
         f'ingame_shop_category_hint: {dispatch.get("ingame_shop_category_hint")}',
         f'store_entry_hint: {dispatch.get("store_entry_hint")}',
         f'max_usd_price: {dispatch.get("max_usd_price")}',
-        f'event_path: {control.get("event_path")}',
-        f'command_path: {control.get("command_path")}',
-        f'intervention_report_path: {control.get("intervention_report_path")}',
-        f'purchase_plan_path: {control.get("purchase_plan_path")}',
-        f'allowed_commands: {allowed_commands}',
+        f'target_usd: {dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}',
+        f'skip_click_execution: {bool((dispatch.get("final_purchase_execution") or {}).get("skip_click_execution"))}',
         runner_line,
     )
     return _submit_to_recharge_session(
         message,
         operator_user_id=str(operator_user_id or ''),
+        source_order_id=source_order_id,
+        timeout_seconds=8,
+    )
+
+
+def submit_recharge_watchdog_poke(
+    dispatch: dict[str, Any],
+    *,
+    operator_user_id: str,
+    idle_seconds: float,
+    idle_sla_seconds: float = 0,
+    last_action: str = '',
+    last_action_source: str = '',
+) -> dict[str, Any]:
+    """Nudge an active recharge tool-loop when no new tool action arrives on time."""
+    if not isinstance(dispatch, dict):
+        return {'submitted': False, 'reason': 'dispatch_not_dict'}
+    task_id = str(dispatch.get('task_id') or '').strip()
+    source_order_id = str(dispatch.get('source_order_id') or '').strip()
+    if not task_id or not source_order_id:
+        return {'submitted': False, 'reason': 'missing_task_id_or_order_id'}
+    message = _lines(
+        '【QQMA recharge watchdog】',
+        '',
+        '当前充值 tool-loop 超过 SLA 未产生新工具动作。',
+        f'task_id: {task_id}',
+        f'order_id: {source_order_id}',
+        f'target_product_name: {dispatch.get("target_product_name")}',
+        f'idle_seconds: {round(float(idle_seconds or 0), 1)}',
+        f'idle_sla_seconds: {round(float(idle_sla_seconds or 0), 1)}',
+        f'last_action: {last_action or "none"}',
+        f'last_action_source: {last_action_source or "none"}',
+        '',
+        '立即继续本 session 的工具链：先调用 observe_page 获取最新截图，再按 suggested_next_tools 调用下一步。',
+        '如果 last_action_source=runner_bootstrap，说明 QQA 已经完成入店；这次必须在同一轮内产出第一个商品导航工具动作（select_product / scroll_store / continue_to_shop），不要只观察后停住。',
+        '不要输出 QQ 聊天 JSON，不要返回解释文本；只有 terminal=true 后最终回复 NO_REPLY。',
+        'scroll_store/adjust_view/reveal_payment_authorize 必须带 agent_decision.wheel_delta。',
+        '支付页 reveal/confirm 必须带 agent_decision.screen_id=payment_page；unknown 时先 observe_page。',
+    )
+    return _submit_to_recharge_session(
+        message,
+        operator_user_id=str(operator_user_id or dispatch.get('operator_user_id') or ''),
         source_order_id=source_order_id,
         timeout_seconds=8,
     )
@@ -192,7 +244,8 @@ def submit_intervention_report(
         '可写 relative_point；也可写 grid_json + grid_cell，runner 点击该网格中心。',
         '',
         '## 动作规则',
-        '商品选择：目标卡片/标题可见时写 select_product；target_product_name 必须等于订单目标；价格可由详情页后验。',
+        '登录人机验证页：如果 screen_id=human_verification_page，先读当前截图里的图片代码；调用 recharge tool submit_human_verification，传 captcha_text，并在 agent_decision 里给 captcha_input_point 与 confirm_button_point。',
+        '商品选择：目标卡片/标题可见时写 select_product；target_product_name 必须等于订单目标；价格可由详情页后验；select_product 后先 observe_page 确认商品详情页，再 click_product_buy。',
         '错误详情页：商品名或 USD 不一致时写 return_to_shop，不要继续购买。',
         'Steam 授权页：商品名、订单目标、USD、授权按钮全部一致且可见时才写 confirm_payment。',
         '支付边界信号不全：先 adjust_view；仍无法恢复则 logout_account，不要 pause_for_master，不要猜测点击。',

@@ -31,6 +31,7 @@ def assert_main_group_invite_guard() -> None:
         result = _handle_main_group_unauthorized_inviter({
             'post_type': 'notice',
             'notice_type': 'group_increase',
+            'sub_type': 'invite',
             'group_id': '111840729',
             'user_id': '2598066179',
             'operator_id': '123456789',
@@ -42,6 +43,7 @@ def assert_main_group_invite_guard() -> None:
         allowed = _handle_main_group_unauthorized_inviter({
             'post_type': 'notice',
             'notice_type': 'group_increase',
+            'sub_type': 'invite',
             'group_id': '111840729',
             'user_id': '2598066179',
             'operator_id': '534612161',
@@ -49,9 +51,21 @@ def assert_main_group_invite_guard() -> None:
         assert allowed.get('handled') is False and allowed.get('status') == 'allowed_inviter', allowed
         assert not calls, calls
 
+        approved = _handle_main_group_unauthorized_inviter({
+            'post_type': 'notice',
+            'notice_type': 'group_increase',
+            'sub_type': 'approve',
+            'group_id': '111840729',
+            'user_id': '2598066179',
+            'operator_id': '123456789',
+        })
+        assert approved.get('handled') is False and approved.get('status') == 'not_invite_increase', approved
+        assert not calls, calls
+
         external = _handle_main_group_unauthorized_inviter({
             'post_type': 'notice',
             'notice_type': 'group_increase',
+            'sub_type': 'invite',
             'group_id': '894271601',
             'user_id': '2598066179',
             'operator_id': '123456789',

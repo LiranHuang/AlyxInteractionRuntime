@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import json
 import contextlib
 import sys
 import tempfile
@@ -47,135 +48,37 @@ def _recent(group_id: str = '1072756612', *, now: float = 10_000.0, old: bool = 
     }
 
 
-def _recent_with_target_latest(group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
+def _recent_with_latest_message(message_id: str, group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
+    ctx = _recent(group_id, now=now)
+    ctx['entries'][-1]['message_id'] = str(message_id)
+    return ctx
+
+
+def _recent_one_user_message(group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
     return {
         'enabled': True,
         'group_id': group_id,
         'path': '/tmp/group_recent_context.md',
         'entries': [
-            {'ts': _iso(now - 120), 'role': 'user', 'user_id': '534612161', 'text': 'Alyx 这个要怎么弄'},
-            {'ts': _iso(now - 90), 'role': 'assistant', 'user_id': '2854196310', 'text': '可以这样处理'},
-            {'ts': _iso(now - 30), 'role': 'user', 'user_id': '534612161', 'text': '我已经贴脸看那种黑色小大巴车了怎么办，我看里面也没人啊'},
+            {'ts': _iso(now - 120), 'role': 'user', 'user_id': '1001', 'text': '哪个军团活跃高点B团没啥活跃', 'message_id': '9001'},
         ],
     }
 
 
-def test_user_followup_submits_after_180s_and_mentions_target() -> None:
-    calls: list[dict] = []
-    now = {'value': 100.0}
-
-    def fake_reply(payload, timeout_seconds=30):
-        calls.append({'payload': payload, 'timeout_seconds': timeout_seconds})
-        return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-follow'}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', Path(td) / 'state.json'))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
-        scheduler.schedule_user_followup_after_main_path(
-            group_id='1072756612',
-            user_id='534612161',
-            message_id='m1',
-            current_text='Alyx 这个要怎么弄',
-            current_speaker={'user_id': '534612161', 'group_id': '1072756612'},
-        )
-        now['value'] = 281.0
-        result = scheduler.run_once()
-
-    assert result['followups_submitted'] == 1
-    assert len(calls) == 1
-    payload = calls[0]['payload']
-    assert payload['task_type'] == 'group_user_followup'
-    assert payload['reply_delivery']['mention_user_ids'] == ['534612161']
-    assert payload['reply_delivery']['mention_sender'] is True
-    assert scheduler.USER_FOLLOWUP_SECONDS == 180
-    assert 'QQA 180 秒跟进检查' in payload['current_user_message']
-    assert '用户明显吐槽 Alyx 或攻击 Alyx 时必须回复' in payload['current_user_message']
-    assert '60 秒后发起的跟进判断任务' not in payload['current_user_message']
-    message_text = openclaw_persistent_backend._message_text_for_payload(payload)
-    assert '【当前用户消息】' in message_text
-    assert message_text.count('【猫娘发言提醒】') == 1
-    assert message_text.index('【当前用户消息】') < message_text.index('【猫娘发言提醒】')
-    assert message_text.rstrip().endswith(openclaw_persistent_backend.CATGIRL_SPEECH_REMINDER_BLOCK)
-
-
-def test_user_followup_uses_target_users_latest_group_utterance() -> None:
-    calls: list[dict] = []
-    now = {'value': 100.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', Path(td) / 'state.json'))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_with_target_latest(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        scheduler.schedule_user_followup_after_main_path(
-            group_id='1072756612',
-            user_id='534612161',
-            message_id='m1',
-            current_text='Alyx 这个要怎么弄',
-        )
-        now['value'] = 281.0
-        result = scheduler.run_once()
-
-    assert result['followups_submitted'] == 1
-    payload = calls[0]
-    assert '该用户最后一条发言: 我已经贴脸看那种黑色小大巴车了怎么办，我看里面也没人啊' in payload['current_user_message']
-    assert '刚才的主路径消息:' not in payload['current_user_message']
-    assert payload['group_user_followup']['scheduled_main_path_text'] == 'Alyx 这个要怎么弄'
-    assert payload['group_user_followup']['latest_user_text'] == '我已经贴脸看那种黑色小大巴车了怎么办，我看里面也没人啊'
-    message_text = openclaw_persistent_backend._message_text_for_payload(payload)
-    assert '【当前任务消息】' in message_text
-    assert message_text.count('【猫娘发言提醒】') == 1
-    assert message_text.index('【当前任务消息】') < message_text.index('【猫娘发言提醒】')
-    assert message_text.rstrip().endswith(openclaw_persistent_backend.CATGIRL_SPEECH_REMINDER_BLOCK)
-
-
-def test_topic_probe_interval_is_10_to_30_minutes() -> None:
-    assert scheduler.TOPIC_PROBE_MIN_SECONDS == 600
-    assert scheduler.TOPIC_PROBE_MAX_SECONDS == 1800
+def test_topic_probe_interval_is_5_to_15_minutes_and_recent_window_stays_30_minutes() -> None:
+    assert scheduler.TOPIC_PROBE_MIN_SECONDS == 300
+    assert scheduler.TOPIC_PROBE_MAX_SECONDS == 900
     assert scheduler.TOPIC_RECENT_WINDOW_SECONDS == 1800
-    assert scheduler.USER_FOLLOWUP_MAX_AGE_SECONDS == 1800
 
 
-def test_user_followup_cancelled_when_user_continues() -> None:
-    calls: list[dict] = []
-    now = {'value': 100.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', Path(td) / 'state.json'))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        scheduler.schedule_user_followup_after_main_path(
-            group_id='1072756612',
-            user_id='534612161',
-            message_id='m1',
-            current_text='Alyx 这个要怎么弄',
-        )
-        now['value'] = 220.0
-        scheduler.record_group_activity(group_id='1072756612', user_id='534612161', message_id='m2', text='我继续补充一下')
-        now['value'] = 281.0
-        result = scheduler.run_once()
-
-    assert result['followups_submitted'] == 0
-    assert calls == []
-
-
-def test_user_followup_expired_after_30_minutes_without_submit() -> None:
+def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
     calls: list[dict] = []
     now = {'value': 10_000.0}
 
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text(
-            '{"followups":{"1072756612:534612161":{"group_id":"1072756612","user_id":"534612161","message_id":"m-old","current_text":"旧主动对话","scheduled_at":5000,"due_at":5180,"expires_at":8600}}}',
+            '{"followups":{"1072756612:534612161":{"group_id":"1072756612","user_id":"534612161","message_id":"m-old","current_text":"旧主动对话","scheduled_at":5000,"due_at":5180,"expires_at":8600}},"activity":{"1072756612:534612161":{"last_message_at":5000}}}',
             encoding='utf-8',
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
@@ -185,9 +88,13 @@ def test_user_followup_expired_after_30_minutes_without_submit() -> None:
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         result = scheduler.run_once()
+        data = state_path.read_text(encoding='utf-8')
 
-    assert result['followups_submitted'] == 0
+    assert 'followups_submitted' not in result
     assert calls == []
+    assert 'followups' not in data
+    assert 'activity' not in data
+    assert 'group_user_followup' not in data
 
 
 def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> None:
@@ -208,8 +115,10 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
         result = scheduler.run_once()
+        state = json.loads(state_path.read_text(encoding='utf-8'))
 
     assert result['topic_probes_submitted'] == 1
+    assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:9002'
     payload = calls[0]['payload']
     assert payload['task_type'] == 'group_proactive_topic'
     assert payload['reply_delivery']['mention_from_metadata_user_id'] is False
@@ -233,6 +142,9 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '若选话题动作，再二选一' in payload['current_user_message']
     assert '接旧话题时 user_id 必须填对应 QQ user_id' in payload['current_user_message']
     assert '开新话题 user_id 留空' in payload['current_user_message']
+    assert '对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，必须回复' in payload['current_user_message']
+    assert '不得选择 NO_REPLY 或 POKE' in payload['current_user_message']
+    assert 'sharp-tongue 嘴炮语气' in payload['current_user_message']
     assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in payload['current_user_message']
     assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in payload['current_user_message']
     assert 'POKE 优先于 NO_REPLY' not in payload['current_user_message']
@@ -272,6 +184,64 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert message_text.rstrip().endswith(openclaw_persistent_backend.CATGIRL_SPEECH_REMINDER_BLOCK)
     assert 'group_recent_turns' in message_text
     assert '近期群上下文：' not in message_text
+
+
+def test_topic_probe_submits_with_one_recent_user_message() -> None:
+    calls: list[dict] = []
+    now = {'value': 1000.0}
+
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        state_path = Path(td) / 'state.json'
+        state_path.write_text('{"groups":{"894271601":{"next_topic_probe_at":1}}}', encoding='utf-8')
+        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
+        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
+        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['894271601']))
+        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
+        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}))
+        result = scheduler.run_once()
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+
+    assert result['topic_probes_submitted'] == 1
+    assert len(calls) == 1
+    assert calls[0]['group']['group_id'] == '894271601'
+    assert calls[0]['group_proactive_topic']['poke_candidates'] == ['1001']
+    assert state['groups']['894271601']['last_topic_probe_activity_marker'] == 'message:9001'
+
+
+def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
+    calls: list[dict] = []
+    events: list[tuple[str, dict]] = []
+    now = {'value': 1000.0}
+    latest_message = {'value': '9002'}
+
+    def fake_reply(payload, timeout_seconds=30):
+        calls.append({'payload': payload, 'timeout_seconds': timeout_seconds})
+        return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': f'run-{len(calls)}'}
+
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        state_path = Path(td) / 'state.json'
+        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
+        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
+        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 1.0))
+        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_with_latest_message(latest_message['value'], gid, now=now['value'])))
+        stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
+        stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
+
+        first = scheduler.run_once()
+        second = scheduler.run_once()
+        latest_message['value'] = '9003'
+        third = scheduler.run_once()
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+
+    assert first['topic_probes_submitted'] == 1
+    assert second['topic_probes_submitted'] == 0
+    assert third['topic_probes_submitted'] == 1
+    assert len(calls) == 2
+    assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:9003'
+    assert any(name == 'qqma_group_topic_probe_skipped_no_new_group_message' for name, _ in events)
 
 
 def test_topic_probe_skips_when_only_old_context_exists() -> None:
@@ -362,12 +332,11 @@ def test_preferred_poke_user_weights_latest_speaker() -> None:
 
 
 if __name__ == '__main__':
-    test_topic_probe_interval_is_10_to_30_minutes()
-    test_user_followup_submits_after_180s_and_mentions_target()
-    test_user_followup_uses_target_users_latest_group_utterance()
-    test_user_followup_cancelled_when_user_continues()
-    test_user_followup_expired_after_30_minutes_without_submit()
+    test_topic_probe_interval_is_5_to_15_minutes_and_recent_window_stays_30_minutes()
+    test_obsolete_user_followup_state_is_purged_without_submit()
     test_topic_probe_uses_group_recent_context_and_allows_metadata_mention()
+    test_topic_probe_submits_with_one_recent_user_message()
+    test_topic_probe_waits_for_new_group_message_after_one_tick()
     test_topic_probe_skips_when_only_old_context_exists()
     test_topic_probe_skips_context_older_than_30_minutes()
     test_mirror_mentions_reply_delivery_before_fallback_speaker()

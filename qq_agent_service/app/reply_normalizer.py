@@ -30,6 +30,11 @@ DEFAULT_IMPRESSION_META: dict[str, Any] = {
     'confidence': 0.5,
     'reason': '',
 }
+DEFAULT_MESSAGE_CONFIDENCE_META: dict[str, Any] = {
+    'score': 0.5,
+    'stance': 'uncertain',
+    'reason': '',
+}
 
 
 def _default_affinity_meta() -> dict[str, Any]:
@@ -43,6 +48,10 @@ def _default_impression_meta() -> dict[str, Any]:
     for key in ('profile_ops',):
         out[key] = []
     return out
+
+
+def _default_message_confidence_meta() -> dict[str, Any]:
+    return dict(DEFAULT_MESSAGE_CONFIDENCE_META)
 
 
 def _jsonish_to_value(value: Any) -> Any:
@@ -285,6 +294,28 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     }
 
 
+def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
+    value = _jsonish_to_value(value)
+    if isinstance(value, (int, float, str)):
+        try:
+            score = float(value)
+        except Exception:
+            return None
+        return {'score': max(0.0, min(1.0, score)), 'stance': 'uncertain', 'reason': ''}
+    if not isinstance(value, dict):
+        return None
+    try:
+        score = float(value.get('score', value.get('confidence', 0.5)) or 0.5)
+    except Exception:
+        score = 0.5
+    score = max(0.0, min(1.0, score))
+    stance = str(value.get('stance') or value.get('judgement') or 'uncertain').strip().lower()[:24] or 'uncertain'
+    if stance not in {'believe', 'question', 'uncertain'}:
+        stance = 'uncertain'
+    reason = str(value.get('reason') or '').strip()[:120]
+    return {'score': score, 'stance': stance, 'reason': reason}
+
+
 def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]:
     current = value
     depth = 0
@@ -295,6 +326,10 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 uid = _normalize_reply_user_id(current.get('user_id'))
                 if uid:
                     found['user_id'] = uid
+            if 'message_confidence' in current and not isinstance(found.get('message_confidence'), dict):
+                message_confidence = _normalize_message_confidence_meta(current.get('message_confidence'))
+                if message_confidence:
+                    found['message_confidence'] = message_confidence
             if 'affinity' in current and not isinstance(found.get('affinity'), dict):
                 affinity = _normalize_affinity_meta(current.get('affinity'))
                 if affinity:
@@ -398,6 +433,22 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
         uid = _normalize_reply_user_id(m.group(2))
         if uid:
             found['user_id'] = uid
+    m = re.search(r'(?is)["\']message_confidence["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            message_confidence = _normalize_message_confidence_meta(json.loads(m.group(2)))
+        except Exception:
+            message_confidence = None
+        if message_confidence:
+            found['message_confidence'] = message_confidence
+    m = re.search(r'(?is)["\']message_confidence["\']\s*[:：]\s*(\{.*?\})\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            message_confidence = _normalize_message_confidence_meta(json.loads(m.group(1)))
+        except Exception:
+            message_confidence = None
+        if message_confidence:
+            found['message_confidence'] = message_confidence
     m = re.search(r'(?is)["\']affinity["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
     if m:
         try:
@@ -518,6 +569,8 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if raw.get('user_id'):
         out['user_id'] = str(raw.get('user_id') or '')
+    message_confidence = _normalize_message_confidence_meta(raw.get('message_confidence')) if 'message_confidence' in raw else None
+    out['message_confidence'] = message_confidence if isinstance(message_confidence, dict) else _default_message_confidence_meta()
     affinity = _normalize_affinity_meta(raw.get('affinity')) if 'affinity' in raw else None
     out['affinity'] = affinity if isinstance(affinity, dict) else _default_affinity_meta()
     impression = _normalize_impression_meta(raw.get('impression')) if 'impression' in raw else None
