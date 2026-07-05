@@ -8,6 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit
+from qq_agent_service.app.qqma_recharge_order_flow import (
+    SCREEN_MACROS,
+    SHOP_CATEGORY_LABELS,
+    UNKNOWN_SCREEN_TOOLS,
+    build_runner_local_first_flow,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -19,7 +25,6 @@ ALLOWED_QQMA_COMMANDS = (
     'dismiss_popup',
     'retry_login',
     'submit_login_controls',
-    'submit_human_verification',
     'retry_server_connect',
     'continue_to_shop',
     'scroll_store',
@@ -63,7 +68,6 @@ RUNNER_OBSERVED_STORE_COMMANDS = {
 QQMA_TOOL_DRIVEN_CONTROLLER_MODE = 'qqma_tool_driven'
 AGENT_DECISION_REQUIRED_COMMANDS = {
     'submit_login_controls',
-    'submit_human_verification',
     'continue_to_shop',
     'scroll_store',
     'adjust_view',
@@ -123,6 +127,9 @@ def _append_agent_decision_contract_blockers(action: str, decision: dict[str, An
 SUCCESS_EVIDENCE_REQUIRED_COMMANDS = {
     'finalize_purchase_success',
 }
+RECHARGE_FLOW_CATEGORY_LABELS = SHOP_CATEGORY_LABELS
+RECHARGE_FLOW_SCREEN_MACROS = SCREEN_MACROS
+RUNNER_LOCAL_FIRST_UNKNOWN_TOOLS = UNKNOWN_SCREEN_TOOLS
 
 
 def safe_task_id(task_id: str) -> str:
@@ -133,6 +140,7 @@ def artifact_paths(task_id: str) -> dict[str, Path]:
     safe = safe_task_id(task_id)
     return {
         'dispatch': RUN_ARTIFACT_ROOT / f'{safe}_dispatch.json',
+        'dispatch_override': RUN_ARTIFACT_ROOT / f'{safe}_dispatch_override.json',
         'schema': RUN_ARTIFACT_ROOT / f'{safe}_schema.json',
         'timing': RUN_ARTIFACT_ROOT / f'{safe}_login_timing.json',
         'status': RUN_ARTIFACT_ROOT / f'{safe}_runner_status.json',
@@ -162,6 +170,7 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'purchase_planner_script': str(QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'),
         'allowed_commands': list(ALLOWED_QQMA_COMMANDS),
         'payment_gate_policy': 'qqma_verified_final_authorize',
+        'runner_local_first_flow': build_runner_local_first_flow(),
         'decision_sla_seconds': 15,
             'scroll_policy': {
                 'default_wheel_delta': -2400,
@@ -191,7 +200,6 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
             'target_product_name_required_for': sorted(TARGET_REQUIRED_COMMANDS),
             'purchase_success_evidence_required_for': sorted(SUCCESS_EVIDENCE_REQUIRED_COMMANDS),
             'runner_observed_store_actions': sorted(RUNNER_OBSERVED_STORE_COMMANDS),
-            'captcha_text_required_for': ['submit_human_verification'],
         },
     }
 
@@ -238,16 +246,6 @@ def validate_runner_command(command: Any, dispatch: dict[str, Any]) -> tuple[boo
             blockers.append('target_product_name does not match dispatch')
     if action in SUCCESS_EVIDENCE_REQUIRED_COMMANDS and not isinstance(normalized.get('purchase_success_evidence'), dict):
         blockers.append(f'purchase_success_evidence is required for {action}')
-    if action == 'submit_human_verification':
-        captcha_text = str(normalized.get('captcha_text') or decision.get('captcha_text') or '').strip()
-        if not captcha_text:
-            blockers.append('captcha_text is required for submit_human_verification')
-        has_input = isinstance(decision.get('captcha_input_point') or decision.get('input_point') or decision.get('text_input_point'), list)
-        has_confirm = isinstance(decision.get('confirm_button_point') or decision.get('confirm_point') or decision.get('submit_button_point'), list)
-        if not has_input:
-            blockers.append('agent_decision.captcha_input_point is required for submit_human_verification')
-        if not has_confirm:
-            blockers.append('agent_decision.confirm_button_point is required for submit_human_verification')
     return not blockers, blockers, normalized
 
 

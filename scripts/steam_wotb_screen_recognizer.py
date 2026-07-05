@@ -19,7 +19,12 @@ from pathlib import Path
 SCREEN_KEYWORDS = {
     "login_page": ("login", "sign in", "email", "password", "账号", "密码", "登录"),
     "lobby_page": ("battle", "garage", "play", "车辆", "车库", "战斗", "大厅"),
+    "profile_page": ("profile", "player profile", "资料", "更改头像", "更改名称", "战斗嘉奖", "平均伤害", "拥有王牌勋章"),
     "shop_page": ("shop", "store", "offers", "bundle", "商店", "商城", "礼包", "当红爆款"),
+    "product_detail_page": ("可能包含", "保底奖励", "每个", "集装箱", "售罄", "打开"),
+    "product_popup": ("special offer", "limited offer", "bundle offer", "限时优惠", "特惠", "礼包详情", "立即购买"),
+    "news_popup": ("news", "announcement", "公告", "新闻", "活动公告", "更新公告"),
+    "task_popup": ("mission", "missions", "task", "tasks", "任务", "每日任务", "战斗任务"),
     "product_page": ("buy", "purchase", "price", "usd", "us$", "$", "dollar", "购买", "商品", "价格", "美元", "现金"),
     "payment_page": ("payment", "checkout", "steam wallet", "authorize", "付款", "支付", "订单"),
     "order_done": ("complete", "success", "thank", "receipt", "完成", "成功", "收据", "到账"),

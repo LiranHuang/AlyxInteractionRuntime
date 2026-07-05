@@ -33,7 +33,7 @@ PROACTIVE_TOPIC_ACTION_WEIGHTS = {
     'no_reply': 1,
 }
 ATTACK_REPLY_RULE = (
-    '若近期群上下文或目标用户最后一条发言包含对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，必须回复，'
+    '若近期群上下文或目标用户最后一条发言包含对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，如果还没有回复过则必须回复，'
     '不得选择 NO_REPLY 或 POKE；回复应按比例使用 sharp-tongue 嘴炮语气，若同时构成秩序问题则遵守群管规则。'
 )
 
@@ -223,12 +223,11 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     message = (
         'QQA 主动找话题 tick：仅基于 30 分钟内的群消息/上下文选择一个动作。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
-        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id（运行层引用该用户最新群消息发送，不会 @ 用户）；开新话题 user_id 留空。'
-        '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE，运行层只发送 NapCat 拍一拍。'
+        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填对应群消息 message_id；开新话题 user_id 和 message_id 留空。'
+        '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
         'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
-        f'action_weights: {json.dumps(PROACTIVE_TOPIC_ACTION_WEIGHTS, ensure_ascii=False, sort_keys=True)}。'
         f'{ATTACK_REPLY_RULE}'
-        '每次只能选择一个动作；无合适插话、无可拍候选、或选择静默时，reply 必须是 NO_REPLY。'
+        '每次只能选择一个动作；优先静默只观察群动态，非必要不回复，reply 必须是 NO_REPLY。'
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
     )
@@ -249,7 +248,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
             'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only NapCat send_poke, no text',
-            'quote_rule': 'when replying to a user-specific prior message, set JSON user_id to that QQ user_id so QQA can quote that user latest group message without an at segment',
+            'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact prior group message_id and user_id to that QQ user_id so QQA can quote that message without an at segment',
             'silence_token': 'NO_REPLY',
         },
         'reply_delivery': {
@@ -259,7 +258,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'mention_sender': False,
             'mention_user_ids': [],
             'mention_from_metadata_user_id': False,
-            'quote_from_metadata_user_id': True,
+            'quote_from_metadata_message_id': True,
         },
     }
 

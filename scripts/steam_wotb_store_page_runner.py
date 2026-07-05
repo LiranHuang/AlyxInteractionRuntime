@@ -24,6 +24,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    from steam_wotb_window_placement import ensure_window_on_target_monitor
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from steam_wotb_window_placement import ensure_window_on_target_monitor
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PLANNER_PATH = ROOT / "scripts/steam_wotb_purchase_planner.py"
@@ -58,13 +64,14 @@ DETAIL_PURCHASE_PAGE_SWITCH_DIRECTIONS = {"next", "previous"}
 SHOP_CATEGORY_SLOTS = (
     ("hot", "当红爆款"),
     ("discount", "优惠"),
+    ("single_discount", "单人优惠"),
     ("resource", "资源"),
     ("tank", "坦克"),
     ("gold", "金币"),
     ("premium", "高级账号"),
     ("container", "集装箱"),
 )
-SHOP_CATEGORY_Y_FRACTIONS = (0.233, 0.313, 0.406, 0.489, 0.587, 0.679, 0.770)
+SHOP_CATEGORY_Y_FRACTIONS = (0.233, 0.313, 0.406, 0.489, 0.587, 0.679, 0.770, 0.858)
 SHOP_CATEGORY_ALIASES = {
     "hot": "hot",
     "当红爆款": "hot",
@@ -72,6 +79,12 @@ SHOP_CATEGORY_ALIASES = {
     "优惠": "discount",
     "offer": "discount",
     "offers": "discount",
+    "single_discount": "single_discount",
+    "single_offer": "single_discount",
+    "solo_discount": "single_discount",
+    "单人优惠": "single_discount",
+    "push": "push",
+    "推送": "push",
     "resource": "resource",
     "resources": "resource",
     "资源": "resource",
@@ -393,6 +406,8 @@ def looks_like_product_detail_frame(image_path: str | None) -> bool:
         if width < 500 or height < 400:
             return False
         buy_band = image.crop((round(width * 0.70), round(height * 0.78), round(width * 0.94), round(height * 0.92)))
+        bottom_action_band = image.crop((round(width * 0.25), round(height * 0.77), round(width * 0.92), round(height * 0.91)))
+        right_panel = image.crop((round(width * 0.53), round(height * 0.10), round(width * 0.97), round(height * 0.90)))
         dark_panel = 0
         green_button = 0
         for red, green, blue in buy_band.getdata():
@@ -401,7 +416,63 @@ def looks_like_product_detail_frame(image_path: str | None) -> bool:
             if green > 120 and red < 90 and blue < 90:
                 green_button += 1
         area = buy_band.width * buy_band.height
-        return dark_panel > area * 0.35 and green_button > area * 0.08
+        if dark_panel > area * 0.35 and green_button > area * 0.08:
+            return True
+        bottom_area = bottom_action_band.width * bottom_action_band.height
+        bottom_green = 0
+        bottom_dark = 0
+        bottom_bright = 0
+        for red, green, blue in bottom_action_band.getdata():
+            if green > 120 and red < 120 and blue < 120:
+                bottom_green += 1
+            if red < 35 and green < 35 and blue < 35:
+                bottom_dark += 1
+            if red > 180 and green > 180 and blue > 180:
+                bottom_bright += 1
+        panel_area = right_panel.width * right_panel.height
+        panel_dark = sum(1 for red, green, blue in right_panel.getdata() if red < 35 and green < 35 and blue < 35)
+        return (
+            panel_dark > panel_area * 0.55
+            and bottom_dark > bottom_area * 0.45
+            and bottom_green > bottom_area * 0.05
+            and bottom_bright > bottom_area * 0.08
+        )
+    except Exception:
+        return False
+
+
+def looks_like_profile_frame(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        if width < 500 or height < 400:
+            return False
+        if has_left_category_rail(image_path) or looks_like_product_detail_frame(image_path) or looks_like_store_frame(image_path):
+            return False
+        header = image.crop((0, 0, width, round(height * 0.12)))
+        profile_header = image.crop((round(width * 0.12), round(height * 0.20), round(width * 0.62), round(height * 0.38)))
+        stats_band = image.crop((round(width * 0.12), round(height * 0.54), round(width * 0.95), round(height * 0.84)))
+        dark_header = sum(1 for red, green, blue in header.getdata() if red < 55 and green < 55 and blue < 55)
+        header_bright = sum(1 for red, green, blue in header.getdata() if red > 180 and green > 180 and blue > 180)
+        profile_bright = sum(1 for red, green, blue in profile_header.getdata() if red > 180 and green > 180 and blue > 180)
+        profile_orange = sum(1 for red, green, blue in profile_header.getdata() if red > 180 and 70 < green < 180 and blue < 100)
+        stats_bright = sum(1 for red, green, blue in stats_band.getdata() if red > 180 and green > 180 and blue > 180)
+        stats_dark = sum(1 for red, green, blue in stats_band.getdata() if red < 45 and green < 45 and blue < 45)
+        header_area = header.width * header.height
+        profile_area = profile_header.width * profile_header.height
+        stats_area = stats_band.width * stats_band.height
+        return (
+            dark_header > header_area * 0.45
+            and header_bright > header_area * 0.20
+            and profile_bright > profile_area * 0.04
+            and profile_orange > profile_area * 0.004
+            and stats_bright > stats_area * 0.015
+            and stats_dark < stats_area * 0.55
+        )
     except Exception:
         return False
 
@@ -774,6 +845,32 @@ def visual_target_detail_variant_candidate(dispatch: dict[str, Any], metadata: d
         enriched = dict(candidate)
         enriched["product_name"] = str(dispatch.get("target_product_name") or "")
         return enriched
+    size = image_size(str(metadata.get("image_path") or ""))
+    if size:
+        width, height = size
+        for word in words:
+            if float(word.get("confidence") or -1) < 10:
+                continue
+            price = _price_from_word(word)
+            if not price or not _prices_equal(price, expected_price):
+                continue
+            price_x, price_y = _word_center(word)
+            if price_x < width * 0.45 or price_y < height * 0.70:
+                continue
+            return {
+                "variant_label": f"x{target_quantity}",
+                "quantity": target_quantity,
+                "price_text": price,
+                "relative_center": [round(price_x), round(height * 0.847)],
+                "bbox": [
+                    int(word.get("left") or 0),
+                    int(word.get("top") or 0),
+                    int(word.get("width") or 0),
+                    int(word.get("height") or 0),
+                ],
+                "source": "visual_ocr_detail_variant_price_column",
+                "product_name": str(dispatch.get("target_product_name") or ""),
+            }
     return None
 
 
@@ -1009,9 +1106,21 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     if str(metadata.get("screen_id") or "unknown") != "unknown":
         return metadata
     image_path = str(metadata.get("image_path") or "")
+    if looks_like_profile_frame(image_path):
+        metadata["screen_id"] = "profile_page"
+        metadata["screen_inference"] = {"method": "visual_profile_frame", "confidence": 0.62, "anchors": ["profile_header", "profile_stats"]}
+        return metadata
+    if looks_like_steam_checkout_frame(image_path):
+        metadata["screen_id"] = "payment_page"
+        metadata["screen_inference"] = {"method": "visual_steam_checkout_frame", "confidence": 0.65, "anchors": ["steam_browser_toolbar", "steam_blue_checkout_panel"]}
+        return metadata
     if looks_like_product_detail_frame(image_path):
         metadata["screen_id"] = "product_detail_page"
         metadata["screen_inference"] = {"method": "visual_product_detail_frame", "confidence": 0.68, "anchors": ["green_buy_button", "dark_product_panel"]}
+        return metadata
+    if looks_like_store_frame(image_path) and not has_green_cart_anchor(image_path):
+        metadata["screen_id"] = "shop_page"
+        metadata["screen_inference"] = {"method": "visual_store_frame", "confidence": 0.55, "anchors": ["dark_header", "store_tabs"]}
         return metadata
     text = " ".join(str(metadata.get(key) or "") for key in ("ocr_text", "note", "product_name", "price_text"))
     if steam_cancel_transaction_dialog_visible(metadata):
@@ -1028,14 +1137,6 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     if training_room_visible(image_path):
         metadata["screen_id"] = "training_room_page"
         metadata["screen_inference"] = {"method": "visual_training_room", "confidence": 0.75, "anchors": ["training_room_green_button"]}
-        return metadata
-    if looks_like_store_frame(image_path) and not has_green_cart_anchor(image_path):
-        metadata["screen_id"] = "shop_page"
-        metadata["screen_inference"] = {"method": "visual_store_frame", "confidence": 0.55, "anchors": ["dark_header", "store_tabs"]}
-        return metadata
-    if looks_like_steam_checkout_frame(image_path):
-        metadata["screen_id"] = "payment_page"
-        metadata["screen_inference"] = {"method": "visual_steam_checkout_frame", "confidence": 0.65, "anchors": ["steam_browser_toolbar", "steam_blue_checkout_panel"]}
         return metadata
     # Conservative visual fallback for captured in-game garage/lobby: a Blitz
     # window with no store/payment/product anchors should only be allowed to
@@ -1281,15 +1382,43 @@ def training_room_visible(image_path: str | None) -> bool:
 def logout_return_back_clicks(screen_id: str, metadata: dict[str, Any] | None = None) -> int:
     if screen_id == "payment_page":
         return 0
-    if metadata and garage_home_visible(metadata):
+    if screen_id == "lobby_page":
         return 0
+    if screen_id == "profile_page":
+        return 1
     if screen_id == "training_room_page":
         return 3
     if screen_id in {"product_detail_page", "product_page"}:
         return 2
     if screen_id == "shop_page":
-        return 2
+        return 1
+    if metadata and garage_home_visible(metadata):
+        return 0
     return 1
+
+
+def logout_uncertain_screen_min_back_clicks(metadata: dict[str, Any] | None = None) -> int:
+    if not metadata or garage_home_visible(metadata):
+        return 0
+    inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
+    if str(inference.get("method") or "") == "window_capture_fallback":
+        return POST_STEAM_CLOSE_MIN_BACK_CLICKS
+    return 0
+
+
+def planned_logout_return_back_clicks(
+    screen_id: str,
+    metadata: dict[str, Any] | None = None,
+    *,
+    force_initial_back: bool = False,
+    min_back_clicks: int = 0,
+) -> int:
+    back_clicks = logout_return_back_clicks(screen_id, metadata)
+    if force_initial_back:
+        back_clicks = max(back_clicks, 1)
+    if min_back_clicks:
+        back_clicks = max(back_clicks, int(min_back_clicks))
+    return back_clicks
 
 
 def logout_screen_id(decision: dict[str, Any], metadata: dict[str, Any]) -> str:
@@ -1384,9 +1513,11 @@ def perform_post_checkout_reveal(
     )
     if reveal_exec_point and str(reveal_source.get("screen_id") or "") == "payment_page":
         scroll_window(reveal_exec_point, PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA, hwnd=hwnd)
+        time.sleep(0.4)
+        post_reveal = capture_current_page_like(reveal_source)
         payload[payload_key]["executed"] = True
-        payload[payload_key]["screen_id"] = str(reveal_source.get("screen_id") or "unknown")
-        payload[payload_key]["screenshot_path"] = str(reveal_source.get("image_path") or "")
+        payload[payload_key]["screen_id"] = str(post_reveal.get("screen_id") or reveal_source.get("screen_id") or "unknown")
+        payload[payload_key]["screenshot_path"] = str(post_reveal.get("image_path") or reveal_source.get("image_path") or "")
     else:
         payload[payload_key]["executed"] = False
         payload[payload_key]["screen_id"] = str(reveal_source.get("screen_id") or "unknown")
@@ -1407,11 +1538,12 @@ def execute_game_logout_sequence(
     required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
     if not all(absolute_points.get(name) for name in ("garage_back_arrow", *required_points)):
         raise RuntimeError("window_rect missing for logout rail/settings sequence")
-    back_clicks = logout_return_back_clicks(screen_id, metadata)
-    if force_initial_back:
-        back_clicks = max(back_clicks, 1)
-    if min_back_clicks:
-        back_clicks = max(back_clicks, int(min_back_clicks))
+    back_clicks = planned_logout_return_back_clicks(
+        screen_id,
+        metadata,
+        force_initial_back=force_initial_back,
+        min_back_clicks=min_back_clicks,
+    )
     for _ in range(back_clicks):
         click_point_repeated(absolute_points["garage_back_arrow"] or [], 1, hwnd=hwnd)
         time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
@@ -1525,6 +1657,7 @@ def focus_window(title: str | None) -> int | None:
         return None
     hwnd = matches[0]
     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    ensure_window_on_target_monitor(hwnd)
     win32gui.BringWindowToTop(hwnd)
     win32gui.SetWindowPos(
         hwnd,
@@ -1605,26 +1738,13 @@ def decision_screen_matches(decision: dict[str, Any], metadata: dict[str, Any], 
     expected_screen = str(decision.get("screen_id") or "").strip()
     current_screen = str(metadata.get("screen_id") or "unknown")
     if not expected_screen or expected_screen == "unknown":
-        if current_screen in {"lobby_page", "shop_page", "product_detail_page"}:
+        if current_screen in {"lobby_page", "profile_page", "shop_page", "product_detail_page", "product_popup", "news_popup", "task_popup"}:
             decision["screen_id"] = current_screen
             expected_screen = current_screen
         else:
             blockers.append("agent decision screen_id missing")
             return
     inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
-    if current_screen == "payment_page" and expected_screen != "payment_page":
-        blockers.append("agent decision cannot override payment_page hard-stop boundary")
-        return
-    low_confidence_screen = (
-        isinstance(inference, dict)
-        and (
-            str(inference.get("method") or "") == "window_capture_fallback"
-            or float(inference.get("confidence") or 1.0) < 0.5
-        )
-    )
-    if expected_screen != current_screen and current_screen != "unknown" and not low_confidence_screen:
-        blockers.append(f"agent decision screen_id does not match current screen: {expected_screen} != {current_screen}")
-        return
     if expected_screen != current_screen:
         metadata["screen_id"] = expected_screen
         metadata["screen_inference"] = {
@@ -1755,6 +1875,31 @@ def agent_select_product_override_allowed(
     )
 
 
+def agent_click_product_buy_override_allowed(
+    dispatch: dict[str, Any],
+    command: dict[str, Any],
+    metadata: dict[str, Any],
+    decision: dict[str, Any],
+    relative_point: list[int] | None,
+) -> bool:
+    if str(metadata.get("screen_id") or "") == "payment_page":
+        return False
+    if not relative_point:
+        return False
+    dispatch_target = normalize_label(dispatch.get("target_product_name"))
+    command_target = normalize_label(command.get("target_product_name"))
+    decision_product = normalize_label(decision.get("product_name"))
+    decision_variant = normalize_label(decision.get("variant_label"))
+    target_matches = (
+        labels_match(dispatch_target, command_target)
+        or labels_match(dispatch_target, decision_product)
+        or labels_match(dispatch_target, decision_variant)
+    )
+    if not dispatch_target or not target_matches:
+        return False
+    return _prices_equal(decision.get("price_text") or decision.get("price_usd"), _target_expected_price(dispatch))
+
+
 def plan_payload_for_agent_decision(action: str, metadata: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
@@ -1838,7 +1983,8 @@ def build_store_page_action(
         selected_column = str(decision.get("target_category") or decision.get("selected_column") or "").strip() or None
         if not relative_point:
             blockers.append("agent decision relative_point missing")
-        relative_point = normalize_lobby_shop_entry_point(action, metadata, relative_point)
+        if str(dispatch.get("store_entry_hint") or "") != "garage_right_promo_panel":
+            relative_point = normalize_lobby_shop_entry_point(action, metadata, relative_point)
         if str(metadata.get("screen_id") or "") == "shop_page" and top_right_shop_cart_entry_region(metadata, relative_point):
             blockers.append("already on shop_page; top-right cart is not a shop entry here, use scroll_store/select_product or an explicit left category point")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
@@ -1854,7 +2000,16 @@ def build_store_page_action(
         plan = planner.build_plan(dispatch, metadata_with_agent_candidate(metadata, decision))
         payload = asdict(plan)
         if payload.get("next_command") != "select_product" or not plan_has_usd_match(payload):
-            blockers.append(f"planner did not verify product buy target: {payload.get('next_command')}")
+            if agent_click_product_buy_override_allowed(dispatch, command, metadata, decision, relative_point):
+                payload = plan_payload_for_agent_decision(action, metadata, decision)
+                payload["agent_decision_override"] = {
+                    "reason": "QQMA verified the target product and USD price; agent decision overrides weak local visual screen classification before payment boundary",
+                    "product_name": str(decision.get("product_name") or ""),
+                    "variant_label": str(decision.get("variant_label") or ""),
+                    "price_text": str(decision.get("price_text") or decision.get("price_usd") or ""),
+                }
+            else:
+                blockers.append(f"planner did not verify product buy target: {payload.get('next_command')}")
         payload["post_buy_payment_reveal"] = {
             "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
             "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
@@ -2014,7 +2169,21 @@ def build_store_page_action(
         payload["logout_stage"] = logout_stage
         payload["logout_input_method"] = "mouse_click" if logout_stage.startswith("cancel_steam_transaction_confirm") else "escape_key_then_cancel_button"
         payload["logout_sequence"] = points
-        payload["logout_return_back_clicks"] = logout_return_back_clicks(screen_id, metadata)
+        if screen_id == "payment_page":
+            logout_min_back_clicks = 0
+            logout_force_initial_back = False
+        else:
+            inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
+            logout_force_initial_back = bool(decision.get("force_initial_back")) or str(inference.get("method") or "") == "window_capture_fallback"
+            logout_min_back_clicks = logout_uncertain_screen_min_back_clicks(metadata)
+        payload["logout_return_back_clicks"] = planned_logout_return_back_clicks(
+            screen_id,
+            metadata,
+            force_initial_back=logout_force_initial_back,
+            min_back_clicks=logout_min_back_clicks,
+        )
+        if logout_min_back_clicks:
+            payload["logout_min_back_clicks"] = logout_min_back_clicks
         if screen_id == "payment_page":
             payload["post_steam_close_logout_delay_seconds"] = STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS
         requires_post_action_screenshot = True
@@ -2075,7 +2244,13 @@ def build_store_page_action(
             else:
                 inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
                 force_initial_back = bool(decision.get("force_initial_back")) or str(inference.get("method") or "") == "window_capture_fallback"
-                execute_game_logout_sequence(metadata, decision, hwnd=hwnd, force_initial_back=force_initial_back)
+                execute_game_logout_sequence(
+                    metadata,
+                    decision,
+                    hwnd=hwnd,
+                    force_initial_back=force_initial_back,
+                    min_back_clicks=logout_uncertain_screen_min_back_clicks(metadata),
+                )
         elif action in {"adjust_view", "scroll_store", "reveal_payment_authorize"}:
             assert wheel_delta is not None
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)

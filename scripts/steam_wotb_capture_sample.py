@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from steam_wotb_window_placement import ensure_window_on_target_monitor
+
 
 SCREEN_IDS = (
     "steam_library",
@@ -21,6 +23,9 @@ SCREEN_IDS = (
     "login_page",
     "lobby_page",
     "shop_page",
+    "product_popup",
+    "news_popup",
+    "task_popup",
     "product_page",
     "payment_page",
     "order_done",
@@ -104,6 +109,7 @@ def focus_window(title_keyword: str) -> None:
     if not matches:
         return
     win32gui.ShowWindow(matches[0], win32con.SW_RESTORE)
+    ensure_window_on_target_monitor(matches[0])
     win32gui.BringWindowToTop(matches[0])
     win32gui.SetWindowPos(
         matches[0],

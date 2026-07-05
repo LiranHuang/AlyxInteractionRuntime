@@ -20,6 +20,7 @@ from typing import Any
 SHOP_COLUMNS = (
     '当红爆款',
     '优惠',
+    '单人优惠',
     '资源',
     '坦克',
     '金币',
@@ -465,15 +466,24 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
             blockers=blockers or ['payment page dual-signal mismatch'],
         )
 
-    if screen_id in {'shop_page', 'product_page', 'product_detail_page'}:
+    if screen_id in {'shop_page', 'product_page', 'product_detail_page', 'product_popup'}:
         if match:
             return PurchasePlan(
                 ok=True,
                 screen_id=screen_id,
-                next_command='select_product',
-                reason='authorized USD product matched by name and price',
+                next_command='click_product_buy' if screen_id == 'product_popup' else 'select_product',
+                reason='product popup matches order target and USD price' if screen_id == 'product_popup' else 'authorized USD product matched by name and price',
                 candidates=candidates,
                 matched_candidate=match,
+            )
+        if screen_id == 'product_popup':
+            return PurchasePlan(
+                ok=False,
+                screen_id=screen_id,
+                next_command='pause_for_master',
+                reason='product popup visible but order target/USD price comparison did not match',
+                candidates=candidates,
+                blockers=blockers or ['product popup dual-signal mismatch'],
             )
         family_entry = variant_family_entry_candidate(candidates)
         if family_entry:

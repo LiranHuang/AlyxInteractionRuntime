@@ -37,6 +37,7 @@ RECHARGE_MINUTES_PER_ORDER = 15
 FIRST_ORDER_DISCOUNT_STRATEGY = 'first_order_10_percent'
 MERIT_DISCOUNT_STRATEGY = 'merit_discount'
 FIRST_ORDER_DISCOUNT_RATE = 0.9
+FIRST_ORDER_DISCOUNT_MAX_USD = 20.0
 FIRST_ORDER_DISCOUNT_CAMPAIGN_START = '2026-06-28T00:00:00+08:00'
 FIRST_ORDER_DISCOUNT_CAMPAIGN_END = '2026-07-06T00:00:00+08:00'
 USER_SCOPED_PURCHASE_LIMITS_ENABLED = False
@@ -51,10 +52,13 @@ OPEN_STATUSES = {
     'paid_confirmed',
     'processing',
 }
+QQMA_RECHARGE_ACTIVE_STATUS = 'processing'
+QQMA_RECHARGE_QUEUE_STATUS = 'paid_confirmed'
 
 INGAME_SHOP_RAIL_CATEGORIES = {
     'hot',
     'discount',
+    'push',
     'resource',
     'tank',
     'gold',
@@ -234,6 +238,21 @@ def calculate_first_order_discount(price_cny: float) -> dict[str, Any]:
     }
 
 
+def product_first_order_discount_eligible(product: dict[str, Any] | None) -> bool:
+    if not isinstance(product, dict):
+        return False
+    usd_price = product.get('usd_price')
+    if usd_price in (None, ''):
+        usd_price = arsenal_catalog.usd_price_from_standard_cny(
+            product.get('standard_price_cny') or product.get('base_price_cny')
+        )
+    try:
+        usd = float(usd_price or 0)
+    except (TypeError, ValueError):
+        return False
+    return 0 < usd < FIRST_ORDER_DISCOUNT_MAX_USD
+
+
 def _first_order_campaign_bounds() -> tuple[datetime, datetime]:
     start = _parse_order_time(FIRST_ORDER_DISCOUNT_CAMPAIGN_START)
     end = _parse_order_time(FIRST_ORDER_DISCOUNT_CAMPAIGN_END)
@@ -395,6 +414,93 @@ def _is_recharge_order(order: dict[str, Any]) -> bool:
     return str(order.get('order_type') or '') != 'merit_recharge'
 
 
+def _recharge_order_sort_key(order: dict[str, Any]) -> tuple[str, str]:
+    return (
+        str(order.get('paid_confirmed_at') or order.get('created_at') or ''),
+        str(order.get('order_id') or ''),
+    )
+
+
+def active_qqma_recharge_order(*, exclude_order_id: str = '') -> dict[str, Any] | None:
+    exclude = str(exclude_order_id or '').strip()
+    data = load_orders()
+    rows = [
+        dict(order)
+        for order in (data.get('orders') or {}).values()
+        if isinstance(order, dict)
+        and _is_recharge_order(order)
+        and str(order.get('status') or '') == QQMA_RECHARGE_ACTIVE_STATUS
+        and str(order.get('order_id') or '') != exclude
+    ]
+    rows.sort(key=_recharge_order_sort_key)
+    return rows[0] if rows else None
+
+
+def queued_qqma_recharge_orders(*, exclude_order_id: str = '') -> list[dict[str, Any]]:
+    exclude = str(exclude_order_id or '').strip()
+    data = load_orders()
+    rows = [
+        dict(order)
+        for order in (data.get('orders') or {}).values()
+        if isinstance(order, dict)
+        and _is_recharge_order(order)
+        and str(order.get('status') or '') == QQMA_RECHARGE_QUEUE_STATUS
+        and str(order.get('order_id') or '') != exclude
+    ]
+    rows.sort(key=_recharge_order_sort_key)
+    return rows
+
+
+def claim_qqma_recharge_order(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
+    oid = str(order_id or '').strip()
+    if not oid:
+        raise ArsenalOrderError('order not found')
+    event_payload: dict[str, Any] | None = None
+    with ArsenalLock():
+        data = _read_json(ORDERS_PATH, _empty_orders())
+        orders = data.setdefault('orders', {})
+        order = orders.get(oid)
+        if not isinstance(order, dict):
+            raise ArsenalOrderError('order not found')
+        if not _is_recharge_order(order):
+            raise ArsenalOrderError('merit recharge orders do not dispatch to QQMA recharge')
+        active_rows = [
+            dict(row)
+            for row in orders.values()
+            if isinstance(row, dict)
+            and _is_recharge_order(row)
+            and str(row.get('status') or '') == QQMA_RECHARGE_ACTIVE_STATUS
+            and str(row.get('order_id') or '') != oid
+        ]
+        active_rows.sort(key=_recharge_order_sort_key)
+        if active_rows:
+            return {
+                'claimed': False,
+                'reason': 'active_qqma_recharge_session_exists',
+                'active_order': active_rows[0],
+                'order': dict(order),
+            }
+        status = str(order.get('status') or '')
+        if status not in {QQMA_RECHARGE_QUEUE_STATUS, QQMA_RECHARGE_ACTIVE_STATUS}:
+            raise ArsenalOrderError(f'order status cannot dispatch to QQMA: {order.get("status")}')
+        if status == QQMA_RECHARGE_QUEUE_STATUS:
+            order['status'] = QQMA_RECHARGE_ACTIVE_STATUS
+            order['processing_started_at'] = beijing_iso()
+            if note:
+                order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+            orders[oid] = dict(order)
+            _write_json(ORDERS_PATH, data)
+            event_payload = {
+                'order_id': oid,
+                'operator_user_id': str(operator_user_id or ''),
+                'note': preview_text(note, 120),
+            }
+    if event_payload:
+        _append_audit('qqma_recharge_order_claimed', event_payload)
+    claimed = get_order(oid) or {}
+    return {'claimed': True, 'reason': '', 'order': claimed}
+
+
 def recharge_queue_estimate(order: dict[str, Any] | str | None = None) -> dict[str, Any]:
     data = load_orders()
     rows = [dict(o) for o in (data.get('orders') or {}).values() if isinstance(o, dict) and _is_recharge_order(o)]
@@ -474,6 +580,8 @@ def create_order(
     if strategy == FIRST_ORDER_DISCOUNT_STRATEGY:
         if int(merit_used or 0) != 0:
             raise ArsenalOrderError('first order discount cannot combine with merit')
+        if not product_first_order_discount_eligible(product):
+            raise ArsenalOrderError('first order discount only supports products under 20 USD')
         pricing = calculate_first_order_discount(float(product.get('base_price_cny') or 0))
         priced_merit = 0
     elif strategy == MERIT_DISCOUNT_STRATEGY:
@@ -727,7 +835,7 @@ def build_qqma_recharge_dispatch(
 ) -> dict[str, Any]:
     if str(order.get('order_type') or '') == 'merit_recharge':
         raise ArsenalOrderError('merit recharge orders do not dispatch to QQMA recharge')
-    if str(order.get('status') or '') != 'paid_confirmed':
+    if str(order.get('status') or '') not in {QQMA_RECHARGE_QUEUE_STATUS, QQMA_RECHARGE_ACTIVE_STATUS}:
         raise ArsenalOrderError(f'order status cannot dispatch to QQMA: {order.get("status")}')
     acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
     passwords = acct.get('account_passwords') if isinstance(acct.get('account_passwords'), dict) else {}
@@ -745,6 +853,9 @@ def build_qqma_recharge_dispatch(
     usd_price = _fmt_usd(product.get('usd_price'))
     product_category = str(product.get('category') or '').strip()
     ingame_shop_category_hint = _ingame_shop_category_hint(product)
+    store_entry_hint = 'gold_balance_plus' if product_category == 'gold' else 'top_right_shop_cart'
+    if ingame_shop_category_hint == 'push':
+        store_entry_hint = 'garage_right_promo_panel'
     task_id = f'qqma-recharge-{source_order_id}'
     from qq_agent_service.app import qqma_recharge_runner
 
@@ -767,7 +878,7 @@ def build_qqma_recharge_dispatch(
         'target_product_name': str(order.get('item_name') or ''),
         'product_category': product_category,
         'ingame_shop_category_hint': ingame_shop_category_hint,
-        'store_entry_hint': 'gold_balance_plus' if product_category == 'gold' else 'top_right_shop_cart',
+        'store_entry_hint': store_entry_hint,
         'expected_usd_price': usd_price,
         'max_usd_price': usd_price,
         'region': str(acct.get('server') or '').lower(),
