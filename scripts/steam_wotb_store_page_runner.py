@@ -477,6 +477,43 @@ def looks_like_profile_frame(image_path: str | None) -> bool:
         return False
 
 
+def looks_like_login_frame(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        if width < 500 or height < 400:
+            return False
+        if has_left_category_rail(image_path) or looks_like_product_detail_frame(image_path) or looks_like_store_frame(image_path):
+            return False
+        center_panel = image.crop((round(width * 0.28), round(height * 0.38), round(width * 0.72), round(height * 0.66)))
+        bottom_status = image.crop((round(width * 0.38), round(height * 0.88), round(width * 0.72), round(height * 0.98)))
+        panel_area = center_panel.width * center_panel.height
+        status_area = bottom_status.width * bottom_status.height
+        dark_pixels = 0
+        green_pixels = 0
+        bright_pixels = 0
+        for red, green, blue in center_panel.getdata():
+            if red < 55 and green < 55 and blue < 55:
+                dark_pixels += 1
+            if green > 105 and red < 90 and blue < 80 and green > red + 35 and green > blue + 35:
+                green_pixels += 1
+            if red > 175 and green > 175 and blue > 175:
+                bright_pixels += 1
+        status_bright = sum(1 for red, green, blue in bottom_status.getdata() if red > 165 and green > 120 and blue < 90)
+        return (
+            dark_pixels > panel_area * 0.12
+            and green_pixels > panel_area * 0.045
+            and bright_pixels > panel_area * 0.003
+            and status_bright > status_area * 0.002
+        )
+    except Exception:
+        return False
+
+
 def green_product_buy_button_point(image_path: str | None) -> list[int] | None:
     if not image_path:
         return None
@@ -1122,6 +1159,10 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
         metadata["screen_id"] = "shop_page"
         metadata["screen_inference"] = {"method": "visual_store_frame", "confidence": 0.55, "anchors": ["dark_header", "store_tabs"]}
         return metadata
+    if looks_like_login_frame(image_path):
+        metadata["screen_id"] = "login_page"
+        metadata["screen_inference"] = {"method": "visual_login_frame", "confidence": 0.7, "anchors": ["credential_fields", "green_login_button", "server_status"]}
+        return metadata
     text = " ".join(str(metadata.get(key) or "") for key in ("ocr_text", "note", "product_name", "price_text"))
     if steam_cancel_transaction_dialog_visible(metadata):
         metadata["screen_id"] = "payment_page"
@@ -1474,7 +1515,7 @@ def capture_output_dir_from_metadata(metadata: dict[str, Any]) -> Path:
 
 
 def capture_current_page_like(metadata: dict[str, Any]) -> dict[str, Any]:
-    return infer_screen_id(normalize_metadata_paths(capture_current_page(capture_output_dir_from_metadata(metadata))))
+    return infer_screen_id(enrich_metadata_with_ocr(capture_current_page(capture_output_dir_from_metadata(metadata))))
 
 
 def wait_for_non_payment_page_after_steam_close(metadata: dict[str, Any]) -> dict[str, Any]:

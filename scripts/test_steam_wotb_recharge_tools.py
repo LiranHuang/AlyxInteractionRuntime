@@ -4148,6 +4148,8 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
         "集装箱",
     ]
     assert flow["screen_macros"]["payment_page"] == ["reveal_payment_authorize", "confirm_payment", "logout_account"]
+    assert flow["screen_macros"]["login_page"] == ["observe_page", "pause_for_master"]
+    assert "continue_to_shop" not in flow["screen_macros"]["login_page"]
     assert flow["unknown_screen_tools"] == ["observe_page", "pause_for_master"]
     assert flow["detail_next_previous_policy"] == {
         "max_next_attempts": 5,
@@ -5165,6 +5167,48 @@ def test_store_page_runner_visual_store_frame_becomes_shop_page() -> None:
         image.save(image_path)
         metadata = runner.infer_screen_id({"screen_id": "unknown", "image_path": str(image_path), "window_rect": [0, 0, 1200, 900]})
     assert metadata["screen_id"] == "shop_page"
+
+
+def test_store_page_runner_visual_login_frame_becomes_login_page() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "login_frame.png"
+        image = Image.new("RGB", (1298, 1007), (32, 34, 30))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([420, 424, 876, 483], fill=(34, 34, 34))
+        draw.rectangle([420, 503, 876, 563], fill=(30, 32, 32))
+        draw.rectangle([420, 583, 876, 643], fill=(43, 165, 29))
+        draw.text((445, 445), "534612161@qq.com", fill=(235, 235, 235))
+        draw.text((445, 528), "password", fill=(190, 190, 190))
+        draw.text((630, 605), "login", fill=(240, 240, 240))
+        draw.rectangle([668, 920, 708, 944], fill=(220, 140, 20))
+        draw.text((590, 928), "server: Asia", fill=(220, 140, 20))
+        image.save(image_path)
+
+        metadata = runner.infer_screen_id({"screen_id": "unknown", "image_path": str(image_path), "window_rect": [0, 0, 1298, 1007]})
+    assert metadata["screen_id"] == "login_page"
+    assert metadata["screen_inference"]["method"] == "visual_login_frame"
+
+
+def test_store_page_runner_real_logout_login_page_is_not_lobby_fallback() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260705T232747Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [631, 216, 1298, 1007],
+    }))
+
+    assert metadata["screen_id"] == "login_page"
+    assert metadata["screen_inference"]["method"] in {"visual_login_frame", "ocr_keywords"}
 
 
 def test_store_page_runner_real_shop_page_with_quantity_text_stays_shop_page() -> None:

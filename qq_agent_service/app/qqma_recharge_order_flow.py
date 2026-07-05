@@ -19,6 +19,7 @@ SHOP_CATEGORY_LABELS = (
 )
 
 SCREEN_MACROS: dict[str, list[str]] = {
+    "login_page": ["observe_page", "pause_for_master"],
     "news_popup": ["dismiss_popup"],
     "task_popup": ["dismiss_popup"],
     "product_popup": ["click_product_buy", "dismiss_popup", "pause_for_master"],
