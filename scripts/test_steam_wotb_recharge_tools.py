@@ -5223,6 +5223,22 @@ def test_store_page_runner_real_logout_login_page_is_not_lobby_fallback() -> Non
     assert metadata["screen_inference"]["method"] in {"visual_login_frame", "ocr_keywords"}
 
 
+def test_store_page_runner_real_lobby_page_uses_visual_anchor_not_window_fallback() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260705T221550Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [631, 216, 1298, 1007],
+    })
+
+    assert metadata["screen_id"] == "lobby_page"
+    assert metadata["screen_inference"]["method"] == "visual_lobby_frame"
+
+
 def test_store_page_runner_real_shop_page_with_quantity_text_stays_shop_page() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260705T105432Z.png"

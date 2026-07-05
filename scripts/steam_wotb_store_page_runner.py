@@ -514,6 +514,55 @@ def looks_like_login_frame(image_path: str | None) -> bool:
         return False
 
 
+def looks_like_lobby_frame(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        if width < 500 or height < 400:
+            return False
+        battle_panel = image.crop((round(width * 0.40), round(height * 0.10), round(width * 0.68), round(height * 0.23)))
+        left_rail = image.crop((0, round(height * 0.12), round(width * 0.10), round(height * 0.96)))
+        bottom_carousel = image.crop((round(width * 0.08), round(height * 0.84), round(width * 0.98), height))
+        battle_area = battle_panel.width * battle_panel.height
+        left_area = left_rail.width * left_rail.height
+        bottom_area = bottom_carousel.width * bottom_carousel.height
+        battle_orange = 0
+        battle_red = 0
+        left_gray = 0
+        left_bright = 0
+        bottom_dark = 0
+        bottom_gray = 0
+        for red, green, blue in battle_panel.getdata():
+            if red > 190 and 75 < green < 190 and blue < 90:
+                battle_orange += 1
+            if red > 180 and green < 95 and blue < 95:
+                battle_red += 1
+        for red, green, blue in left_rail.getdata():
+            if abs(red - green) < 25 and abs(green - blue) < 25 and 80 < red < 190:
+                left_gray += 1
+            if red + green + blue > 540:
+                left_bright += 1
+        for red, green, blue in bottom_carousel.getdata():
+            if red < 45 and green < 45 and blue < 45:
+                bottom_dark += 1
+            if abs(red - green) < 25 and abs(green - blue) < 25 and 80 < red < 190:
+                bottom_gray += 1
+        return (
+            battle_orange > battle_area * 0.18
+            and battle_red > battle_area * 0.04
+            and left_gray > left_area * 0.20
+            and left_bright > left_area * 0.05
+            and bottom_dark > bottom_area * 0.12
+            and bottom_gray > bottom_area * 0.06
+        )
+    except Exception:
+        return False
+
+
 def green_product_buy_button_point(image_path: str | None) -> list[int] | None:
     if not image_path:
         return None
@@ -1178,6 +1227,10 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     if training_room_visible(image_path):
         metadata["screen_id"] = "training_room_page"
         metadata["screen_inference"] = {"method": "visual_training_room", "confidence": 0.75, "anchors": ["training_room_green_button"]}
+        return metadata
+    if looks_like_lobby_frame(image_path):
+        metadata["screen_id"] = "lobby_page"
+        metadata["screen_inference"] = {"method": "visual_lobby_frame", "confidence": 0.68, "anchors": ["orange_battle_button", "left_feature_rail", "bottom_tank_carousel"]}
         return metadata
     # Conservative visual fallback for captured in-game garage/lobby: a Blitz
     # window with no store/payment/product anchors should only be allowed to
