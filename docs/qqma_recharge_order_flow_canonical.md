@@ -119,3 +119,29 @@
    - 是：点击 1 次返回，继续登出返回路径。
 5. 判断是否为车库页面。
    - 是：执行登出操作，订单结束。
+
+## 10. 页面视觉锚点记录
+
+本节是 runner 快速识别当前页面的视觉/OCR 锚点基准。代码版同步位置：`qq_agent_service/app/qqma_recharge_order_flow.py` 的 `SCREEN_VISUAL_ANCHORS`。
+
+| 页面 | 主视觉锚点 | OCR/文字锚点 | 排除锚点 | 安全动作 |
+| --- | --- | --- | --- | --- |
+| `login_page` | 中央账号/密码输入框；绿色登录按钮；底部橙色服务器字段 | 登录；密码；服务器；无法登录；创建账号 | 左侧商店分类栏；Steam checkout 工具栏；商品详情面板 | `observe_page` / `pause_for_master` |
+| `news_popup` | 弹窗遮罩；左上关闭按钮；新闻/公告正文 | 公告；新闻；活动；更新 | 商店分类栏；Steam checkout 工具栏 | `dismiss_popup` |
+| `task_popup` | 任务弹窗；左上关闭按钮；任务列表正文 | 任务；每日任务；战斗任务；mission | Steam checkout 工具栏 | `dismiss_popup` |
+| `product_popup` | 优惠弹窗商品卡；商品标题；购买/打开按钮 | 限时优惠；特惠；礼包详情；立即购买 | Steam checkout 工具栏 | `click_product_buy` / `dismiss_popup` / `pause_for_master` |
+| `lobby_page` | 车库/大厅背景；战斗按钮；右侧商店入口或推送商品栏 | 战斗；车库；大厅 | 登录输入框；Steam checkout 工具栏；商店分类栏 | `continue_to_shop` |
+| `profile_page` | 玩家档案页头；橙/白玩家数据区；左上返回按钮 | 玩家档案；更改头像；更改名称；战斗嘉奖；平均伤害 | 商店分类栏；Steam checkout 工具栏 | `continue_to_shop` |
+| `shop_page` | 左侧竖排 8 类分类栏；商店页头/标签；商品卡网格和 USD 价格 | 当红爆款；优惠；资源；坦克；金币；高级账号；集装箱 | Steam checkout 工具栏；登录输入框 | `select_product` / `scroll_store` / `continue_to_shop` / `pause_for_master` |
+| `product_page` | 商店商品列表；商品卡标题；USD 价格动作区 | 购买；商品；价格；USD；US$；$ | 无 USD 的金币购买页；Steam checkout 工具栏 | `select_product` / `scroll_store` / `continue_to_shop` / `pause_for_master` |
+| `product_detail_page` | 深色商品详情面板；目标标题/数量；绿色购买按钮或 `xN` 价格/规格按钮 | 可能包含；保底奖励；每个；集装箱；x1；x5；x10；x20 | Steam checkout 工具栏；登录输入框 | `select_product_variant` / `click_product_buy` / `return_to_shop` / `pause_for_master` |
+| `payment_page` | Steam 浏览器工具栏；Steam checkout 面板；目标商品；USD 价格；绿色授权/购买按钮 | Steam；授权；购买；支付；订单；USD；US$；$ | 游戏内绿色购买/打开按钮；商店分类栏 | `reveal_payment_authorize` / `confirm_payment` / `logout_account` |
+| `human_verification_page` | 验证码/人机验证挑战；验证提示；自动化阻断状态 | 验证码；人机验证；verification；captcha | 普通登录输入框；Steam checkout 工具栏 | `pause_for_master` / `abort_with_report` |
+| `training_room_page` | 训练房框架；绿色训练房动作按钮；左上返回按钮 | 训练房；训练室；training room | 商店分类栏；Steam checkout 工具栏 | `logout_account` / `pause_for_master` |
+
+识别优先级要求：
+
+1. 高风险边界优先：`payment_page` 必须先于商品详情/商店兜底识别。
+2. 登录页优先于低置信窗口兜底：看到登录输入框、绿色登录按钮、底部服务器字段时必须识别为 `login_page`，不得落到 `lobby_page`。
+3. 商品页必须区分 USD 购买和金币/资源内部购买；没有 USD 锚点时不得进入真钱购买链路。
+4. 所有页面识别都必须先尝试 runner 本地视觉/OCR；无法识别或锚点冲突时进入 `unknown_screen_tools`，由 QQMA/人工介入。

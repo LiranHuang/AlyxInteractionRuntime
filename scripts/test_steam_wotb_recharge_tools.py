@@ -4150,6 +4150,15 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
     assert flow["screen_macros"]["payment_page"] == ["reveal_payment_authorize", "confirm_payment", "logout_account"]
     assert flow["screen_macros"]["login_page"] == ["observe_page", "pause_for_master"]
     assert "continue_to_shop" not in flow["screen_macros"]["login_page"]
+    assert set(flow["screen_macros"]).issubset(set(flow["screen_visual_anchors"]))
+    assert flow["screen_visual_anchors"]["login_page"]["primary"] == [
+        "center credential fields",
+        "green login button",
+        "bottom orange server label",
+    ]
+    assert "Steam checkout toolbar" in flow["screen_visual_anchors"]["login_page"]["exclude"]
+    assert "Steam browser toolbar" in flow["screen_visual_anchors"]["payment_page"]["primary"]
+    assert "in-game green buy/open button" in flow["screen_visual_anchors"]["payment_page"]["exclude"]
     assert flow["unknown_screen_tools"] == ["observe_page", "pause_for_master"]
     assert flow["detail_next_previous_policy"] == {
         "max_next_attempts": 5,
@@ -4188,6 +4197,9 @@ def test_recharge_order_flow_canonical_doc_exists_and_is_sync_source() -> None:
     assert "唯一文字版修改基础和参考" in content
     assert "判断是否点击“下一个”按钮次数大于 5 次" in content
     assert "验证单或 `skip_click_execution=true`" in content
+    assert "## 10. 页面视觉锚点记录" in content
+    assert "`login_page`" in content
+    assert "`payment_page`" in content
     assert runner.RECHARGE_FLOW_CATEGORY_LABELS == flow_module.SHOP_CATEGORY_LABELS
 
 

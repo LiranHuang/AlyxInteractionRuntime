@@ -34,6 +34,81 @@ SCREEN_MACROS: dict[str, list[str]] = {
 
 UNKNOWN_SCREEN_TOOLS = ["observe_page", "pause_for_master"]
 
+SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
+    "login_page": {
+        "primary": ["center credential fields", "green login button", "bottom orange server label"],
+        "ocr": ["登录", "密码", "服务器", "无法登录", "创建账号"],
+        "exclude": ["left shop category rail", "Steam checkout toolbar", "product detail panel"],
+        "safe_tools": SCREEN_MACROS["login_page"],
+    },
+    "news_popup": {
+        "primary": ["modal overlay", "top-left close button", "news/announcement body"],
+        "ocr": ["公告", "新闻", "活动", "更新"],
+        "exclude": ["shop category rail", "Steam checkout toolbar"],
+        "safe_tools": SCREEN_MACROS["news_popup"],
+    },
+    "task_popup": {
+        "primary": ["mission/task modal", "top-left close button", "task list body"],
+        "ocr": ["任务", "每日任务", "战斗任务", "mission"],
+        "exclude": ["Steam checkout toolbar"],
+        "safe_tools": SCREEN_MACROS["task_popup"],
+    },
+    "product_popup": {
+        "primary": ["offer popup card", "product title", "buy/open action button"],
+        "ocr": ["限时优惠", "特惠", "礼包详情", "立即购买"],
+        "exclude": ["Steam checkout toolbar"],
+        "safe_tools": SCREEN_MACROS["product_popup"],
+    },
+    "lobby_page": {
+        "primary": ["garage/hangar background", "battle/play button", "right shop cart or push tile"],
+        "ocr": ["战斗", "车库", "大厅"],
+        "exclude": ["login credential fields", "Steam checkout toolbar", "shop category rail"],
+        "safe_tools": SCREEN_MACROS["lobby_page"],
+    },
+    "profile_page": {
+        "primary": ["profile header", "orange/white player stats", "top-left back button"],
+        "ocr": ["玩家档案", "更改头像", "更改名称", "战斗嘉奖", "平均伤害"],
+        "exclude": ["shop category rail", "Steam checkout toolbar"],
+        "safe_tools": SCREEN_MACROS["profile_page"],
+    },
+    "shop_page": {
+        "primary": ["left vertical category rail", "shop header/tabs", "product card grid with USD prices"],
+        "ocr": ["当红爆款", "优惠", "资源", "坦克", "金币", "高级账号", "集装箱"],
+        "exclude": ["Steam checkout toolbar", "login credential fields"],
+        "safe_tools": SCREEN_MACROS["shop_page"],
+    },
+    "product_page": {
+        "primary": ["shop product listing", "product card title", "USD price action area"],
+        "ocr": ["购买", "商品", "价格", "USD", "US$", "$"],
+        "exclude": ["gold-only purchase page without USD", "Steam checkout toolbar"],
+        "safe_tools": SCREEN_MACROS["product_page"],
+    },
+    "product_detail_page": {
+        "primary": ["dark product detail panel", "target title/quantity", "green buy button or xN price/spec buttons"],
+        "ocr": ["可能包含", "保底奖励", "每个", "集装箱", "x1", "x5", "x10", "x20"],
+        "exclude": ["Steam checkout toolbar", "login credential fields"],
+        "safe_tools": SCREEN_MACROS["product_detail_page"],
+    },
+    "payment_page": {
+        "primary": ["Steam browser toolbar", "Steam checkout panel", "target product", "USD price", "green authorize/purchase button"],
+        "ocr": ["Steam", "授权", "购买", "支付", "订单", "USD", "US$", "$"],
+        "exclude": ["in-game green buy/open button", "shop category rail"],
+        "safe_tools": SCREEN_MACROS["payment_page"],
+    },
+    "human_verification_page": {
+        "primary": ["captcha or human-verification challenge", "verification prompt", "blocked automation state"],
+        "ocr": ["验证码", "人机验证", "verification", "captcha"],
+        "exclude": ["normal login credential fields", "Steam checkout toolbar"],
+        "safe_tools": SCREEN_MACROS["human_verification_page"],
+    },
+    "training_room_page": {
+        "primary": ["training-room frame", "green training-room action button", "top-left back button"],
+        "ocr": ["训练房", "训练室", "training room"],
+        "exclude": ["shop category rail", "Steam checkout toolbar"],
+        "safe_tools": ["logout_account", "pause_for_master"],
+    },
+}
+
 DETAIL_NEXT_PREVIOUS_POLICY = {
     "max_next_attempts": 5,
     "on_mismatch": "switch_purchase_page next and re-check target quantity plus USD price",
@@ -113,6 +188,7 @@ def build_runner_local_first_flow() -> dict[str, Any]:
         "qqma_boundary": "QQMA intervenes only after runner cannot classify the screen or cannot safely choose the next macro/action.",
         "shop_category_labels": list(SHOP_CATEGORY_LABELS),
         "screen_macros": deepcopy(SCREEN_MACROS),
+        "screen_visual_anchors": deepcopy(SCREEN_VISUAL_ANCHORS),
         "unknown_screen_tools": list(UNKNOWN_SCREEN_TOOLS),
         "post_action_rule": "After any screen macro/action, observe_page must refresh local runner recognition before the next action.",
         "detail_next_previous_policy": deepcopy(DETAIL_NEXT_PREVIOUS_POLICY),
