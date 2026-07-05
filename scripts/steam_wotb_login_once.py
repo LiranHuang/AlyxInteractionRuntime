@@ -12,12 +12,18 @@ the detected fields.
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
 import platform
+import shutil
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from steam_wotb_window_placement import ensure_window_on_target_monitor
 
 
 DEFAULT_WM_CHAR_DELAY_SECONDS = 0.015
@@ -29,6 +35,33 @@ DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS = 0.75
 DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS = 5.0
 DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS = 5.0
 LOGIN_FORM_EXIT_STABLE_MISSES = 3
+SERVER_SWITCH_SETTLE_SECONDS = 1.0
+SERVER_MENU_CONFIRM_SETTLE_SECONDS = 1.5
+SERVER_REGION_LOADING_WAIT_SECONDS = 5.0
+
+SERVER_ALIASES = {
+    "asia": {"asia", "as", "apac", "asia-pacific", "asia pacific", "亚太", "亞太"},
+    "eu": {"eu", "europe", "欧洲", "歐洲"},
+    "na": {"na", "north america", "north-america", "america", "北美"},
+}
+
+SERVER_SWITCH_ROUTES = {
+    ("asia", "eu"): {"drag": "", "visual_anchor_page": "asia_page"},
+    ("asia", "na"): {"drag": "right", "visual_anchor_page": "north_america_page"},
+    ("eu", "asia"): {"drag": "", "visual_anchor_page": "europe_page"},
+    ("eu", "na"): {"drag": "", "visual_anchor_page": "europe_page"},
+    ("na", "eu"): {"drag": "", "visual_anchor_page": "north_america_page"},
+    ("na", "asia"): {"drag": "left", "visual_anchor_page": "asia_page"},
+}
+
+SERVER_MENU_VISUAL_ANCHORS = {
+    ("asia_page", "eu"): (246 / 1280, 357 / 1000),
+    ("north_america_page", "na"): (690 / 1280, 412 / 1000),
+    ("europe_page", "asia"): (1040 / 1280, 556 / 1000),
+    ("europe_page", "na"): (178 / 1280, 383 / 1000),
+    ("north_america_page", "eu"): (1148 / 1280, 356 / 1000),
+    ("asia_page", "asia"): (590 / 1280, 538 / 1000),
+}
 
 
 def require_windows() -> None:
@@ -70,6 +103,7 @@ def focus_window(title_keyword: str):
         raise RuntimeError(f"window not found: {title_keyword}")
     hwnd = matches[0]
     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    ensure_window_on_target_monitor(hwnd)
     win32gui.BringWindowToTop(hwnd)
     win32gui.SetWindowPos(
         hwnd,
@@ -103,14 +137,70 @@ def click_relative(hwnd: int, x: int, y: int) -> None:
 
     left, top, _, _ = win32gui.GetWindowRect(hwnd)
     screen_point = (left + x, top + y)
-    win32api.SetCursorPos(screen_point)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
     client_x, client_y = win32gui.ScreenToClient(hwnd, screen_point)
     lparam = (client_y << 16) | (client_x & 0xFFFF)
+    try:
+        win32api.SetCursorPos(screen_point)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    except Exception:
+        pass
     win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
     win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
     win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
+
+
+def click_single_relative(hwnd: int, x: int, y: int) -> None:
+    import win32api
+    import win32con
+    import win32gui
+
+    left, top, _, _ = win32gui.GetWindowRect(hwnd)
+    screen_point = (left + int(x), top + int(y))
+    win32api.SetCursorPos(screen_point)
+    time.sleep(0.08)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.05)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+
+
+def click_client_relative(hwnd: int, x: int, y: int) -> None:
+    import win32api
+    import win32con
+    import win32gui
+
+    screen_point = win32gui.ClientToScreen(hwnd, (int(x), int(y)))
+    lparam = (int(y) << 16) | (int(x) & 0xFFFF)
+    try:
+        win32api.SetCursorPos(screen_point)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.08)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    except Exception:
+        pass
+    win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
+    win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
+    win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
+
+
+def drag_relative(hwnd: int, start: tuple[int, int], end: tuple[int, int], *, steps: int = 18) -> None:
+    import win32api
+    import win32con
+    import win32gui
+
+    left, top, _, _ = win32gui.GetWindowRect(hwnd)
+    start_screen = (left + int(start[0]), top + int(start[1]))
+    end_screen = (left + int(end[0]), top + int(end[1]))
+    win32api.SetCursorPos(start_screen)
+    time.sleep(0.08)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    for index in range(1, max(2, steps) + 1):
+        ratio = index / max(2, steps)
+        x = round(start_screen[0] + (end_screen[0] - start_screen[0]) * ratio)
+        y = round(start_screen[1] + (end_screen[1] - start_screen[1]) * ratio)
+        win32api.SetCursorPos((x, y))
+        time.sleep(0.025)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
 @dataclass
@@ -133,12 +223,14 @@ class LoginTiming:
         submitted: bool,
         login_form_exited: bool | None = None,
         already_authenticated: bool = False,
+        server_match: dict[str, object] | None = None,
     ) -> dict[str, object]:
         return {
             "ok": True,
             "submitted": submitted,
             "login_form_exited": login_form_exited,
             "already_authenticated": already_authenticated,
+            "server_match": server_match,
             "input_mode": input_mode,
             "controls_method": controls.method if controls else None,
             "controls": controls_report(controls),
@@ -152,7 +244,30 @@ def write_timing_report(path: str | None, report: dict[str, object]) -> None:
         return
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    target.write_text(json.dumps(json_safe(report), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def json_safe(value):
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return [json_safe(item) for item in value]
+    if hasattr(value, "item"):
+        try:
+            return value.item()
+        except Exception:
+            pass
+    return value
+
+
+def save_trace_image(trace_dir: str | None, name: str, image) -> None:
+    if not trace_dir:
+        return
+    target_dir = Path(trace_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    image.save(target_dir / name)
 
 
 def rect_report(rect: "Rect") -> dict[str, object]:
@@ -219,6 +334,715 @@ def capture_window_image(hwnd: int):
 
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
     return ImageGrab.grab(bbox=(left, top, right, bottom)).convert("RGB")
+
+
+def normalize_server(value: str | None) -> str:
+    text = str(value or "").strip().casefold().replace("_", "-")
+    if not text:
+        return ""
+    for server, aliases in SERVER_ALIASES.items():
+        if text in aliases:
+            return server
+    return ""
+
+
+def server_switch_route(current_server: str, target_server: str) -> dict[str, str]:
+    current = normalize_server(current_server)
+    target = normalize_server(target_server)
+    if not current or not target or current == target:
+        return {"drag": "", "visual_anchor_page": ""}
+    return dict(SERVER_SWITCH_ROUTES.get((current, target), {"drag": "", "visual_anchor_page": ""}))
+
+
+def ocr_words(image) -> list[dict[str, object]]:
+    try:
+        import pytesseract
+        data = pytesseract.image_to_data(image, lang="chi_sim+eng", output_type=pytesseract.Output.DICT)
+    except Exception:
+        return []
+    words: list[dict[str, object]] = []
+    count = len(data.get("text", []))
+    for index in range(count):
+        text = str(data.get("text", [""])[index] or "").strip()
+        if not text:
+            continue
+        try:
+            conf = float(data.get("conf", ["-1"])[index])
+        except (TypeError, ValueError):
+            conf = -1.0
+        if conf < 0:
+            continue
+        words.append({
+            "text": text,
+            "left": int(data.get("left", [0])[index]),
+            "top": int(data.get("top", [0])[index]),
+            "width": int(data.get("width", [0])[index]),
+            "height": int(data.get("height", [0])[index]),
+            "conf": conf,
+        })
+    return words
+
+
+def ocr_text(image, *, psm: int = 6) -> str:
+    try:
+        import pytesseract
+        return str(pytesseract.image_to_string(image, lang="chi_sim+eng", config=f"--psm {psm}") or "")
+    except Exception:
+        pass
+
+    commands: list[list[str]] = []
+    if platform.system().lower() == "windows":
+        for candidate in ("wsl.exe", "wsl"):
+            if shutil.which(candidate):
+                commands.append([candidate, "tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", str(psm)])
+                break
+    if shutil.which("tesseract"):
+        commands.append(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", str(psm)])
+    if not commands:
+        return ""
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    payload = buffer.getvalue()
+    for command in commands:
+        try:
+            result = subprocess.run(
+                command,
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                check=False,
+            )
+        except Exception:
+            continue
+        if result.returncode == 0 and result.stdout:
+            return result.stdout.decode("utf-8", errors="ignore")
+    return ""
+
+
+def _alias_matches_text(alias: str, text: str) -> bool:
+    if not alias:
+        return False
+    folded_alias = alias.casefold()
+    folded_text = text.casefold()
+    if any("\u4e00" <= char <= "\u9fff" for char in folded_alias):
+        return folded_alias in folded_text
+    if len(folded_alias) <= 2:
+        tokens = [
+            token.strip(" \t\r\n:：,.;|[](){}<>")
+            for token in folded_text.replace("-", " ").split()
+        ]
+        return folded_alias in tokens
+    return folded_alias in folded_text
+
+
+def _chinese_font(size: int):
+    from PIL import ImageFont
+
+    candidates = []
+    windir = os.environ.get("WINDIR")
+    if windir:
+        candidates.extend([
+            Path(windir) / "Fonts" / "msyh.ttc",
+            Path(windir) / "Fonts" / "msyhbd.ttc",
+            Path(windir) / "Fonts" / "simhei.ttf",
+            Path(windir) / "Fonts" / "simsun.ttc",
+        ])
+    candidates.extend([
+        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+        Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+    ])
+    for candidate in candidates:
+        try:
+            if candidate.exists():
+                return ImageFont.truetype(str(candidate), size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _render_text_mask(text: str, *, width: int, height: int):
+    from PIL import Image, ImageDraw, ImageOps
+
+    best = None
+    for size in range(max(10, height - 8), height + 14, 2):
+        font = _chinese_font(size)
+        canvas = Image.new("L", (max(1, width), max(1, height)), 0)
+        draw = ImageDraw.Draw(canvas)
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font)
+        except Exception:
+            try:
+                text_width, text_height = draw.textsize(text, font=font)
+            except Exception:
+                continue
+            bbox = (0, 0, text_width, text_height)
+        text_width = max(1, bbox[2] - bbox[0])
+        text_height = max(1, bbox[3] - bbox[1])
+        if text_width > width * 1.25 or text_height > height * 1.35:
+            continue
+        x = (width - text_width) // 2 - bbox[0]
+        y = (height - text_height) // 2 - bbox[1]
+        draw.text((x, y), text, fill=255, font=font)
+        mask = canvas.point(lambda value: 255 if value >= 48 else 0)
+        score = sum(1 for value in mask.getdata() if value)
+        if score and (best is None or score > best[0]):
+            best = (score, mask)
+    return best[1] if best else ImageOps.grayscale(Image.new("RGB", (max(1, width), max(1, height)), "black"))
+
+
+def classify_chinese_server_label(crop) -> tuple[str, float]:
+    def is_server_label_gold(rgb: tuple[int, int, int]) -> bool:
+        red, green, blue = rgb
+        return red >= 150 and green >= 95 and blue <= 120 and red > green + 35 and green > blue + 50
+
+    observed_pixels = {
+        index
+        for index, rgb in enumerate(crop.convert("RGB").getdata())
+        if is_server_label_gold(rgb)
+    }
+    if len(observed_pixels) < 8:
+        return "", 0.0
+    best_server = ""
+    best_score = 0.0
+    second_score = 0.0
+    labels = {"asia": "亚太", "eu": "欧洲", "na": "北美"}
+    for server, label in labels.items():
+        rendered = _render_text_mask(label, width=crop.size[0], height=crop.size[1])
+        rendered_pixels = {index for index, value in enumerate(rendered.getdata()) if value}
+        if not rendered_pixels:
+            continue
+        intersection = len(observed_pixels & rendered_pixels)
+        union = len(observed_pixels | rendered_pixels)
+        score = intersection / union if union else 0.0
+        if score > best_score:
+            second_score = best_score
+            best_server = server
+            best_score = score
+        elif score > second_score:
+            second_score = score
+    if best_score < 0.30 or best_score - second_score < 0.08:
+        return "", best_score
+    return best_server, best_score
+
+
+def bottom_server_label_crop(image):
+    width, height = image.size
+    crop_box = (
+        round(width * 0.46),
+        round(height * 0.885),
+        round(width * 0.60),
+        round(height * 0.955),
+    )
+    crop = image.crop(crop_box)
+    pixels = crop.load()
+    xs: list[int] = []
+    ys: list[int] = []
+    for y in range(crop.height):
+        for x in range(crop.width):
+            red, green, blue = pixels[x, y]
+            if red >= 160 and 95 <= green <= 190 and blue <= 90 and red > blue * 2:
+                xs.append(x)
+                ys.append(y)
+    if len(xs) < 12:
+        return None, [round(width * 0.535), round(height * 0.925)]
+    left = max(0, min(xs) - 4)
+    top = max(0, min(ys) - 4)
+    right = min(crop.width, max(xs) + 5)
+    bottom = min(crop.height, max(ys) + 5)
+    return crop.crop((left, top, right, bottom)), [
+        crop_box[0] + (left + right) // 2,
+        crop_box[1] + (top + bottom) // 2,
+    ]
+
+
+def detect_login_selected_server_visual(image) -> dict[str, object]:
+    width, height = image.size
+    label_crop, click_point = bottom_server_label_crop(image)
+    if label_crop is None:
+        return {
+            "server": "",
+            "server_click_point": click_point,
+            "method": "bottom_server_visual_not_detected",
+            "visual_score": 0.0,
+        }
+    server, score = classify_chinese_server_label(label_crop)
+    if server and score >= 0.08:
+        return {
+            "server": server,
+            "server_click_point": click_point,
+            "method": "bottom_server_visual",
+            "visual_score": round(score, 4),
+        }
+    return {
+        "server": "",
+        "server_click_point": [round(width * 0.535), round(height * 0.925)],
+        "method": "bottom_server_visual_unclassified",
+        "visual_score": round(score, 4),
+    }
+
+
+def detect_login_selected_server_bottom_status(image) -> dict[str, object]:
+    width, height = image.size
+    crop_box = (
+        round(width * 0.40),
+        round(height * 0.87),
+        round(width * 0.75),
+        round(height * 0.99),
+    )
+    crop = image.crop(crop_box)
+    text = ocr_text(crop.resize((crop.width * 3, crop.height * 3)), psm=6)
+    for server, aliases in SERVER_ALIASES.items():
+        for alias in aliases:
+            if _alias_matches_text(alias, text):
+                return {
+                    "server": server,
+                    "server_click_point": [round(width * 0.535), round(height * 0.925)],
+                    "method": "bottom_server_status_ocr_text",
+                    "ocr_text": text.strip(),
+                }
+    return {
+        "server": "",
+        "server_click_point": [round(width * 0.535), round(height * 0.925)],
+        "method": "bottom_server_status_not_detected",
+        "ocr_text": text.strip(),
+    }
+
+
+def detect_login_selected_server(image) -> dict[str, object]:
+    width, height = image.size
+    visual = detect_login_selected_server_visual(image)
+    if visual.get("server"):
+        return visual
+    bottom_words = [
+        word for word in ocr_words(image)
+        if height * 0.875 <= int(word.get("top") or 0) <= height * 0.945
+    ]
+    joined = " ".join(str(word.get("text") or "") for word in bottom_words)
+    for server, aliases in SERVER_ALIASES.items():
+        for alias in aliases:
+            if _alias_matches_text(alias, joined):
+                matching_words = [
+                    word for word in bottom_words
+                    if _alias_matches_text(alias, str(word.get("text") or ""))
+                ]
+                if matching_words:
+                    word = matching_words[0]
+                    point = [
+                        int(word.get("left") or 0) + int(word.get("width") or 0) // 2,
+                        int(word.get("top") or 0) + int(word.get("height") or 0) // 2,
+                    ]
+                else:
+                    point = [round(width * 0.535), round(height * 0.925)]
+                return {
+                    "server": server,
+                    "server_click_point": point,
+                    "method": "bottom_server_ocr",
+                    "ocr_text": joined,
+                }
+    label_crop, label_click_point = bottom_server_label_crop(image)
+    if label_crop is not None:
+        label_text = ocr_text(label_crop.resize((label_crop.width * 6, label_crop.height * 6)), psm=7)
+        for server, aliases in SERVER_ALIASES.items():
+            for alias in aliases:
+                if _alias_matches_text(alias, label_text):
+                    return {
+                        "server": server,
+                        "server_click_point": label_click_point,
+                        "method": "bottom_server_label_ocr_text",
+                        "ocr_text": label_text.strip(),
+                    }
+    bottom_status = detect_login_selected_server_bottom_status(image)
+    if bottom_status.get("server"):
+        return bottom_status
+    return {
+        "server": "",
+        "server_click_point": [round(width * 0.535), round(height * 0.925)],
+        "method": "not_detected",
+        "ocr_text": joined,
+    }
+
+
+def detect_server_menu_selected_server(image) -> dict[str, object]:
+    width, height = image.size
+
+    def is_selected_green(rgb: tuple[int, int, int]) -> bool:
+        red, green, blue = rgb
+        return green >= 125 and red <= 95 and blue <= 115 and green > red + 45
+
+    roi = (round(width * 0.04), round(height * 0.20), round(width * 0.96), round(height * 0.78))
+    rows = row_runs_for_color(image, is_selected_green, min_width=max(70, width // 20), roi=roi)
+    rects = [
+        rect for rect in merge_y_intervals(rows, gap=8)
+        if 70 <= rect.width <= round(width * 0.22) and 35 <= rect.height <= 130
+    ]
+    if not rects:
+        return {"server": "", "method": "server_menu_selected_not_detected"}
+    rect = sorted(rects, key=lambda item: item.width * item.height, reverse=True)[0]
+    label = image.crop((
+        max(0, rect.left + round(rect.width * 0.20)),
+        max(0, rect.top + round(rect.height * 0.18)),
+        min(width, rect.right - round(rect.width * 0.20)),
+        min(height, rect.top + round(rect.height * 0.68)),
+    ))
+    text = ocr_text(label.resize((label.width * 3, label.height * 3)), psm=7)
+    for server, aliases in SERVER_ALIASES.items():
+        for alias in aliases:
+            if _alias_matches_text(alias, text):
+                return {
+                    "server": server,
+                    "server_click_point": rect.center,
+                    "method": "server_menu_selected_ocr_text",
+                    "ocr_text": text.strip(),
+                    "selected_rect": asdict(rect),
+                }
+    return {
+        "server": "",
+        "server_click_point": rect.center,
+        "method": "server_menu_selected_unclassified",
+        "ocr_text": text.strip(),
+        "selected_rect": asdict(rect),
+    }
+
+
+def search_chinese_server_label_template(image, target_server: str) -> dict[str, object]:
+    target = normalize_server(target_server)
+    labels = {"asia": "亚太", "eu": "欧洲", "na": "北美"}
+    label = labels.get(target)
+    if not label:
+        return {"server": "", "method": "server_menu_target_template_not_applicable"}
+    try:
+        import numpy as np
+        from numpy.lib.stride_tricks import sliding_window_view
+    except Exception as exc:
+        return {"server": "", "method": "server_menu_target_template_unavailable", "error": str(exc)}
+
+    width, height = image.size
+    roi = (
+        round(width * 0.03),
+        round(height * 0.18),
+        round(width * 0.97),
+        round(height * 0.78),
+    )
+    array = np.asarray(image.convert("RGB"))
+    sub = array[roi[1]:roi[3], roi[0]:roi[2]]
+    if sub.size == 0:
+        return {"server": "", "method": "server_menu_target_template_empty_roi"}
+    channel_range = sub.max(axis=2) - sub.min(axis=2)
+    bright = (
+        (sub[:, :, 0] >= 170)
+        & (sub[:, :, 1] >= 170)
+        & (sub[:, :, 2] >= 170)
+        & (channel_range <= 95)
+    )
+    best_score = 0.0
+    best_point: list[int] | None = None
+    best_size: tuple[int, int] | None = None
+    for template_height in range(16, 35, 2):
+        template_width = template_height * len(label) + 12
+        if template_height >= bright.shape[0] or template_width >= bright.shape[1]:
+            continue
+        template = np.asarray(_render_text_mask(label, width=template_width, height=template_height)) >= 48
+        template_pixels = int(template.sum())
+        if template_pixels < 8:
+            continue
+        windows = sliding_window_view(bright, (template_height, template_width))[::2, ::2]
+        intersections = (windows & template).sum(axis=(-1, -2))
+        observed_pixels = windows.sum(axis=(-1, -2))
+        extra_penalty = np.maximum(observed_pixels - template_pixels * 2, 0) / max(1, template_pixels * 5)
+        scores = intersections / template_pixels - extra_penalty
+        y_index, x_index = np.unravel_index(int(np.argmax(scores)), scores.shape)
+        score = float(scores[y_index, x_index])
+        if score > best_score:
+            x = x_index * 2
+            y = y_index * 2
+            best_score = score
+            best_point = [roi[0] + x + template_width // 2, roi[1] + y + template_height // 2]
+            best_size = (template_width, template_height)
+    if best_point is None or best_score < 0.30:
+        return {
+            "server": "",
+            "method": "server_menu_target_template_not_detected",
+            "template_score": round(best_score, 4),
+        }
+    return {
+        "server": target,
+        "server_click_point": best_point,
+        "method": "server_menu_target_template",
+        "template_score": round(best_score, 4),
+        "template_size": list(best_size or (0, 0)),
+    }
+
+
+def server_menu_visual_anchor(image, visual_anchor_page: str, target_server: str) -> dict[str, object]:
+    target = normalize_server(target_server)
+    anchor = SERVER_MENU_VISUAL_ANCHORS.get((visual_anchor_page, target))
+    if not anchor:
+        return {"server": "", "method": "server_menu_target_visual_anchor_unavailable"}
+    width, height = image.size
+    return {
+        "server": target,
+        "server_click_point": [round(width * anchor[0]), round(height * anchor[1])],
+        "method": "server_menu_target_visual_anchor",
+        "visual_anchor_page": visual_anchor_page,
+    }
+
+
+def detect_server_menu_target_anchor(
+    image,
+    target_server: str,
+    *,
+    visual_anchor_page: str = "",
+) -> dict[str, object]:
+    target = normalize_server(target_server)
+    if not target:
+        return {"server": "", "method": "target_server_not_set"}
+    width, height = image.size
+    menu_words = [
+        word for word in ocr_words(image)
+        if height * 0.18 <= int(word.get("top") or 0) <= height * 0.78
+        and width * 0.03 <= int(word.get("left") or 0) <= width * 0.97
+    ]
+    aliases = SERVER_ALIASES.get(target, set())
+    for word in menu_words:
+        text = str(word.get("text") or "")
+        if not any(_alias_matches_text(alias, text) for alias in aliases):
+            continue
+        left = int(word.get("left") or 0)
+        top = int(word.get("top") or 0)
+        word_width = int(word.get("width") or 0)
+        word_height = int(word.get("height") or 0)
+        return {
+            "server": target,
+            "server_click_point": [left + word_width // 2, top + word_height // 2],
+            "method": "server_menu_target_ocr_word",
+            "ocr_text": text,
+        }
+
+    if visual_anchor_page:
+        visual_anchor = server_menu_visual_anchor(image, visual_anchor_page, target)
+        if visual_anchor.get("server"):
+            return visual_anchor
+
+    template_match = search_chinese_server_label_template(image, target)
+    if template_match.get("server"):
+        return template_match
+
+    menu_text = " ".join(str(word.get("text") or "") for word in menu_words)
+    return {
+        "server": "",
+        "method": template_match.get("method") or "server_menu_target_not_detected",
+        "ocr_text": menu_text,
+        "template_score": template_match.get("template_score"),
+    }
+
+
+def detect_server_menu_confirm_button(image) -> Rect | None:
+    width, height = image.size
+    roi = (
+        round(width * 0.50),
+        round(height * 0.76),
+        round(width * 0.96),
+        round(height * 0.96),
+    )
+    min_button_width = max(120, round(width * 0.10))
+
+    def is_confirm_green(rgb: tuple[int, int, int]) -> bool:
+        red, green, blue = rgb
+        return green >= 115 and red <= 95 and blue <= 115 and green > red + 45
+
+    rows = row_runs_for_color(image, is_confirm_green, min_width=min_button_width, roi=roi)
+    buttons = [
+        rect
+        for rect in merge_y_intervals(rows, gap=18)
+        if rect.width >= min_button_width and 35 <= rect.height <= 95
+    ]
+    if buttons:
+        return sorted(buttons, key=lambda rect: rect.width * rect.height, reverse=True)[0]
+
+    confirm_words = [
+        word for word in ocr_words(image)
+        if height * 0.76 <= int(word.get("top") or 0) <= height * 0.96
+        and _alias_matches_text("确认", str(word.get("text") or ""))
+    ]
+    if not confirm_words:
+        return None
+    word = confirm_words[0]
+    center_x = int(word.get("left") or 0) + int(word.get("width") or 0) // 2
+    center_y = int(word.get("top") or 0) + int(word.get("height") or 0) // 2
+    button_width = max(160, round(width * 0.14))
+    button_height = max(48, round(height * 0.055))
+    return Rect(
+        max(0, center_x - button_width // 2),
+        max(0, center_y - button_height // 2),
+        min(width - 1, center_x + button_width // 2),
+        min(height - 1, center_y + button_height // 2),
+    )
+
+
+def is_server_menu_page(image) -> bool:
+    if detect_server_menu_confirm_button(image) is not None:
+        return True
+    words = " ".join(str(word.get("text") or "") for word in ocr_words(image))
+    compact = words.replace(" ", "")
+    return "选择服务器" in compact or ("选择" in compact and "服务器" in compact)
+
+
+def is_server_region_loading_page(image) -> bool:
+    words = " ".join(str(word.get("text") or "") for word in ocr_words(image))
+    compact = words.replace(" ", "")
+    return "验证地区" in compact or ("验证" in compact and "地区" in compact)
+
+
+def wait_for_server_menu_page(hwnd: int, *, trace_dir: str | None = None) -> tuple[object, bool, bool]:
+    deadline = time.time() + SERVER_REGION_LOADING_WAIT_SECONDS
+    last_image = capture_window_image(hwnd)
+    saw_region_loading = False
+    while True:
+        if is_server_menu_page(last_image):
+            save_trace_image(trace_dir, "01_menu_opened.png", last_image)
+            return last_image, True, saw_region_loading
+        if is_server_region_loading_page(last_image):
+            saw_region_loading = True
+            save_trace_image(trace_dir, "01_region_loading.png", last_image)
+        if time.time() >= deadline:
+            save_trace_image(trace_dir, "01_menu_not_opened.png", last_image)
+            return last_image, False, saw_region_loading
+        time.sleep(0.5)
+        last_image = capture_window_image(hwnd)
+
+
+def maybe_match_login_server(hwnd: int, image, target_server: str, *, trace_dir: str | None = None) -> dict[str, object]:
+    target = normalize_server(target_server)
+    if not target:
+        return {"checked": False, "reason": "target_server_not_set"}
+    save_trace_image(trace_dir, "00_initial_login.png", image)
+    detected = detect_login_selected_server(image)
+    current = str(detected.get("server") or "")
+    menu_image = None
+    menu_already_open = False
+    report = {
+        "checked": True,
+        "target_server": target,
+        "current_server": current,
+        "detect_method": detected.get("method"),
+        "ocr_text": detected.get("ocr_text"),
+    }
+    if not current:
+        report["status"] = "server_detection_unavailable"
+        report["reason"] = "login_server_anchor_not_detected_no_fallback_click"
+        return report
+    if current == target:
+        if menu_already_open:
+            press_backspace()
+            time.sleep(SERVER_MENU_CONFIRM_SETTLE_SECONDS)
+        report["status"] = "server_already_matched"
+        return report
+    route = server_switch_route(current, target)
+    report["route"] = route
+    drag_direction = route.get("drag", "")
+    click_point = detected.get("server_click_point")
+    if not isinstance(click_point, list) or len(click_point) != 2:
+        click_point = [round(image.size[0] * 0.535), round(image.size[1] * 0.925)]
+    if menu_image is None:
+        click_single_relative(hwnd, int(click_point[0]), int(click_point[1]))
+        time.sleep(SERVER_SWITCH_SETTLE_SECONDS)
+        menu_image, menu_opened, saw_region_loading = wait_for_server_menu_page(hwnd, trace_dir=trace_dir)
+        if not menu_opened:
+            report.update({
+                "status": "server_menu_not_opened",
+                "server_click_point": click_point,
+                "drag": drag_direction or None,
+                "saw_region_loading": saw_region_loading,
+                "menu_wait_seconds": SERVER_REGION_LOADING_WAIT_SECONDS,
+            })
+            return report
+        report["saw_region_loading"] = saw_region_loading
+    if drag_direction:
+        menu_width, menu_height = menu_image.size
+        start = (round(menu_width * 0.30), round(menu_height * 0.48))
+        end = (round(menu_width * 0.70), round(menu_height * 0.48))
+        if drag_direction == "left":
+            start, end = end, start
+        drag_relative(hwnd, start, end)
+        time.sleep(SERVER_SWITCH_SETTLE_SECONDS)
+        menu_image = capture_window_image(hwnd)
+        save_trace_image(trace_dir, "02_menu_after_drag.png", menu_image)
+    else:
+        save_trace_image(trace_dir, "02_menu_ready_without_drag.png", menu_image)
+    target_anchor = detect_server_menu_target_anchor(
+        menu_image,
+        target,
+        visual_anchor_page=str(route.get("visual_anchor_page") or ""),
+    )
+    select = target_anchor.get("server_click_point")
+    if not isinstance(select, list) or len(select) != 2:
+        report.update({
+            "status": "server_target_anchor_unavailable",
+            "drag": drag_direction or None,
+            "target_detect_method": target_anchor.get("method"),
+            "target_ocr_text": target_anchor.get("ocr_text"),
+        })
+        return report
+    click_single_relative(hwnd, int(select[0]), int(select[1]))
+    time.sleep(SERVER_MENU_CONFIRM_SETTLE_SECONDS)
+    post_select_image = capture_window_image(hwnd)
+    save_trace_image(trace_dir, "03_after_target_select.png", post_select_image)
+    selected_after_click = detect_server_menu_selected_server(post_select_image)
+    selected_after_click_server = str(selected_after_click.get("server") or "")
+    if selected_after_click_server and selected_after_click_server != target:
+        report.update({
+            "status": "server_target_not_selected",
+            "menu_from_server": current,
+            "selected_server": selected_after_click_server,
+            "requested_server": target,
+            "server_click_point": click_point,
+            "drag": drag_direction or None,
+            "target_detect_method": target_anchor.get("method"),
+            "target_ocr_text": target_anchor.get("ocr_text"),
+            "select_point": list(select),
+            "post_select_detect_method": selected_after_click.get("method"),
+            "post_select_ocr_text": selected_after_click.get("ocr_text"),
+            "confirm_point": None,
+        })
+        return report
+    confirm_button = detect_server_menu_confirm_button(post_select_image)
+    if confirm_button is None:
+        report.update({
+            "status": "server_confirm_anchor_unavailable",
+            "menu_from_server": current,
+            "selected_server": target,
+            "server_click_point": click_point,
+            "drag": drag_direction or None,
+            "target_detect_method": target_anchor.get("method"),
+            "target_ocr_text": target_anchor.get("ocr_text"),
+            "select_point": list(select),
+            "confirm_point": None,
+        })
+        return report
+    click_single_relative(hwnd, *confirm_button.center)
+    time.sleep(SERVER_MENU_CONFIRM_SETTLE_SECONDS)
+    post_confirm_image = capture_window_image(hwnd)
+    save_trace_image(trace_dir, "04_after_confirm_return.png", post_confirm_image)
+    post_confirm_detected = detect_login_selected_server(post_confirm_image)
+    post_confirm_server = str(post_confirm_detected.get("server") or "")
+    verified = post_confirm_server == target
+    report.update({
+        "status": "server_switched" if verified else "server_switch_verification_failed",
+        "menu_from_server": current,
+        "selected_server": target,
+        "post_confirm_server": post_confirm_server,
+        "post_confirm_detect_method": post_confirm_detected.get("method"),
+        "post_confirm_ocr_text": post_confirm_detected.get("ocr_text"),
+        "server_click_point": click_point,
+        "drag": drag_direction or None,
+        "target_detect_method": target_anchor.get("method"),
+        "target_ocr_text": target_anchor.get("ocr_text"),
+        "select_point": list(select),
+        "confirm_point": confirm_button.center,
+    })
+    return report
 
 
 @dataclass(frozen=True)
@@ -665,10 +1489,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wm-char-type", action="store_true", help="Use WM_CHAR messages for text input.")
     parser.add_argument("--dry-run", action="store_true", help="Detect controls and print JSON without typing/clicking.")
     parser.add_argument("--no-submit", action="store_true", help="Fill fields but do not click the login button.")
+    parser.add_argument("--switch-server-only", action="store_true", help="Only perform target-server matching and do not type credentials.")
     parser.add_argument("--email-point", help="Agent-confirmed email field point as x,y in window-relative pixels.")
     parser.add_argument("--password-point", help="Agent-confirmed password field point as x,y in window-relative pixels.")
     parser.add_argument("--login-button-point", help="Agent-confirmed login button point as x,y in window-relative pixels.")
+    parser.add_argument("--target-server", choices=["asia", "eu", "na"], help="Switch the visible login-page server before entering credentials.")
     parser.add_argument("--timing-output", help="Write a secret-free JSON timing report to this path.")
+    parser.add_argument("--trace-dir", help="Write step screenshots for server-switch diagnostics.")
     parser.add_argument(
         "--agent-review-output",
         help=(
@@ -821,13 +1648,13 @@ def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple
             image = capture_window_image(hwnd)
             if has_top_right_green_shop_cart(image):
                 return hwnd, image, None
-            if has_top_left_close_x(image):
-                return hwnd, image, None
             try:
                 controls = detect_login_controls(image)
                 return hwnd, image, controls
             except Exception as detect_exc:
                 last_error = str(detect_exc)
+                if has_top_left_close_x(image):
+                    return hwnd, image, None
             if time.perf_counter() >= deadline:
                 raise RuntimeError(f"login controls not ready within {timeout_seconds:.1f}s: {last_error}")
             time.sleep(0.5)
@@ -897,6 +1724,26 @@ def main() -> int:
         )
         print("already authenticated; login form not needed")
         return 0
+    server_match: dict[str, object] | None = None
+    if args.target_server:
+        step = time.perf_counter()
+        if args.dry_run:
+            detected = detect_login_selected_server(image)
+            server_match = {
+                "checked": True,
+                "target_server": normalize_server(args.target_server),
+                "current_server": str(detected.get("server") or ""),
+                "detect_method": detected.get("method"),
+                "ocr_text": detected.get("ocr_text"),
+                "status": "dry_run_no_switch",
+            }
+        else:
+            server_match = maybe_match_login_server(hwnd, image, args.target_server, trace_dir=args.trace_dir)
+            if server_match.get("status") == "server_switched" and not args.switch_server_only:
+                image = capture_window_image(hwnd)
+                manual_controls = manual_login_controls_from_args(args, image.size)
+                controls = manual_controls or detect_login_controls(image)
+        timing.mark("match_login_server", step)
     if args.dry_run:
         report = {
             "ok": True,
@@ -907,10 +1754,12 @@ def main() -> int:
             "email_rect": asdict(controls.email),
             "password_rect": asdict(controls.password),
             "login_button_rect": asdict(controls.login_button),
+            "server_match": server_match,
             "timing": timing.as_report(
                 controls=controls,
                 input_mode=None,
                 submitted=False,
+                server_match=server_match,
             ),
         }
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -922,6 +1771,13 @@ def main() -> int:
             timing=timing,
             controls=controls,
         )
+        return 0
+    if args.switch_server_only:
+        write_timing_report(
+            args.timing_output,
+            timing.as_report(controls=controls, input_mode=None, submitted=False, server_match=server_match),
+        )
+        print("server matching completed without credential input")
         return 0
     email, password = read_credentials()
     input_mode = resolve_input_mode(clipboard_paste=args.clipboard_paste, virtual_key_type=args.virtual_key_type)
@@ -970,7 +1826,7 @@ def main() -> int:
     if args.no_submit:
         write_timing_report(
             args.timing_output,
-            timing.as_report(controls=controls, input_mode=input_mode, submitted=False),
+            timing.as_report(controls=controls, input_mode=input_mode, submitted=False, server_match=server_match),
         )
         print("login fields filled via detected controls")
         return 0
@@ -1000,6 +1856,7 @@ def main() -> int:
             input_mode=input_mode,
             submitted=True,
             login_form_exited=login_form_exited,
+            server_match=server_match,
         ),
     )
     print("login submitted via detected controls")
