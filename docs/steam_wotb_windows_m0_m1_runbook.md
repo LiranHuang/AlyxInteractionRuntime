@@ -14,12 +14,6 @@ Run M0 directly:
 '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -Command '$env:PYTHONUTF8="1"; python scripts\steam_wotb_recharge_probe.py --pretty --output artifacts\steam_wotb_probe_windows_latest.json'
 ```
 
-Run the dry-run boundary check directly:
-
-```bash
-'/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -Command '$env:PYTHONUTF8="1"; python scripts\steam_wotb_recharge_flow.py --probe-report artifacts\steam_wotb_probe_windows_latest.json --output artifacts\steam_wotb_flow_dry_run_windows_latest.json'
-```
-
 Capture the currently visible game page directly:
 
 ```bash
@@ -54,7 +48,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\run_m0_m1.ps1
 ```
 
-The runner probes the host, runs a dry-run boundary check, then pauses before each sample capture. It still does not click, type, log in, buy, or pay. Use the manual commands below if the guided runner is inconvenient.
+The runner probes the host, then pauses before each sample capture. It still does not click, type, log in, buy, or pay. Use the manual commands below if the guided runner is inconvenient.
 
 ## M0 Probe
 
@@ -98,22 +92,19 @@ If window-title matching fails, omit `--window-title-keyword` and capture fullsc
 python scripts\steam_wotb_capture_sample.py --screen-id login_page --note "fullscreen fallback"
 ```
 
-## Dry-Run State Machine
+## Active Order-Flow Reference
 
-After M0, run:
+The old dry-run state machine has been archived. Use the canonical order-flow document for current behavior:
 
 ```powershell
-python scripts\steam_wotb_recharge_flow.py --probe-report artifacts\steam_wotb_probe_latest.json --output artifacts\steam_wotb_flow_dry_run_latest.json
+type docs\qqma_recharge_order_flow_canonical.md
 ```
-
-This only verifies the state machine boundary. It does not log in, buy, or pay.
 
 ## Required Evidence For M1
 
 Collect these files before recognizer implementation:
 
 - `artifacts/steam_wotb_probe_latest.json`
-- `artifacts/steam_wotb_flow_dry_run_latest.json`
 - `artifacts/steam_wotb_samples/login_page_*.png`
 - `artifacts/steam_wotb_samples/lobby_page_*.png`
 - `artifacts/steam_wotb_samples/shop_page_*.png`

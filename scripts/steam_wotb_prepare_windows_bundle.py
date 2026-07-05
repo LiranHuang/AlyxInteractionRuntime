@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FILES = (
     "scripts/steam_wotb_recharge_probe.py",
     "scripts/steam_wotb_capture_sample.py",
-    "scripts/steam_wotb_recharge_flow.py",
     "scripts/steam_wotb_screen_recognizer.py",
     "scripts/steam_wotb_recognize_samples.py",
     "scripts/steam_wotb_grid_overlay.py",
@@ -33,7 +32,7 @@ DEFAULT_FILES = (
     "scripts/steam_wotb_login_once.py",
     "scripts/test_steam_wotb_recharge_tools.py",
     "docs/steam_wotb_windows_m0_m1_runbook.md",
-    "docs/steam_wotb_recharge_automation_design.md",
+    "docs/qqma_recharge_order_flow_canonical.md",
 )
 
 
@@ -61,7 +60,6 @@ Manual commands are in `docs/steam_wotb_windows_m0_m1_runbook.md`.
 Return these files to the agent:
 
 - `artifacts/steam_wotb_probe_latest.json`
-- `artifacts/steam_wotb_flow_dry_run_latest.json`
 - `artifacts/steam_wotb_recognition_summary_latest.json`
 - `artifacts/steam_wotb_samples/*`
 """
@@ -74,9 +72,6 @@ New-Item -ItemType Directory -Force artifacts\steam_wotb_samples | Out-Null
 
 Write-Host "M0 probe: checking Windows, Steam, screenshots, and control libraries"
 python scripts\steam_wotb_recharge_probe.py --pretty --output artifacts\steam_wotb_probe_latest.json
-
-Write-Host "Dry-run: state machine boundary, no login/buy/pay"
-python scripts\steam_wotb_recharge_flow.py --probe-report artifacts\steam_wotb_probe_latest.json --output artifacts\steam_wotb_flow_dry_run_latest.json
 
 Write-Host ""
 Write-Host "Open Steam and WOTB manually. For each page, press Enter to capture."
@@ -107,7 +102,7 @@ Write-Host "Local tool regression"
 python scripts\test_steam_wotb_recharge_tools.py
 
 Write-Host ""
-Write-Host "Done. Return artifacts\steam_wotb_probe_latest.json, artifacts\steam_wotb_flow_dry_run_latest.json,"
+Write-Host "Done. Return artifacts\steam_wotb_probe_latest.json,"
 Write-Host "artifacts\steam_wotb_recognition_summary_latest.json, and artifacts\steam_wotb_samples\*."
 """
 

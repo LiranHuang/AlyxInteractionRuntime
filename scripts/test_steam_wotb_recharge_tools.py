@@ -39,19 +39,11 @@ def load_repo_module(path: str):
     return module
 
 
-def test_flow_blocks_when_m0_blocked() -> None:
-    flow = load_script("steam_wotb_recharge_flow.py")
-    report = flow.run_dry_flow(
-        {
-            "preferred_control_path": "blocked",
-            "blockers": ["not windows", "no steam"],
-            "candidate_game_windows": [],
-        }
-    )
-    assert report.ok is False
-    assert report.stopped_at == "INIT"
-    assert report.payment_attempted is False
-    assert any(event.status == "blocked" for event in report.events)
+def test_legacy_recharge_flow_is_archived() -> None:
+    assert not (ROOT / "scripts/steam_wotb_recharge_flow.py").exists()
+    archive_root = ROOT / "archive/20260706_qqma_recharge_legacy"
+    assert (archive_root / "steam_wotb_recharge_flow.py").exists()
+    assert (archive_root / "steam_wotb_recharge_automation_design.md").exists()
 
 
 def test_probe_accepts_win32api_for_vision_control() -> None:
@@ -121,60 +113,6 @@ def test_store_runner_left_category_order_matches_live_shop() -> None:
     ]
     assert runner.category_slot_index("单人优惠") == 2
     assert runner.category_slot_index("container") == 7
-
-
-def test_flow_stops_before_login_on_ready_probe() -> None:
-    flow = load_script("steam_wotb_recharge_flow.py")
-    report = flow.run_dry_flow(
-        {
-            "preferred_control_path": "vision",
-            "blockers": [],
-            "candidate_game_windows": [{"title": "World of Tanks Blitz"}],
-        }
-    )
-    assert report.ok is True
-    assert report.stopped_at == "LOGIN"
-    assert report.payment_attempted is False
-    assert "Capture" in report.next_required_action
-
-
-def test_flow_prepares_qq_order_to_steam_authorization_page() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    flow = load_script("steam_wotb_recharge_flow.py")
-    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
-    assert dispatch is not None
-
-    report = flow.run_order_test_flow(dispatch, now=datetime(2026, 6, 5, tzinfo=timezone.utc))
-
-    assert report.ok is True
-    assert report.mode == "qq_order_to_steam_authorization_page"
-    assert report.stopped_at == "PAYMENT_GATE"
-    assert report.terminal_state == "steam_authorization_page"
-    assert "Steam final authorize button is visible" in report.terminal_requirements
-    assert "Steam final authorize button is not clicked" in report.terminal_requirements
-    assert report.target_product_name == "独家特供"
-    assert report.requires_agent_decision is True
-    assert report.final_purchase_allowed is False
-    assert "confirm_payment" in report.blocked_actions
-    assert report.payment_attempted is False
-    assert report.canonical_runner == "scripts/steam_wotb_store_page_runner.py"
-
-
-def test_flow_refuses_final_purchase_execution_for_qq_authorization_page_test() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    flow = load_script("steam_wotb_recharge_flow.py")
-    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
-    assert dispatch is not None
-    dispatch["final_purchase_execution"] = {"authorized": True, "mode": "live"}
-
-    report = flow.run_order_test_flow(dispatch, now=datetime(2026, 6, 5, tzinfo=timezone.utc))
-
-    assert report.ok is False
-    assert report.stopped_at == "PAYMENT_GATE"
-    assert report.final_purchase_allowed is False
-    assert "Remove final_purchase_execution" in report.next_required_action
-    assert "Steam final authorize button is visible" in report.terminal_requirements
-    assert any("final_purchase_execution must be absent" in event.reason for event in report.events)
 
 
 def test_recognizer_uses_metadata_screen_id() -> None:
@@ -329,7 +267,10 @@ def test_windows_bundle_contains_runbook_and_runner() -> None:
     assert "README.md" in names
     assert "run_m0_m1.ps1" in names
     assert "docs/steam_wotb_windows_m0_m1_runbook.md" in names
+    assert "docs/qqma_recharge_order_flow_canonical.md" in names
+    assert "docs/steam_wotb_recharge_automation_design.md" not in names
     assert "scripts/steam_wotb_recharge_probe.py" in names
+    assert "scripts/steam_wotb_recharge_flow.py" not in names
     assert "scripts/steam_wotb_qqma_task_schema.py" in names
     assert "scripts/steam_wotb_login_once.py" in names
     assert "scripts/steam_wotb_purchase_planner.py" in names
@@ -5659,13 +5600,10 @@ def test_qqma_recharge_tool_allows_default_logout_without_agent_decision() -> No
 
 
 if __name__ == "__main__":
-    test_flow_blocks_when_m0_blocked()
+    test_legacy_recharge_flow_is_archived()
     test_probe_accepts_win32api_for_vision_control()
     test_store_runner_does_not_treat_limited_bundle_as_left_rail_category()
     test_store_runner_left_category_order_matches_live_shop()
-    test_flow_stops_before_login_on_ready_probe()
-    test_flow_prepares_qq_order_to_steam_authorization_page()
-    test_flow_refuses_final_purchase_execution_for_qq_authorization_page_test()
     test_recognizer_uses_metadata_screen_id()
     test_recognizer_uses_filename_when_metadata_absent()
     test_recognizer_excludes_gold_purchase_without_usd_anchor()
