@@ -4150,6 +4150,7 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
     assert flow["screen_macros"]["payment_page"] == ["reveal_payment_authorize", "confirm_payment", "logout_account"]
     assert flow["screen_macros"]["login_page"] == ["observe_page", "pause_for_master"]
     assert "continue_to_shop" not in flow["screen_macros"]["login_page"]
+    assert flow["screen_macros"]["loading_page"] == ["observe_page", "pause_for_master"]
     assert set(flow["screen_macros"]).issubset(set(flow["screen_visual_anchors"]))
     assert flow["screen_visual_anchors"]["login_page"]["primary"] == [
         "center credential fields",
@@ -4157,6 +4158,7 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
         "bottom orange server label",
     ]
     assert "Steam checkout toolbar" in flow["screen_visual_anchors"]["login_page"]["exclude"]
+    assert "同步数据" in flow["screen_visual_anchors"]["loading_page"]["ocr"]
     assert "Steam browser toolbar" in flow["screen_visual_anchors"]["payment_page"]["primary"]
     assert "in-game green buy/open button" in flow["screen_visual_anchors"]["payment_page"]["exclude"]
     assert flow["unknown_screen_tools"] == ["observe_page", "pause_for_master"]
@@ -4199,6 +4201,7 @@ def test_recharge_order_flow_canonical_doc_exists_and_is_sync_source() -> None:
     assert "验证单或 `skip_click_execution=true`" in content
     assert "## 10. 页面视觉锚点记录" in content
     assert "`login_page`" in content
+    assert "`loading_page`" in content
     assert "`payment_page`" in content
     assert runner.RECHARGE_FLOW_CATEGORY_LABELS == flow_module.SHOP_CATEGORY_LABELS
 
@@ -5221,6 +5224,22 @@ def test_store_page_runner_real_logout_login_page_is_not_lobby_fallback() -> Non
 
     assert metadata["screen_id"] == "login_page"
     assert metadata["screen_inference"]["method"] in {"visual_login_frame", "ocr_keywords"}
+
+
+def test_store_page_runner_real_sync_loading_page_is_not_shop_page() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260706T031021Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [631, 216, 1298, 1007],
+    }))
+
+    assert metadata["screen_id"] == "loading_page"
+    assert metadata["screen_inference"]["method"] in {"visual_loading_frame", "ocr_keywords"}
 
 
 def test_store_page_runner_real_lobby_page_uses_visual_anchor_not_window_fallback() -> None:

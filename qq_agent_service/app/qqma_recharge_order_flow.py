@@ -20,6 +20,7 @@ SHOP_CATEGORY_LABELS = (
 
 SCREEN_MACROS: dict[str, list[str]] = {
     "login_page": ["observe_page", "pause_for_master"],
+    "loading_page": ["observe_page", "pause_for_master"],
     "news_popup": ["dismiss_popup"],
     "task_popup": ["dismiss_popup"],
     "product_popup": ["click_product_buy", "dismiss_popup", "pause_for_master"],
@@ -46,6 +47,12 @@ SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
         "ocr": ["公告", "新闻", "活动", "更新"],
         "exclude": ["shop category rail", "Steam checkout toolbar"],
         "safe_tools": SCREEN_MACROS["news_popup"],
+    },
+    "loading_page": {
+        "primary": ["center loading/syncing text", "modal progress emblem", "no actionable shop/payment controls"],
+        "ocr": ["同步数据", "同步数据中", "正在加载", "加载中", "loading"],
+        "exclude": ["shop category rail", "Steam checkout toolbar", "login credential fields"],
+        "safe_tools": SCREEN_MACROS["loading_page"],
     },
     "task_popup": {
         "primary": ["mission/task modal", "top-left close button", "task list body"],

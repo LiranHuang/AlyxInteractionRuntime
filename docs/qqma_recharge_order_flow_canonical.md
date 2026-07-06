@@ -127,6 +127,7 @@
 | 页面 | 主视觉锚点 | OCR/文字锚点 | 排除锚点 | 安全动作 |
 | --- | --- | --- | --- | --- |
 | `login_page` | 中央账号/密码输入框；绿色登录按钮；底部橙色服务器字段 | 登录；密码；服务器；无法登录；创建账号 | 左侧商店分类栏；Steam checkout 工具栏；商品详情面板 | `observe_page` / `pause_for_master` |
+| `loading_page` | 中央加载/同步文字；进度徽标；无可操作商店/支付控件 | 同步数据；同步数据中；正在加载；加载中；loading | 商店分类栏；Steam checkout 工具栏；登录输入框 | `observe_page` / `pause_for_master` |
 | `news_popup` | 弹窗遮罩；左上关闭按钮；新闻/公告正文 | 公告；新闻；活动；更新 | 商店分类栏；Steam checkout 工具栏 | `dismiss_popup` |
 | `task_popup` | 任务弹窗；左上关闭按钮；任务列表正文 | 任务；每日任务；战斗任务；mission | Steam checkout 工具栏 | `dismiss_popup` |
 | `product_popup` | 优惠弹窗商品卡；商品标题；购买/打开按钮 | 限时优惠；特惠；礼包详情；立即购买 | Steam checkout 工具栏 | `click_product_buy` / `dismiss_popup` / `pause_for_master` |
@@ -142,6 +143,7 @@
 识别优先级要求：
 
 1. 高风险边界优先：`payment_page` 必须先于商品详情/商店兜底识别。
-2. 登录页优先于低置信窗口兜底：看到登录输入框、绿色登录按钮、底部服务器字段时必须识别为 `login_page`，不得落到 `lobby_page`。
-3. 商品页必须区分 USD 购买和金币/资源内部购买；没有 USD 锚点时不得进入真钱购买链路。
-4. 所有页面识别都必须先尝试 runner 本地视觉/OCR；无法识别或锚点冲突时进入 `unknown_screen_tools`，由 QQMA/人工介入。
+2. 加载页优先于商店/车库兜底：看到“同步数据中/正在加载”等中间态时必须识别为 `loading_page`，只允许观察等待。
+3. 登录页优先于低置信窗口兜底：看到登录输入框、绿色登录按钮、底部服务器字段时必须识别为 `login_page`，不得落到 `lobby_page`。
+4. 商品页必须区分 USD 购买和金币/资源内部购买；没有 USD 锚点时不得进入真钱购买链路。
+5. 所有页面识别都必须先尝试 runner 本地视觉/OCR；无法识别或锚点冲突时进入 `unknown_screen_tools`，由 QQMA/人工介入。

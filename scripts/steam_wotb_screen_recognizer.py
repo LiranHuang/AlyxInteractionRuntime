@@ -18,6 +18,7 @@ from pathlib import Path
 
 SCREEN_KEYWORDS = {
     "login_page": ("login", "sign in", "email", "password", "账号", "密码", "登录"),
+    "loading_page": ("loading", "syncing", "synchronizing", "同步数据", "同步数据中", "正在加载", "加载中"),
     "lobby_page": ("battle", "garage", "play", "车辆", "车库", "战斗", "大厅"),
     "profile_page": ("profile", "player profile", "资料", "更改头像", "更改名称", "战斗嘉奖", "平均伤害", "拥有王牌勋章"),
     "shop_page": ("shop", "store", "offers", "bundle", "商店", "商城", "礼包", "当红爆款"),

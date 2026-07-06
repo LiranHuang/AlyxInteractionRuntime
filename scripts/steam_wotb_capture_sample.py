@@ -21,6 +21,7 @@ SCREEN_IDS = (
     "steam_library",
     "wotb_launching",
     "login_page",
+    "loading_page",
     "lobby_page",
     "shop_page",
     "product_popup",

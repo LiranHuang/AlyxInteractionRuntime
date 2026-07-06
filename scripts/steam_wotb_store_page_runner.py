@@ -514,6 +514,46 @@ def looks_like_login_frame(image_path: str | None) -> bool:
         return False
 
 
+def looks_like_loading_frame(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        if width < 500 or height < 400:
+            return False
+        center = image.crop((round(width * 0.38), round(height * 0.42), round(width * 0.62), round(height * 0.62)))
+        body = image.crop((0, round(height * 0.12), width, round(height * 0.90)))
+        center_area = center.width * center.height
+        body_area = body.width * body.height
+        center_bright = 0
+        center_green = 0
+        center_orange = 0
+        body_dark = 0
+        for red, green, blue in center.getdata():
+            if red + green + blue > 540:
+                center_bright += 1
+            if green > 105 and red < 90 and blue < 80:
+                center_green += 1
+            if red > 190 and 75 < green < 190 and blue < 90:
+                center_orange += 1
+        for red, green, blue in body.getdata():
+            if red < 65 and green < 65 and blue < 65:
+                body_dark += 1
+        return (
+            center_bright > center_area * 0.06
+            and center_green < center_area * 0.01
+            and center_orange < center_area * 0.02
+            and body_dark > body_area * 0.28
+            and not looks_like_steam_checkout_frame(image_path)
+            and not looks_like_product_detail_frame(image_path)
+        )
+    except Exception:
+        return False
+
+
 def looks_like_lobby_frame(image_path: str | None) -> bool:
     if not image_path:
         return False
@@ -1192,6 +1232,14 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     if str(metadata.get("screen_id") or "unknown") != "unknown":
         return metadata
     image_path = str(metadata.get("image_path") or "")
+    text = " ".join(str(metadata.get(key) or "") for key in ("ocr_text", "note", "product_name", "price_text"))
+    if text.strip():
+        recognizer = load_module(RECOGNIZER_PATH, "steam_wotb_screen_recognizer_for_store_page_runner")
+        screen_id, confidence, anchors = recognizer.classify_text(text)
+        if screen_id == "loading_page" and confidence >= 0.5:
+            metadata["screen_id"] = "loading_page"
+            metadata["screen_inference"] = {"method": "ocr_keywords", "confidence": confidence, "anchors": anchors}
+            return metadata
     if looks_like_profile_frame(image_path):
         metadata["screen_id"] = "profile_page"
         metadata["screen_inference"] = {"method": "visual_profile_frame", "confidence": 0.62, "anchors": ["profile_header", "profile_stats"]}
@@ -1199,6 +1247,10 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     if looks_like_steam_checkout_frame(image_path):
         metadata["screen_id"] = "payment_page"
         metadata["screen_inference"] = {"method": "visual_steam_checkout_frame", "confidence": 0.65, "anchors": ["steam_browser_toolbar", "steam_blue_checkout_panel"]}
+        return metadata
+    if looks_like_loading_frame(image_path):
+        metadata["screen_id"] = "loading_page"
+        metadata["screen_inference"] = {"method": "visual_loading_frame", "confidence": 0.64, "anchors": ["center_loading_text", "sync_emblem", "no_action_controls"]}
         return metadata
     if looks_like_product_detail_frame(image_path):
         metadata["screen_id"] = "product_detail_page"
@@ -1212,7 +1264,6 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
         metadata["screen_id"] = "login_page"
         metadata["screen_inference"] = {"method": "visual_login_frame", "confidence": 0.7, "anchors": ["credential_fields", "green_login_button", "server_status"]}
         return metadata
-    text = " ".join(str(metadata.get(key) or "") for key in ("ocr_text", "note", "product_name", "price_text"))
     if steam_cancel_transaction_dialog_visible(metadata):
         metadata["screen_id"] = "payment_page"
         metadata["screen_inference"] = {"method": "ocr_steam_cancel_transaction_dialog", "confidence": 0.75, "anchors": ["cancel_transaction", "continue_transaction"]}
