@@ -2225,6 +2225,7 @@ def test_store_page_runner_logout_back_clicks_follow_screen_id_contract() -> Non
     assert runner.logout_return_back_clicks("shop_page") == 1
     assert runner.logout_return_back_clicks("lobby_page") == 0
     assert runner.logout_return_back_clicks("profile_page") == 1
+    assert runner.logout_return_back_clicks("training_room_page") == 1
     assert runner.logout_return_back_clicks("payment_page") == 0
 
 
@@ -2241,6 +2242,7 @@ def test_store_page_runner_logout_execution_back_click_counts_by_screen_id() -> 
         "shop_page": 1,
         "lobby_page": 0,
         "profile_page": 1,
+        "training_room_page": 1,
     }
     with tempfile.TemporaryDirectory() as td:
         image_path = Path(td) / "logout_screen.png"
@@ -2263,12 +2265,12 @@ def test_store_page_runner_logout_execution_back_click_counts_by_screen_id() -> 
                 runner.execute_game_logout_sequence(metadata, {"screen_id": screen_id}, hwnd=None)
 
                 first_drag = next(index for index, call in enumerate(calls) if call[0] == "drag")
-                assert calls[:first_drag] == [("click", [155, 276], 1)] * expected_back_clicks
+                assert calls[:first_drag] == [("click", [160, 293], 1)] * expected_back_clicks
                 assert calls[first_drag:first_drag + 2] == [
-                    ("drag", [159, 938], [159, 695]),
-                    ("drag", [159, 938], [159, 695]),
+                    ("drag", [164, 1102], [164, 805]),
+                    ("drag", [164, 1102], [164, 805]),
                 ]
-                assert calls[-2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+                assert calls[-2:] == [("click", [165, 1216], 1), ("click", [1172, 909], 1)]
         finally:
             runner.drag_point = original_drag_point
             runner.click_point_repeated = original_click_point_repeated
@@ -2516,7 +2518,7 @@ def test_store_page_runner_payment_logout_waits_then_runs_game_logout_sequence()
             runner.time.sleep = original_sleep
 
     assert report.ok is True
-    assert ("click", [1279, 959]) in calls
+    assert ("click", [1406, 1083]) in calls
     assert calls[-1] == ("game_logout", "unknown", True)
 
 
@@ -2698,7 +2700,7 @@ def test_store_page_runner_training_room_is_not_garage_home() -> None:
         assert runner.garage_home_visible({"image_path": str(image_path)}) is False
 
 
-def test_store_page_runner_execution_point_scales_screenshot_to_win32_client() -> None:
+def test_store_page_runner_execution_point_scales_screenshot_to_window_rect() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     fake_win32gui = SimpleNamespace(
         GetClientRect=lambda _hwnd: (0, 0, 1024, 768),
@@ -2721,7 +2723,7 @@ def test_store_page_runner_execution_point_scales_screenshot_to_win32_client() -
         else:
             sys.modules["win32gui"] = original_win32gui
 
-    assert point == [698, 521]
+    assert point == [1406, 1083]
 
 
 def test_store_page_runner_execution_point_uses_window_rect_for_full_window_capture() -> None:
@@ -2738,6 +2740,22 @@ def test_store_page_runner_execution_point_uses_window_rect_for_full_window_capt
         runner.image_size = original_image_size
 
     assert point == [572, 228]
+
+
+def test_store_page_runner_execution_point_scales_real_window_capture() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_image_size = runner.image_size
+    runner.image_size = lambda _path: (1298, 1007)
+    try:
+        point = runner.execution_absolute_point(
+            {"image_path": "dpi_scaled_window.png", "window_rect": [505, 173, 1038, 806]},
+            [60, 86],
+            hwnd=1,
+        )
+    finally:
+        runner.image_size = original_image_size
+
+    assert point == [553, 242]
 
 
 def test_store_page_runner_focus_window_sets_foreground_before_return() -> None:
@@ -4206,6 +4224,15 @@ def test_recharge_order_flow_canonical_doc_exists_and_is_sync_source() -> None:
     assert runner.RECHARGE_FLOW_CATEGORY_LABELS == flow_module.SHOP_CATEGORY_LABELS
 
 
+def test_capture_sample_labels_cover_canonical_screen_anchor_pages() -> None:
+    capture = load_script("steam_wotb_capture_sample.py")
+    flow_module = load_repo_module("qq_agent_service/app/qqma_recharge_order_flow.py")
+
+    missing = set(flow_module.SCREEN_VISUAL_ANCHORS) - set(capture.SCREEN_IDS)
+
+    assert missing == set()
+
+
 def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     gate = load_script("steam_wotb_qqa_dispatch_gate.py")
@@ -5374,6 +5401,38 @@ def test_store_page_runner_visual_profile_becomes_profile_page_from_real_screens
     assert metadata["screen_inference"]["method"] in {"visual_profile_frame", "ocr_keywords"}
 
 
+def test_store_page_runner_real_profile_stats_page_is_not_lobby_fallback() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260706T032043Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [631, 216, 1298, 1007],
+    }))
+
+    assert metadata["screen_id"] == "profile_page"
+    assert metadata["screen_inference"]["method"] == "ocr_keywords"
+
+
+def test_store_page_runner_real_training_room_page_is_not_shop_page() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260706T032441Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [631, 216, 1298, 1007],
+    }))
+
+    assert metadata["screen_id"] == "training_room_page"
+    assert metadata["screen_inference"]["method"] in {"visual_training_room", "ocr_keywords"}
+
+
 def test_store_page_runner_visual_product_detail_becomes_product_detail_page_from_real_screenshot() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     image_path = ROOT / "artifacts/qqma_recharge_runs/actual_logout_validation/unknown_20260704T235217Z.png"
@@ -5793,7 +5852,8 @@ if __name__ == "__main__":
     test_store_page_runner_fallback_lobby_logout_forces_back_before_settings()
     test_store_page_runner_forced_logout_still_scrolls_when_garage_detection_is_weak()
     test_store_page_runner_training_room_is_not_garage_home()
-    test_store_page_runner_execution_point_scales_screenshot_to_win32_client()
+    test_store_page_runner_execution_point_scales_screenshot_to_window_rect()
+    test_store_page_runner_execution_point_scales_real_window_capture()
     test_store_page_runner_focus_window_sets_foreground_before_return()
     test_store_page_runner_scroll_window_foregrounds_target_window()
     test_store_page_runner_logout_uses_payment_decision_when_metadata_is_weak_shop()

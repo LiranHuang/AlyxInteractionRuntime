@@ -138,12 +138,13 @@
 | `product_detail_page` | 深色商品详情面板；目标标题/数量；绿色购买按钮或 `xN` 价格/规格按钮 | 可能包含；保底奖励；每个；集装箱；x1；x5；x10；x20 | Steam checkout 工具栏；登录输入框 | `select_product_variant` / `click_product_buy` / `return_to_shop` / `pause_for_master` |
 | `payment_page` | Steam 浏览器工具栏；Steam checkout 面板；目标商品；USD 价格；绿色授权/购买按钮 | Steam；授权；购买；支付；订单；USD；US$；$ | 游戏内绿色购买/打开按钮；商店分类栏 | `reveal_payment_authorize` / `confirm_payment` / `logout_account` |
 | `human_verification_page` | 验证码/人机验证挑战；验证提示；自动化阻断状态 | 验证码；人机验证；verification；captcha | 普通登录输入框；Steam checkout 工具栏 | `pause_for_master` / `abort_with_report` |
-| `training_room_page` | 训练房框架；绿色训练房动作按钮；左上返回按钮 | 训练房；训练室；training room | 商店分类栏；Steam checkout 工具栏 | `logout_account` / `pause_for_master` |
+| `training_room_page` | 训练房框架；绿色训练房动作按钮；左上返回按钮；A/B 队伍栏 | 训练房；训练室；training room；队伍 A；队伍 B；随机地图；战斗类型；邀请至房间 | 商店分类栏；Steam checkout 工具栏 | `logout_account` / `pause_for_master` |
 
 识别优先级要求：
 
 1. 高风险边界优先：`payment_page` 必须先于商品详情/商店兜底识别。
 2. 加载页优先于商店/车库兜底：看到“同步数据中/正在加载”等中间态时必须识别为 `loading_page`，只允许观察等待。
-3. 登录页优先于低置信窗口兜底：看到登录输入框、绿色登录按钮、底部服务器字段时必须识别为 `login_page`，不得落到 `lobby_page`。
-4. 商品页必须区分 USD 购买和金币/资源内部购买；没有 USD 锚点时不得进入真钱购买链路。
-5. 所有页面识别都必须先尝试 runner 本地视觉/OCR；无法识别或锚点冲突时进入 `unknown_screen_tools`，由 QQMA/人工介入。
+3. 训练房页优先于商店/车库兜底：看到训练房绿色加入按钮、A/B 队伍栏、随机地图/战斗类型时，必须识别为 `training_room_page`。
+4. 登录页优先于低置信窗口兜底：看到登录输入框、绿色登录按钮、底部服务器字段时必须识别为 `login_page`，不得落到 `lobby_page`。
+5. 商品页必须区分 USD 购买和金币/资源内部购买；没有 USD 锚点时不得进入真钱购买链路。
+6. 所有页面识别都必须先尝试 runner 本地视觉/OCR；无法识别或锚点冲突时进入 `unknown_screen_tools`，由 QQMA/人工介入。

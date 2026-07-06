@@ -110,7 +110,7 @@ SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
     },
     "training_room_page": {
         "primary": ["training-room frame", "green training-room action button", "top-left back button"],
-        "ocr": ["训练房", "训练室", "training room"],
+        "ocr": ["训练房", "训练室", "training room", "队伍 A", "队伍 B", "随机地图", "战斗类型", "邀请至房间"],
         "exclude": ["shop category rail", "Steam checkout toolbar"],
         "safe_tools": ["logout_account", "pause_for_master"],
     },

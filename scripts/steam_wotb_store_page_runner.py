@@ -1252,6 +1252,10 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
         metadata["screen_id"] = "loading_page"
         metadata["screen_inference"] = {"method": "visual_loading_frame", "confidence": 0.64, "anchors": ["center_loading_text", "sync_emblem", "no_action_controls"]}
         return metadata
+    if training_room_visible(image_path):
+        metadata["screen_id"] = "training_room_page"
+        metadata["screen_inference"] = {"method": "visual_training_room", "confidence": 0.75, "anchors": ["training_room_green_button", "team_columns"]}
+        return metadata
     if looks_like_product_detail_frame(image_path):
         metadata["screen_id"] = "product_detail_page"
         metadata["screen_inference"] = {"method": "visual_product_detail_frame", "confidence": 0.68, "anchors": ["green_buy_button", "dark_product_panel"]}
@@ -1275,10 +1279,6 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
             metadata["screen_id"] = screen_id
             metadata["screen_inference"] = {"method": "ocr_keywords", "confidence": confidence, "anchors": anchors}
             return metadata
-    if training_room_visible(image_path):
-        metadata["screen_id"] = "training_room_page"
-        metadata["screen_inference"] = {"method": "visual_training_room", "confidence": 0.75, "anchors": ["training_room_green_button"]}
-        return metadata
     if looks_like_lobby_frame(image_path):
         metadata["screen_id"] = "lobby_page"
         metadata["screen_inference"] = {"method": "visual_lobby_frame", "confidence": 0.68, "anchors": ["orange_battle_button", "left_feature_rail", "bottom_tank_carousel"]}
@@ -1332,7 +1332,7 @@ def absolute_point(metadata: dict[str, Any], relative_point: list[int] | None) -
 
 def execution_absolute_point(metadata: dict[str, Any], relative_point: list[int] | None, hwnd: int | None = None) -> list[int] | None:
     point = absolute_point(metadata, relative_point)
-    if not hwnd or not relative_point:
+    if not relative_point:
         return point
     size = image_size(str(metadata.get("image_path") or ""))
     if not size:
@@ -1340,12 +1340,21 @@ def execution_absolute_point(metadata: dict[str, Any], relative_point: list[int]
     rect = metadata.get("window_rect")
     if isinstance(rect, list) and len(rect) >= 4:
         try:
+            window_left = int(rect[0])
+            window_top = int(rect[1])
             window_width = int(rect[2])
             window_height = int(rect[3])
             if abs(int(size[0]) - window_width) <= 3 and abs(int(size[1]) - window_height) <= 3:
                 return point
+            image_width, image_height = max(1, int(size[0])), max(1, int(size[1]))
+            return [
+                window_left + round(int(relative_point[0]) * window_width / image_width),
+                window_top + round(int(relative_point[1]) * window_height / image_height),
+            ]
         except (TypeError, ValueError):
             pass
+    if not hwnd:
+        return point
     try:
         import win32gui
 
@@ -1532,7 +1541,7 @@ def logout_return_back_clicks(screen_id: str, metadata: dict[str, Any] | None = 
     if screen_id == "profile_page":
         return 1
     if screen_id == "training_room_page":
-        return 3
+        return 1
     if screen_id in {"product_detail_page", "product_page"}:
         return 2
     if screen_id == "shop_page":
