@@ -2,19 +2,25 @@ from __future__ import annotations
 
 from typing import Any
 
-from qq_agent_service.app import arsenal_orders, qqma_recharge_runner
+from qq_agent_service.app import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner_launcher
 
 
-def _runtime_notice(dispatch: dict[str, Any], runner: dict[str, Any]) -> str:
+def _runtime_notice(dispatch: dict[str, Any], submission: dict[str, Any], runner_info: dict[str, Any]) -> str:
+    submit_text = (
+        f"\nQQMA单会话已提交：{submission.get('session_key')}"
+        if submission.get('submitted')
+        else f"\nQQMA单会话提交失败：{submission.get('reason')}"
+    )
     runner_text = (
-        f"\nrunner工具宿主已启动：pid={runner.get('pid')}"
-        if runner.get('started')
-        else f"\nrunner工具宿主未启动：{runner.get('reason')}"
+        f"\nrunner 自主登录/入店已启动：pid={runner_info.get('pid')}"
+        if runner_info.get('started')
+        else f"\nrunner 自主登录/入店启动失败：{runner_info.get('reason')}"
     )
     return (
         f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}"
-        "\nQQMA主体执行会话暂不提交：等待 runner 完成登录、post-login 弹窗处理和入店 bootstrap 后再提交"
+        "\n订单入口已并行启动 runner 自主完整代充链路和 QQMA 单会话监控；QQMA 只在 runner 明确 intervention 时介入。"
         f"{runner_text}"
+        f"{submit_text}"
     )
 
 
@@ -58,14 +64,22 @@ def dispatch_order(
                 else ''
             ),
         }
-    runner = qqma_recharge_runner.start_login_runner(dispatch, operator_user_id=operator_user_id)
+    runner_info = qqma_recharge_runner_launcher.start_autonomous_login_runner(
+        dispatch,
+        operator_user_id=operator_user_id,
+    )
+    submission = qqma_recharge_dispatcher.submit_recharge_dispatch(
+        dispatch,
+        operator_user_id=operator_user_id,
+        runner_info=runner_info,
+    )
     return {
-        'started': bool(runner.get('started')),
+        'started': bool(submission.get('submitted')),
         'queued': False,
         'dispatch': dispatch,
-        'runner': runner,
-        'submit': {'submitted': False, 'reason': 'runner_login_preparation_pending'},
-        'notice': _runtime_notice(dispatch, runner) if include_runtime_notice else '',
+        'runner': runner_info,
+        'submit': submission,
+        'notice': _runtime_notice(dispatch, submission, runner_info) if include_runtime_notice else '',
     }
 
 

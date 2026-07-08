@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.qqma_recharge_order_flow import (
     SCREEN_MACROS,
     SHOP_CATEGORY_LABELS,
@@ -17,14 +13,11 @@ from qq_agent_service.app.qqma_recharge_order_flow import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNNER_MODULE = 'qq_agent_service.app.qqma_recharge_login_worker'
 DISPATCH_OVERRIDE_ENV = 'QQMA_RECHARGE_DISPATCH_OVERRIDE_PATH'
 QQAGENT_ROOT = REPO_ROOT
 RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts/qqma_recharge_runs'
-ALLOWED_QQMA_COMMANDS = (
+QQMA_VISIBLE_COMMANDS = (
     'dismiss_popup',
-    'retry_login',
-    'submit_login_controls',
     'retry_server_connect',
     'continue_to_shop',
     'scroll_store',
@@ -38,7 +31,23 @@ ALLOWED_QQMA_COMMANDS = (
     'confirm_payment',
     'logout_account',
     'finalize_purchase_success',
-    'pause_for_master',
+    'abort_with_report',
+)
+ALLOWED_QQMA_COMMANDS = (
+    'dismiss_popup',
+    'retry_server_connect',
+    'continue_to_shop',
+    'scroll_store',
+    'adjust_view',
+    'return_to_shop',
+    'reveal_payment_authorize',
+    'select_product',
+    'select_product_variant',
+    'switch_purchase_page',
+    'click_product_buy',
+    'confirm_payment',
+    'logout_account',
+    'finalize_purchase_success',
     'abort_with_report',
 )
 FORBIDDEN_QQMA_COMMANDS = (
@@ -65,9 +74,8 @@ RUNNER_OBSERVED_STORE_COMMANDS = {
     'confirm_payment',
     'logout_account',
 }
-QQMA_TOOL_DRIVEN_CONTROLLER_MODE = 'qqma_tool_driven'
+QQMA_TOOL_DRIVEN_CONTROLLER_MODE = 'qqma_runner_monitor'
 AGENT_DECISION_REQUIRED_COMMANDS = {
-    'submit_login_controls',
     'continue_to_shop',
     'scroll_store',
     'adjust_view',
@@ -80,7 +88,6 @@ AGENT_DECISION_REQUIRED_COMMANDS = {
     'confirm_payment',
 }
 GEOMETRY_REQUIRED_COMMANDS = {
-    'continue_to_shop',
     'select_product',
     'select_product_variant',
     'switch_purchase_page',
@@ -118,6 +125,11 @@ def _has_agent_geometry(decision: dict[str, Any]) -> bool:
 def _append_agent_decision_contract_blockers(action: str, decision: dict[str, Any], blockers: list[str]) -> None:
     if action in GEOMETRY_REQUIRED_COMMANDS and not _has_agent_geometry(decision):
         blockers.append(f'agent_decision.relative_point or grid_json+grid_cell is required for {action}')
+    if action == 'select_product' and not (
+        str(decision.get('product_name') or '').strip()
+        or str(decision.get('variant_label') or '').strip()
+    ):
+        blockers.append('agent_decision.product_name or variant_label is required for select_product')
     if action in WHEEL_DELTA_REQUIRED_COMMANDS:
         wheel_delta = decision.get('wheel_delta')
         if not isinstance(wheel_delta, int) or int(wheel_delta) == 0:
@@ -163,13 +175,12 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'source_order_id': str(source_order_id or ''),
         'event_path': str(paths['event']),
         'qqma_recharge_tool': str(QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
-        'legacy_command_path': str(paths['command']),
         'command_history_dir': str(paths['command_history']),
         'purchase_plan_path': str(paths['purchase_plan']),
         'intervention_report_path': str(paths['intervention_report']),
         'purchase_planner_script': str(QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'),
-        'allowed_commands': list(ALLOWED_QQMA_COMMANDS),
-        'payment_gate_policy': 'qqma_verified_final_authorize',
+        'allowed_commands': list(QQMA_VISIBLE_COMMANDS),
+        'payment_gate_policy': 'runner_local_first_with_qqma_intervention_payment_gate',
         'runner_local_first_flow': build_runner_local_first_flow(),
         'decision_sla_seconds': 15,
             'scroll_policy': {
@@ -189,17 +200,16 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
             'verified_logout_after_purchase_attempt',
         ],
         'command_contract': {
-            'schema_version': 'qqma_runner_command_v1',
+            'schema_version': 'qqma_bottleneck_intervention_tool_contract_v1',
             'required_fields': ['schema_version', 'task_id', 'source_order_id', 'action', 'reason'],
             'forbidden_actions': list(FORBIDDEN_QQMA_COMMANDS),
-            'safe_action_required_for': sorted(SAFE_ACTION_REQUIRED_COMMANDS),
             'agent_decision_required_for': sorted(AGENT_DECISION_REQUIRED_COMMANDS),
             'geometry_required_for': sorted(GEOMETRY_REQUIRED_COMMANDS),
-            'wheel_delta_required_for': sorted(WHEEL_DELTA_REQUIRED_COMMANDS),
-            'payment_page_screen_required_for': sorted(PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS),
             'target_product_name_required_for': sorted(TARGET_REQUIRED_COMMANDS),
             'purchase_success_evidence_required_for': sorted(SUCCESS_EVIDENCE_REQUIRED_COMMANDS),
-            'runner_observed_store_actions': sorted(RUNNER_OBSERVED_STORE_COMMANDS),
+            'qqma_visible_commands': list(QQMA_VISIBLE_COMMANDS),
+            'runner_internal_commands': [],
+            'usage_boundary': 'QQMA starts with the runner as monitor, but should only use these tools after runner_event/intervention_report status=needs_qqma_intervention.',
         },
     }
 
@@ -247,51 +257,6 @@ def validate_runner_command(command: Any, dispatch: dict[str, Any]) -> tuple[boo
     if action in SUCCESS_EVIDENCE_REQUIRED_COMMANDS and not isinstance(normalized.get('purchase_success_evidence'), dict):
         blockers.append(f'purchase_success_evidence is required for {action}')
     return not blockers, blockers, normalized
-
-
-def start_login_runner(dispatch: dict[str, Any], *, operator_user_id: str) -> dict[str, Any]:
-    """Start the canonical background runner for QQMA login preparation."""
-    if not isinstance(dispatch, dict):
-        return {'started': False, 'reason': 'dispatch_not_dict'}
-    source_order_id = str(dispatch.get('source_order_id') or '').strip()
-    task_id = str(dispatch.get('task_id') or '').strip()
-    if not source_order_id or not task_id:
-        return {'started': False, 'reason': 'missing_task_id_or_order_id'}
-
-    paths = artifact_paths(task_id)
-    paths['dispatch'].parent.mkdir(parents=True, exist_ok=True)
-    paths['dispatch'].write_text(json.dumps(dispatch, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-
-    env = dict(os.environ)
-    service_root = str(REPO_ROOT)
-    env['PYTHONPATH'] = service_root + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
-    env[DISPATCH_OVERRIDE_ENV] = str(paths['dispatch'])
-    cmd = [
-        sys.executable,
-        '-m',
-        RUNNER_MODULE,
-        '--order-id',
-        source_order_id,
-        '--operator-user-id',
-        str(operator_user_id or ''),
-    ]
-    process = subprocess.Popen(
-        cmd,
-        cwd=str(REPO_ROOT),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    payload = {
-        'started': True,
-        'pid': process.pid,
-        'task_id': task_id,
-        'source_order_id': source_order_id,
-    }
-    audit('qqma_recharge_login_runner_started', **payload)
-    return payload
 
 
 def write_runner_status(path: Path, payload: dict[str, Any]) -> None:

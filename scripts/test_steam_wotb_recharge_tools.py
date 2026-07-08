@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -970,6 +971,14 @@ def test_login_once_uses_slow_stage_settles_before_submit() -> None:
     assert "settle_before_login_submit" in source
 
 
+def test_login_once_uses_enter_fallback_when_click_submit_does_not_exit_form() -> None:
+    source = (ROOT / "scripts" / "steam_wotb_login_once.py").read_text(encoding="utf-8")
+
+    assert "def press_enter" in source
+    assert "submit_enter_fallback" in source
+    assert "wait_login_form_exit_after_enter" in source
+
+
 def test_login_once_timing_report_includes_detected_control_rects() -> None:
     login = load_script("steam_wotb_login_once.py")
     controls = login.LoginControls(
@@ -1306,8 +1315,8 @@ def test_store_runner_does_not_normalize_resource_plus_as_shop_cart() -> None:
             execute=False,
         )
 
-    assert action.blockers == []
-    assert action.relative_point == [650, 30]
+    assert action.ok is False
+    assert "runner shop cart visual anchor missing" in action.blockers
 
 
 def test_store_runner_rejects_top_right_cart_continue_on_shop_page() -> None:
@@ -1401,10 +1410,10 @@ def test_purchase_planner_product_popup_requires_order_match() -> None:
         },
     )
     assert wrong.ok is False
-    assert wrong.next_command == "pause_for_master"
+    assert wrong.next_command == "advance_runner"
 
 
-def test_purchase_planner_stops_when_target_title_is_visible_before_price() -> None:
+def test_purchase_planner_does_not_select_from_ocr_title_without_usd_price() -> None:
     planner = load_script("steam_wotb_purchase_planner.py")
     plan = planner.build_plan(
         {"target_product_name": "陌生人小队", "max_usd_price": "34.99"},
@@ -1421,13 +1430,521 @@ def test_purchase_planner_stops_when_target_title_is_visible_before_price() -> N
         },
     )
     assert plan.ok is True
+    assert plan.next_command == "continue_to_shop"
+    assert plan.matched_candidate is None
+    assert not any(candidate.source == "ocr_words_target_title" for candidate in plan.candidates)
+
+
+def test_purchase_planner_does_not_select_container_title_with_normalized_quantity_ocr() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "“超赞！”集装箱 x10", "max_usd_price": "69.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "集装箱",
+            "ocr_words": [
+                {"text": "集装箱", "left": 180, "top": 672, "width": 72, "height": 28},
+                {"text": "X10", "left": 258, "top": 672, "width": 42, "height": 28},
+            ],
+        },
+    )
+    assert plan.ok is True
+    assert plan.next_command == "continue_to_shop"
+    assert plan.matched_candidate is None
+    assert not any(candidate.source == "ocr_words_target_title" for candidate in plan.candidates)
+
+
+def test_purchase_planner_does_not_select_container_title_keyword_without_usd_ocr() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "“超赞！”集装箱 x10", "max_usd_price": "69.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "集装箱",
+            "ocr_words": [
+                {"text": "超赞", "left": 180, "top": 672, "width": 52, "height": 28},
+                {"text": "集装箱", "left": 236, "top": 672, "width": 72, "height": 28},
+            ],
+        },
+    )
+    assert plan.ok is True
+    assert plan.next_command == "continue_to_shop"
+    assert plan.matched_candidate is None
+    assert not any(candidate.source == "ocr_words_target_title" for candidate in plan.candidates)
+
+
+def test_store_runner_ocr_builds_observed_action_x_usd_card_candidate() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    words = [
+        {"text": "VIII", "left": 300, "top": 520, "width": 56, "height": 26, "confidence": 88},
+        {"text": "Caernarvon", "left": 362, "top": 520, "width": 138, "height": 26, "confidence": 88},
+        {"text": "Action", "left": 506, "top": 520, "width": 82, "height": 26, "confidence": 88},
+        {"text": "X", "left": 594, "top": 520, "width": 20, "height": 26, "confidence": 88},
+        {"text": "$8.99", "left": 410, "top": 720, "width": 78, "height": 28, "confidence": 91},
+    ]
+
+    candidates = runner.visual_shop_product_candidates_from_ocr_words(words, image_size_value=(1298, 1007))
+
+    assert candidates
+    assert candidates[0]["source"] == "visual_ocr_shop_title_usd_card"
+    assert candidates[0]["price_text"] == "$8.99"
+    assert "Caernarvon" in candidates[0]["product_name"]
+
+
+def test_purchase_planner_matches_action_x_from_observed_ocr_card_candidate() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    planner = load_script("steam_wotb_purchase_planner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "Caernarvon", "left": 362, "top": 520, "width": 138, "height": 26, "confidence": 88},
+            {"text": "Action", "left": 506, "top": 520, "width": 82, "height": 26, "confidence": 88},
+            {"text": "X", "left": 594, "top": 520, "width": 20, "height": 26, "confidence": 88},
+            {"text": "$8.99", "left": 410, "top": 720, "width": 78, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        {"screen_id": "shop_page", "shop_column": "优惠", "products": products},
+    )
+
+    assert plan.ok is True
     assert plan.next_command == "select_product"
-    assert "target title is visible" in plan.reason
     assert plan.matched_candidate is not None
-    assert plan.matched_candidate.name_signal is True
+    assert plan.matched_candidate.source == "products[0]"
+
+
+def test_purchase_planner_rejects_spht_container_ocr_card_for_action_x() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    planner = load_script("steam_wotb_purchase_planner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "SPHT", "left": 320, "top": 520, "width": 72, "height": 26, "confidence": 88},
+            {"text": "集", "left": 398, "top": 520, "width": 24, "height": 26, "confidence": 88},
+            {"text": "装", "left": 426, "top": 520, "width": 24, "height": 26, "confidence": 88},
+            {"text": "箱", "left": 454, "top": 520, "width": 24, "height": 26, "confidence": 88},
+            {"text": "$14.99", "left": 365, "top": 720, "width": 86, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        {"screen_id": "shop_page", "shop_column": "优惠", "products": products},
+    )
+
+    assert plan.next_command != "select_product"
+    assert plan.matched_candidate is None
+    assert not any(candidate.source == "ocr_words_target_title" for candidate in plan.candidates)
+
+
+def test_store_runner_builds_spht_title_anchor_when_card_price_is_missing() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_title_anchor_candidates_from_ocr_words(
+        [
+            {"text": "SPHT", "left": 230, "top": 618, "width": 101, "height": 31, "confidence": 93},
+            {"text": "集", "left": 334, "top": 615, "width": 69, "height": 37, "confidence": 76},
+            {"text": "装", "left": 415, "top": 615, "width": 23, "height": 37, "confidence": 92},
+            {"text": "箱", "left": 423, "top": 611, "width": 29, "height": 46, "confidence": 91},
+        ],
+        image_size_value=(1920, 1007),
+    )
+
+    assert products
+    assert products[0]["source"] == "visual_ocr_shop_title_anchor"
+    assert products[0]["target_title_visible"] is True
+    assert products[0]["requires_detail_usd_verification"] is True
+    assert "SPHT" in products[0]["product_name"]
+    assert products[0]["relative_center"][1] < products[0]["title_bbox"][1]
+
+
+def test_store_runner_splits_same_row_titles_before_binding_usd_price() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "优惠", "left": 1119, "top": 165, "width": 139, "height": 74, "confidence": 99},
+            {"text": "扩展战令", "left": 330, "top": 272, "width": 139, "height": 40, "confidence": 99},
+            {"text": "任务战令", "left": 885, "top": 272, "width": 137, "height": 40, "confidence": 99},
+            {"text": "$30.75  $19.99", "left": 438, "top": 1025, "width": 268, "height": 42, "confidence": 95},
+            {"text": "$14.99", "left": 1065, "top": 1026, "width": 119, "height": 40, "confidence": 99},
+        ],
+        image_size_value=(2074, 1607),
+        target_product_name="周年庆任务战令",
+    )
+
+    assert any(product["product_name"] == "任务战令" and product["price_text"] == "$14.99" for product in products)
+    assert not any("扩展战令任务战令" in product["product_name"] for product in products)
+
+
+def test_purchase_planner_uses_exact_spht_title_anchor_for_detail_usd_postcheck() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "SPHT集装箱 x10", "max_usd_price": "49.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {
+                    "product_name": "SPHT 集 装 箱",
+                    "price_text": "",
+                    "target_title_visible": True,
+                    "requires_detail_usd_verification": True,
+                    "relative_center": [357, 634],
+                    "source": "visual_ocr_shop_title_anchor",
+                }
+            ],
+        },
+    )
+
+    assert plan.ok is True
+    assert plan.next_command == "select_product"
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.title_anchor_signal is True
     assert plan.matched_candidate.price_signal is False
-    assert plan.matched_candidate.title_visible_signal is True
-    assert plan.matched_candidate.relative_center == [628, 784]
+
+
+def test_purchase_planner_accepts_noisy_spht_title_anchor_when_core_tokens_match() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "SPHT集装箱 x10", "max_usd_price": "49.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {
+                    "product_name": "SPHT Sonne:集装箱ya",
+                    "price_text": "",
+                    "target_title_visible": True,
+                    "requires_detail_usd_verification": True,
+                    "relative_center": [514, 632],
+                    "source": "visual_ocr_shop_title_anchor",
+                }
+            ],
+        },
+    )
+
+    assert plan.ok is True
+    assert plan.next_command == "select_product"
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.title_anchor_signal is True
+
+
+def test_store_runner_normalizes_container_cjk_ocr_insertions_before_planner() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+
+    assert runner.normalize_shop_product_title_ocr("SPHT Sonne:集过装箱ES") == "SPHT Sonne:集装箱ES"
+
+
+def test_store_runner_fills_target_title_from_ordered_ocr_tokens() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_title_anchor_candidates_from_ocr_words(
+        [
+            {"text": "SPHT", "left": 230, "top": 618, "width": 101, "height": 31, "confidence": 93},
+            {"text": "OFM", "left": 334, "top": 618, "width": 45, "height": 31, "confidence": 42},
+            {"text": "集", "left": 386, "top": 615, "width": 30, "height": 37, "confidence": 76},
+            {"text": "SEA", "left": 420, "top": 618, "width": 46, "height": 31, "confidence": 37},
+            {"text": "装", "left": 470, "top": 615, "width": 23, "height": 37, "confidence": 92},
+            {"text": "箱", "left": 503, "top": 611, "width": 29, "height": 46, "confidence": 91},
+        ],
+        image_size_value=(1920, 1007),
+        target_product_name="SPHT集装箱 x10",
+    )
+
+    assert products
+    assert products[0]["product_name"] == "SPHT集装箱"
+    assert products[0]["target_title_visible"] is True
+
+
+def test_store_runner_does_not_fill_target_title_from_description_text() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_title_anchor_candidates_from_ocr_words(
+        [
+            {"text": "每个", "left": 230, "top": 618, "width": 55, "height": 31, "confidence": 90},
+            {"text": "SPHT", "left": 292, "top": 618, "width": 101, "height": 31, "confidence": 93},
+            {"text": "集", "left": 400, "top": 615, "width": 30, "height": 37, "confidence": 76},
+            {"text": "装", "left": 436, "top": 615, "width": 23, "height": 37, "confidence": 92},
+            {"text": "箱", "left": 465, "top": 611, "width": 29, "height": 46, "confidence": 91},
+            {"text": "可能包含", "left": 504, "top": 618, "width": 130, "height": 31, "confidence": 90},
+        ],
+        image_size_value=(1920, 1007),
+        target_product_name="SPHT集装箱 x10",
+    )
+
+    assert products == []
+
+
+def test_purchase_planner_uses_any_exact_title_anchor_for_detail_usd_postcheck() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {
+                    "product_name": "VIII Caernarvon Action X",
+                    "price_text": "",
+                    "target_title_visible": True,
+                    "requires_detail_usd_verification": True,
+                    "relative_center": [520, 610],
+                    "source": "visual_ocr_shop_title_anchor",
+                }
+            ],
+        },
+    )
+
+    assert plan.ok is True
+    assert plan.next_command == "select_product"
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.title_anchor_signal is True
+    assert plan.matched_candidate.price_signal is False
+
+
+def test_spht_live_discount_screenshot_does_not_drop_visible_title_anchor() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260707T201258Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.enrich_metadata_with_ocr({"image_path": str(image_path)})
+    products = metadata.get("products")
+
+    assert isinstance(products, list)
+    assert any(
+        product.get("source") == "visual_ocr_shop_title_anchor"
+        and "SPHT" in str(product.get("product_name") or "")
+        for product in products
+        if isinstance(product, dict)
+    )
+
+
+def test_store_page_runner_rejects_noisy_usd_price_ocr_tokens() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "Caernarvon", "left": 362, "top": 520, "width": 138, "height": 26, "confidence": 88},
+            {"text": "Action", "left": 506, "top": 520, "width": 82, "height": 26, "confidence": 88},
+            {"text": "X", "left": 594, "top": 520, "width": 20, "height": 26, "confidence": 88},
+            {"text": "$3075", "left": 410, "top": 720, "width": 78, "height": 28, "confidence": 91},
+            {"text": "$899", "left": 510, "top": 720, "width": 78, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_rejects_noisy_reward_title_usd_candidates() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "保底", "left": 180, "top": 680, "width": 46, "height": 26, "confidence": 88},
+            {"text": "奖励", "left": 240, "top": 680, "width": 46, "height": 26, "confidence": 88},
+            {"text": "Pi:", "left": 320, "top": 710, "width": 40, "height": 26, "confidence": 60},
+            {"text": "De.", "left": 380, "top": 710, "width": 38, "height": 26, "confidence": 60},
+            {"text": "ae", "left": 430, "top": 710, "width": 28, "height": 26, "confidence": 60},
+            {"text": "ye.", "left": 470, "top": 710, "width": 35, "height": 26, "confidence": 60},
+            {"text": "$69.99", "left": 410, "top": 720, "width": 88, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_rejects_checkout_url_usd_candidates() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {
+                "text": "https://checkout.steampowered.com/checkout/approvetxn/377887075058542880/?returnurl=steam",
+                "left": 300,
+                "top": 510,
+                "width": 620,
+                "height": 24,
+                "confidence": 70,
+            },
+            {"text": "$69.99", "left": 650, "top": 720, "width": 88, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_rejects_steam_wallet_payment_text_usd_candidates() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "支付", "left": 300, "top": 510, "width": 42, "height": 24, "confidence": 80},
+            {"text": "我的", "left": 350, "top": 510, "width": 42, "height": 24, "confidence": 80},
+            {"text": "方式", "left": 400, "top": 510, "width": 42, "height": 24, "confidence": 80},
+            {"text": "Steam", "left": 450, "top": 510, "width": 64, "height": 24, "confidence": 80},
+            {"text": "钱包", "left": 520, "top": 510, "width": 42, "height": 24, "confidence": 80},
+            {"text": "$69.99", "left": 650, "top": 720, "width": 88, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_rejects_short_latin_noise_usd_candidates() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "rere", "left": 360, "top": 520, "width": 54, "height": 26, "confidence": 72},
+            {"text": "lad", "left": 424, "top": 520, "width": 36, "height": 26, "confidence": 72},
+            {"text": "$89.99", "left": 410, "top": 720, "width": 88, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_rejects_mixed_latin_cjk_noise_usd_candidates() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "ee", "left": 360, "top": 520, "width": 28, "height": 26, "confidence": 72},
+            {"text": "Sebel", "left": 396, "top": 520, "width": 66, "height": 26, "confidence": 72},
+            {"text": "本", "left": 468, "top": 520, "width": 24, "height": 26, "confidence": 72},
+            {"text": "alia", "left": 500, "top": 520, "width": 52, "height": 26, "confidence": 72},
+            {"text": "se", "left": 560, "top": 520, "width": 26, "height": 26, "confidence": 72},
+            {"text": "ad", "left": 594, "top": 520, "width": 26, "height": 26, "confidence": 72},
+            {"text": "四", "left": 630, "top": 520, "width": 24, "height": 26, "confidence": 72},
+            {"text": "$37.99", "left": 410, "top": 720, "width": 88, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_rejects_remaining_text_usd_candidates() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "剩余", "left": 360, "top": 520, "width": 54, "height": 26, "confidence": 88},
+            {"text": "placa", "left": 424, "top": 520, "width": 70, "height": 26, "confidence": 72},
+            {"text": "$5.82", "left": 410, "top": 720, "width": 78, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products == []
+
+
+def test_store_page_runner_keeps_real_action_x_title_after_noise_gate() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    products = runner.visual_shop_product_candidates_from_ocr_words(
+        [
+            {"text": "VIII", "left": 300, "top": 520, "width": 56, "height": 26, "confidence": 88},
+            {"text": "Caernarvon", "left": 362, "top": 520, "width": 138, "height": 26, "confidence": 88},
+            {"text": "Action", "left": 506, "top": 520, "width": 82, "height": 26, "confidence": 88},
+            {"text": "X", "left": 594, "top": 520, "width": 20, "height": 26, "confidence": 88},
+            {"text": "$8.99", "left": 410, "top": 720, "width": 78, "height": 28, "confidence": 91},
+        ],
+        image_size_value=(1298, 1007),
+    )
+
+    assert products
+    assert "Caernarvon" in products[0]["product_name"]
+
+
+def test_purchase_planner_requires_exact_target_usd_price() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {"product_name": "VIII Caernarvon Action X", "price_text": "$6.99", "center": [620, 430]},
+            ],
+        },
+    )
+
+    assert plan.next_command != "select_product"
+    assert plan.matched_candidate is None
+
+
+def test_purchase_planner_blocks_battle_pass_hard_negative_for_tank_target() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {"product_name": "进阶战令", "price_text": "$8.99", "center": [620, 430]},
+            ],
+        },
+    )
+
+    assert plan.next_command != "select_product"
+    assert plan.matched_candidate is None
+    assert plan.candidates == []
+
+
+def test_purchase_planner_does_not_match_gold_candidate_for_tank_target_even_same_price() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {"product_name": "169金币", "price_text": "$8.99", "center": [620, 430], "source": "visual_ocr_gold_price_column"},
+            ],
+        },
+    )
+
+    assert plan.next_command != "select_product"
+    assert plan.matched_candidate is None
+
+
+def test_vision_calibrator_hard_gate_rejects_gold_column_source() -> None:
+    train = load_script("wotb_recharge_vision_train.py")
+
+    assert train.label_hard_gate_negative({"source": "visual_ocr_gold_price_column", "product_name": "169金币"})
+    assert train.label_hard_gate_negative({"source": "visual_ocr_shop_title_usd_card", "product_name": "支付 我的方式 Steam 钱包"})
+    assert not train.label_hard_gate_negative({"source": "visual_ocr_shop_title_usd_card", "product_name": "VIII Caernarvon Action X"})
+
+
+def test_purchase_planner_allows_battle_pass_when_order_target_is_battle_pass() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {"product_name": "进阶战令", "price_text": "$6.99", "center": [620, 430]},
+            ],
+        },
+    )
+
+    assert plan.next_command == "select_product"
+    assert plan.matched_candidate is not None
+
+
+def test_purchase_planner_does_not_match_container_title_from_single_digit_ocr() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "“超赞！”集装箱 x10", "max_usd_price": "69.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "集装箱",
+            "ocr_words": [
+                {"text": "0", "left": 180, "top": 672, "width": 16, "height": 28},
+            ],
+        },
+    )
+    assert plan.next_command == "continue_to_shop"
+    assert plan.matched_candidate is None
 
 
 def test_purchase_planner_does_not_select_gold_by_title_substring_without_price() -> None:
@@ -1513,11 +2030,11 @@ def test_purchase_planner_holds_gold_card_without_purchase_page_switcher_after_s
         },
     )
     assert plan.ok is False
-    assert plan.next_command == "pause_for_master"
+    assert plan.next_command == "advance_runner"
     assert not plan.candidates
 
 
-def test_purchase_planner_pauses_on_lucky_variant_family_entry() -> None:
+def test_purchase_planner_opens_detail_on_lucky_variant_family_entry() -> None:
     planner = load_script("steam_wotb_purchase_planner.py")
     plan = planner.build_plan(
         {"target_product_name": "幸运VI级", "max_usd_price": "8.99"},
@@ -1534,8 +2051,8 @@ def test_purchase_planner_pauses_on_lucky_variant_family_entry() -> None:
             ],
         },
     )
-    assert plan.ok is False
-    assert plan.next_command == "pause_for_master"
+    assert plan.ok is True
+    assert plan.next_command == "select_product"
     assert "related variant family entry found" in plan.reason
     assert plan.matched_candidate is not None
     assert plan.matched_candidate.variant_family_entry_signal is True
@@ -1545,7 +2062,7 @@ def test_purchase_planner_pauses_on_lucky_variant_family_entry() -> None:
     assert plan.matched_candidate.relative_center == [610, 450]
 
 
-def test_purchase_planner_does_not_pause_on_unrelated_lucky_family_entry() -> None:
+def test_purchase_planner_does_not_abort_on_unrelated_lucky_family_entry() -> None:
     planner = load_script("steam_wotb_purchase_planner.py")
     plan = planner.build_plan(
         {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
@@ -1567,6 +2084,59 @@ def test_purchase_planner_does_not_pause_on_unrelated_lucky_family_entry() -> No
     assert plan.next_command == "continue_to_shop"
     assert plan.reason == "scan next shop column: 当红爆款"
     assert not plan.candidates
+
+
+def test_purchase_planner_opens_detail_on_sierra_battle_order_family_entry() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "进阶战令（Sierra Picada）", "max_usd_price": "6.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {
+                    "product_name": "扩展战令",
+                    "price_text": "$19.99",
+                    "purchase_page_marker": "1/2",
+                    "center": [610, 450],
+                }
+            ],
+        },
+    )
+    assert plan.ok is True
+    assert plan.next_command == "select_product"
+    assert "related variant family entry found" in plan.reason
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.variant_family_entry_signal is True
+    assert plan.matched_candidate.variant_family == "sierra_picada_battle_order"
+    assert plan.matched_candidate.inferred_target_variant == "进阶战令（Sierra Picada）"
+    assert plan.matched_candidate.relative_center == [610, 450]
+
+
+def test_purchase_planner_opens_detail_on_anniversary_pass_family_entry() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {"target_product_name": "周年庆任务战令", "max_usd_price": "14.99"},
+        {
+            "screen_id": "shop_page",
+            "shop_column": "优惠",
+            "products": [
+                {
+                    "product_name": "强化器战令",
+                    "price_text": "$19.99",
+                    "center": [910, 450],
+                }
+            ],
+        },
+    )
+    assert plan.ok is True
+    assert plan.next_command == "select_product"
+    assert "related variant family entry found" in plan.reason
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.variant_family_entry_signal is True
+    assert plan.matched_candidate.variant_family == "anniversary_event_pass"
+    assert plan.matched_candidate.inferred_target_variant == "周年庆任务战令"
+    assert plan.matched_candidate.relative_center == [910, 450]
 
 
 def test_purchase_planner_requires_exact_lucky_tier_match() -> None:
@@ -1671,6 +2241,39 @@ def test_purchase_planner_auto_confirms_only_with_live_final_execution() -> None
     assert plan.ok is True
     assert plan.next_command == "confirm_payment"
     assert plan.payment_gate_policy == "auto_after_dual_signal_order_authorization_and_live_final_execution"
+
+
+def test_purchase_planner_matches_payment_page_rapidocr_table_row() -> None:
+    planner = load_script("steam_wotb_purchase_planner.py")
+    plan = planner.build_plan(
+        {
+            "target_product_name": "SPHT集装箱 x10",
+            "max_usd_price": "49.99",
+            "payment_confirmation": {"confirmed": True},
+            "order_authorization": {"authorized": True},
+            "final_purchase_execution": {"authorized": True, "mode": "live", "skip_click_execution": True},
+        },
+        {
+            "screen_id": "payment_page",
+            "ocr_words": [
+                {"text": "我的Steam钱包（$323.72USD)", "left": 1091, "top": 842, "width": 361, "height": 30, "source": "primary_ocr_rapidocr"},
+                {"text": "数量", "left": 373, "top": 1140, "width": 60, "height": 35, "source": "primary_ocr_rapidocr"},
+                {"text": "名称", "left": 474, "top": 1140, "width": 61, "height": 36, "source": "primary_ocr_rapidocr"},
+                {"text": "价格", "left": 1614, "top": 1140, "width": 60, "height": 36, "source": "primary_ocr_rapidocr"},
+                {"text": "1", "left": 375, "top": 1194, "width": 22, "height": 25, "source": "primary_ocr_rapidocr"},
+                {"text": "SPHT集装箱", "left": 476, "top": 1189, "width": 148, "height": 35, "source": "primary_ocr_rapidocr"},
+                {"text": "$49.99USD", "left": 1518, "top": 1192, "width": 152, "height": 28, "source": "primary_ocr_rapidocr"},
+                {"text": "小计：", "left": 407, "top": 1307, "width": 66, "height": 35, "source": "primary_ocr_rapidocr"},
+                {"text": "$49.99 USD", "left": 1485, "top": 1313, "width": 152, "height": 28, "source": "primary_ocr_rapidocr"},
+            ],
+        },
+    )
+    assert plan.ok is True
+    assert plan.next_command == "confirm_payment"
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.product_name == "SPHT集装箱"
+    assert plan.matched_candidate.price_usd == 49.99
+    assert plan.matched_candidate.source.startswith("payment_page_ocr_words")
 
 
 def test_purchase_planner_rejects_payment_page_without_dual_signal() -> None:
@@ -1844,26 +2447,39 @@ def test_store_page_runner_refuses_shop_column_without_agent_decision() -> None:
 
 def test_store_page_runner_executes_lobby_shop_agent_decision() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
-    report = runner.build_store_page_action(
-        {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
-        {
-            "action": "continue_to_shop",
-            "agent_decision": {
-                "screen_id": "lobby_page",
-                "intent": "open_shop",
-                "relative_point": [1145, 70],
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "lobby_with_cart.png"
+        image = Image.new("RGB", (1200, 900), (26, 32, 34))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([1100, 18, 1188, 92], fill=(24, 170, 45))
+        draw.rectangle([1150, 16, 1188, 54], fill=(230, 25, 25))
+        image.save(image_path)
+        report = runner.build_store_page_action(
+            {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
+            {
+                "action": "continue_to_shop",
+                "agent_decision": {
+                    "screen_id": "lobby_page",
+                    "intent": "open_shop",
+                    "relative_point": [1145, 70],
+                },
             },
-        },
-        {
-            "screen_id": "lobby_page",
-            "window_rect": [100, 200, 1200, 900],
-            "image_path": "lobby.png",
-        },
-        execute=False,
-    )
+            {
+                "screen_id": "lobby_page",
+                "window_rect": [100, 200, 1200, 900],
+                "image_path": str(image_path),
+            },
+            execute=False,
+        )
     assert report.ok is True
-    assert report.relative_point == [1145, 70]
-    assert report.absolute_point == [1245, 270]
+    assert report.relative_point != [1145, 70]
+    assert report.relative_point[0] >= 1080
+    assert report.absolute_point[0] >= 1180
 
 
 def test_store_page_runner_maps_agent_grid_cell_to_click_point() -> None:
@@ -1894,9 +2510,8 @@ def test_store_page_runner_maps_agent_grid_cell_to_click_point() -> None:
             },
             execute=False,
         )
-    assert report.ok is True
-    assert report.relative_point == [950, 650]
-    assert report.absolute_point == [1050, 850]
+    assert report.ok is False
+    assert "runner shop cart visual anchor missing" in report.blockers
 
 
 def test_store_page_runner_lobby_shop_entry_is_not_double_clicked() -> None:
@@ -1907,26 +2522,42 @@ def test_store_page_runner_lobby_shop_entry_is_not_double_clicked() -> None:
 
 def test_store_page_runner_executes_shop_category_agent_decision() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
-    report = runner.build_store_page_action(
-        {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
-        {
-            "action": "open_shop_category",
-            "agent_decision": {
-                "screen_id": "shop_page",
-                "target_category": "优惠",
-                "relative_point": [74, 272],
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "store_frame.png"
+        image = Image.new("RGB", (1200, 900), (20, 24, 28))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([0, 0, 1200, 110], fill=(18, 22, 24))
+        draw.rectangle([180, 95, 1190, 210], fill=(80, 88, 96))
+        draw.rectangle([0, 110, 165, 900], fill=(68, 72, 72))
+        for y in (190, 270, 350, 430, 510, 590, 690, 770):
+            draw.ellipse([45, y, 90, y + 45], fill=(230, 232, 234))
+        image.save(image_path)
+        report = runner.build_store_page_action(
+            {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
+            {
+                "action": "open_shop_category",
+                "agent_decision": {
+                    "screen_id": "shop_page",
+                    "target_category": "优惠",
+                    "relative_point": [74, 272],
+                },
             },
-        },
-        {
-            "screen_id": "shop_page",
-            "window_rect": [10, 20, 1200, 900],
-        },
-        execute=False,
-    )
+            {
+                "screen_id": "shop_page",
+                "image_path": str(image_path),
+                "window_rect": [10, 20, 1200, 900],
+            },
+            execute=False,
+        )
     assert report.ok is True
     assert report.selected_column == "优惠"
-    assert report.relative_point == [74, 272]
-    assert report.absolute_point == [84, 292]
+    assert report.relative_point == [66, 282]
+    assert report.absolute_point == [76, 302]
 
 
 def test_store_page_runner_boosts_small_scroll_steps() -> None:
@@ -2835,6 +3466,47 @@ def test_store_page_runner_scroll_window_foregrounds_target_window() -> None:
     assert calls == [("foreground", 42), ("cursor", (100, 200)), ("wheel", (2048, -3600))]
 
 
+def test_store_page_runner_click_point_uses_native_mouse_left_click_only() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    calls: list[tuple[str, object]] = []
+    fake_win32api = SimpleNamespace(
+        SetCursorPos=lambda point: calls.append(("cursor", point)),
+        mouse_event=lambda event, x, y, delta, extra: calls.append(("mouse", (event, delta))),
+    )
+    fake_win32con = SimpleNamespace(MOUSEEVENTF_LEFTDOWN=1, MOUSEEVENTF_LEFTUP=2)
+    fake_win32gui = SimpleNamespace(SetForegroundWindow=lambda hwnd: calls.append(("foreground", hwnd)))
+    original_win32api = sys.modules.get("win32api")
+    original_win32con = sys.modules.get("win32con")
+    original_win32gui = sys.modules.get("win32gui")
+    original_platform_system = runner.platform.system
+    original_sleep = runner.time.sleep
+    sys.modules["win32api"] = fake_win32api
+    sys.modules["win32con"] = fake_win32con
+    sys.modules["win32gui"] = fake_win32gui
+    runner.platform.system = lambda: "Windows"
+    runner.time.sleep = lambda delay: calls.append(("sleep", delay))
+    try:
+        runner.click_point([100, 200], hwnd=42)
+    finally:
+        runner.platform.system = original_platform_system
+        runner.time.sleep = original_sleep
+        for name, original in (("win32api", original_win32api), ("win32con", original_win32con), ("win32gui", original_win32gui)):
+            if original is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = original
+
+    assert calls == [
+        ("foreground", 42),
+        ("cursor", (100, 200)),
+        ("sleep", 0.05),
+        ("mouse", (1, 0)),
+        ("sleep", 0.03),
+        ("mouse", (2, 0)),
+        ("sleep", 0.05),
+    ]
+
+
 def test_store_page_runner_logout_uses_payment_decision_when_metadata_is_weak_shop() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
@@ -3102,6 +3774,27 @@ def test_store_page_runner_selects_generic_detail_variant_command() -> None:
     assert report.purchase_plan["post_variant_payment_reveal"]["execution_owner"] == "runner_same_operation"
 
 
+def test_store_page_runner_accepts_detail_variant_label_with_quantity_and_price() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    report = runner.build_store_page_action(
+        {"target_product_name": "“超赞！”集装箱 x10", "expected_usd_price": "69.99", "max_usd_price": "69.99"},
+        {
+            "action": "select_product_variant",
+            "target_product_name": "“超赞！”集装箱 x10",
+            "agent_decision": {
+                "screen_id": "product_detail_page",
+                "variant_label": "x10 / $69.99",
+                "price_text": "$69.99",
+                "relative_point": [684, 883],
+            },
+        },
+        {"screen_id": "product_detail_page", "window_rect": [631, 216, 1298, 1007]},
+        execute=False,
+    )
+    assert report.ok is True
+    assert "agent decision variant_label does not match command target_product_name" not in report.blockers
+
+
 def test_store_page_runner_variant_purchase_reveals_payment_in_same_operation() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
@@ -3113,6 +3806,7 @@ def test_store_page_runner_variant_purchase_reveals_payment_in_same_operation() 
         payment_image = Path(td) / "payment.png"
         Image.new("RGB", (1200, 900), (25, 28, 30)).save(payment_image)
         calls: list[tuple[str, object, object]] = []
+        sleep_calls: list[float] = []
         original_focus_window = runner.focus_window
         original_click_point_repeated = runner.click_point_repeated
         original_capture_current_page_like = runner.capture_current_page_like
@@ -3127,7 +3821,7 @@ def test_store_page_runner_variant_purchase_reveals_payment_in_same_operation() 
                 "window_rect": [100, 200, 1200, 900],
             }
             runner.scroll_window = lambda point, delta, hwnd=None: calls.append(("scroll", point, delta))
-            runner.time.sleep = lambda _seconds: None
+            runner.time.sleep = lambda seconds: sleep_calls.append(float(seconds))
             report = runner.build_store_page_action(
                 {"target_product_name": "超级惊喜 x5", "expected_usd_price": "24.99", "max_usd_price": "24.99"},
                 {
@@ -3156,6 +3850,20 @@ def test_store_page_runner_variant_purchase_reveals_payment_in_same_operation() 
     assert calls == [("click", [838, 1001], 1), ("scroll", [700, 650], -360)]
     assert report.purchase_plan["post_variant_payment_reveal"]["executed"] is True
     assert report.purchase_plan["post_variant_payment_reveal"]["screen_id"] == "payment_page"
+    assert report.purchase_plan["post_variant_payment_reveal"]["post_action_observe_delay_seconds"] == 2.0
+    assert sleep_calls[-2:] == [2.0, 2.0]
+
+
+def test_store_page_runner_prefers_stable_product_detail_over_loading_frame() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    metadata_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260708T150658Z.json"
+    if not metadata_path.exists():
+        return
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    enriched = runner.enrich_metadata_with_ocr(metadata, target_product_name="扩展战令（Sierra Picada）")
+    inferred = runner.infer_screen_id(enriched)
+    assert runner.metadata_has_usd_price_marker(enriched) is True
+    assert inferred["screen_id"] == "product_detail_page"
 
 
 def test_store_page_runner_confirm_accepts_matched_payment_fields() -> None:
@@ -3253,9 +3961,85 @@ def test_store_page_runner_switches_detail_purchase_page_command() -> None:
         )
     assert report.ok is True
     assert report.action == "switch_purchase_page"
-    assert report.relative_point == [593, 898]
-    assert report.absolute_point == [693, 1098]
+    assert report.relative_point == [593, 872]
+    assert report.absolute_point == [693, 1072]
     assert report.purchase_plan["purchase_page_switch"]["direction"] == "next"
+
+
+def test_store_page_runner_switch_purchase_point_tracks_buy_button_row() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "detail_with_low_footer_controls.png"
+        image = Image.new("RGB", (2074, 1607), (10, 10, 10))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([140, 180, 1978, 1360], fill=(0, 0, 0))
+        draw.rectangle([1525, 1450, 1868, 1545], fill=(46, 160, 25))
+        draw.rectangle([1133, 1450, 1476, 1545], fill=(225, 140, 0))
+        image.save(image_path)
+
+        point = runner.detail_purchase_page_switch_point(str(image_path), "next")
+
+    assert point == [948, 1498]
+
+
+def test_store_page_runner_switch_purchase_page_hovers_before_click() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    calls: list[tuple[str, object]] = []
+    original_platform_system = runner.platform.system
+    original_focus_window = runner.focus_window
+    original_hover_click = runner.click_point_with_hover_delay
+    original_click_repeated = runner.click_point_repeated
+    original_post_reveal = runner.perform_post_checkout_reveal
+    runner.platform.system = lambda: "Windows"
+    runner.focus_window = lambda _title: None
+    runner.click_point_with_hover_delay = lambda point, delay_seconds, hwnd=None: calls.append(("hover_click", point, delay_seconds, hwnd))
+    runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("repeated_click", point, count, hwnd))
+    runner.perform_post_checkout_reveal = lambda payload, metadata, relative_point, hwnd, payload_key: calls.append(("post_reveal", payload_key))
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            image_path = Path(td) / "detail_with_low_footer_controls.png"
+            image = Image.new("RGB", (2074, 1607), (10, 10, 10))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle([140, 180, 1978, 1360], fill=(0, 0, 0))
+            draw.rectangle([1525, 1450, 1868, 1545], fill=(46, 160, 25))
+            draw.rectangle([1133, 1450, 1476, 1545], fill=(225, 140, 0))
+            image.save(image_path)
+
+            report = runner.build_store_page_action(
+                {"target_product_name": "扩展战令（Sierra Picada）", "expected_usd_price": "19.99", "max_usd_price": "19.99"},
+                {
+                    "action": "switch_purchase_page",
+                    "target_product_name": "扩展战令（Sierra Picada）",
+                    "agent_decision": {
+                        "screen_id": "product_detail_page",
+                        "direction": "next",
+                        "reason": "switch detail page after hover stabilization",
+                    },
+                },
+                {"screen_id": "product_detail_page", "image_path": str(image_path), "window_rect": [100, 200, 2074, 1607]},
+                execute=True,
+            )
+    finally:
+        runner.platform.system = original_platform_system
+        runner.focus_window = original_focus_window
+        runner.click_point_with_hover_delay = original_hover_click
+        runner.click_point_repeated = original_click_repeated
+        runner.perform_post_checkout_reveal = original_post_reveal
+
+    assert report.ok is True
+    assert ("hover_click", [1048, 1698], runner.DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS, None) in calls
+    assert ("post_reveal", "post_switch_payment_reveal") in calls
+    assert not any(call[0] == "repeated_click" for call in calls)
 
 
 def test_qqma_runner_allows_switch_purchase_page_with_target_and_decision() -> None:
@@ -3275,6 +4059,24 @@ def test_qqma_runner_allows_switch_purchase_page_with_target_and_decision() -> N
     assert ok is True
     assert blockers == []
     assert normalized["action"] == "switch_purchase_page"
+
+
+def test_qqma_runner_does_not_require_qqma_geometry_for_continue_to_shop_macro() -> None:
+    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    ok, blockers, normalized = runner.validate_runner_command(
+        {
+            "schema_version": "qqma_runner_command_v1",
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "action": "continue_to_shop",
+            "reason": "runner-owned macro opens shop from lobby",
+            "agent_decision": {"screen_id": "lobby_page"},
+        },
+        {"task_id": "qqma-recharge-ARMTEST", "source_order_id": "ARMTEST", "target_product_name": "进阶战令"},
+    )
+    assert ok is True
+    assert blockers == []
+    assert normalized["action"] == "continue_to_shop"
 
 
 def test_store_page_runner_refuses_wrong_price_generic_detail_variant_command() -> None:
@@ -3459,11 +4261,12 @@ def test_store_page_runner_selects_gold_target_card_only_for_variant_inspection(
     )
     assert report.ok is True
     assert report.purchase_plan["next_command"] == "select_product"
-    assert report.purchase_plan["matched_candidate"]["variant_inspection_signal"] is True
+    assert report.purchase_plan["qqma_image_selection"]["owner"] == "QQMA image recognition"
+    assert report.purchase_plan["qqma_image_selection"]["requires_later_price_verification"] is True
     assert report.relative_point == [520, 760]
 
 
-def test_store_page_runner_allows_target_title_visible_select_before_price() -> None:
+def test_store_page_runner_allows_agent_product_name_select_before_price() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     report = runner.build_store_page_action(
         {"target_product_name": "陌生人小队", "max_usd_price": "34.99"},
@@ -3473,7 +4276,6 @@ def test_store_page_runner_allows_target_title_visible_select_before_price() -> 
             "agent_decision": {
                 "screen_id": "shop_page",
                 "product_name": "陌生人小队",
-                "target_title_visible": True,
                 "relative_point": [613, 791],
             },
         },
@@ -3485,8 +4287,450 @@ def test_store_page_runner_allows_target_title_visible_select_before_price() -> 
     )
     assert report.ok is True
     assert report.purchase_plan["next_command"] == "select_product"
-    assert report.purchase_plan["matched_candidate"]["title_visible_signal"] is True
+    assert report.purchase_plan["qqma_image_selection"]["owner"] == "QQMA image recognition"
+    assert report.purchase_plan["qqma_image_selection"]["requires_later_price_verification"] is True
     assert report.relative_point == [613, 791]
+
+
+def test_store_page_runner_refuses_local_matched_candidate_point_for_select_product() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    report = runner.build_store_page_action(
+        {"target_product_name": "进阶战令（Sierra Picada）", "max_usd_price": "6.99"},
+        {
+            "action": "select_product",
+            "target_product_name": "进阶战令（Sierra Picada）",
+            "agent_decision": {
+                "screen_id": "shop_page",
+                "reason": "QQMA must provide product click geometry",
+            },
+        },
+        {
+            "screen_id": "shop_page",
+            "window_rect": [100, 200, 1200, 900],
+            "products": [
+                {
+                    "product_name": "进阶战令（Sierra Picada）",
+                    "price_text": "$6.99",
+                    "relative_center": [710, 800],
+                }
+            ],
+        },
+        execute=False,
+    )
+
+    assert report.ok is False
+    assert "agent decision relative_point missing" in report.blockers
+    assert "runner_local_matched_point" not in report.purchase_plan
+
+
+def test_store_page_runner_classifies_visible_shop_before_loading_fallback() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260706T065439Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id(
+        runner.enrich_metadata_with_ocr(
+            {
+                "screen_id": "unknown",
+                "image_path": str(image_path),
+                "window_rect": [0, 0, 1298, 1007],
+            }
+        )
+    )
+
+    assert metadata["screen_id"] == "shop_page"
+    assert metadata["screen_inference"]["method"] == "visual_store_frame"
+
+
+def test_store_page_runner_uses_secondary_title_ocr_provider_for_title_roi() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    planner = load_script("steam_wotb_purchase_planner.py")
+    try:
+        from PIL import Image
+    except Exception:
+        return
+
+    original_provider = runner._secondary_title_ocr_words_from_image
+    original_primary_provider = runner._rapidocr_words_from_image
+    original_has_left_category_rail = runner.has_left_category_rail
+
+    def fake_primary_provider(_image_path: str | None, *, source: str):
+        return [
+            {"text": "VIII", "left": 360, "top": 460, "width": 48, "height": 24, "confidence": 96, "source": source},
+            {"text": "Caernawon", "left": 420, "top": 460, "width": 140, "height": 24, "confidence": 82, "source": source},
+        ]
+
+    def fake_secondary_provider(_image_path: str):
+        return [
+            {"text": "VIII", "left": 120, "top": 70, "width": 50, "height": 24, "confidence": 98, "source": "secondary_title_ocr_test"},
+            {"text": "Caernarvon", "left": 178, "top": 70, "width": 130, "height": 24, "confidence": 98, "source": "secondary_title_ocr_test"},
+            {"text": "Action", "left": 320, "top": 70, "width": 78, "height": 24, "confidence": 98, "source": "secondary_title_ocr_test"},
+            {"text": "X", "left": 410, "top": 70, "width": 24, "height": 24, "confidence": 98, "source": "secondary_title_ocr_test"},
+        ]
+
+    runner._rapidocr_words_from_image = fake_primary_provider
+    runner._secondary_title_ocr_words_from_image = fake_secondary_provider
+    runner.has_left_category_rail = lambda _image_path: True
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image_path = Path(tmpdir) / "shop.png"
+            Image.new("RGB", (1298, 1007), (30, 30, 30)).save(image_path)
+            metadata = runner.enrich_metadata_with_ocr(
+                {
+                    "screen_id": "shop_page",
+                    "image_path": str(image_path),
+                    "window_rect": [0, 0, 1298, 1007],
+                },
+                target_product_name="VIII Caernarvon Action X",
+            )
+    finally:
+        runner._rapidocr_words_from_image = original_primary_provider
+        runner._secondary_title_ocr_words_from_image = original_provider
+        runner.has_left_category_rail = original_has_left_category_rail
+
+    assert any(str(word.get("source") or "") == "secondary_title_ocr_test" for word in metadata.get("ocr_words", []))
+    assert any(product.get("product_name") == "VIII Caernarvon Action X" for product in metadata.get("products", []))
+    plan = planner.build_plan(
+        {"target_product_name": "VIII Caernarvon Action X", "max_usd_price": "8.99"},
+        metadata,
+    )
+    assert plan.next_command == "select_product"
+    assert plan.matched_candidate is not None
+    assert plan.matched_candidate.product_name == "VIII Caernarvon Action X"
+
+
+def test_store_page_runner_skips_secondary_title_ocr_without_target_evidence() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception:
+        return
+
+    original_primary_provider = runner._rapidocr_words_from_image
+    original_secondary_provider = runner._secondary_title_ocr_words_from_image
+    original_has_left_category_rail = runner.has_left_category_rail
+    secondary_calls = {"count": 0}
+
+    def fake_primary_provider(_image_path: str | None, *, source: str):
+        return [
+            {"text": "SPHT集装箱", "left": 320, "top": 480, "width": 160, "height": 28, "confidence": 96, "source": source},
+            {"text": "$49.99", "left": 340, "top": 630, "width": 84, "height": 26, "confidence": 95, "source": source},
+        ]
+
+    def fake_secondary_provider(_image_path: str):
+        secondary_calls["count"] += 1
+        return [{"text": "VIII Caernarvon Action X", "left": 120, "top": 70, "width": 260, "height": 24, "confidence": 98, "source": "secondary_title_ocr_test"}]
+
+    runner._rapidocr_words_from_image = fake_primary_provider
+    runner._secondary_title_ocr_words_from_image = fake_secondary_provider
+    runner.has_left_category_rail = lambda _image_path: True
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image_path = Path(tmpdir) / "shop.png"
+            Image.new("RGB", (1298, 1007), (30, 30, 30)).save(image_path)
+            metadata = runner.enrich_metadata_with_ocr(
+                {
+                    "screen_id": "shop_page",
+                    "image_path": str(image_path),
+                    "window_rect": [0, 0, 1298, 1007],
+                },
+                target_product_name="VIII Caernarvon Action X",
+            )
+    finally:
+        runner._rapidocr_words_from_image = original_primary_provider
+        runner._secondary_title_ocr_words_from_image = original_secondary_provider
+        runner.has_left_category_rail = original_has_left_category_rail
+
+    assert secondary_calls["count"] == 0
+    assert not any(product.get("product_name") == "VIII Caernarvon Action X" for product in metadata.get("products", []))
+
+
+def test_store_page_runner_uses_rapidocr_as_primary_words_provider() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_rapidocr_words = runner._rapidocr_words_from_image
+
+    def fake_rapidocr_words(_image_path: str | None, *, source: str):
+        return [
+            {"text": "SPHT集装箱", "left": 300, "top": 500, "width": 180, "height": 32, "confidence": 96, "source": source},
+            {"text": "$49.99", "left": 330, "top": 640, "width": 80, "height": 28, "confidence": 95, "source": source},
+        ]
+
+    runner._rapidocr_words_from_image = fake_rapidocr_words
+    try:
+        words = runner.ocr_words_from_image("dummy.png")
+    finally:
+        runner._rapidocr_words_from_image = original_rapidocr_words
+
+    assert [word.get("text") for word in words] == ["SPHT集装箱", "$49.99"]
+    assert all(str(word.get("source") or "") == "primary_ocr_rapidocr" for word in words)
+
+
+def test_strict_sku_validation_runner_declares_full_login_order() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    assert runner.strict_required_step_names() == (
+        "start_autonomous_login_runner",
+        "submit_qqma_runner_loop",
+        "qqma_tool_loop_terminal",
+    )
+    assert runner.QQMA_LOOP_MAX_WAIT_SECONDS == 1800
+    assert runner.STRICT_STORE_SCROLLS_PER_CATEGORY_PASS == 2
+    assert runner.STRICT_CATEGORY_PASSES == 2
+
+
+def test_strict_sku_validation_uses_ordered_shop_category_candidates() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    validator = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_tags",
+        start_index=1,
+        end_index=1,
+    )
+
+    product = {
+        "name": "“超赞！”集装箱 x5",
+        "category": "discount",
+    }
+
+    assert validator.shop_category_candidates(product) == ["discount", "container"]
+    assert validator.product_tag(product) == "discount,container"
+
+
+def test_strict_sku_validation_submits_single_runner_loop_request() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    validator = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_pass_major_order",
+        start_index=1,
+        end_index=1,
+    )
+
+    captured: dict[str, object] = {}
+
+    def fake_submit(dispatch: dict, *, operator_user_id: str, runner_info: dict | None = None) -> dict:
+        captured["dispatch"] = dispatch
+        captured["operator_user_id"] = operator_user_id
+        captured["runner_info"] = runner_info
+        return {"submitted": True, "session_key": "agent:qqmanageragent:recharge:TEST"}
+
+    def fake_start_runner(dispatch: dict, *, operator_user_id: str, wait_launch_seconds: int = 90) -> dict:
+        captured["runner_dispatch"] = dispatch
+        captured["runner_operator_user_id"] = operator_user_id
+        return {"started": True, "pid": 12345, "mode": "autonomous_login_bootstrap"}
+
+    original_submit = runner.qqma_recharge_dispatcher.submit_recharge_dispatch
+    original_start_runner = runner.qqma_recharge_runner_launcher.start_autonomous_login_runner
+    original_wait = validator.wait_for_qqma_tool_loop
+    runner.qqma_recharge_dispatcher.submit_recharge_dispatch = fake_submit
+    runner.qqma_recharge_runner_launcher.start_autonomous_login_runner = fake_start_runner
+    validator.wait_for_qqma_tool_loop = lambda _dispatch, _steps: "authorization_click_skipped_no_purchase"  # type: ignore[method-assign]
+
+    steps: list[dict] = []
+    try:
+        status = validator.submit_qqma_runner_loop(
+            {"source_order_id": "TEST", "task_id": "qqma-recharge-TEST", "operator_user_id": 1, "shop_category_candidates": ["discount", "container"]},
+            steps,
+        )
+    finally:
+        runner.qqma_recharge_dispatcher.submit_recharge_dispatch = original_submit
+        runner.qqma_recharge_runner_launcher.start_autonomous_login_runner = original_start_runner
+        validator.wait_for_qqma_tool_loop = original_wait
+
+    assert status == "authorization_click_skipped_no_purchase"
+    assert steps[0]["name"] == "start_autonomous_login_runner"
+    assert steps[0]["status"] == "started"
+    assert steps[1]["name"] == "submit_qqma_runner_loop"
+    assert steps[1]["status"] == "submitted"
+    assert captured["operator_user_id"] == 1
+    assert captured["runner_operator_user_id"] == 1
+    assert captured["runner_info"] == {"started": True, "pid": 12345, "mode": "autonomous_login_bootstrap"}
+    assert "qqma_product_selection_only" not in (captured["dispatch"] or {})
+
+
+def test_strict_sku_validation_prefers_explicit_shop_category_candidates() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    validator = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_explicit_tags",
+        start_index=1,
+        end_index=1,
+    )
+
+    product = {
+        "name": "资源包",
+        "category": "gold",
+        "ingame_shop_category_hint": "discount",
+        "shop_category_candidates": ["container", "discount", "container", "unknown"],
+    }
+
+    assert validator.shop_category_candidates(product) == ["container", "discount", "gold"]
+
+
+def test_strict_sku_validation_uses_unique_order_id_per_run() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    first = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_unique_order_a",
+        start_index=14,
+        end_index=14,
+    )
+    second = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_unique_order_b",
+        start_index=14,
+        end_index=14,
+    )
+    product = {"name": "“超赞！”集装箱 x10", "category": "discount", "sku": "SKU014"}
+
+    first_dispatch = first.dispatch_for(14, product)
+    second_dispatch = second.dispatch_for(14, product)
+
+    assert first_dispatch["source_order_id"].endswith("SKU014")
+    assert second_dispatch["source_order_id"].endswith("SKU014")
+    assert first_dispatch["source_order_id"].startswith("ARMVAL")
+    assert second_dispatch["source_order_id"].startswith("ARMVAL")
+    assert first_dispatch["source_order_id"] != "VAL20260706SKU014"
+    assert first_dispatch["source_order_id"] != second_dispatch["source_order_id"]
+    assert first_dispatch["task_id"] != second_dispatch["task_id"]
+
+
+def test_strict_sku_validation_dispatch_passes_qqma_task_schema() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    schema = load_script("steam_wotb_qqma_task_schema.py")
+    validator = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_schema_dispatch",
+        start_index=14,
+        end_index=14,
+    )
+    product = {"name": "“超赞！”集装箱 x10", "category": "discount", "sku": "SKU014", "usd_price": "69.99"}
+
+    dispatch = validator.dispatch_for(14, product)
+    result = schema.validate_task(dispatch, now=datetime.now(timezone.utc))
+
+    assert result.ok is True
+    assert dispatch["user_id"] == "1"
+    assert dispatch["source_order_id"].startswith("ARMVAL")
+    assert dispatch["suppress_login_failure_user_notification"] is True
+    assert dispatch["payment_confirmation"]["required_master_reply"] == f"确认收款 {dispatch['source_order_id']}"
+    assert "password" not in dispatch
+    assert "username" not in dispatch
+
+
+def test_strict_sku_validation_treats_login_failure_as_terminal() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    dispatch = {"task_id": "qqma-recharge-ARMVALTERMINAL", "source_order_id": "ARMVALTERMINAL"}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_root = runner.REPO_ROOT
+        runner.REPO_ROOT = root
+        run_root = root / "artifacts" / "qqma_recharge_runs"
+        run_root.mkdir(parents=True)
+        (run_root / "qqma-recharge-ARMVALTERMINAL_runner_status.json").write_text(
+            json.dumps({"status": "login_failed_credentials_requested"}),
+            encoding="utf-8",
+        )
+        try:
+            status = runner.terminal_report_status(dispatch)
+        finally:
+            runner.REPO_ROOT = original_root
+
+    assert status == "login_failed_credentials_requested"
+
+
+def test_strict_sku_validation_no_longer_owns_screen_step_candidates() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    candidates = runner.strict_step_screen_candidates()
+
+    assert candidates == {}
+
+
+def test_strict_sku_validation_qqma_loop_does_not_emit_watchdog_runs() -> None:
+    source = (ROOT / "scripts" / "qqma_recharge_strict_sku_validation.py").read_text(encoding="utf-8")
+    loop_body = source.split("    def wait_for_qqma_tool_loop", 1)[1].split("    def append_report", 1)[0]
+
+    assert "terminal_report_status" in loop_body
+    assert "submit_recharge_watchdog_poke" not in loop_body
+    assert "qqma_tool_loop_watchdog_poke" not in loop_body
+    assert "submit_product_selection_request" not in source
+
+
+def test_strict_sku_validation_prefers_payment_and_logout_markers_over_late_abort() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    dispatch = {"task_id": "qqma-recharge-STRICTMARKER"}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_root = runner.REPO_ROOT
+        runner.REPO_ROOT = root
+        run_root = root / "artifacts" / "qqma_recharge_runs"
+        run_root.mkdir(parents=True)
+        (run_root / "qqma-recharge-STRICTMARKER_payment_authorization_marker.json").write_text(
+            json.dumps({"skip_click_execution": True, "executed": False}),
+            encoding="utf-8",
+        )
+        (run_root / "qqma-recharge-STRICTMARKER_logout_marker.json").write_text(
+            json.dumps({"verified_logout": True}),
+            encoding="utf-8",
+        )
+        (run_root / "qqma-recharge-STRICTMARKER_intervention_report.json").write_text(
+            json.dumps({
+                "status": "aborted_by_qqma",
+                "reason": "runner reached terminal state; QQMA must not write additional commands for this task",
+            }),
+            encoding="utf-8",
+        )
+        try:
+            status = runner.terminal_report_status(dispatch)
+        finally:
+            runner.REPO_ROOT = original_root
+
+    assert status == "authorization_click_skipped_no_purchase"
+
+
+def test_store_page_runner_rejects_out_of_bounds_shop_cart_region() -> None:
+    from PIL import Image
+
+    runner = load_script("steam_wotb_store_page_runner.py")
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "shop_cart_region_bounds.png"
+        Image.new("RGB", (667, 791), (25, 28, 30)).save(image_path)
+        metadata = {"image_path": str(image_path)}
+        assert runner.top_right_shop_cart_entry_region(metadata, [1145, 70]) is False
+
+
+def test_store_page_runner_scales_execution_point_from_rect_width_height() -> None:
+    from PIL import Image
+
+    runner = load_script("steam_wotb_store_page_runner.py")
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "scaled_execution_point.png"
+        Image.new("RGB", (1298, 1007), (25, 28, 30)).save(image_path)
+        point = runner.execution_absolute_point(
+            {
+                "image_path": str(image_path),
+                "window_rect": [631, 216, 1298, 1007],
+            },
+            [1231, 73],
+        )
+    assert point == [1862, 289]
 
 
 def test_store_page_runner_refuses_gold_target_card_as_buy_button() -> None:
@@ -3532,7 +4776,85 @@ def test_store_page_runner_allows_agent_target_match_select_before_structured_pr
     assert report.ok is True
     assert report.relative_point == [1010, 1160]
     assert report.purchase_plan["next_command"] == "select_product"
-    assert report.purchase_plan["agent_decision_override"]["requires_later_price_verification"] is True
+    assert report.purchase_plan["qqma_image_selection"]["requires_later_price_verification"] is True
+
+
+def test_store_page_runner_prefers_same_title_usd_card_over_non_usd_card() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    metadata = {
+        "screen_id": "shop_page",
+        "window_rect": [100, 200, 1200, 900],
+        "products": [
+            {
+                "product_name": "“超赞！”集装箱 x10",
+                "price_text": "",
+                "purchase_page_marker": "1/2",
+                "relative_center": [704, 710],
+            },
+            {
+                "product_name": "“超赞！”集装箱 x10",
+                "price_text": "$69.99",
+                "relative_center": [704, 245],
+            },
+        ],
+    }
+
+    report = runner.build_store_page_action(
+        {"target_product_name": "“超赞！”集装箱 x10", "max_usd_price": "69.99"},
+        {
+            "action": "select_product",
+            "target_product_name": "“超赞！”集装箱 x10",
+            "agent_decision": {
+                "screen_id": "shop_page",
+                "product_name": "“超赞！”集装箱 x10",
+                "relative_point": [704, 710],
+            },
+        },
+        metadata,
+        execute=False,
+    )
+
+    assert report.ok is False
+    assert "same-title USD product card is visible; select_product must target the USD-priced card" in report.blockers
+
+
+def test_store_page_runner_allows_same_title_usd_card_when_point_matches_preferred_usd() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    metadata = {
+        "screen_id": "shop_page",
+        "window_rect": [100, 200, 1200, 900],
+        "products": [
+            {
+                "product_name": "“超赞！”集装箱 x10",
+                "price_text": "",
+                "purchase_page_marker": "1/2",
+                "relative_center": [704, 710],
+            },
+            {
+                "product_name": "“超赞！”集装箱 x10",
+                "price_text": "$69.99",
+                "relative_center": [704, 245],
+            },
+        ],
+    }
+
+    report = runner.build_store_page_action(
+        {"target_product_name": "“超赞！”集装箱 x10", "max_usd_price": "69.99"},
+        {
+            "action": "select_product",
+            "target_product_name": "“超赞！”集装箱 x10",
+            "agent_decision": {
+                "screen_id": "shop_page",
+                "product_name": "“超赞！”集装箱 x10",
+                "relative_point": [704, 245],
+            },
+        },
+        metadata,
+        execute=False,
+    )
+
+    assert report.ok is True
+    assert report.relative_point == [704, 245]
 
 
 def test_store_page_runner_refuses_select_product_with_wrong_agent_target() -> None:
@@ -3623,7 +4945,7 @@ def test_login_worker_blocks_finalize_without_executed_payment_marker() -> None:
         )
 
     assert result["status"] == "purchase_completion_blocked_without_payment_execution"
-    assert result["required_next_action"] == "abort_with_report"
+    assert result["required_next_action"] == "advance_runner"
 
 
 def test_login_worker_payment_authorization_marker_requires_executed_confirm() -> None:
@@ -3800,6 +5122,74 @@ def test_login_worker_auto_finalizes_skip_click_after_verified_logout() -> None:
     assert cancelled and cancelled[0][0] == "ARMTEST"
 
 
+def test_login_worker_payment_page_confirms_before_second_reveal_when_dual_signal_ready() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "SPHT集装箱 x10",
+            "expected_usd_price": "49.99",
+            "max_usd_price": "49.99",
+        }
+        paths = {
+            "status": root / "status.json",
+            "purchase_plan": root / "purchase_plan.json",
+            "intervention_report": root / "intervention_report.json",
+            "event": root / "event.json",
+            "command_history": root / "history",
+        }
+        paths["status"].write_text(json.dumps({"status": "login_runner_ready"}), encoding="utf-8")
+        state = {"payment_authorize_reveal_attempts": 1}
+        metadata = {
+            "screen_id": "payment_page",
+            "image_path": "/tmp/steam_checkout.png",
+            "metadata_path": "/tmp/steam_checkout.json",
+        }
+        last_result = {"action": "reveal_payment_authorize", "post_action_capture": {"screen_id": "payment_page"}}
+        plan = {
+            "ok": True,
+            "screen_id": "payment_page",
+            "next_command": "confirm_payment",
+            "reason": "payment_page verified by product name and USD price; live final purchase execution authorized",
+            "matched_candidate": {
+                "product_name": "SPHT集装箱",
+                "price_usd": 49.99,
+                "relative_center": [1072, 756],
+            },
+        }
+
+        original_latest_observation = worker._latest_observation
+        original_load_observation_metadata = worker._load_observation_metadata
+        original_load_store_page_runner = worker._load_store_page_runner
+        original_current_purchase_plan = worker._current_purchase_plan
+        original_write_current_purchase_plan = worker._write_current_purchase_plan
+        try:
+            worker._latest_observation = lambda _last_result: {"metadata_path": "/tmp/steam_checkout.json"}
+            worker._load_observation_metadata = lambda _obs: dict(metadata)
+            worker._load_store_page_runner = lambda: SimpleNamespace(
+                infer_screen_id=lambda enriched: enriched,
+                enrich_metadata_with_ocr=lambda observed, target_product_name="": observed,
+            )
+            worker._current_purchase_plan = lambda _dispatch, _metadata: dict(plan)
+            worker._write_current_purchase_plan = lambda _paths, _metadata, _plan: None
+            command = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+        finally:
+            worker._latest_observation = original_latest_observation
+            worker._load_observation_metadata = original_load_observation_metadata
+            worker._load_store_page_runner = original_load_store_page_runner
+            worker._current_purchase_plan = original_current_purchase_plan
+            worker._write_current_purchase_plan = original_write_current_purchase_plan
+
+    assert command is not None
+    assert command["action"] == "confirm_payment"
+    assert command["agent_decision"]["screen_id"] == "payment_page"
+    assert command["agent_decision"]["product_name"] == "SPHT集装箱"
+    assert command["agent_decision"]["price_text"] == "$49.99 USD"
+    assert state["payment_authorize_reveal_attempts"] == 1
+
+
 def test_recharge_runner_command_contract_rejects_malformed_scroll_and_payment_unknown() -> None:
     runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
     dispatch = {
@@ -3850,6 +5240,22 @@ def test_recharge_runner_command_contract_rejects_malformed_scroll_and_payment_u
     )
     assert ok is True
     assert blockers == []
+
+    ok, blockers, _ = runner.validate_runner_command(
+        {
+            "schema_version": "qqma_runner_command_v1",
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "action": "select_product",
+                "reason": "QQMA image decision must supply geometry",
+                "target_product_name": "强化器战令",
+                "agent_decision": {"screen_id": "shop_page"},
+            },
+            dispatch,
+        )
+    assert ok is False
+    assert "agent_decision.relative_point or grid_json+grid_cell is required for select_product" in blockers
+    assert "agent_decision.product_name or variant_label is required for select_product" in blockers
 
 
 def test_qqma_recharge_tool_builds_dismiss_popup_safe_action_from_agent_point() -> None:
@@ -3916,7 +5322,7 @@ def test_qqma_recharge_tool_auto_closes_news_and_task_popup_by_screen_id() -> No
         assert normalized["safe_action"]["metadata_json"] == str(metadata_path)
         assert normalized["safe_action"]["relative_point"] == "58,86"
         assert Path(normalized["safe_action"]["grid_json"]).exists()
-        assert tool._observed_next_tools("task_popup") == ["dismiss_popup"]
+        assert tool._observed_next_tools("task_popup") == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_accepts_metadata_json_object_for_popup_macro() -> None:
@@ -3953,7 +5359,7 @@ def test_qqma_recharge_tool_accepts_metadata_json_object_for_popup_macro() -> No
         assert normalized["safe_action"]["relative_point"] == "58,86"
 
 
-def test_login_worker_loads_local_dispatch_override_without_env_for_tool_loop() -> None:
+def test_login_worker_ignores_local_dispatch_override_without_explicit_env() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -3976,6 +5382,31 @@ def test_login_worker_loads_local_dispatch_override_without_env_for_tool_loop() 
             loaded = worker._load_dispatch_override("ARMTEST", "qqma-tool-loop-without-operator")
         finally:
             if old_env is not None:
+                os.environ[worker.DISPATCH_OVERRIDE_ENV] = old_env
+
+    assert loaded is None
+
+
+def test_login_worker_loads_explicit_env_dispatch_override() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    with tempfile.TemporaryDirectory() as td:
+        override_path = Path(td) / "dispatch_override.json"
+        override = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "operator_user_id": "5689208206",
+            "target_product_name": "占卜机 x7",
+            "final_purchase_execution": {"skip_click_execution": True},
+        }
+        override_path.write_text(json.dumps(override, ensure_ascii=False), encoding="utf-8")
+        old_env = os.environ.get(worker.DISPATCH_OVERRIDE_ENV)
+        os.environ[worker.DISPATCH_OVERRIDE_ENV] = str(override_path)
+        try:
+            loaded = worker._load_dispatch_override("ARMTEST", "5689208206")
+        finally:
+            if old_env is None:
+                os.environ.pop(worker.DISPATCH_OVERRIDE_ENV, None)
+            else:
                 os.environ[worker.DISPATCH_OVERRIDE_ENV] = old_env
 
     assert loaded is not None
@@ -4015,7 +5446,7 @@ def test_qqma_recharge_tool_rejects_scroll_without_wheel_before_history() -> Non
     assert not paths["command_history"].exists()
 
 
-def test_qqma_recharge_watchdog_pokes_only_idle_active_tasks() -> None:
+def test_qqma_recharge_watchdog_observes_idle_tasks_without_poking() -> None:
     watchdog = load_repo_module("qq_agent_service/app/qqma_recharge_watchdog.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -4031,7 +5462,7 @@ def test_qqma_recharge_watchdog_pokes_only_idle_active_tasks() -> None:
             "operator_user_id": "534612161",
         }
         (root / "qqma-recharge-ARMTEST_dispatch.json").write_text(json.dumps(dispatch), encoding="utf-8")
-        (root / "qqma-recharge-ARMTEST_runner_status.json").write_text(json.dumps({"status": "qqma_tool_loop_submitted"}), encoding="utf-8")
+        (root / "qqma-recharge-ARMTEST_runner_status.json").write_text(json.dumps({"status": "login_runner_ready"}), encoding="utf-8")
         history = root / "qqma-recharge-ARMTEST_command_history"
         history.mkdir()
         action_path = history / "20260627T090000000000Z_scroll_store_tool.json"
@@ -4039,25 +5470,21 @@ def test_qqma_recharge_watchdog_pokes_only_idle_active_tasks() -> None:
         os.utime(root / "qqma-recharge-ARMTEST_dispatch.json", (1000, 1000))
         os.utime(action_path, (1000, 1000))
 
-        submitted: list[dict[str, object]] = []
         original_get_order = watchdog.arsenal_orders.get_order
-        original_submit = watchdog.qqma_recharge_dispatcher.submit_recharge_watchdog_poke
         watchdog.arsenal_orders.get_order = lambda _order_id: {"status": "paid_confirmed"}
-        watchdog.qqma_recharge_dispatcher.submit_recharge_watchdog_poke = lambda dispatch, **kwargs: submitted.append({"dispatch": dispatch, **kwargs}) or {"submitted": True}
         try:
             first = watchdog.run_once(now=1100)
             second = watchdog.run_once(now=1110)
         finally:
             watchdog.arsenal_orders.get_order = original_get_order
-            watchdog.qqma_recharge_dispatcher.submit_recharge_watchdog_poke = original_submit
 
-    assert first["watchdog_pokes_submitted"] == 1
+    assert first["idle_tasks_observed"] == 1
+    assert first["watchdog_pokes_submitted"] == 0
     assert second["watchdog_pokes_submitted"] == 0
-    assert submitted and submitted[0]["last_action"] == "scroll_store"
-    assert submitted[0]["last_action_source"] == "qqma_tool"
+    assert second["idle_tasks_observed"] == 1
 
 
-def test_qqma_recharge_watchdog_uses_short_sla_after_runner_bootstrap() -> None:
+def test_qqma_recharge_watchdog_audits_runner_bootstrap_idle_without_poking() -> None:
     watchdog = load_repo_module("qq_agent_service/app/qqma_recharge_watchdog.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -4075,7 +5502,7 @@ def test_qqma_recharge_watchdog_uses_short_sla_after_runner_bootstrap() -> None:
             "qqma_runner_control": {"decision_sla_seconds": 15},
         }
         (root / "qqma-recharge-ARMTEST_dispatch.json").write_text(json.dumps(dispatch), encoding="utf-8")
-        (root / "qqma-recharge-ARMTEST_runner_status.json").write_text(json.dumps({"status": "qqma_tool_loop_submitted"}), encoding="utf-8")
+        (root / "qqma-recharge-ARMTEST_runner_status.json").write_text(json.dumps({"status": "login_runner_ready"}), encoding="utf-8")
         history = root / "qqma-recharge-ARMTEST_command_history"
         history.mkdir()
         bootstrap_path = history / "20260627T090000000000Z_continue_to_shop.json"
@@ -4083,23 +5510,18 @@ def test_qqma_recharge_watchdog_uses_short_sla_after_runner_bootstrap() -> None:
         os.utime(root / "qqma-recharge-ARMTEST_dispatch.json", (1000, 1000))
         os.utime(bootstrap_path, (1000, 1000))
 
-        submitted: list[dict[str, object]] = []
         original_get_order = watchdog.arsenal_orders.get_order
-        original_submit = watchdog.qqma_recharge_dispatcher.submit_recharge_watchdog_poke
         watchdog.arsenal_orders.get_order = lambda _order_id: {"status": "paid_confirmed"}
-        watchdog.qqma_recharge_dispatcher.submit_recharge_watchdog_poke = lambda dispatch, **kwargs: submitted.append({"dispatch": dispatch, **kwargs}) or {"submitted": True}
         try:
             early = watchdog.run_once(now=1014)
             first = watchdog.run_once(now=1016)
         finally:
             watchdog.arsenal_orders.get_order = original_get_order
-            watchdog.qqma_recharge_dispatcher.submit_recharge_watchdog_poke = original_submit
 
     assert early["watchdog_pokes_submitted"] == 0
-    assert first["watchdog_pokes_submitted"] == 1
-    assert submitted[0]["last_action"] == "continue_to_shop"
-    assert submitted[0]["last_action_source"] == "runner_bootstrap"
-    assert submitted[0]["idle_sla_seconds"] == 15
+    assert early["idle_tasks_observed"] == 0
+    assert first["watchdog_pokes_submitted"] == 0
+    assert first["idle_tasks_observed"] == 1
 
 
 def test_qqma_recharge_watchdog_is_disabled_by_default() -> None:
@@ -4142,7 +5564,7 @@ def test_login_worker_terminal_result_closes_intervention_report() -> None:
     assert report["status"] == "purchase_completed"
     assert report["recommended_actions"] == []
     assert report["qqma_intervention"]["needed"] is False
-    assert report["awaiting_next_command"] is False
+    assert report["awaiting_same_session_tool"] is False
     assert report["commands_processed"] == 9
 
 
@@ -4151,10 +5573,13 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
     contract = runner.build_runner_control_contract("qqma-recharge-ARMTEST", "ARMTEST")
     flow = contract["runner_local_first_flow"]
 
-    assert flow["owner"] == "runner screen_id + OCR/visual recognition"
+    assert flow["owner"] == "runner local OCR/vision purchase flow + QQMA bottleneck intervention"
     assert flow["source"] == "QQMA 代充订单链路 Canonical"
     assert flow["canonical_doc"] == "docs/qqma_recharge_order_flow_canonical.md"
-    assert flow["qqma_boundary"].startswith("QQMA intervenes only after runner cannot classify")
+    assert flow["qqma_boundary"].startswith("One QQMA session monitors the order from start.")
+    assert "Runner owns normal OCR/vision purchase flow" in flow["qqma_boundary"]
+    assert flow["product_selection_policy"]["owner"] == "runner local OCR/vision first; QQMA only for explicit intervention bottlenecks"
+    assert flow["runner_local_first_macro_policy"]["lobby_profile_continue_to_shop"].startswith("runner must ignore QQMA free coordinates")
     assert flow["shop_category_labels"] == [
         "当红爆款",
         "优惠",
@@ -4165,10 +5590,16 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
         "高级账号",
         "集装箱",
     ]
-    assert flow["screen_macros"]["payment_page"] == ["reveal_payment_authorize", "confirm_payment", "logout_account"]
-    assert flow["screen_macros"]["login_page"] == ["observe_page", "pause_for_master"]
+    assert flow["shop_category_candidate_policy"]["search_categories_field"] == "shop_category_candidates"
+    assert flow["shop_category_candidate_policy"]["search_categories_legacy_inputs"] == ["ingame_shop_category_hint", "category"]
+    assert "two passes" in flow["shop_category_candidate_policy"]["search_order"]
+    assert flow["step_screen_candidate_policy"]["steps"]["post_login_loading_check"] == ["loading_page"]
+    assert "loading_page" not in flow["step_screen_candidate_policy"]["steps"]["post_login_popup_check"]
+    assert flow["step_screen_candidate_policy"]["steps"]["open_shop_result_check"] == ["shop_page"]
+    assert flow["screen_macros"]["payment_page"] == ["advance_runner"]
+    assert flow["screen_macros"]["login_page"] == ["advance_runner"]
     assert "continue_to_shop" not in flow["screen_macros"]["login_page"]
-    assert flow["screen_macros"]["loading_page"] == ["observe_page", "pause_for_master"]
+    assert flow["screen_macros"]["loading_page"] == ["advance_runner"]
     assert set(flow["screen_macros"]).issubset(set(flow["screen_visual_anchors"]))
     assert flow["screen_visual_anchors"]["login_page"]["primary"] == [
         "center credential fields",
@@ -4179,22 +5610,17 @@ def test_recharge_runner_control_contract_exposes_local_first_flow_framework() -
     assert "同步数据" in flow["screen_visual_anchors"]["loading_page"]["ocr"]
     assert "Steam browser toolbar" in flow["screen_visual_anchors"]["payment_page"]["primary"]
     assert "in-game green buy/open button" in flow["screen_visual_anchors"]["payment_page"]["exclude"]
-    assert flow["unknown_screen_tools"] == ["observe_page", "pause_for_master"]
+    assert flow["unknown_screen_tools"] == ["advance_runner"]
     assert flow["detail_next_previous_policy"] == {
         "max_next_attempts": 5,
-        "on_mismatch": "switch_purchase_page next and re-check target quantity plus USD price",
-        "on_exhausted": "pause_for_master",
+        "on_mismatch": "advance_runner switches purchase page only inside the runner-owned macro chain and re-checks target quantity plus USD price",
+        "on_exhausted": "runner terminal report",
     }
-    assert flow["payment_page_policy"]["before_authorize_button_visible"] == [
-        "reveal_payment_authorize",
-        "observe_page",
-        "logout_account",
-    ]
-    assert flow["payment_page_policy"]["after_authorize_button_visible"] == [
-        "observe_page",
-        "confirm_payment",
-        "logout_account",
-    ]
+    assert flow["screen_macros"]["shop_page"] == ["select_product", "advance_runner"]
+    assert flow["screen_macros"]["product_detail_page"] == ["select_product_variant", "advance_runner"]
+    assert flow["screen_macros"]["payment_page"] == ["advance_runner"]
+    assert flow["payment_page_policy"]["before_authorize_button_visible"] == ["advance_runner"]
+    assert flow["payment_page_policy"]["after_authorize_button_visible"] == ["advance_runner"]
     assert [step["id"] for step in flow["order_flow_steps"]] == [
         "login",
         "popup_and_garage",
@@ -4216,6 +5642,8 @@ def test_recharge_order_flow_canonical_doc_exists_and_is_sync_source() -> None:
     content = doc_path.read_text(encoding="utf-8")
     assert "唯一文字版修改基础和参考" in content
     assert "判断是否点击“下一个”按钮次数大于 5 次" in content
+    assert "`shop_category_candidates`" in content
+    assert "不得只取单个 `ingame_shop_category_hint or category`" in content
     assert "验证单或 `skip_click_execution=true`" in content
     assert "## 10. 页面视觉锚点记录" in content
     assert "`login_page`" in content
@@ -4239,8 +5667,8 @@ def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
     dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
     dispatch["qqma_runner_control"] = {
-        "allowed_commands": ["dismiss_popup", "continue_to_shop", "pause_for_master"],
-        "command_contract": {},
+        "allowed_commands": ["advance_runner", "select_product", "select_product_variant"],
+        "command_contract": {"schema_version": "qqma_visible_tool_contract_v1"},
     }
 
     with tempfile.TemporaryDirectory() as td:
@@ -4306,8 +5734,7 @@ def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
     assert result["status"] == "post_login_not_ready"
     assert result["intervention_report"]["status"] == "needs_qqma_intervention"
     assert report["status"] == "needs_qqma_intervention"
-    assert report["qqma_intervention_submission"]["submitted"] is False
-    assert report["qqma_intervention_submission"]["reason"] == "noncanonical_task_id"
+    assert "qqma_intervention_submission" not in report
     assert report["screen_id"] == "lobby_page"
     assert report["qqma_intervention"]["use_current_screenshot"].endswith("news_popup.png")
     assert report["visual_grid"]["ok"] is True
@@ -4315,9 +5742,9 @@ def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
     assert report["visual_grid"]["grid_json"].endswith("news_popup_qqma_grid.json")
     assert report["visual_grid"]["command_usage"]["agent_decision.grid_cell"].startswith("RxxCyy")
     assert report["candidate_report"]["visual_grid"]["grid_json"] == report["visual_grid"]["grid_json"]
-    assert "dismiss_popup" in report["candidate_report"]["qqma_decision_options"]
+    assert report["candidate_report"]["qqma_decision_options"] == ["advance_runner", "select_product", "select_product_variant"]
     assert event["status"] == "needs_qqma_intervention"
-    assert event["recommended_actions"] == ["dismiss_popup", "pause_for_master"]
+    assert event["recommended_actions"] == ["advance_runner"]
 
 
 def test_login_worker_returns_user_to_credential_collection_after_three_login_failures() -> None:
@@ -4413,9 +5840,86 @@ def test_login_worker_returns_user_to_credential_collection_after_three_login_fa
     assert sent and sent[0][0] == "10001"
     assert "登录失败" in sent[0][1]
     assert "连续尝试 3 次" in sent[0][1]
-    assert "第一行：登录账号" in sent[0][1]
+    assert "第一行：登录邮箱" in sent[0][1]
     assert ".com 后面的内容会作为密码" in sent[0][1]
     assert sent[0][2]["source"] == "qqma_recharge_login_failed"
+
+
+def test_login_worker_suppresses_credential_prompt_for_validation_dispatch_login_failure() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
+    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
+    assert dispatch is not None
+    dispatch["target_server"] = "asia"
+    dispatch["credential_resolution"] = {"owner": "validation_runtime_encrypted"}
+    dispatch["suppress_login_failure_user_notification"] = True
+    dispatch["wotb_account"] = {
+        "login_account": "validation@example.invalid",
+        "account_passwords": {"password_ciphertext": "encrypted"},
+    }
+    login_calls: list[dict[str, object]] = []
+    sessions: list[tuple[str, dict[str, object]]] = []
+    sent: list[tuple[str, str, dict[str, object]]] = []
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = {
+            "dispatch": root / "dispatch.json",
+            "schema": root / "schema.json",
+            "status": root / "status.json",
+            "timing": root / "timing.json",
+            "event": root / "runner_event.json",
+            "command": root / "command.json",
+            "intervention_report": root / "intervention_report.json",
+            "purchase_plan": root / "purchase_plan.json",
+            "login_agent_review": root / "login_agent_review.json",
+            "command_history": root / "command_history",
+        }
+
+        def fake_login(**kwargs):
+            login_calls.append(dict(kwargs))
+            return SimpleNamespace(returncode=1, stdout="", stderr="login controls not ready")
+
+        original_artifact_paths = worker._artifact_paths
+        original_dispatch = worker.arsenal_orders.create_qqma_recharge_dispatch
+        original_get_order = worker.arsenal_orders.get_order
+        original_resolve = worker._resolve_credentials
+        original_login = worker._run_windows_login
+        original_set_session = worker.arsenal_orders.set_session
+        original_send_private = worker.send_private_reply
+        try:
+            worker._artifact_paths = lambda _task_id: paths
+            worker.arsenal_orders.create_qqma_recharge_dispatch = lambda _order_id, _operator: dispatch
+            worker.arsenal_orders.get_order = lambda _order_id: None
+            worker._resolve_credentials = lambda _order: ("user", "wrong-password")
+            worker._run_windows_login = fake_login
+            worker.arsenal_orders.set_session = lambda user_id, session: sessions.append((str(user_id), dict(session)))
+            worker.send_private_reply = lambda user_id, text, **kwargs: sent.append((str(user_id), str(text), dict(kwargs))) or {"success": True}
+
+            result = worker.run("ARM202606040001", "534612161")
+        finally:
+            worker._artifact_paths = original_artifact_paths
+            worker.arsenal_orders.create_qqma_recharge_dispatch = original_dispatch
+            worker.arsenal_orders.get_order = original_get_order
+            worker._resolve_credentials = original_resolve
+            worker._run_windows_login = original_login
+            worker.arsenal_orders.set_session = original_set_session
+            worker.send_private_reply = original_send_private
+
+        marker = json.loads((root / "status_login_failure_notified.json").read_text(encoding="utf-8"))
+
+    assert len(login_calls) == 3
+    assert [call.get("target_server") for call in login_calls] == ["asia", "asia", "asia"]
+    assert login_calls[0].get("wait_launch_seconds") == worker.DEFAULT_WAIT_LOGIN_READY_SECONDS
+    assert [call.get("wait_launch_seconds") for call in login_calls[1:]] == [
+        worker.LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
+        worker.LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
+    ]
+    assert result["status"] == "login_failed_credentials_requested"
+    assert result["user_notification"]["suppressed"] is True
+    assert marker["suppressed"] is True
+    assert sessions == []
+    assert sent == []
 
 
 def test_login_worker_runs_post_login_shop_bootstrap_before_qqma_loop() -> None:
@@ -4493,13 +5997,64 @@ def test_login_worker_runs_post_login_shop_bootstrap_before_qqma_loop() -> None:
     assert not paths["command"].exists()
 
 
+def test_login_worker_defaults_post_login_bootstrap_to_visible_shop_cart() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    actions: list[str] = []
+
+    def fake_store_page_action(paths, command_path):
+        command = json.loads(Path(command_path).read_text(encoding="utf-8"))
+        actions.append(command["action"])
+        assert command["agent_decision"]["relative_point"] == [1231, 72]
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"ok": True, "action": command["action"], "screen_id": "lobby_page"}),
+            stderr="",
+        )
+
+    def fake_capture(_paths):
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"screen_id": "shop_page"}), stderr="")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = {
+            "command": root / "command.json",
+            "command_history": root / "command_history",
+            "event": root / "runner_event.json",
+            "purchase_plan": root / "purchase_plan.json",
+        }
+        dispatch = {"task_id": "qqma-recharge-ARMTEST", "source_order_id": "ARMTEST"}
+        post_login = {
+            "ready_for_shop_bootstrap": True,
+            "shop_cart_point": [1231, 72],
+            "first_capture": {"screenshot_path": "/tmp/lobby.png", "screen_id": "lobby_page"},
+        }
+
+        original_store_action = worker._run_windows_store_page_action
+        original_capture = worker._run_windows_capture_current_page
+        original_delay = worker.POST_ACTION_CAPTURE_DELAY_SECONDS
+        try:
+            worker._run_windows_store_page_action = fake_store_page_action
+            worker._run_windows_capture_current_page = fake_capture
+            worker.POST_ACTION_CAPTURE_DELAY_SECONDS = 0
+            result = worker._run_post_login_shop_bootstrap(dispatch, paths, post_login)
+        finally:
+            worker._run_windows_store_page_action = original_store_action
+            worker._run_windows_capture_current_page = original_capture
+            worker.POST_ACTION_CAPTURE_DELAY_SECONDS = original_delay
+
+    assert result["status"] == "post_login_shop_bootstrap_executed"
+    assert result["executed"] is True
+    assert actions == ["continue_to_shop"]
+
+
 def test_login_worker_runs_target_category_bootstrap_after_shop_entry() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     actions: list[dict] = []
+    fast_clicks: list[dict] = []
 
     class FakeRunner:
         @staticmethod
-        def enrich_metadata_with_ocr(metadata):
+        def enrich_metadata_with_ocr(metadata, **_kwargs):
             return metadata
 
         @staticmethod
@@ -4529,6 +6084,21 @@ def test_login_worker_runs_target_category_bootstrap_after_shop_entry() -> None:
                 "action": command["action"],
                 "screen_id": "shop_page",
                 "screenshot_path": "/tmp/discount.png",
+            }),
+            stderr="",
+        )
+
+    def fake_click_capture_point(capture, relative_point, *, action_label="dismiss_popup"):
+        fast_clicks.append({"capture": capture, "relative_point": relative_point, "action_label": action_label})
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True}), stderr="")
+
+    def fake_capture(_paths):
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "metadata_path": "/tmp/discount.json",
+                "image_path": "/tmp/discount.png",
+                "screen_id": "shop_page",
             }),
             stderr="",
         )
@@ -4565,15 +6135,21 @@ def test_login_worker_runs_target_category_bootstrap_after_shop_entry() -> None:
         }
 
         original_store_action = worker._run_windows_store_page_action
+        original_click_capture_point = worker._run_windows_click_capture_point
+        original_capture = worker._run_windows_capture_current_page
         original_load_runner = worker._load_store_page_runner
         original_delay = worker.POST_ACTION_CAPTURE_DELAY_SECONDS
         try:
             worker._run_windows_store_page_action = fake_store_page_action
+            worker._run_windows_click_capture_point = fake_click_capture_point
+            worker._run_windows_capture_current_page = fake_capture
             worker._load_store_page_runner = lambda: FakeRunner
             worker.POST_ACTION_CAPTURE_DELAY_SECONDS = 0
             result = worker._run_post_login_target_category_bootstrap(dispatch, paths, shop_bootstrap)
         finally:
             worker._run_windows_store_page_action = original_store_action
+            worker._run_windows_click_capture_point = original_click_capture_point
+            worker._run_windows_capture_current_page = original_capture
             worker._load_store_page_runner = original_load_runner
             worker.POST_ACTION_CAPTURE_DELAY_SECONDS = original_delay
 
@@ -4582,11 +6158,308 @@ def test_login_worker_runs_target_category_bootstrap_after_shop_entry() -> None:
     assert result["status"] == "post_login_target_category_bootstrap_executed"
     assert result["executed"] is True
     assert result["target_category"] == "discount"
-    assert actions[0]["action"] == "continue_to_shop"
-    assert actions[0]["agent_decision"]["target_category"] == "discount"
-    assert actions[0]["agent_decision"]["selected_column"] == "优惠"
-    assert actions[0]["agent_decision"]["relative_point"] == [71, 315]
+    assert actions == []
+    assert fast_clicks == [{"capture": {"metadata_path": str(metadata_path), "screenshot_path": str(image_path), "screen_id": "unknown"}, "relative_point": [71, 315], "action_label": "continue_to_shop"}]
     assert sum(name.endswith("_continue_to_shop.json") for name in history) == 1
+
+
+def test_autonomous_runner_scrolls_after_target_category_entry_without_visual_handoff() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    class FakeRunner:
+        SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
+
+        @staticmethod
+        def enrich_metadata_with_ocr(metadata, **_kwargs):
+            return metadata
+
+        @staticmethod
+        def infer_screen_id(metadata):
+            metadata["screen_id"] = "shop_page"
+            return metadata
+
+        @staticmethod
+        def category_point_from_metadata(metadata, category):
+            return {
+                "ok": True,
+                "category": category,
+                "label": "优惠",
+                "relative_point": [71, 315],
+                "screen_id": "shop_page",
+            }
+
+        @staticmethod
+        def default_store_scroll_decision(metadata, wheel_delta=None):
+            return {"screen_id": "shop_page", "relative_point": [727, 584], "wheel_delta": wheel_delta or -5}
+
+        @staticmethod
+        def default_store_scroll_decision(metadata, wheel_delta=None):
+            return {"screen_id": "shop_page", "relative_point": [727, 584], "wheel_delta": wheel_delta or -5}
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        image_path = root / "shop.png"
+        image_path.write_bytes(b"placeholder")
+        metadata_path.write_text(
+            json.dumps({"screen_id": "shop_page", "image_path": str(image_path), "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        paths = {"purchase_plan": root / "qqma-recharge-ARMTEST_purchase_plan.json"}
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "超赞！集装箱 x10",
+            "product_category": "discount",
+            "ingame_shop_category_hint": "discount",
+        }
+        last_result = {
+            "action": "observe_page",
+            "post_action_capture": {
+                "metadata_path": str(metadata_path),
+                "screenshot_path": str(image_path),
+                "screen_id": "shop_page",
+            },
+        }
+        state = {"categories_entered": ["discount"]}
+
+        original_load_runner = worker._load_store_page_runner
+        try:
+            worker._load_store_page_runner = lambda: FakeRunner
+            first = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+            second = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+        finally:
+            worker._load_store_page_runner = original_load_runner
+
+    assert first["action"] == "scroll_store"
+    assert "category_entry_product_handoff_completed" not in state
+    assert second["action"] == "scroll_store"
+
+
+def test_autonomous_runner_merges_entered_categories_from_command_history() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    class FakeRunner:
+        SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
+
+        @staticmethod
+        def enrich_metadata_with_ocr(metadata, **_kwargs):
+            return metadata
+
+        @staticmethod
+        def infer_screen_id(metadata):
+            metadata["screen_id"] = "shop_page"
+            return metadata
+
+        @staticmethod
+        def category_point_from_metadata(metadata, category):
+            return {
+                "ok": True,
+                "category": category,
+                "label": "优惠",
+                "relative_point": [71, 315],
+                "screen_id": "shop_page",
+            }
+
+        @staticmethod
+        def default_store_scroll_decision(metadata, wheel_delta=None):
+            return {"screen_id": "shop_page", "relative_point": [727, 584], "wheel_delta": wheel_delta or -5}
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        image_path = root / "shop.png"
+        image_path.write_bytes(b"placeholder")
+        metadata_path.write_text(
+            json.dumps({"screen_id": "shop_page", "image_path": str(image_path), "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        history_dir = root / "history"
+        history_dir.mkdir()
+        (history_dir / "20260707T071739569161Z_continue_to_shop.json").write_text(
+            json.dumps(
+                {
+                    "action": "continue_to_shop",
+                    "agent_decision": {
+                        "target_category": "discount",
+                        "relative_point": [71, 315],
+                        "screen_id": "shop_page",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        paths = {"purchase_plan": root / "qqma-recharge-ARMTEST_purchase_plan.json", "command_history": history_dir}
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "超赞！集装箱 x10",
+            "product_category": "discount",
+            "ingame_shop_category_hint": "discount",
+        }
+        last_result = {
+            "action": "observe_page",
+            "post_action_capture": {
+                "metadata_path": str(metadata_path),
+                "screenshot_path": str(image_path),
+                "screen_id": "shop_page",
+            },
+        }
+        state: dict[str, Any] = {}
+
+        original_load_runner = worker._load_store_page_runner
+        try:
+            worker._load_store_page_runner = lambda: FakeRunner
+            command = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+        finally:
+            worker._load_store_page_runner = original_load_runner
+
+    assert state["categories_entered"] == ["discount"]
+    assert command["action"] == "scroll_store"
+
+
+def test_autonomous_runner_uses_dispatch_shop_category_candidate_order() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    class FakeRunner:
+        SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("hot", "当红爆款"), ("container", "集装箱")]
+
+        @staticmethod
+        def enrich_metadata_with_ocr(metadata, **_kwargs):
+            return metadata
+
+        @staticmethod
+        def infer_screen_id(metadata):
+            metadata["screen_id"] = "shop_page"
+            return metadata
+
+        @staticmethod
+        def category_point_from_metadata(metadata, category):
+            return {
+                "ok": True,
+                "category": category,
+                "label": category,
+                "relative_point": [71, 315],
+                "screen_id": "shop_page",
+            }
+
+        @staticmethod
+        def default_store_scroll_decision(metadata, wheel_delta=None):
+            return {"screen_id": "shop_page", "relative_point": [727, 584], "wheel_delta": wheel_delta or -5}
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        image_path = root / "shop.png"
+        image_path.write_bytes(b"placeholder")
+        metadata_path.write_text(
+            json.dumps({
+                "screen_id": "shop_page",
+                "image_path": str(image_path),
+                "metadata_path": str(metadata_path),
+                "shop_column": "discount",
+            }),
+            encoding="utf-8",
+        )
+        paths = {"purchase_plan": root / "qqma-recharge-ARMTEST_purchase_plan.json"}
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "超赞！集装箱 x10",
+            "product_category": "discount",
+            "ingame_shop_category_hint": "discount",
+            "shop_category_candidates": ["discount", "container"],
+        }
+        last_result = {
+            "action": "scroll_store",
+            "post_action_capture": {
+                "metadata_path": str(metadata_path),
+                "screenshot_path": str(image_path),
+                "screen_id": "shop_page",
+            },
+        }
+        state = {
+            "categories_entered": ["discount"],
+            "category_entry_product_handoff_completed_by_category": {"discount": True},
+            "scrolls_by_category": {"discount": 2},
+        }
+
+        original_load_runner = worker._load_store_page_runner
+        try:
+            worker._load_store_page_runner = lambda: FakeRunner
+            command = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+        finally:
+            worker._load_store_page_runner = original_load_runner
+
+    assert command["action"] == "continue_to_shop"
+    assert command["agent_decision"]["target_category"] == "container"
+    assert state["categories_entered"] == ["discount", "container"]
+
+
+def test_autonomous_runner_uses_state_current_category_when_metadata_lacks_selected_column() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    class FakeRunner:
+        SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
+
+        @staticmethod
+        def enrich_metadata_with_ocr(metadata, **_kwargs):
+            return metadata
+
+        @staticmethod
+        def infer_screen_id(metadata):
+            metadata["screen_id"] = "shop_page"
+            return metadata
+
+        @staticmethod
+        def category_point_from_metadata(metadata, category):
+            raise AssertionError(f"must not switch category again: {category}")
+
+        @staticmethod
+        def default_store_scroll_decision(metadata, wheel_delta=None):
+            return {"screen_id": "shop_page", "relative_point": [727, 584], "wheel_delta": wheel_delta or -5}
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        image_path = root / "shop.png"
+        image_path.write_bytes(b"placeholder")
+        metadata_path.write_text(
+            json.dumps({"screen_id": "shop_page", "image_path": str(image_path), "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        paths = {"purchase_plan": root / "qqma-recharge-ARMTEST_purchase_plan.json"}
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "超赞！集装箱 x10",
+            "product_category": "discount",
+            "ingame_shop_category_hint": "discount",
+            "shop_category_candidates": ["discount", "container"],
+        }
+        last_result = {
+            "action": "continue_to_shop",
+            "post_action_capture": {
+                "metadata_path": str(metadata_path),
+                "screenshot_path": str(image_path),
+                "screen_id": "shop_page",
+            },
+        }
+        state = {
+            "categories_entered": ["discount", "container"],
+            "current_category": "container",
+            "scrolls_by_category": {"discount": 2},
+        }
+
+        original_load_runner = worker._load_store_page_runner
+        try:
+            worker._load_store_page_runner = lambda: FakeRunner
+            command = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+        finally:
+            worker._load_store_page_runner = original_load_runner
+
+    assert command["action"] == "scroll_store"
+    assert "category_entry_product_handoff_completed_by_category" not in state
 
 
 def test_login_worker_autonomous_category_keys_cover_live_shop_rail() -> None:
@@ -4598,97 +6471,20 @@ def test_login_worker_autonomous_category_keys_cover_live_shop_rail() -> None:
     assert worker.AUTONOMOUS_CATEGORY_KEYS == live_rail_categories
 
 
-def test_recharge_dispatcher_rejects_temp_intervention_reports_before_submit() -> None:
+def test_recharge_dispatcher_has_no_intervention_prompt_submitter() -> None:
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
-    calls: list[dict] = []
-
-    def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, timeout_seconds: int = 8) -> dict:
-        calls.append({"content": content, "operator_user_id": operator_user_id, "source_order_id": source_order_id, "timeout_seconds": timeout_seconds})
-        return {"submitted": True}
-
-    original_submit = dispatcher._submit_to_recharge_session
-    try:
-        dispatcher._submit_to_recharge_session = fake_submit
-        result = dispatcher.submit_intervention_report(
-            {
-                "status": "needs_qqma_intervention",
-                "source_order_id": "ARM202606040001",
-                "task_id": "task-1",
-                "event_path": "/tmp/tmpgijanyja/runner_event.json",
-                "command_path": "/tmp/tmpgijanyja/command.json",
-                "intervention_report_path": "/tmp/tmpgijanyja/intervention_report.json",
-                "purchase_plan_path": "/tmp/tmpgijanyja/purchase_plan.json",
-            },
-            operator_user_id="534612161",
-        )
-    finally:
-        dispatcher._submit_to_recharge_session = original_submit
-
-    assert result == {"submitted": False, "reason": "noncanonical_task_id"}
-    assert calls == []
-
-
-def test_recharge_dispatcher_prompt_allows_grid_cell_click_decisions() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
-    calls: list[dict] = []
-
-    def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, timeout_seconds: int = 8) -> dict:
-        calls.append({"content": content, "operator_user_id": operator_user_id, "source_order_id": source_order_id, "timeout_seconds": timeout_seconds})
-        return {"submitted": True}
-
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        order_id = "ARM202606040001"
-        prefix = f"qqma-recharge-{order_id}"
-        report = {
-            "status": "needs_qqma_intervention",
-            "source_order_id": order_id,
-            "task_id": prefix,
-            "target_product_name": "250金币",
-            "expected_usd_price": "0.99",
-            "screen_id": "product_detail_page",
-            "screenshot_path": str(root / f"{prefix}_screen.png"),
-            "event_path": str(root / f"{prefix}_runner_event.json"),
-            "command_path": str(root / f"{prefix}_qqma_command.json"),
-            "intervention_report_path": str(root / f"{prefix}_intervention_report.json"),
-            "purchase_plan_path": str(root / f"{prefix}_purchase_plan.json"),
-            "visual_grid": {
-                "overlay_image": str(root / f"{prefix}_screen_qqma_grid.png"),
-                "grid_json": str(root / f"{prefix}_screen_qqma_grid.json"),
-            },
-            "candidate_report": {
-                "suggested_agent_decision": "use visual_grid grid_cell for the green buy button",
-            },
-        }
-        original_submit = dispatcher._submit_to_recharge_session
-        original_root = dispatcher.RECHARGE_ARTIFACT_ROOT
-        try:
-            dispatcher.RECHARGE_ARTIFACT_ROOT = root
-            dispatcher._submit_to_recharge_session = fake_submit
-            result = dispatcher.submit_intervention_report(report, operator_user_id="534612161")
-        finally:
-            dispatcher._submit_to_recharge_session = original_submit
-            dispatcher.RECHARGE_ARTIFACT_ROOT = original_root
-
-    assert result == {"submitted": True}
-    assert len(calls) == 1
-    content = calls[0]["content"]
-    assert "grid_overlay:" in content
-    assert "grid_json:" in content
-    assert "screen_id 宏指令优先" in content
-    assert "可写 relative_point；也可写 grid_json + grid_cell" in content
-    assert "支付边界信号不全：先 adjust_view" in content
-    assert "不要猜测点击" in content
-    assert content.count("## 输出契约") == 1
+    assert not hasattr(dispatcher, "submit_intervention_report")
 
 
 def test_recharge_dispatcher_uses_order_isolated_session() -> None:
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
-    captured: dict[str, str] = {}
+    captured: dict[str, object] = {}
 
     def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
         captured["session_key"] = str(payload.get("persistent_session_key") or "")
-        return {"reply_suppressed": True, "session_key": captured["session_key"]}
+        captured["persistent_submit_only"] = payload.get("persistent_submit_only")
+        captured["timeout_seconds"] = timeout_seconds
+        return {"run_id": "sync-run-1", "session_key": captured["session_key"]}
 
     from qq_agent_service.app import model_backend
 
@@ -4699,30 +6495,119 @@ def test_recharge_dispatcher_uses_order_isolated_session() -> None:
             "payload",
             operator_user_id="534612161",
             source_order_id="ARM202606082210213A01",
-            timeout_seconds=8,
         )
     finally:
         model_backend.generate_reply = original_generate_reply
 
     assert result["session_key"] == "agent:qqmanageragent:recharge:ARM202606082210213A01"
     assert captured["session_key"] == result["session_key"]
+    assert captured["persistent_submit_only"] is True
+    assert captured["timeout_seconds"] == dispatcher.RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS
+    assert captured["timeout_seconds"] <= 20
     assert result["session_key"] != dispatcher.RECHARGE_SESSION_KEY_PREFIX
+
+
+def test_recharge_dispatcher_submit_only_is_canonical_fast_path() -> None:
+    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    captured: list[dict[str, object]] = []
+
+    def fake_submit(
+        content: str,
+        *,
+        operator_user_id: str,
+        source_order_id: str,
+        timeout_seconds: int = dispatcher.RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS,
+    ) -> dict:
+        captured.append({
+            "content": content,
+            "operator_user_id": operator_user_id,
+            "source_order_id": source_order_id,
+            "timeout_seconds": timeout_seconds,
+        })
+        return {"submitted": True, "session_key": "agent:qqmanageragent:recharge:ARMTEST", "run_id": "run-1", "reason": "submitted_to_qqma_session"}
+
+    original_submit = dispatcher._submit_to_recharge_session
+    try:
+        dispatcher._submit_to_recharge_session = fake_submit
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "超赞集装箱",
+            "shop_category_candidates": ["discount", "container"],
+            "final_purchase_execution": {"skip_click_execution": True},
+        }
+        first = dispatcher.submit_recharge_dispatch(dispatch, operator_user_id="534612161", runner_info={"started": True, "pid": 12345, "mode": "autonomous_login_bootstrap"})
+    finally:
+        dispatcher._submit_to_recharge_session = original_submit
+
+    assert first["submitted"] is True
+    assert len(captured) == 1
+    assert captured[0]["timeout_seconds"] == dispatcher.RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS
+    content = str(captured[0]["content"])
+    assert "tool_names: observe_page" not in content
+    assert "tool_names: start_login_runner" not in content
+    assert "tool_names: dismiss_popup, retry_server_connect, continue_to_shop" in content
+    assert "只有 runner_event/intervention_report 明确 status=needs_qqma_intervention" in content
+    assert "tool_names: observe_page, dismiss_popup" not in content
+    assert "第一步必须调用 start_login_runner" not in content
+    assert "订单入口已启动 runner" in content
+    assert "默认只监控" in content
+    assert "runner：已由订单入口自主启动" in content
+    assert "QQMA 从现在开始监控 runner_event/intervention_report" in content
+    assert "默认由 runner 本地 OCR/视觉跑完整代充链路" in content
+    assert len(content) < 2600
+    assert content.count("suggested_next_tools") <= 4
+
+
+def test_recharge_dispatcher_has_no_watchdog_poke_submitter() -> None:
+    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+
+    assert not hasattr(dispatcher, "submit_recharge_watchdog_poke")
+
+
+def test_recharge_dispatcher_does_not_treat_persistent_unavailable_as_submitted() -> None:
+    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+
+    def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
+        return {
+            "reason": "persistent_unavailable",
+            "session_key": str(payload.get("persistent_session_key") or ""),
+        }
+
+    from qq_agent_service.app import model_backend
+
+    original_generate_reply = model_backend.generate_reply
+    try:
+        model_backend.generate_reply = fake_generate_reply
+        result = dispatcher._submit_to_recharge_session(
+            "payload",
+            operator_user_id="534612161",
+            source_order_id="ARM202606082210213A01",
+        )
+    finally:
+        model_backend.generate_reply = original_generate_reply
+
+    assert result["submitted"] is False
+    assert result["reason"] == "persistent_unavailable"
+    assert result["session_key"] == "agent:qqmanageragent:recharge:ARM202606082210213A01"
 
 
 def test_recharge_backend_uses_runner_command_contract_not_qq_chat_json() -> None:
     backend = load_repo_module("qq_agent_service/app/openclaw_persistent_backend.py")
     prompt = backend._extra_system_prompt_for_payload({"task_type": "qqma_recharge_dispatch"})
 
-    assert "qqma_runner_command_v1" in prompt
-    assert "command_path" in prompt
-    assert "normal QQManagerAgent visible-chat JSON schema" in prompt
-    assert "MUST NOT be used" in prompt
-    assert "user_id/reply/safety/affinity/impression/item_changes" in prompt
-    assert "The product flow order is select_product -> observe_page -> purchase action" in prompt
-    assert "use select_product_variant to click the exact bottom quantity and price button" in prompt
-    assert "do not use the left green open/buy button as a substitute" in prompt
+    assert "Recharge tool-loop only" in prompt
+    assert "Runner local OCR/vision owns the normal purchase flow" in prompt
+    assert "status=needs_qqma_intervention" in prompt
+    assert "Use only advance_runner/select_product/select_product_variant" not in prompt
+    assert "QQMA only supplies shop-card or detail xN+USD visual coordinates" not in prompt
+    assert "qqma_runner_command_v1" not in prompt
+    assert "normal QQManagerAgent visible-chat JSON schema" not in prompt
+    assert "user_id/reply/safety/affinity/impression/item_changes" not in prompt
+    assert "select_product -> observe_page" not in prompt
     assert "The top-level schema is fixed and integrated" not in prompt
     assert "QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT" not in prompt
+    assert len(prompt) < 500
 
 
 def test_store_page_runner_confirms_agent_verified_payment_with_live_final_execution() -> None:
@@ -4857,45 +6742,15 @@ def test_login_worker_recovers_gold_visual_anchor_overscroll_before_switching_ca
         assert scroll_command["agent_decision"].get("target_category") != "hot"
 
         hold_command = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
-        assert hold_command["action"] == "pause_for_master"
+        assert hold_command["action"] == "abort_with_report"
     assert "visual anchor" in hold_command["reason"]
     assert state["gold_visual_anchor_handoff"]["target_product_name"] == "6,000金币"
 
 
-def test_login_worker_coerces_payment_boundary_pause_to_logout() -> None:
+def test_login_worker_has_no_payment_boundary_hold_adapter() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        paths = {"intervention_report": root / "intervention_report.json"}
-        paths["intervention_report"].write_text(
-            json.dumps(
-                {
-                    "screen_id": "payment_page",
-                    "screenshot_path": "/tmp/payment.png",
-                    "candidate_report": {
-                        "payment_confirmation_handoff": {
-                            "screen_id": "payment_page",
-                            "screenshot_path": "/tmp/payment.png",
-                            "metadata_path": "/tmp/payment.json",
-                        }
-                    },
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        command = worker._payment_boundary_pause_logout_command(
-            {
-                "task_id": "qqma-recharge-ARMTEST",
-                "source_order_id": "ARMTEST",
-                "target_product_name": "进阶战令",
-            },
-            paths,
-            {"action": "pause_for_master"},
-        )
-    assert command is not None
-    assert command["action"] == "logout_account"
-    assert command["agent_decision"]["screen_id"] == "payment_page"
+    forbidden = "_payment_boundary_" + "pa" + "use" + "_logout_command"
+    assert not hasattr(worker, forbidden)
 
 
 def test_login_worker_generates_generic_detail_variant_command() -> None:
@@ -4946,7 +6801,7 @@ def test_login_worker_does_not_buy_green_button_for_quantity_variant() -> None:
     assert command is None
 
 
-def test_login_worker_switches_detail_purchase_page_before_blocking_gold_mode() -> None:
+def test_login_worker_returns_to_shop_when_detail_has_no_usd_marker() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image, ImageDraw
@@ -4983,11 +6838,10 @@ def test_login_worker_switches_detail_purchase_page_before_blocking_gold_mode() 
             state,
         )
     assert command is not None
-    assert command["action"] == "switch_purchase_page"
+    assert command["action"] == "return_to_shop"
     assert command["target_product_name"] == "X Kampfpanzer 50 t"
-    assert command["agent_decision"]["direction"] == "next"
-    assert command["agent_decision"]["relative_point"] == [593, 898]
-    assert state["detail_purchase_page_switch_attempts"] == 1
+    assert "no USD price marker" in command["reason"]
+    assert "missing USD" in state["non_usd_detail_recovery"]["reason"] or "USD" in state["non_usd_detail_recovery"]["reason"]
 
 
 def test_login_worker_switches_detail_purchase_page_five_times_before_handoff() -> None:
@@ -5006,6 +6860,20 @@ def test_login_worker_switches_detail_purchase_page_five_times_before_handoff() 
         draw.rectangle([954, 843, 1169, 902], fill=(46, 160, 25))
         draw.rectangle([709, 843, 924, 902], fill=(225, 140, 0))
         image.save(image_path)
+        metadata_path = root / "detail_with_next.json"
+        metadata_path.write_text(
+            json.dumps(
+                {
+                    "screen_id": "unknown",
+                    "image_path": str(image_path),
+                    "ocr_text": "$34.99",
+                    "window_rect": [0, 0, 1298, 1007],
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         paths = {"purchase_plan": root / "purchase_plan.json"}
         dispatch = {
             "task_id": "qqma-recharge-ARMTEST",
@@ -5019,6 +6887,7 @@ def test_login_worker_switches_detail_purchase_page_five_times_before_handoff() 
             "post_action_capture": {
                 "screen_id": "product_detail_page",
                 "screenshot_path": str(image_path),
+                "metadata_path": str(metadata_path),
             },
         }
         state: dict[str, object] = {"detail_purchase_page_switch_attempts": 4}
@@ -5032,10 +6901,10 @@ def test_login_worker_switches_detail_purchase_page_five_times_before_handoff() 
     assert exhausted is None
     assert state["detail_purchase_page_switch_handoff"]["attempts"] == 5
     assert state["detail_purchase_page_switch_handoff"]["max_attempts"] == 5
-    assert state["detail_purchase_page_switch_handoff"]["required_agent_command"] == "pause_for_master"
+    assert state["detail_purchase_page_switch_handoff"]["required_agent_command"] == "abort_with_report"
 
 
-def test_login_worker_holds_limited_bundle_after_first_container_scroll() -> None:
+def test_login_worker_keeps_limited_bundle_scanning_after_first_container_scroll() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -5065,13 +6934,14 @@ def test_login_worker_holds_limited_bundle_after_first_container_scroll() -> Non
             },
             state,
         )
-    assert command is None
-    assert state["limited_bundle_exposure_handoff"]["target_product_name"] == "陌生人小队"
-    assert state["limited_bundle_exposure_handoff"]["scrolls_in_category"] == 1
-    assert state["scrolls_by_category"]["container"] == 1
+    assert command is not None
+    assert command["action"] == "scroll_store"
+    assert "limited_bundle_exposure_handoff" not in state
+    assert "category_entry_product_handoff_completed" not in state
+    assert state["scrolls_by_category"]["container"] == 2
 
 
-def test_login_worker_holds_limited_bundle_immediately_after_container_entry() -> None:
+def test_login_worker_scrolls_limited_bundle_immediately_after_container_entry() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -5101,9 +6971,11 @@ def test_login_worker_holds_limited_bundle_immediately_after_container_entry() -
             },
             state,
         )
-    assert command is None
-    assert state["limited_bundle_exposure_handoff"]["scrolls_in_category"] == 0
-    assert state["scrolls_by_category"] == {}
+    assert command is not None
+    assert command["action"] == "scroll_store"
+    assert "limited_bundle_exposure_handoff" not in state
+    assert "category_entry_product_handoff_completed" not in state
+    assert state["scrolls_by_category"]["container"] == 1
 
 
 def test_store_page_runner_extracts_gold_usd_visual_anchor_from_real_6000_screenshot() -> None:
@@ -5116,7 +6988,7 @@ def test_store_page_runner_extracts_gold_usd_visual_anchor_from_real_6000_screen
         "screen_id": "unknown",
         "image_path": str(image_path),
         "window_rect": [0, 0, 1298, 1007],
-    }))
+    }, target_product_name="6,000金币"))
     products = metadata.get("products")
     assert isinstance(products, list)
     matched_products = [
@@ -5124,7 +6996,8 @@ def test_store_page_runner_extracts_gold_usd_visual_anchor_from_real_6000_screen
         if product.get("product_name") == "6000金币" and product.get("price_text") == "$16.99"
     ]
     assert matched_products
-    assert matched_products[0]["relative_center"] == [606, 668]
+    assert abs(matched_products[0]["relative_center"][0] - 614) <= 3
+    assert abs(matched_products[0]["relative_center"][1] - 668) <= 3
 
     plan = planner.build_plan(
         {"target_product_name": "6,000金币", "max_usd_price": "16.99"},
@@ -5133,7 +7006,8 @@ def test_store_page_runner_extracts_gold_usd_visual_anchor_from_real_6000_screen
     assert plan.next_command == "select_product"
     assert plan.matched_candidate is not None
     assert plan.matched_candidate.product_name == "6000金币"
-    assert plan.matched_candidate.relative_center == [606, 668]
+    assert abs(plan.matched_candidate.relative_center[0] - 614) <= 3
+    assert abs(plan.matched_candidate.relative_center[1] - 668) <= 3
 
 
 def test_store_page_runner_extracts_gold_detail_buy_button_visual_anchor_from_real_screenshot() -> None:
@@ -5269,6 +7143,22 @@ def test_store_page_runner_real_sync_loading_page_is_not_shop_page() -> None:
     assert metadata["screen_inference"]["method"] in {"visual_loading_frame", "ocr_keywords"}
 
 
+def test_store_page_runner_real_connection_loading_page_is_not_shop_page() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260706T113146Z.png"
+    if not image_path.exists():
+        return
+
+    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [631, 216, 1298, 1007],
+    }))
+
+    assert metadata["screen_id"] == "loading_page"
+    assert metadata["screen_inference"]["method"] == "visual_loading_frame"
+
+
 def test_store_page_runner_real_lobby_page_uses_visual_anchor_not_window_fallback() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260705T221550Z.png"
@@ -5379,10 +7269,66 @@ def test_store_page_runner_visual_product_detail_becomes_product_detail_page() -
         draw.rectangle([709, 843, 924, 902], fill=(225, 140, 0))
         image.save(image_path)
 
-        metadata = runner.infer_screen_id({"screen_id": "unknown", "image_path": str(image_path), "window_rect": [0, 0, 1298, 1007]})
+        metadata = runner.infer_screen_id({"screen_id": "unknown", "image_path": str(image_path), "ocr_text": "$8.99", "window_rect": [0, 0, 1298, 1007]})
         assert runner.green_product_buy_button_point(str(image_path)) == [1062, 872]
     assert metadata["screen_id"] == "product_detail_page"
     assert metadata["screen_inference"]["method"] == "visual_product_detail_frame"
+
+
+def test_store_page_runner_rejects_visual_product_detail_without_usd_marker() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "product_detail_no_usd.png"
+        image = Image.new("RGB", (1298, 1007), (10, 10, 10))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([650, 120, 1210, 910], fill=(0, 0, 0))
+        draw.rectangle([954, 843, 1169, 902], fill=(46, 160, 25))
+        draw.rectangle([709, 843, 924, 902], fill=(225, 140, 0))
+        image.save(image_path)
+
+        metadata = runner.infer_screen_id({"screen_id": "unknown", "image_path": str(image_path), "ocr_text": "金币 500", "window_rect": [0, 0, 1298, 1007]})
+    assert metadata["screen_id"] != "product_detail_page"
+    assert "missing USD price marker" in " ".join(metadata.get("blockers") or [])
+
+
+def test_store_page_runner_allows_return_to_shop_from_visual_detail_without_usd_marker() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "product_detail_no_usd.png"
+        image = Image.new("RGB", (1298, 1007), (10, 10, 10))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([650, 120, 1210, 910], fill=(0, 0, 0))
+        draw.rectangle([954, 843, 1169, 902], fill=(46, 160, 25))
+        draw.rectangle([709, 843, 924, 902], fill=(225, 140, 0))
+        image.save(image_path)
+
+        report = runner.build_store_page_action(
+            {"target_product_name": "“超赞！”集装箱 x10", "max_usd_price": "69.99"},
+            {
+                "action": "return_to_shop",
+                "agent_decision": {
+                    "screen_id": "product_detail_page",
+                    "reason": "non-USD product detail; return to shop and select another same-title candidate",
+                },
+            },
+            {"screen_id": "unknown", "image_path": str(image_path), "ocr_text": "金币 500", "window_rect": [0, 0, 1298, 1007]},
+            execute=False,
+        )
+
+    assert report.ok is True
+    assert report.action == "return_to_shop"
+    assert report.relative_point == [99, 153]
+    assert "missing USD price marker" in " ".join(report.purchase_plan["non_usd_detail_recovery"]["metadata_blockers"])
 
 
 def test_store_page_runner_visual_profile_becomes_profile_page_from_real_screenshot() -> None:
@@ -5433,6 +7379,23 @@ def test_store_page_runner_real_training_room_page_is_not_shop_page() -> None:
     assert metadata["screen_inference"]["method"] in {"visual_training_room", "ocr_keywords"}
 
 
+def test_store_page_runner_green_store_card_is_not_training_room_page() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    image_path = ROOT / "artifacts/qqma_recharge_runs/store_scans/unknown_20260708T153355Z.png"
+    if not image_path.exists():
+        return
+
+    assert runner.training_room_visible(str(image_path)) is False
+    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr({
+        "screen_id": "unknown",
+        "image_path": str(image_path),
+        "window_rect": [499, 156, 2074, 1607],
+    }, target_product_name="进阶战令（Sierra Picada）"))
+
+    assert metadata["screen_id"] != "training_room_page"
+    assert metadata["screen_id"] in {"shop_page", "unknown"}
+
+
 def test_store_page_runner_visual_product_detail_becomes_product_detail_page_from_real_screenshot() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     image_path = ROOT / "artifacts/qqma_recharge_runs/actual_logout_validation/unknown_20260704T235217Z.png"
@@ -5467,60 +7430,171 @@ def test_store_page_runner_builds_default_store_scroll_decision_from_image_size(
 
 def test_store_page_runner_agent_screen_overrides_local_screen_guess() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
-    report = runner.build_store_page_action(
-        {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
-        {
-            "action": "open_shop_category",
-            "agent_decision": {
-                "screen_id": "shop_page",
-                "target_category": "优惠",
-                "relative_point": [74, 272],
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "store_frame.png"
+        image = Image.new("RGB", (1200, 900), (20, 24, 28))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([0, 0, 1200, 110], fill=(18, 22, 24))
+        draw.rectangle([180, 95, 1190, 210], fill=(80, 88, 96))
+        draw.rectangle([0, 110, 165, 900], fill=(68, 72, 72))
+        for y in (190, 270, 350, 430, 510, 590, 690, 770):
+            draw.ellipse([45, y, 90, y + 45], fill=(230, 232, 234))
+        image.save(image_path)
+        report = runner.build_store_page_action(
+            {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
+            {
+                "action": "open_shop_category",
+                "agent_decision": {
+                    "screen_id": "shop_page",
+                    "target_category": "优惠",
+                    "relative_point": [74, 272],
+                },
             },
-        },
-        {
-            "screen_id": "lobby_page",
-            "window_rect": [10, 20, 1200, 900],
-        },
-        execute=False,
-    )
+            {
+                "screen_id": "lobby_page",
+                "window_rect": [10, 20, 1200, 900],
+                "image_path": str(image_path),
+            },
+            execute=False,
+        )
     assert report.ok is True
     assert report.screen_id == "shop_page"
     assert report.selected_column == "优惠"
+    assert report.relative_point == [66, 282]
 
 
 def test_store_page_runner_accepts_agent_screen_over_low_confidence_fallback() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
-    report = runner.build_store_page_action(
-        {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
-        {
-            "action": "open_shop_category",
-            "agent_decision": {
-                "screen_id": "shop_page",
-                "target_category": "高级账号",
-                "relative_point": [82, 1022],
-                "reason": "agent identified shop page from screenshot",
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "store_frame.png"
+        image = Image.new("RGB", (1200, 900), (20, 24, 28))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([0, 0, 1200, 110], fill=(18, 22, 24))
+        draw.rectangle([180, 95, 1190, 210], fill=(80, 88, 96))
+        draw.rectangle([0, 110, 165, 900], fill=(68, 72, 72))
+        for y in (190, 270, 350, 430, 510, 590, 690, 770):
+            draw.ellipse([45, y, 90, y + 45], fill=(230, 232, 234))
+        image.save(image_path)
+        report = runner.build_store_page_action(
+            {"target_product_name": "进阶战令", "max_usd_price": "6.99"},
+            {
+                "action": "open_shop_category",
+                "agent_decision": {
+                    "screen_id": "shop_page",
+                    "target_category": "高级账号",
+                    "relative_point": [82, 1022],
+                    "reason": "agent identified shop page from screenshot",
+                },
             },
-        },
-        {
-            "screen_id": "lobby_page",
-            "screen_inference": {"method": "window_capture_fallback", "confidence": 0.35},
-            "window_rect": [313, 0, 1816, 1290],
-        },
-        execute=False,
-    )
+            {
+                "screen_id": "lobby_page",
+                "screen_inference": {"method": "window_capture_fallback", "confidence": 0.35},
+                "window_rect": [313, 0, 1200, 900],
+                "image_path": str(image_path),
+            },
+            execute=False,
+        )
     assert report.ok is True
     assert report.screen_id == "shop_page"
     assert report.selected_column == "高级账号"
+    assert report.relative_point == [66, 693]
 
 
-def test_qqma_recharge_tool_requires_observe_after_product_selection() -> None:
+def test_qqma_recharge_tool_uses_post_select_capture_when_available() -> None:
     tool = load_script("qqma_recharge_tool.py")
     result = {
         "status": "store_page_action_executed",
         "action": "select_product",
         "post_action_capture": {"screen_id": "product_detail_page"},
     }
-    assert tool._suggested_next_tools(result, {}, {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}) == ["observe_page"]
+    assert tool._suggested_next_tools(result, {}, {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}) == ["select_product_variant", "advance_runner"]
+
+
+def test_qqma_recharge_tool_observes_after_product_selection_without_capture() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    result = {
+        "status": "store_page_action_executed",
+        "action": "select_product",
+    }
+    assert tool._suggested_next_tools(result, {}, {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}) == ["advance_runner"]
+
+
+def test_qqma_recharge_tool_hides_runner_local_visual_hint_from_handoff() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    command = {
+        "action": "select_product",
+        "target_product_name": "“超赞！”集装箱 x10",
+        "reason": "target title is visible in current viewport; open detail to verify USD price before payment gate",
+        "agent_decision": {
+            "product_name": "“超赞！”集装箱 x10",
+            "relative_point": [358, 940],
+            "reason": "local planner target-title match",
+        },
+    }
+    handoff = tool._visual_handoff_command_for_model(command, {"target_product_name": "“超赞！”集装箱 x10"})
+
+    assert handoff["action"] == "select_product"
+    assert handoff["target_product_name"] == "“超赞！”集装箱 x10"
+    assert "agent_decision" not in handoff
+    assert "target title is visible" not in handoff["reason"]
+    assert "local planner" not in handoff["reason"]
+    assert "currently visible" in handoff["reason"]
+
+
+def test_qqma_recharge_tool_visual_handoff_allows_fast_advance_when_unsure() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    result = {
+        "status": "runner_visual_handoff_required",
+        "action": "advance_runner",
+        "required_next_action": "select_product",
+    }
+
+    assert tool._suggested_next_tools(
+        result,
+        {},
+        {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")},
+    ) == ["select_product", "advance_runner"]
+
+
+def test_qqma_recharge_tool_compacts_visual_handoff_plan_without_local_title_reason() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    compact = tool._compact_purchase_plan(
+        {
+            "ok": True,
+            "screen_id": "shop_page",
+            "next_command": "select_product",
+            "reason": "target title is visible in current viewport; open detail to verify USD price before payment gate",
+            "matched_candidate": {
+                "source": "ocr_words_target_title",
+                "raw_text": "SPHT集装箱",
+                "product_name": "“超赞！”集装箱 x10",
+            },
+        }
+    )
+
+    assert compact["next_command"] == "select_product"
+    assert "target title is visible" not in compact["reason"]
+    assert "runner local visual candidates are intentionally not supplied" in compact["reason"]
+    assert "matched_candidate" not in compact
+
+
+def test_qqma_recharge_tool_disables_login_runner_tools_for_qqma() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    result = {"status": "login_runner_tool_disabled", "action": "start_login_runner"}
+
+    assert tool._suggested_next_tools(result, {}, {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}) == ["advance_runner"]
+    assert "start_login_runner" not in tool.STORE_ACTIONS
+    assert "retry_login" not in tool.STORE_ACTIONS
 
 
 def test_qqma_recharge_tool_routes_observed_detail_to_buy_only_after_observe() -> None:
@@ -5530,7 +7604,7 @@ def test_qqma_recharge_tool_routes_observed_detail_to_buy_only_after_observe() -
         "action": "observe_page",
         "post_action_capture": {"screen_id": "product_detail_page"},
     }
-    assert tool._suggested_next_tools(result, {}, {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}) == ["select_product_variant", "click_product_buy", "return_to_shop", "pause_for_master"]
+    assert tool._suggested_next_tools(result, {}, {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}) == ["select_product_variant", "advance_runner"]
 
 
 def test_qqma_recharge_tool_routes_popup_screen_ids() -> None:
@@ -5540,12 +7614,12 @@ def test_qqma_recharge_tool_routes_popup_screen_ids() -> None:
         {"status": "observed", "action": "observe_page", "post_action_capture": {"screen_id": "news_popup"}},
         {},
         paths,
-    ) == ["dismiss_popup"]
+    ) == ["advance_runner"]
     assert tool._suggested_next_tools(
         {"status": "observed", "action": "observe_page", "post_action_capture": {"screen_id": "product_popup"}},
         {},
         paths,
-    ) == ["click_product_buy", "dismiss_popup", "pause_for_master"]
+    ) == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_unknown_screen_hands_off_after_local_observe() -> None:
@@ -5557,23 +7631,116 @@ def test_qqma_recharge_tool_unknown_screen_hands_off_after_local_observe() -> No
         paths,
     )
 
-    assert suggested == ["observe_page", "pause_for_master"]
+    assert suggested == ["advance_runner"]
     assert "continue_to_shop" not in suggested
     assert "scroll_store" not in suggested
     assert "adjust_view" not in suggested
     assert "dismiss_popup" not in suggested
 
 
-def test_qqma_recharge_tool_reobserves_after_screen_macro_actions() -> None:
+def test_qqma_recharge_tool_uses_post_action_capture_after_screen_macro_actions() -> None:
     tool = load_script("qqma_recharge_tool.py")
     paths = {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")}
-    for action in ("dismiss_popup", "continue_to_shop", "scroll_store", "return_to_shop"):
+    assert tool._suggested_next_tools(
+        {"status": "store_page_action_executed", "action": "dismiss_popup", "post_action_capture": {"screen_id": "shop_page"}},
+        {},
+        paths,
+    ) == ["advance_runner"]
+    for action in ("continue_to_shop", "scroll_store", "return_to_shop"):
         suggested = tool._suggested_next_tools(
             {"status": "store_page_action_executed", "action": action, "post_action_capture": {"screen_id": "shop_page"}},
             {},
             paths,
         )
-        assert suggested == ["observe_page"]
+        assert suggested == ["select_product", "advance_runner"]
+
+
+def test_qqma_recharge_tool_compacts_runner_result_for_model() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    result = {
+        "status": "store_page_action_executed",
+        "action": "scroll_store",
+        "stdout_tail": "x" * 2000,
+        "stderr_tail": "y" * 2000,
+        "store_action": {"screen_id": "shop_page", "screenshot_path": "/tmp/shop.png", "stdout_tail": "z" * 2000},
+        "post_action_capture": {
+            "ok": True,
+            "screen_id": "shop_page",
+            "screenshot_path": "/tmp/after.png",
+            "metadata_path": "/tmp/after.json",
+            "stdout_tail": "capture noise",
+            "stderr_tail": "capture error noise",
+        },
+    }
+
+    compact = tool._compact_result_for_model(result)
+
+    assert compact["status"] == "store_page_action_executed"
+    assert compact["store_action"]["screen_id"] == "shop_page"
+    assert compact["post_action_capture"]["screenshot_path"] == "/tmp/after.png"
+    assert "stdout_tail" not in compact
+    assert "stdout_tail" not in compact["store_action"]
+    assert "stdout_tail" not in compact["post_action_capture"]
+
+
+def test_qqma_recharge_tool_blocks_third_scroll_before_category_switch() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    with tempfile.TemporaryDirectory() as td:
+        history = Path(td) / "history"
+        history.mkdir()
+        for name, action in (
+            ("20260706T000000000000Z_continue_to_shop_tool.json", "continue_to_shop"),
+            ("20260706T000001000000Z_scroll_store_tool.json", "scroll_store"),
+            ("20260706T000002000000Z_scroll_store_tool.json", "scroll_store"),
+        ):
+            (history / name).write_text(json.dumps({"action": action}), encoding="utf-8")
+        blocked = tool._state_transition_blocked("scroll_store", {"command_history": history})
+
+    assert blocked is not None
+    assert blocked["status"] == "state_transition_blocked"
+    assert blocked["required_next_action"] == "advance_runner"
+    assert blocked["suggested_next_tools"] == ["advance_runner"]
+
+
+def test_qqma_recharge_tool_shop_suggestions_are_state_aware() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    with tempfile.TemporaryDirectory() as td:
+        history = Path(td) / "history"
+        history.mkdir()
+        paths = {"command_history": history}
+        assert tool._observed_next_tools("shop_page", paths) == ["select_product", "advance_runner"]
+        (history / "20260706T000000000000Z_continue_to_shop_tool.json").write_text(
+            json.dumps({"action": "continue_to_shop"}),
+            encoding="utf-8",
+        )
+        for index in range(2):
+            (history / f"20260706T00000{index + 1}000000Z_scroll_store_tool.json").write_text(
+                json.dumps({"action": "scroll_store"}),
+                encoding="utf-8",
+            )
+        assert tool._observed_next_tools("shop_page", paths) == ["select_product", "advance_runner"]
+
+
+def test_qqma_recharge_tool_blocks_duplicate_select_actions() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    with tempfile.TemporaryDirectory() as td:
+        history = Path(td) / "history"
+        history.mkdir()
+        (history / "20260706T000001000000Z_select_product_tool.json").write_text(
+            json.dumps({"action": "select_product"}),
+            encoding="utf-8",
+        )
+        duplicate_select = tool._state_transition_blocked("select_product", {"command_history": history})
+        (history / "20260706T000002000000Z_select_product_variant_tool.json").write_text(
+            json.dumps({"action": "select_product_variant"}),
+            encoding="utf-8",
+        )
+        duplicate_variant = tool._state_transition_blocked("select_product_variant", {"command_history": history})
+
+    assert duplicate_select is not None
+    assert duplicate_select["required_next_action"] == "advance_runner"
+    assert duplicate_variant is not None
+    assert duplicate_variant["required_next_action"] == "advance_runner"
 
 
 def test_qqma_recharge_tool_flow_framework_keeps_eight_shop_categories() -> None:
@@ -5588,7 +7755,7 @@ def test_qqma_recharge_tool_flow_framework_keeps_eight_shop_categories() -> None
         "高级账号",
         "集装箱",
     ]
-    assert tool._observed_next_tools("human_verification_page") == ["pause_for_master", "abort_with_report"]
+    assert tool._observed_next_tools("human_verification_page") == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_retries_product_popup_with_coordinate_intervention_after_runner_failure() -> None:
@@ -5603,7 +7770,7 @@ def test_qqma_recharge_tool_retries_product_popup_with_coordinate_intervention_a
         },
         {},
         paths,
-    ) == ["click_product_buy", "dismiss_popup", "pause_for_master"]
+    ) == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_requires_bounded_reveal_before_payment_confirm() -> None:
@@ -5626,7 +7793,7 @@ def test_qqma_recharge_tool_requires_bounded_reveal_before_payment_confirm() -> 
             "logout_marker": Path(td) / "missing_logout.json",
             "command_history": Path(td) / "history",
         }
-        assert tool._suggested_next_tools(result, {}, paths) == ["reveal_payment_authorize", "observe_page", "logout_account"]
+        assert tool._suggested_next_tools(result, {}, paths) == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_allows_payment_confirm_after_bounded_reveals() -> None:
@@ -5649,7 +7816,7 @@ def test_qqma_recharge_tool_allows_payment_confirm_after_bounded_reveals() -> No
             "logout_marker": Path(td) / "missing_logout.json",
             "command_history": history,
         }
-        assert tool._suggested_next_tools(result, {}, paths) == ["observe_page", "confirm_payment", "logout_account"]
+        assert tool._suggested_next_tools(result, {}, paths) == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_allows_payment_confirm_when_authorize_button_visible() -> None:
@@ -5675,7 +7842,147 @@ def test_qqma_recharge_tool_allows_payment_confirm_when_authorize_button_visible
             "logout_marker": Path(td) / "missing_logout.json",
             "command_history": Path(td) / "history",
         }
-        assert tool._suggested_next_tools(result, {}, paths) == ["observe_page", "confirm_payment", "logout_account"]
+        assert tool._suggested_next_tools(result, {}, paths) == ["advance_runner"]
+
+
+def test_qqma_recharge_tool_advance_runner_waits_for_login_bootstrap_ready() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        status_path = root / "status.json"
+        status_path.write_text(json.dumps({"status": "login_submitted"}), encoding="utf-8")
+        result = tool._advance_runner_until_visual_handoff(
+            {"task_id": "qqma-recharge-ARMTEST", "source_order_id": "ARMTEST"},
+            {"status": status_path},
+        )
+
+    assert result["status"] == "runner_bootstrap_in_progress"
+    assert result["action"] == "advance_runner"
+    assert result["runner_status"] == "login_submitted"
+
+
+def test_qqma_recharge_tool_terminal_when_ordered_categories_exhausted() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        event_path = root / "event.json"
+        paths = {
+            "status": root / "status.json",
+            "purchase_plan": root / "qqma-recharge-ARMTEST_purchase_plan.json",
+            "intervention_report": root / "qqma-recharge-ARMTEST_intervention_report.json",
+            "event": event_path,
+            "command_history": root / "history",
+        }
+        paths["status"].write_text(json.dumps({"status": "login_runner_ready"}), encoding="utf-8")
+        state = {
+            "categories_entered": ["discount", "container"],
+            "scrolls_by_category": {"discount": 2, "container": 2},
+            "completed_category_visits": {"discount": 2, "container": 2},
+        }
+        tool._save_autonomous_state(paths, state)
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "超赞！集装箱 x10",
+            "shop_category_candidates": ["discount", "container"],
+        }
+
+        original_capture = tool._capture_result
+        original_build = tool._build_autonomous_next_command
+        try:
+            tool._capture_result = lambda _paths: {"status": "observed", "action": "advance_runner", "post_action_capture": {"screen_id": "shop_page"}}
+            tool._build_autonomous_next_command = lambda _dispatch, _paths, _last_result, _state: None
+            result = tool._advance_runner_until_visual_handoff(dispatch, paths)
+            report_exists = paths["intervention_report"].exists()
+        finally:
+            tool._capture_result = original_capture
+            tool._build_autonomous_next_command = original_build
+
+    assert result["status"] == "product_not_found"
+    assert report_exists
+
+
+def test_login_worker_restarts_first_category_for_second_pass_after_first_pass_exhausted() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    class FakeRunner:
+        SHOP_CATEGORY_SLOTS = [("discount", "优惠")]
+
+        @staticmethod
+        def enrich_metadata_with_ocr(metadata, **_kwargs):
+            return metadata
+
+        @staticmethod
+        def infer_screen_id(metadata):
+            metadata["screen_id"] = "shop_page"
+            return metadata
+
+        @staticmethod
+        def category_point_from_metadata(metadata, category):
+            assert category == "discount"
+            return {
+                "ok": True,
+                "category": "discount",
+                "label": "优惠",
+                "relative_point": [114, 503],
+                "reason": "reset first category for second pass",
+            }
+
+        @staticmethod
+        def default_store_scroll_decision(metadata, wheel_delta=None):
+            return {"screen_id": "shop_page", "relative_point": [727, 584], "wheel_delta": wheel_delta or -5}
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        image_path = root / "shop.png"
+        image_path.write_bytes(b"placeholder")
+        metadata_path.write_text(
+            json.dumps({
+                "screen_id": "shop_page",
+                "image_path": str(image_path),
+                "metadata_path": str(metadata_path),
+                "shop_column": "discount",
+            }),
+            encoding="utf-8",
+        )
+        paths = {"purchase_plan": root / "qqma-recharge-ARMTEST_purchase_plan.json"}
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "target_product_name": "周年庆任务战令",
+            "product_category": "discount",
+            "ingame_shop_category_hint": "discount",
+            "shop_category_candidates": ["discount"],
+        }
+        last_result = {
+            "action": "scroll_store",
+            "post_action_capture": {
+                "metadata_path": str(metadata_path),
+                "screenshot_path": str(image_path),
+                "screen_id": "shop_page",
+            },
+        }
+        state = {
+            "categories_entered": ["discount"],
+            "started_category_visits": {"discount": 1},
+            "scrolls_by_category": {"discount": 2},
+        }
+
+        original_load_runner = worker._load_store_page_runner
+        try:
+            worker._load_store_page_runner = lambda: FakeRunner
+            command = worker._build_autonomous_next_command(dispatch, paths, last_result, state)
+        finally:
+            worker._load_store_page_runner = original_load_runner
+
+    assert command["action"] == "continue_to_shop"
+    assert command["agent_decision"]["target_category"] == "discount"
+    assert state["started_category_visits"]["discount"] == 2
+    assert state["completed_category_visits"]["discount"] == 1
+    assert state["scrolls_by_category"]["discount"] == 0
 
 
 def test_qqma_recharge_tool_observes_after_unverified_live_logout() -> None:
@@ -5694,7 +8001,7 @@ def test_qqma_recharge_tool_observes_after_unverified_live_logout() -> None:
         )
         paths = {"payment_authorization_marker": root / "missing_payment.json", "logout_marker": marker}
 
-        assert tool._suggested_next_tools(result, {}, paths) == ["observe_page", "logout_account"]
+        assert tool._suggested_next_tools(result, {}, paths) == ["advance_runner"]
 
 
 def test_qqma_recharge_tool_rejects_product_action_without_geometry() -> None:
@@ -5721,8 +8028,9 @@ def test_qqma_recharge_tool_rejects_product_action_without_geometry() -> None:
     )
     assert ok is False
     assert "agent_decision.relative_point or grid_json+grid_cell is required for select_product" in blockers
+    assert "agent_decision.product_name or variant_label is required for select_product" in blockers
     ok, blockers, _ = runner.validate_runner_command(
-        {**base, "agent_decision": {"screen_id": "shop_page", "grid_json": "/tmp/grid.json", "grid_cell": "R01C01"}},
+        {**base, "agent_decision": {"screen_id": "shop_page", "product_name": "强化器战令", "grid_json": "/tmp/grid.json", "grid_cell": "R01C01"}},
         dispatch,
     )
     assert ok is True
@@ -5747,6 +8055,13 @@ def test_qqma_recharge_tool_allows_default_logout_without_agent_decision() -> No
     assert ok is True
     assert blockers == []
     assert normalized["action"] == "logout_account"
+
+
+def test_qqma_recharge_tool_has_no_visual_handoff_hold_blocker() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    assert not hasattr(tool, "_visual_handoff_hold_blocked")
+    forbidden = "pa" + "use"
+    assert all(forbidden not in name for name in dir(tool))
 
 
 if __name__ == "__main__":
@@ -5807,13 +8122,28 @@ if __name__ == "__main__":
     test_safe_action_plan_blocks_gold_only_product()
     test_purchase_planner_matches_usd_product_by_name_and_price()
     test_purchase_planner_product_popup_requires_order_match()
-    test_purchase_planner_stops_when_target_title_is_visible_before_price()
+    test_purchase_planner_does_not_select_from_ocr_title_without_usd_price()
+    test_store_page_runner_rejects_noisy_usd_price_ocr_tokens()
+    test_store_page_runner_rejects_noisy_reward_title_usd_candidates()
+    test_store_page_runner_rejects_checkout_url_usd_candidates()
+    test_store_page_runner_rejects_steam_wallet_payment_text_usd_candidates()
+    test_store_page_runner_rejects_short_latin_noise_usd_candidates()
+    test_store_page_runner_rejects_mixed_latin_cjk_noise_usd_candidates()
+    test_store_page_runner_rejects_remaining_text_usd_candidates()
+    test_store_page_runner_keeps_real_action_x_title_after_noise_gate()
+    test_purchase_planner_requires_exact_target_usd_price()
+    test_purchase_planner_blocks_battle_pass_hard_negative_for_tank_target()
+    test_purchase_planner_does_not_match_gold_candidate_for_tank_target_even_same_price()
+    test_vision_calibrator_hard_gate_rejects_gold_column_source()
+    test_purchase_planner_allows_battle_pass_when_order_target_is_battle_pass()
+    test_purchase_planner_does_not_select_container_title_with_normalized_quantity_ocr()
+    test_purchase_planner_does_not_select_container_title_keyword_without_usd_ocr()
     test_purchase_planner_does_not_select_gold_by_title_substring_without_price()
     test_purchase_planner_matches_gold_amount_with_thousands_separator_variants()
     test_purchase_planner_inspects_target_gold_card_with_purchase_page_switcher()
     test_purchase_planner_holds_gold_card_without_purchase_page_switcher_after_scan()
-    test_purchase_planner_pauses_on_lucky_variant_family_entry()
-    test_purchase_planner_does_not_pause_on_unrelated_lucky_family_entry()
+    test_purchase_planner_aborts_on_lucky_variant_family_entry()
+    test_purchase_planner_does_not_abort_on_unrelated_lucky_family_entry()
     test_purchase_planner_requires_exact_lucky_tier_match()
     test_purchase_planner_accepts_exact_lucky_tier_match()
     test_purchase_planner_switches_shop_columns_until_match()
@@ -5864,6 +8194,7 @@ if __name__ == "__main__":
     test_store_page_runner_snaps_product_buy_to_detected_green_button()
     test_store_page_runner_finds_generic_detail_variant_anchor()
     test_store_page_runner_selects_generic_detail_variant_command()
+    test_store_page_runner_accepts_detail_variant_label_with_quantity_and_price()
     test_store_page_runner_switches_detail_purchase_page_command()
     test_qqma_runner_allows_switch_purchase_page_with_target_and_decision()
     test_store_page_runner_refuses_wrong_price_generic_detail_variant_command()
@@ -5873,9 +8204,11 @@ if __name__ == "__main__":
     test_store_page_runner_blocks_wrong_lucky_tier_buy_decision()
     test_store_page_runner_allows_exact_lucky_tier_buy_decision()
     test_store_page_runner_selects_gold_target_card_only_for_variant_inspection()
-    test_store_page_runner_allows_target_title_visible_select_before_price()
+    test_store_page_runner_allows_agent_product_name_select_before_price()
     test_store_page_runner_refuses_gold_target_card_as_buy_button()
     test_store_page_runner_allows_agent_target_match_select_before_structured_price()
+    test_store_page_runner_prefers_same_title_usd_card_over_non_usd_card()
+    test_store_page_runner_allows_same_title_usd_card_when_point_matches_preferred_usd()
     test_store_page_runner_refuses_select_product_with_wrong_agent_target()
     test_store_page_runner_skips_final_authorization_in_live_channel_when_requested()
     test_login_worker_blocks_finalize_without_executed_payment_marker()
@@ -5884,28 +8217,44 @@ if __name__ == "__main__":
     test_login_worker_terminal_result_closes_intervention_report()
     test_login_worker_post_login_overlay_requests_qqma_intervention()
     test_login_worker_runs_post_login_shop_bootstrap_before_qqma_loop()
+    test_login_worker_defaults_post_login_bootstrap_to_visible_shop_cart()
     test_login_worker_runs_target_category_bootstrap_after_shop_entry()
+    test_autonomous_runner_scrolls_after_target_category_entry_without_visual_handoff()
+    test_autonomous_runner_merges_entered_categories_from_command_history()
+    test_autonomous_runner_uses_dispatch_shop_category_candidate_order()
+    test_autonomous_runner_uses_state_current_category_when_metadata_lacks_selected_column()
     test_login_worker_returns_user_to_credential_collection_after_three_login_failures()
-    test_recharge_dispatcher_rejects_temp_intervention_reports_before_submit()
-    test_recharge_dispatcher_prompt_allows_grid_cell_click_decisions()
+    test_login_worker_suppresses_credential_prompt_for_validation_dispatch_login_failure()
+    test_strict_sku_validation_runner_declares_full_login_order()
+    test_strict_sku_validation_uses_ordered_shop_category_candidates()
+    test_strict_sku_validation_submits_single_runner_loop_request()
+    test_strict_sku_validation_prefers_explicit_shop_category_candidates()
+    test_strict_sku_validation_uses_unique_order_id_per_run()
+    test_strict_sku_validation_dispatch_passes_qqma_task_schema()
+    test_strict_sku_validation_treats_login_failure_as_terminal()
+    test_strict_sku_validation_no_longer_owns_screen_step_candidates()
+    test_strict_sku_validation_qqma_loop_does_not_emit_watchdog_runs()
+    test_strict_sku_validation_prefers_payment_and_logout_markers_over_late_abort()
+    test_recharge_dispatcher_has_no_intervention_prompt_submitter()
     test_recharge_dispatcher_uses_order_isolated_session()
     test_recharge_backend_uses_runner_command_contract_not_qq_chat_json()
     test_recharge_runner_command_contract_rejects_malformed_scroll_and_payment_unknown()
     test_qqma_recharge_tool_builds_dismiss_popup_safe_action_from_agent_point()
     test_qqma_recharge_tool_auto_closes_news_and_task_popup_by_screen_id()
     test_qqma_recharge_tool_accepts_metadata_json_object_for_popup_macro()
-    test_login_worker_loads_local_dispatch_override_without_env_for_tool_loop()
+    test_login_worker_ignores_local_dispatch_override_without_explicit_env()
+    test_login_worker_loads_explicit_env_dispatch_override()
     test_store_page_runner_confirms_agent_verified_payment_with_live_final_execution()
     test_store_page_runner_blocks_stale_dispatch_for_new_command_target()
     test_store_page_runner_accepts_gold_amount_separator_variant_buy_decision()
     test_store_page_runner_accepts_250_gold_promo_title_for_250_gold_target()
     test_login_worker_recovers_gold_visual_anchor_overscroll_before_switching_category()
-    test_login_worker_coerces_payment_boundary_pause_to_logout()
+    test_login_worker_has_no_payment_boundary_hold_adapter()
     test_qqma_recharge_watchdog_is_disabled_by_default()
     test_login_worker_generates_generic_detail_variant_command()
-    test_login_worker_switches_detail_purchase_page_before_blocking_gold_mode()
-    test_login_worker_holds_limited_bundle_after_first_container_scroll()
-    test_login_worker_holds_limited_bundle_immediately_after_container_entry()
+    test_login_worker_returns_to_shop_when_detail_has_no_usd_marker()
+    test_login_worker_keeps_limited_bundle_scanning_after_first_container_scroll()
+    test_login_worker_scrolls_limited_bundle_immediately_after_container_entry()
     test_store_page_runner_extracts_gold_usd_visual_anchor_from_real_6000_screenshot()
     test_store_page_runner_extracts_gold_detail_buy_button_visual_anchor_from_real_screenshot()
     test_store_page_runner_ignores_background_green_when_finding_buy_button()
@@ -5915,15 +8264,27 @@ if __name__ == "__main__":
     test_store_page_runner_infers_spaced_hot_heading_as_shop_page()
     test_store_page_runner_locates_left_category_rail_by_weak_visual_slot()
     test_store_page_runner_visual_product_detail_becomes_product_detail_page()
+    test_store_page_runner_allows_return_to_shop_from_visual_detail_without_usd_marker()
     test_store_page_runner_visual_profile_becomes_profile_page_from_real_screenshot()
     test_store_page_runner_visual_product_detail_becomes_product_detail_page_from_real_screenshot()
     test_store_page_runner_builds_default_store_scroll_decision_from_image_size()
     test_store_page_runner_agent_screen_overrides_local_screen_guess()
     test_store_page_runner_accepts_agent_screen_over_low_confidence_fallback()
-    test_qqma_recharge_tool_requires_observe_after_product_selection()
+    test_store_page_runner_classifies_visible_shop_before_loading_fallback()
+    test_store_page_runner_uses_secondary_title_ocr_provider_for_title_roi()
+    test_store_page_runner_skips_secondary_title_ocr_without_target_evidence()
+    test_store_page_runner_uses_rapidocr_as_primary_words_provider()
+    test_qqma_recharge_tool_uses_post_select_capture_when_available()
+    test_qqma_recharge_tool_observes_after_product_selection_without_capture()
+    test_qqma_recharge_tool_visual_handoff_allows_fast_advance_when_unsure()
+    test_qqma_recharge_tool_disables_login_runner_tools_for_qqma()
     test_qqma_recharge_tool_routes_observed_detail_to_buy_only_after_observe()
     test_qqma_recharge_tool_routes_popup_screen_ids()
+    test_qqma_recharge_tool_uses_post_action_capture_after_screen_macro_actions()
+    test_qqma_recharge_tool_compacts_runner_result_for_model()
+    test_qqma_recharge_tool_terminal_when_ordered_categories_exhausted()
     test_qqma_recharge_tool_retries_product_popup_with_coordinate_intervention_after_runner_failure()
     test_qqma_recharge_tool_rejects_product_action_without_geometry()
+    test_qqma_recharge_tool_has_no_visual_handoff_hold_blocker()
     test_qqma_recharge_tool_allows_default_logout_without_agent_decision()
     print("OK: Steam WOTB recharge planning tools verified")

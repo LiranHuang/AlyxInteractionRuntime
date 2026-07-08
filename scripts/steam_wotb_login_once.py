@@ -1321,6 +1321,15 @@ def has_top_left_close_x(image) -> bool:
     return False
 
 
+def looks_like_login_form_shell(image) -> bool:
+    try:
+        button = detect_login_button(image)
+        fields = detect_dark_input_boxes(image)
+    except Exception:
+        return False
+    return button is not None and len(fields) >= 2
+
+
 def press_ctrl_a() -> None:
     import win32api
     import win32con
@@ -1337,6 +1346,14 @@ def press_tab() -> None:
 
     win32api.keybd_event(win32con.VK_TAB, 0, 0, 0)
     win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def press_enter() -> None:
+    import win32api
+    import win32con
+
+    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
+    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
 def press_backspace(repeat: int = 1, *, delay_seconds: float = DEFAULT_KEY_DELAY_SECONDS) -> None:
@@ -1653,7 +1670,7 @@ def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple
                 return hwnd, image, controls
             except Exception as detect_exc:
                 last_error = str(detect_exc)
-                if has_top_left_close_x(image):
+                if has_top_left_close_x(image) and not looks_like_login_form_shell(image):
                     return hwnd, image, None
             if time.perf_counter() >= deadline:
                 raise RuntimeError(f"login controls not ready within {timeout_seconds:.1f}s: {last_error}")
@@ -1661,7 +1678,9 @@ def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple
         except Exception as exc:
             last_error = str(exc)
             try:
-                if "image" in locals() and (has_top_right_green_shop_cart(image) or has_top_left_close_x(image)):
+                if "image" in locals() and has_top_right_green_shop_cart(image):
+                    return hwnd, image, None
+                if "image" in locals() and has_top_left_close_x(image) and not looks_like_login_form_shell(image):
                     return hwnd, image, None
             except Exception:
                 pass
@@ -1836,8 +1855,17 @@ def main() -> int:
     login_form_exited = None
     if args.wait_login_exit_timeout > 0:
         step = time.perf_counter()
-        login_form_exited = wait_for_login_form_exit(hwnd, args.wait_login_exit_timeout)
-        timing.mark("wait_login_form_exit", step)
+        initial_wait = min(5.0, args.wait_login_exit_timeout)
+        login_form_exited = wait_for_login_form_exit(hwnd, initial_wait)
+        timing.mark("wait_login_form_exit_initial", step)
+        remaining_wait = max(0.0, args.wait_login_exit_timeout - initial_wait)
+        if login_form_exited is False and remaining_wait > 0:
+            step = time.perf_counter()
+            press_enter()
+            timing.mark("submit_enter_fallback", step)
+            step = time.perf_counter()
+            login_form_exited = wait_for_login_form_exit(hwnd, remaining_wait)
+            timing.mark("wait_login_form_exit_after_enter", step)
         if login_form_exited is False:
             write_agent_review_packet(
                 args.agent_review_output,

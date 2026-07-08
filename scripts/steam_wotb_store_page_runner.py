@@ -10,14 +10,15 @@ state alone.
 from __future__ import annotations
 
 import argparse
-import csv
+import difflib
 import importlib.util
 import json
+import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -29,6 +30,18 @@ try:
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from steam_wotb_window_placement import ensure_window_on_target_monitor
+
+try:
+    from qq_agent_service.app.qqma_recharge_post_action import (
+        POST_ACTION_STABILIZE_SECONDS,
+        wait_post_action_stabilize,
+    )
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from qq_agent_service.app.qqma_recharge_post_action import (
+        POST_ACTION_STABILIZE_SECONDS,
+        wait_post_action_stabilize,
+    )
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +60,9 @@ STEAM_CHECKOUT_ESCAPE_ANCHOR_RATIO = (0.500, 0.500)
 STEAM_POST_CANCEL_EXIT_TIMEOUT_SECONDS = 4.0
 STEAM_POST_CANCEL_EXIT_POLL_SECONDS = 0.5
 STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS = 5.0
-POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = 2.0
+POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = POST_ACTION_STABILIZE_SECONDS
+POST_ACTION_OBSERVE_STABILIZE_SECONDS = POST_ACTION_STABILIZE_SECONDS
+DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS = 1.2
 POST_BUY_PAYMENT_REVEAL_POINT_RATIO = (0.50, 0.50)
 POST_STEAM_CLOSE_MIN_BACK_CLICKS = 2
 STEAM_CANCEL_DIALOG_APPEAR_DELAY_SECONDS = 0.85
@@ -100,6 +115,9 @@ SHOP_CATEGORY_ALIASES = {
     "containers": "container",
     "集装箱": "container",
 }
+SECONDARY_TITLE_OCR_PROVIDER_ENV = "WOTB_RECHARGE_SECONDARY_TITLE_OCR_PROVIDER"
+_SECONDARY_TITLE_OCR_ENGINE: Any | None = None
+_SECONDARY_TITLE_OCR_UNAVAILABLE: set[str] = set()
 LUCKY_VARIANT_RANKS = ("VIII", "VII", "VI", "V")
 UNICODE_ROMAN_MAP = str.maketrans({
     "Ⅴ": "V",
@@ -111,6 +129,49 @@ UNICODE_ROMAN_MAP = str.maketrans({
     "ⅶ": "VII",
     "ⅷ": "VIII",
 })
+STRICT_USD_PRICE_RE = re.compile(
+    r"(?<![\d.])(?:US\$|\$|USD\s+)\s*(\d{1,3}\.\d{2})(?![\d.])|(?<![\d.])(\d{1,3}\.\d{2})\s*(?:USD|美元)(?![\d.])",
+    re.I,
+)
+SHOP_TITLE_NOISE_TERMS = {
+    "保底",
+    "奖励",
+    "包含",
+    "可能",
+    "剩余",
+    "直下",
+    "下",
+    "可",
+    "能",
+    "reward",
+    "rewards",
+    "guaranteed",
+    "remaining",
+    "支付",
+    "付款",
+    "钱包",
+    "方式",
+    "payment",
+    "wallet",
+}
+SHOP_TITLE_FORBIDDEN_TERMS = {
+    "http",
+    "https",
+    "checkout",
+    "steampowered",
+    "approvetxn",
+    "returnurl",
+    "steam钱包",
+    "steam wallet",
+    "payment method",
+    "保底",
+    "奖励",
+    "剩余",
+    "remaining",
+    "支付",
+    "付款",
+    "钱包",
+}
 
 
 @dataclass
@@ -180,6 +241,8 @@ def local_artifact_path(value: str | None) -> Path | None:
     if not raw:
         return None
     normalized = raw.replace("\\", "/")
+    if platform.system().lower() == "windows":
+        return Path(raw)
     for prefix in ("//wsl.localhost/", "//wsl$/"):
         if not normalized.lower().startswith(prefix):
             continue
@@ -291,7 +354,9 @@ def top_right_shop_cart_entry_region(metadata: dict[str, Any], point: list[int] 
     if not size:
         return False
     width, height = size
-    return int(point[0]) >= round(width * 0.92) and int(point[1]) <= round(height * 0.12)
+    x = int(point[0])
+    y = int(point[1])
+    return 0 <= x <= width and 0 <= y <= height and x >= round(width * 0.92) and y <= round(height * 0.12)
 
 
 def normalize_lobby_shop_entry_point(action: str, metadata: dict[str, Any], relative_point: list[int] | None) -> list[int] | None:
@@ -299,9 +364,7 @@ def normalize_lobby_shop_entry_point(action: str, metadata: dict[str, Any], rela
         return relative_point
     if str(metadata.get("screen_id") or "") not in {"lobby_page", "profile_page"}:
         return relative_point
-    if top_right_shop_cart_entry_region(metadata, relative_point):
-        return relative_point
-    return top_right_shop_cart_entry_point(metadata) or relative_point
+    return top_right_shop_cart_entry_point(metadata)
 
 
 def has_left_category_rail(image_path: str | None) -> bool:
@@ -344,6 +407,8 @@ def looks_like_store_frame(image_path: str | None) -> bool:
 
         image = Image.open(image_path).convert("RGB")
         width, height = image.size
+        if not has_left_category_rail(image_path):
+            return False
         header = image.crop((0, 0, width, round(height * 0.12)))
         tab_band = image.crop((round(width * 0.18), round(height * 0.10), width, round(height * 0.22)))
         dark_header = 0
@@ -356,7 +421,7 @@ def looks_like_store_frame(image_path: str | None) -> bool:
                 gray_tabs += 1
         if dark_header > header.width * header.height * 0.45 and gray_tabs > tab_band.width * tab_band.height * 0.25:
             return True
-        return dark_header > header.width * header.height * 0.35 and has_left_category_rail(image_path)
+        return dark_header > header.width * header.height * 0.35
     except Exception:
         return False
 
@@ -431,11 +496,19 @@ def looks_like_product_detail_frame(image_path: str | None) -> bool:
                 bottom_bright += 1
         panel_area = right_panel.width * right_panel.height
         panel_dark = sum(1 for red, green, blue in right_panel.getdata() if red < 35 and green < 35 and blue < 35)
-        return (
+        if (
             panel_dark > panel_area * 0.55
             and bottom_dark > bottom_area * 0.45
             and bottom_green > bottom_area * 0.05
             and bottom_bright > bottom_area * 0.08
+        ):
+            return True
+        return (
+            panel_dark > panel_area * 0.60
+            and dark_panel > area * 0.75
+            and green_button > area * 0.04
+            and bottom_dark > bottom_area * 0.80
+            and (bottom_green > bottom_area * 0.008 or bottom_bright > bottom_area * 0.003)
         )
     except Exception:
         return False
@@ -523,6 +596,30 @@ def looks_like_loading_frame(image_path: str | None) -> bool:
         image = Image.open(image_path).convert("RGB")
         width, height = image.size
         if width < 500 or height < 400:
+            return False
+        emblem = image.crop((round(width * 0.47), round(height * 0.46), round(width * 0.53), round(height * 0.56)))
+        emblem_area = emblem.width * emblem.height
+        emblem_dark = 0
+        emblem_gold = 0
+        emblem_bright = 0
+        for red, green, blue in emblem.getdata():
+            if red < 35 and green < 35 and blue < 35:
+                emblem_dark += 1
+            if red > 150 and 80 < green < 185 and blue < 75:
+                emblem_gold += 1
+            if red + green + blue > 540:
+                emblem_bright += 1
+        if (
+            emblem_dark > emblem_area * 0.07
+            and emblem_dark < emblem_area * 0.25
+            and emblem_gold > emblem_area * 0.004
+            and emblem_gold < emblem_area * 0.05
+            and emblem_bright < emblem_area * 0.10
+            and not looks_like_steam_checkout_frame(image_path)
+            and not looks_like_product_detail_frame(image_path)
+        ):
+            return True
+        if looks_like_store_frame(image_path):
             return False
         center = image.crop((round(width * 0.38), round(height * 0.42), round(width * 0.62), round(height * 0.62)))
         body = image.crop((0, round(height * 0.12), width, round(height * 0.90)))
@@ -671,9 +768,11 @@ def detail_purchase_page_switch_point(image_path: str | None, direction: str = "
     if not size:
         return None
     width, height = size
+    buy_point = green_product_buy_button_point(image_path)
+    switch_y = buy_point[1] if isinstance(buy_point, list) and len(buy_point) == 2 else round(height * 0.892)
     if direction == "previous":
-        return [round(width * 0.165), round(height * 0.892)]
-    return [round(width * 0.457), round(height * 0.892)]
+        return [round(width * 0.165), switch_y]
+    return [round(width * 0.457), switch_y]
 
 
 def normalize_shop_category(value: object) -> str:
@@ -741,77 +840,187 @@ def candidate_relative_point(candidate: dict[str, Any] | None) -> list[int] | No
     return None
 
 
-def _ocr_words_with_pytesseract(image_path: str) -> list[dict[str, Any]]:
-    import pytesseract
-    from PIL import Image
+def _dedupe_ocr_words(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    deduped: list[dict[str, Any]] = []
+    for word in words:
+        text = _word_text(word)
+        if not text:
+            continue
+        center_x, center_y = _word_center(word)
+        replacement_index: int | None = None
+        for index, existing in enumerate(deduped):
+            if _word_text(existing) != text:
+                continue
+            existing_x, existing_y = _word_center(existing)
+            if abs(existing_x - center_x) <= 8 and abs(existing_y - center_y) <= 8:
+                replacement_index = index
+                break
+        if replacement_index is None:
+            deduped.append(word)
+            continue
+        existing_confidence = float(deduped[replacement_index].get("confidence") or -1)
+        confidence = float(word.get("confidence") or -1)
+        if confidence > existing_confidence:
+            deduped[replacement_index] = word
+    return deduped
 
-    data = pytesseract.image_to_data(Image.open(image_path), lang="chi_sim+eng", output_type=pytesseract.Output.DICT)
+
+def _secondary_title_ocr_provider_name() -> str:
+    return str(os.environ.get(SECONDARY_TITLE_OCR_PROVIDER_ENV) or "rapidocr").strip().lower()
+
+
+def _rapidocr_engine() -> Any | None:
+    global _SECONDARY_TITLE_OCR_ENGINE
+    provider = "rapidocr"
+    if provider in _SECONDARY_TITLE_OCR_UNAVAILABLE:
+        return None
+    if _SECONDARY_TITLE_OCR_ENGINE is not None:
+        return _SECONDARY_TITLE_OCR_ENGINE
+    try:
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore
+        except ModuleNotFoundError:
+            from rapidocr import RapidOCR  # type: ignore
+
+        _SECONDARY_TITLE_OCR_ENGINE = RapidOCR()
+    except Exception:
+        _SECONDARY_TITLE_OCR_UNAVAILABLE.add(provider)
+        return None
+    return _SECONDARY_TITLE_OCR_ENGINE
+
+
+def _rapidocr_rows(result: Any) -> list[Any]:
+    if result is None:
+        return []
+    if hasattr(result, "boxes") and hasattr(result, "txts"):
+        boxes = list(getattr(result, "boxes") or [])
+        txts = list(getattr(result, "txts") or [])
+        scores = list(getattr(result, "scores", []) or [])
+        return [[box, txts[index], scores[index] if index < len(scores) else -1] for index, box in enumerate(boxes)]
+    if isinstance(result, tuple) and result:
+        return _rapidocr_rows(result[0])
+    if isinstance(result, list):
+        return result
+    return []
+
+
+def _rapidocr_words_from_image(image_path: str | None, *, source: str) -> list[dict[str, Any]]:
+    if not image_path:
+        return []
+    engine = _rapidocr_engine()
+    if engine is None:
+        return []
+    try:
+        result = engine(str(image_path))
+    except Exception:
+        return []
     words: list[dict[str, Any]] = []
-    for index, text in enumerate(data.get("text") or []):
-        token = str(text or "").strip()
-        if not token:
+    for row in _rapidocr_rows(result):
+        try:
+            box, text, score = row[0], str(row[1] or "").strip(), float(row[2] if len(row) > 2 else -1)
+        except Exception:
+            continue
+        if not text:
             continue
         try:
-            confidence = float(data["conf"][index])
+            xs = [float(point[0]) for point in box]
+            ys = [float(point[1]) for point in box]
         except Exception:
-            confidence = -1.0
+            continue
+        left, top = min(xs), min(ys)
+        right, bottom = max(xs), max(ys)
         words.append({
-            "text": token,
-            "left": int(data["left"][index]),
-            "top": int(data["top"][index]),
-            "width": int(data["width"][index]),
-            "height": int(data["height"][index]),
-            "confidence": confidence,
+            "text": text,
+            "left": round(left),
+            "top": round(top),
+            "width": max(1, round(right - left)),
+            "height": max(1, round(bottom - top)),
+            "confidence": score * 100 if 0 <= score <= 1 else score,
+            "source": source,
         })
     return words
 
 
-def _ocr_words_with_tesseract_cli(image_path: str) -> list[dict[str, Any]]:
-    if not shutil.which("tesseract"):
+def _secondary_title_ocr_words_from_image(image_path: str | None) -> list[dict[str, Any]]:
+    provider = _secondary_title_ocr_provider_name()
+    if provider in {"", "0", "off", "none", "disabled"}:
         return []
-    result = subprocess.run(
-        ["tesseract", image_path, "stdout", "-l", "chi_sim+eng", "tsv"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=8,
-        check=False,
-    )
-    if result.returncode != 0 or not result.stdout.strip():
+    if provider not in {"auto", "rapidocr"}:
         return []
-    reader = csv.DictReader(result.stdout.splitlines(), delimiter="\t")
+    return _rapidocr_words_from_image(image_path, source=f"secondary_title_ocr_{provider}")
+
+
+def _store_title_roi_boxes(width: int, height: int) -> list[tuple[int, int, int, int]]:
+    return [
+        (round(width * 0.14), round(height * 0.62), round(width * 0.68), round(height * 0.90)),
+        (round(width * 0.14), round(height * 0.42), round(width * 0.68), round(height * 0.68)),
+        (round(width * 0.14), round(height * 0.20), round(width * 0.68), round(height * 0.46)),
+        (round(width * 0.42), round(height * 0.20), round(width * 0.86), round(height * 0.46)),
+    ]
+
+
+def _focused_title_roi_boxes(
+    width: int,
+    height: int,
+    focus_words: list[dict[str, Any]] | None,
+) -> list[tuple[int, int, int, int]]:
+    if not focus_words:
+        return _store_title_roi_boxes(width, height)
+    boxes: list[tuple[int, int, int, int]] = []
+    for word in focus_words:
+        center_x, center_y = _word_center(word)
+        box_width = round(width * 0.54)
+        box_height = round(height * 0.26)
+        left = max(round(width * 0.14), round(center_x - box_width * 0.42))
+        right = min(width, left + box_width)
+        top = max(round(height * 0.18), round(center_y - box_height * 0.50))
+        bottom = min(height, top + box_height)
+        key = (round(left / 30), round(top / 30), round(right / 30), round(bottom / 30))
+        if key not in {(round(item[0] / 30), round(item[1] / 30), round(item[2] / 30), round(item[3] / 30)) for item in boxes}:
+            boxes.append((left, top, right, bottom))
+    return boxes[:3]
+
+
+def store_title_ocr_words_from_image(
+    image_path: str | None,
+    *,
+    focus_words: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    if not image_path:
+        return []
+    try:
+        from PIL import Image, ImageEnhance
+
+        image = Image.open(image_path).convert("RGB")
+    except Exception:
+        return []
     words: list[dict[str, Any]] = []
-    for row in reader:
-        token = str(row.get("text") or "").strip()
-        if not token:
-            continue
-        try:
-            confidence = float(row.get("conf") or -1)
-        except ValueError:
-            confidence = -1.0
-        try:
-            words.append({
-                "text": token,
-                "left": int(float(row.get("left") or 0)),
-                "top": int(float(row.get("top") or 0)),
-                "width": int(float(row.get("width") or 0)),
-                "height": int(float(row.get("height") or 0)),
-                "confidence": confidence,
-            })
-        except ValueError:
-            continue
+    for left, top, right, bottom in _focused_title_roi_boxes(image.width, image.height, focus_words):
+        scale = 3
+        raw_crop = image.crop((left, top, right, bottom))
+        enhanced_crop = ImageEnhance.Sharpness(ImageEnhance.Contrast(raw_crop).enhance(2.2)).enhance(1.8)
+        secondary_crop = enhanced_crop.resize((raw_crop.width * scale, raw_crop.height * scale))
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as temp_file:
+            secondary_crop.save(temp_file.name)
+            for word in _secondary_title_ocr_words_from_image(temp_file.name):
+                try:
+                    mapped = dict(word)
+                    mapped["left"] = round(left + int(word["left"]) / scale)
+                    mapped["top"] = round(top + int(word["top"]) / scale)
+                    mapped["width"] = max(1, round(int(word["width"]) / scale))
+                    mapped["height"] = max(1, round(int(word["height"]) / scale))
+                    mapped["source"] = str(word.get("source") or "secondary_title_ocr")
+                    words.append(mapped)
+                except Exception:
+                    continue
     return words
 
 
 def ocr_words_from_image(image_path: str | None) -> list[dict[str, Any]]:
     if not image_path:
         return []
-    try:
-        return _ocr_words_with_pytesseract(image_path)
-    except Exception:
-        return _ocr_words_with_tesseract_cli(image_path)
+    words = _rapidocr_words_from_image(image_path, source="primary_ocr_rapidocr")
+    return _dedupe_ocr_words(words)
 
 
 def _word_center(word: dict[str, Any]) -> tuple[float, float]:
@@ -842,9 +1051,20 @@ def _gold_amount_from_word(
     return amount
 
 
+def _target_gold_amount(value: object) -> int | None:
+    text = str(value or "")
+    if "金" not in text:
+        return None
+    match = re.search(r"(\d[\d,\s]{1,8})\s*金", text)
+    if not match:
+        return None
+    amount = int(re.sub(r"\D", "", match.group(1)) or "0")
+    return amount if 100 <= amount <= 100000 else None
+
+
 def _price_from_word(word: dict[str, Any]) -> str | None:
     text = str(word.get("text") or "").strip()
-    match = PRICE_TOKEN_RE.search(text)
+    match = STRICT_USD_PRICE_RE.search(text)
     if not match:
         return None
     return f"${match.group(1) or match.group(2)}"
@@ -869,6 +1089,303 @@ def _prices_equal(left: object, right: object) -> bool:
 
 def _target_expected_price(dispatch: dict[str, Any]) -> float | None:
     return _price_value(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price"))
+
+
+def shop_product_title_rejection_reason(value: object) -> str | None:
+    text = str(value or "").strip()
+    lowered = text.lower()
+    if any(term in lowered or term in text for term in SHOP_TITLE_FORBIDDEN_TERMS) or "://" in lowered or "/" in lowered:
+        return "forbidden_title_term"
+    normalized = re.sub(r"[\W_]+", "", text, flags=re.UNICODE)
+    if len(normalized) < 4:
+        return "title_too_short"
+    symbol_count = sum(1 for char in text if not char.isalnum() and not "\u4e00" <= char <= "\u9fff" and not char.isspace())
+    if symbol_count > max(3, len(text) * 0.22):
+        return "symbol_noise"
+    cjk_tokens = re.findall(r"[\u4e00-\u9fff]{2,}", text)
+    latin_tokens = re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", text)
+    strong_cjk = [token for token in cjk_tokens if token not in SHOP_TITLE_NOISE_TERMS]
+    strong_latin = [token for token in latin_tokens if len(token) >= 4 and token.lower() not in SHOP_TITLE_NOISE_TERMS]
+    if not strong_cjk and not strong_latin:
+        return "no_strong_title_token"
+    if not strong_cjk:
+        long_latin = [token for token in strong_latin if len(token) >= 5]
+        latin_product_marker = re.search(r"\b(?:[IVX]{1,4}|mk|action|tank|pack|bundle|container|gold|premium)\b", lowered)
+        if not long_latin:
+            return "latin_title_too_short"
+        if len(strong_latin) < 3 and not latin_product_marker:
+            return "latin_title_missing_product_marker"
+        if not latin_product_marker and not any(len(token) >= 7 for token in strong_latin):
+            return "latin_title_weak"
+    return None
+
+
+def valid_shop_product_title_candidate(value: object) -> bool:
+    return shop_product_title_rejection_reason(value) is None
+
+
+def normalize_shop_product_title_ocr(value: object) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    # Tesseract often inserts one or two stray CJK glyphs inside compact WOTB
+    # product terms. Normalize at the OCR-title owner so planner matching can
+    # stay exact instead of growing fuzzy target fallbacks.
+    text = re.sub(r"集[\u4e00-\u9fff]{0,2}装[\u4e00-\u9fff]{0,2}箱", "集装箱", text)
+    return text
+
+
+def _target_title_template_units(value: object) -> list[str]:
+    text = _target_title_template_text(value)
+    units: list[str] = []
+    for token in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", text):
+        if re.fullmatch(r"[A-Za-z0-9]+", token):
+            units.append(token.lower())
+        else:
+            units.append(token)
+    return units
+
+
+def _target_title_template_text(value: object) -> str:
+    text = str(value or "").strip()
+    text = re.sub(r"(?:x|X|×|乘|[*])\s*\d{1,3}\b.*$", "", text).strip()
+    text = re.sub(r"\$\s*\d+(?:\.\d{1,2})?", "", text)
+    return normalize_shop_product_title_ocr(text.strip())
+
+
+def _target_weak_evidence_words(
+    words: list[dict[str, Any]],
+    target_product_name: object,
+    *,
+    image_size_value: tuple[int, int] | None,
+) -> list[dict[str, Any]]:
+    target_units = _target_title_template_units(target_product_name)
+    if not target_units:
+        return []
+    width = image_size_value[0] if image_size_value else 1200
+    height = image_size_value[1] if image_size_value else 900
+    min_shop_x = width * 0.14
+    latin_targets = [unit for unit in target_units if re.fullmatch(r"[a-z0-9]+", unit)]
+    cjk_targets = {unit for unit in target_units if re.fullmatch(r"[\u4e00-\u9fff]", unit)}
+    evidence: list[dict[str, Any]] = []
+    strong_latin_hits = 0
+    cjk_hits: set[str] = set()
+    for word in words:
+        center_x, center_y = _word_center(word)
+        if center_x < min_shop_x or center_y < height * 0.18:
+            continue
+        text = _word_text(word)
+        if not text or PRICE_TOKEN_RE.search(text):
+            continue
+        word_units = _ocr_title_units_from_words([word])
+        word_hit = False
+        for unit in word_units:
+            if unit in cjk_targets:
+                cjk_hits.add(unit)
+                word_hit = True
+                continue
+            if not re.fullmatch(r"[a-z0-9]+", unit):
+                continue
+            for target in latin_targets:
+                if unit == target:
+                    word_hit = True
+                    if len(target) >= 3:
+                        strong_latin_hits += 1
+                    break
+                if len(unit) >= 5 and len(target) >= 5 and difflib.SequenceMatcher(None, unit, target).ratio() >= 0.74:
+                    word_hit = True
+                    strong_latin_hits += 1
+                    break
+        if word_hit:
+            evidence.append(word)
+    if strong_latin_hits >= 1 or len(cjk_hits) >= 2:
+        return evidence
+    return []
+
+
+def _ocr_title_units_from_words(words: list[dict[str, Any]]) -> list[str]:
+    units: list[str] = []
+    for word in words:
+        for token in re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]", _word_text(word)):
+            if re.fullmatch(r"[A-Za-z0-9]+", token):
+                units.append(token.lower())
+            else:
+                units.append(token)
+    return units
+
+
+def _canonical_title_from_target_fill(words: list[dict[str, Any]], target_product_name: object) -> str | None:
+    target_units = _target_title_template_units(target_product_name)
+    if not target_units:
+        return None
+    line_text = "".join(_word_text(word) for word in words)
+    if any(term in line_text for term in ("每个", "可能包含", "可能", "包含")):
+        return None
+    observed_units = _ocr_title_units_from_words(words)
+    if not observed_units:
+        return None
+    index = 0
+    matched: list[str] = []
+    max_gap = 3
+    gap = 0
+    for unit in observed_units:
+        if index >= len(target_units):
+            break
+        if unit == target_units[index]:
+            matched.append(target_units[index])
+            index += 1
+            gap = 0
+            continue
+        if matched:
+            gap += 1
+            if gap > max_gap:
+                return None
+    if index != len(target_units):
+        return None
+    latin_target = [unit for unit in target_units if re.fullmatch(r"[a-z0-9]+", unit)]
+    latin_observed = {unit for unit in observed_units if re.fullmatch(r"[a-z0-9]+", unit)}
+    if latin_target and not all(unit in latin_observed for unit in latin_target):
+        return None
+    return _target_title_template_text(target_product_name)
+
+
+def _join_shop_title_parts(parts: list[str]) -> str:
+    output = ""
+    previous_cjk = False
+    for raw in parts:
+        part = str(raw or "").strip()
+        if not part:
+            continue
+        current_cjk = bool(re.fullmatch(r"[\u4e00-\u9fff]+", part))
+        if not output:
+            output = part
+        elif current_cjk or previous_cjk:
+            output += part
+        else:
+            output += f" {part}"
+        previous_cjk = current_cjk
+    return normalize_shop_product_title_ocr(output)
+
+
+def _pick_target_matching_shop_title_part(parts: list[str], target_product_name: object) -> str | None:
+    target = re.sub(r"[\W_]+", "", _target_title_template_text(target_product_name), flags=re.UNICODE).lower()
+    if len(target) < 4:
+        return None
+    best: tuple[int, str] | None = None
+    for part in parts:
+        normalized = re.sub(r"[\W_]+", "", normalize_shop_product_title_ocr(part), flags=re.UNICODE).lower()
+        if len(normalized) < 4:
+            continue
+        if normalized in target or target in normalized:
+            score = len(normalized)
+            if best is None or score > best[0]:
+                best = (score, normalize_shop_product_title_ocr(part))
+    return best[1] if best else None
+
+
+def _split_shop_title_clusters(words: list[dict[str, Any]], *, max_gap_px: float) -> list[list[dict[str, Any]]]:
+    clusters: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    previous_right: int | None = None
+    for word in sorted(words, key=lambda item: int(item.get("left") or 0)):
+        left = int(word.get("left") or 0)
+        right = left + int(word.get("width") or 0)
+        if current and previous_right is not None and left - previous_right > max_gap_px:
+            clusters.append(current)
+            current = []
+        current.append(word)
+        previous_right = right
+    if current:
+        clusters.append(current)
+    return clusters
+
+
+def visual_shop_product_candidate_rejections_from_ocr_words(
+    words: list[dict[str, Any]],
+    *,
+    image_size_value: tuple[int, int] | None,
+) -> list[dict[str, Any]]:
+    """Audit rejected observed title+USD pairings without changing live candidates."""
+    if not words:
+        return []
+    width = image_size_value[0] if image_size_value else 1200
+    height = image_size_value[1] if image_size_value else 900
+    min_shop_x = width * 0.14
+    price_words: list[tuple[dict[str, Any], str]] = []
+    title_words: list[dict[str, Any]] = []
+    rejections: list[dict[str, Any]] = []
+    for word in words:
+        if str(word.get("source") or "").endswith("_ocr_text"):
+            continue
+        text = _word_text(word)
+        if not text:
+            continue
+        if "\t" in text or text.count("\n") > 1:
+            rejections.append({"reason": "multiline_or_tsv_word", "text": text})
+            continue
+        if sum(1 for char in text if char.isdigit()) > max(8, len(text) * 0.35):
+            rejections.append({"reason": "digit_heavy_word", "text": text})
+            continue
+        if float(word.get("confidence") or 0) < 0:
+            rejections.append({"reason": "negative_ocr_confidence", "text": text})
+            continue
+        center_x, center_y = _word_center(word)
+        if center_x < min_shop_x or center_y < height * 0.18:
+            continue
+        price = _price_from_word(word)
+        if price:
+            price_words.append((word, price))
+        elif re.search(r"[\w\u4e00-\u9fff]", text, re.UNICODE):
+            normalized_word = re.sub(r"[\W_]+", "", text, flags=re.UNICODE)
+            if normalized_word.isdigit():
+                rejections.append({"reason": "numeric_title_word", "text": text})
+                continue
+            if len(normalized_word) < 2 and not re.search(r"[\u4e00-\u9fff]", normalized_word):
+                rejections.append({"reason": "short_title_word", "text": text})
+                continue
+            title_words.append(word)
+
+    seen: set[tuple[str, str, str]] = set()
+    for price_word, price_text in price_words:
+        price_x, price_y = _word_center(price_word)
+        nearby: list[dict[str, Any]] = []
+        for word in title_words:
+            word_x, word_y = _word_center(word)
+            if abs(price_y - word_y) > max(430.0, height * 0.50):
+                continue
+            if abs(word_x - price_x) > max(260.0, width * 0.30):
+                continue
+            nearby.append(word)
+        if not nearby:
+            rejections.append({"reason": "price_without_nearby_title", "price_text": price_text})
+            continue
+        nearby = sorted(nearby, key=lambda item: (int(item.get("top") or 0), int(item.get("left") or 0)))
+        product_name = " ".join(dict.fromkeys(_word_text(word) for word in nearby if _word_text(word) and not PRICE_TOKEN_RE.search(_word_text(word)))).strip()
+        reason = shop_product_title_rejection_reason(product_name)
+        if not reason:
+            continue
+        key = (reason, product_name, price_text)
+        if key in seen:
+            continue
+        seen.add(key)
+        left = min([int(word.get("left") or 0) for word in nearby] + [int(price_word.get("left") or 0)])
+        top = min([int(word.get("top") or 0) for word in nearby] + [int(price_word.get("top") or 0)])
+        right = max(
+            [int(word.get("left") or 0) + int(word.get("width") or 0) for word in nearby]
+            + [int(price_word.get("left") or 0) + int(price_word.get("width") or 0)]
+        )
+        bottom = max(
+            [int(word.get("top") or 0) + int(word.get("height") or 0) for word in nearby]
+            + [int(price_word.get("top") or 0) + int(price_word.get("height") or 0)]
+        )
+        rejections.append({
+            "reason": reason,
+            "product_name": product_name,
+            "price_text": price_text,
+            "bbox": [left, top, right - left, bottom - top],
+            "source": "visual_ocr_shop_title_usd_card_rejected",
+        })
+    return rejections
 
 
 def _variant_quantity_from_text(value: object) -> int | None:
@@ -1115,6 +1632,7 @@ def visual_gold_product_candidates_from_ocr_words(
     *,
     image_size_value: tuple[int, int] | None,
     image_path: str | None = None,
+    target_product_name: object = "",
 ) -> list[dict[str, Any]]:
     if not words:
         return []
@@ -1167,6 +1685,44 @@ def visual_gold_product_candidates_from_ocr_words(
             "bbox": [left, top, right - left, bottom - top],
             "source": "visual_ocr_gold_price_column",
         })
+    target_amount = _target_gold_amount(target_product_name)
+    if target_amount and not any(candidate.get("product_name") == f"{target_amount}金币" for candidate in candidates):
+        digit_words = [
+            word for word in words
+            if float(word.get("confidence") or -1) >= 15
+            and re.fullmatch(r"\d[\d\s,:：]{2,8}", _word_text(word))
+        ]
+        for price_word, price_text in price_words:
+            price_x, price_y = _word_center(price_word)
+            best: tuple[float, dict[str, Any]] | None = None
+            for digit_word in digit_words:
+                digit_x, digit_y = _word_center(digit_word)
+                dx = abs(digit_x - price_x)
+                dy = abs(digit_y - price_y)
+                if dx > max_dx or dy > max_dy or dy < 18:
+                    continue
+                score = dx + dy * 0.35
+                if best is None or score < best[0]:
+                    best = (score, digit_word)
+            if best is None:
+                continue
+            _score, amount_word = best
+            amount_x, amount_y = _word_center(amount_word)
+            key = (target_amount, price_text, round(amount_x / 20))
+            if key in seen:
+                continue
+            seen.add(key)
+            left = min(int(amount_word["left"]), int(price_word["left"]))
+            top = min(int(amount_word["top"]), int(price_word["top"]))
+            right = max(int(amount_word["left"]) + int(amount_word["width"]), int(price_word["left"]) + int(price_word["width"]))
+            bottom = max(int(amount_word["top"]) + int(amount_word["height"]), int(price_word["top"]) + int(price_word["height"]))
+            candidates.append({
+                "product_name": f"{target_amount}金币",
+                "price_text": price_text,
+                "relative_center": [round(amount_x), round(amount_y)],
+                "bbox": [left, top, right - left, bottom - top],
+                "source": "visual_ocr_target_gold_price_column",
+            })
     if image_path and looks_like_product_detail_frame(image_path):
         buy_point = green_product_buy_button_point(image_path)
         if buy_point:
@@ -1204,7 +1760,293 @@ def visual_gold_product_candidates_from_ocr_words(
     return candidates
 
 
-def enrich_metadata_with_ocr(metadata: dict[str, Any]) -> dict[str, Any]:
+def visual_shop_product_candidates_from_ocr_words(
+    words: list[dict[str, Any]],
+    *,
+    image_size_value: tuple[int, int] | None,
+    target_product_name: object = "",
+) -> list[dict[str, Any]]:
+    """Build observed shop USD-card candidates from OCR words.
+
+    This intentionally emits observed title+price cards only. It does not infer
+    the target product from keywords; the purchase planner owns target matching.
+    """
+    if not words:
+        return []
+    width = image_size_value[0] if image_size_value else 1200
+    height = image_size_value[1] if image_size_value else 900
+    min_shop_x = width * 0.14
+    price_words: list[tuple[dict[str, Any], str]] = []
+    title_words: list[dict[str, Any]] = []
+    for word in words:
+        if str(word.get("source") or "").endswith("_ocr_text"):
+            continue
+        text = _word_text(word)
+        if not text:
+            continue
+        if "\t" in text or text.count("\n") > 1:
+            continue
+        if sum(1 for char in text if char.isdigit()) > max(8, len(text) * 0.35):
+            continue
+        if float(word.get("confidence") or 0) < 0:
+            continue
+        center_x, center_y = _word_center(word)
+        if center_x < min_shop_x or center_y < height * 0.18:
+            continue
+        price = _price_from_word(word)
+        if price:
+            price_words.append((word, price))
+        elif re.search(r"[\w\u4e00-\u9fff]", text, re.UNICODE):
+            normalized_word = re.sub(r"[\W_]+", "", text, flags=re.UNICODE)
+            if normalized_word.isdigit() or (len(normalized_word) < 2 and not re.search(r"[\u4e00-\u9fff]", normalized_word)):
+                continue
+            title_words.append(word)
+
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int, int]] = set()
+    for price_word, price_text in price_words:
+        price_x, price_y = _word_center(price_word)
+        nearby: list[dict[str, Any]] = []
+        for word in title_words:
+            word_x, word_y = _word_center(word)
+            if abs(price_y - word_y) > max(430.0, height * 0.50):
+                continue
+            if abs(word_x - price_x) > max(260.0, width * 0.30):
+                continue
+            nearby.append(word)
+        if not nearby:
+            continue
+        nearby = sorted(nearby, key=lambda item: (int(item.get("top") or 0), int(item.get("left") or 0)))
+        lines: list[list[dict[str, Any]]] = []
+        for word in nearby:
+            word_y = _word_center(word)[1]
+            for line in lines:
+                line_y = sum(_word_center(item)[1] for item in line) / len(line)
+                if abs(word_y - line_y) <= max(34.0, height * 0.04):
+                    line.append(word)
+                    break
+            else:
+                lines.append([word])
+        if not lines:
+            continue
+        def line_score(line: list[dict[str, Any]]) -> float:
+            line_text = "".join(_word_text(item) for item in line)
+            normalized = re.sub(r"[\W_]+", "", line_text, flags=re.UNICODE)
+            if len(normalized) < 4:
+                return -1.0
+            line_parts: list[str] = []
+            for item in line:
+                text = _word_text(item)
+                if text and not PRICE_TOKEN_RE.search(text) and text not in line_parts:
+                    line_parts.append(text)
+            if not valid_shop_product_title_candidate(_join_shop_title_parts(line_parts)):
+                return -1.0
+            avg_y = sum(_word_center(item)[1] for item in line) / len(line)
+            confidence = sum(float(item.get("confidence") or 0) for item in line)
+            return confidence + len(normalized) * 8.0 - abs(avg_y - price_y) * 0.04
+
+        best_line = sorted(max(lines, key=line_score), key=lambda item: int(item.get("left") or 0))
+        if line_score(best_line) < 0:
+            continue
+        title_clusters = _split_shop_title_clusters(best_line, max_gap_px=max(120.0, width * 0.09))
+        for cluster in title_clusters:
+            cluster_left = min(int(word.get("left") or 0) for word in cluster)
+            cluster_right = max(int(word.get("left") or 0) + int(word.get("width") or 0) for word in cluster)
+            cluster_center_x = (cluster_left + cluster_right) / 2
+            if abs(cluster_center_x - price_x) > max(220.0, width * 0.15):
+                continue
+            title_parts: list[str] = []
+            for word in cluster:
+                text = _word_text(word)
+                if not text or PRICE_TOKEN_RE.search(text):
+                    continue
+                if text not in title_parts:
+                    title_parts.append(text)
+            product_name = _pick_target_matching_shop_title_part(title_parts, target_product_name) or _join_shop_title_parts(title_parts)
+            normalized_title = re.sub(r"[\W_]+", "", product_name, flags=re.UNICODE)
+            if len(normalized_title) < 4:
+                continue
+            if not valid_shop_product_title_candidate(product_name):
+                continue
+            left = min([int(word.get("left") or 0) for word in cluster] + [int(price_word.get("left") or 0)])
+            top = min([int(word.get("top") or 0) for word in cluster] + [int(price_word.get("top") or 0)])
+            right = max(
+                [int(word.get("left") or 0) + int(word.get("width") or 0) for word in cluster]
+                + [int(price_word.get("left") or 0) + int(price_word.get("width") or 0)]
+            )
+            bottom = max(
+                [int(word.get("top") or 0) + int(word.get("height") or 0) for word in cluster]
+                + [int(price_word.get("top") or 0) + int(price_word.get("height") or 0)]
+            )
+            key = (normalized_title.lower(), price_text, round(left / 25), round(top / 25))
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append({
+                "product_name": product_name,
+                "price_text": price_text,
+                "relative_center": [round((left + right) / 2), round((top + bottom) / 2)],
+                "bbox": [left, top, right - left, bottom - top],
+                "source": "visual_ocr_shop_title_usd_card",
+            })
+    return candidates
+
+
+def visual_shop_product_title_anchor_candidates_from_ocr_words(
+    words: list[dict[str, Any]],
+    *,
+    image_size_value: tuple[int, int] | None,
+    target_product_name: object = "",
+) -> list[dict[str, Any]]:
+    """Build observed shop title anchors when the card price is not readable.
+
+    These anchors are intentionally weaker than USD-card candidates. They let
+    the runner open an exact visible title and rely on the detail-page USD
+    post-check, but they must not be treated as price-verified products.
+    """
+    if not words:
+        return []
+    width = image_size_value[0] if image_size_value else 1200
+    height = image_size_value[1] if image_size_value else 900
+    min_shop_x = width * 0.14
+    target_units = set(_target_title_template_units(target_product_name))
+    title_words: list[dict[str, Any]] = []
+    for word in words:
+        if str(word.get("source") or "").endswith("_ocr_text"):
+            continue
+        text = _word_text(word)
+        if not text or PRICE_TOKEN_RE.search(text):
+            continue
+        if "\t" in text or text.count("\n") > 1:
+            continue
+        if sum(1 for char in text if char.isdigit()) > max(8, len(text) * 0.35):
+            continue
+        if float(word.get("confidence") or 0) < 0:
+            continue
+        center_x, center_y = _word_center(word)
+        if center_x < min_shop_x or center_y < height * 0.18:
+            continue
+        normalized_word = re.sub(r"[\W_]+", "", text, flags=re.UNICODE)
+        if normalized_word.isdigit() or (
+            len(normalized_word) < 2
+            and not re.search(r"[\u4e00-\u9fff]", normalized_word)
+            and normalized_word.lower() not in target_units
+        ):
+            continue
+        title_words.append(word)
+
+    lines: list[list[dict[str, Any]]] = []
+    for word in sorted(title_words, key=lambda item: (int(item.get("top") or 0), int(item.get("left") or 0))):
+        word_y = _word_center(word)[1]
+        for line in lines:
+            line_y = sum(_word_center(item)[1] for item in line) / len(line)
+            if abs(word_y - line_y) <= max(28.0, height * 0.028):
+                line.append(word)
+                break
+        else:
+            lines.append([word])
+
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, int]] = set()
+    for line in lines:
+        line = sorted(line, key=lambda item: int(item.get("left") or 0))
+        deduped: list[dict[str, Any]] = []
+        for word in line:
+            text = _word_text(word)
+            word_x, word_y = _word_center(word)
+            if any(
+                _word_text(existing) == text
+                and abs(_word_center(existing)[0] - word_x) <= 18
+                and abs(_word_center(existing)[1] - word_y) <= 18
+                for existing in deduped
+            ):
+                continue
+            deduped.append(word)
+        title_parts = []
+        for word in deduped:
+            text = _word_text(word)
+            if text and text not in title_parts:
+                title_parts.append(text)
+        line_text = "".join(title_parts)
+        if any(term in line_text for term in ("每个", "可能包含", "可能", "包含")):
+            continue
+        product_name = (
+            _canonical_title_from_target_fill(deduped, target_product_name)
+            or _pick_target_matching_shop_title_part(title_parts, target_product_name)
+            or _join_shop_title_parts(title_parts)
+        )
+        normalized_title = re.sub(r"[\W_]+", "", product_name, flags=re.UNICODE)
+        if len(normalized_title) < 4:
+            continue
+        if not valid_shop_product_title_candidate(product_name):
+            continue
+        left = min(int(word.get("left") or 0) for word in deduped)
+        top = min(int(word.get("top") or 0) for word in deduped)
+        right = max(int(word.get("left") or 0) + int(word.get("width") or 0) for word in deduped)
+        bottom = max(int(word.get("top") or 0) + int(word.get("height") or 0) for word in deduped)
+        key = (normalized_title.lower(), round(left / 25), round(top / 25))
+        if key in seen:
+            continue
+        seen.add(key)
+        click_x = round((left + right) / 2)
+        click_y = round(max(height * 0.24, top - max(72.0, height * 0.10)))
+        candidates.append({
+            "product_name": product_name,
+            "price_text": "",
+            "relative_center": [click_x, click_y],
+            "title_bbox": [left, top, right - left, bottom - top],
+            "bbox": [left, top, right - left, bottom - top],
+            "target_title_visible": True,
+            "requires_detail_usd_verification": True,
+            "click_point_reason": "estimated card body point above readable title anchor",
+            "source": "visual_ocr_shop_title_anchor",
+        })
+    return candidates
+
+
+def _visual_products_from_ocr_words(
+    words: list[dict[str, Any]],
+    *,
+    image_size_value: tuple[int, int] | None,
+    image_path: str,
+    target_product_name: object = "",
+) -> list[dict[str, Any]]:
+    products = visual_gold_product_candidates_from_ocr_words(
+        words,
+        image_size_value=image_size_value,
+        image_path=image_path,
+        target_product_name=target_product_name,
+    )
+    products.extend(
+        visual_shop_product_candidates_from_ocr_words(
+            words,
+            image_size_value=image_size_value,
+            target_product_name=target_product_name,
+        )
+    )
+    products.extend(
+        visual_shop_product_title_anchor_candidates_from_ocr_words(
+            words,
+            image_size_value=image_size_value,
+            target_product_name=target_product_name,
+        )
+    )
+    return products
+
+
+def _has_target_title_anchor_product(products: list[dict[str, Any]], target_product_name: object) -> bool:
+    target_template = _target_title_template_text(target_product_name)
+    if not target_template:
+        return False
+    for product in products:
+        if product.get("source") != "visual_ocr_shop_title_anchor":
+            continue
+        if _target_title_template_text(product.get("product_name")) == target_template:
+            return True
+    return False
+
+
+def enrich_metadata_with_ocr(metadata: dict[str, Any], *, target_product_name: object = "") -> dict[str, Any]:
     metadata = normalize_metadata_paths(metadata)
     if metadata.get("products") or metadata.get("ocr_text"):
         return metadata
@@ -1212,26 +2054,75 @@ def enrich_metadata_with_ocr(metadata: dict[str, Any]) -> dict[str, Any]:
     if not image_path:
         return metadata
     words = ocr_words_from_image(image_path)
+    size = image_size(image_path)
+    if size:
+        metadata["image_size"] = [size[0], size[1]]
+    products: list[dict[str, Any]] = []
+    if not looks_like_steam_checkout_frame(image_path):
+        products = _visual_products_from_ocr_words(
+            words,
+            image_size_value=size,
+            image_path=image_path,
+            target_product_name=target_product_name,
+        )
+    secondary_focus_words: list[dict[str, Any]] = []
+    if target_product_name and not _has_target_title_anchor_product(products, target_product_name):
+        secondary_focus_words = _target_weak_evidence_words(words, target_product_name, image_size_value=size)
+    if has_left_category_rail(image_path) and secondary_focus_words:
+        words.extend(store_title_ocr_words_from_image(image_path, focus_words=secondary_focus_words))
+        if not looks_like_steam_checkout_frame(image_path):
+            products = _visual_products_from_ocr_words(
+                words,
+                image_size_value=size,
+                image_path=image_path,
+                target_product_name=target_product_name,
+            )
     try:
         metadata["ocr_words"] = words
         metadata["ocr_text"] = " ".join(str(word.get("text") or "") for word in words).strip()
     except Exception as exc:
         metadata.setdefault("blockers", []).append(f"OCR unavailable: {exc}")
-    products = visual_gold_product_candidates_from_ocr_words(words, image_size_value=image_size(image_path), image_path=image_path)
     if products:
         metadata["products"] = products
-        metadata["visual_product_anchor_method"] = "ocr_gold_amount_usd_column"
-    variants = visual_detail_variant_candidates_from_ocr_words(words, image_size_value=image_size(image_path))
+        metadata["visual_product_anchor_method"] = "ocr_observed_title_usd_card"
+    variants = visual_detail_variant_candidates_from_ocr_words(words, image_size_value=size)
     if variants:
         metadata["product_variants"] = variants
     return metadata
 
 
+def metadata_has_usd_price_marker(metadata: dict[str, Any]) -> bool:
+    fields = [
+        metadata.get("ocr_text"),
+        metadata.get("price_text"),
+        metadata.get("usd_price"),
+        metadata.get("price_usd"),
+        metadata.get("product_name"),
+    ]
+    for key in ("products", "product_variants"):
+        value = metadata.get(key)
+        if isinstance(value, list):
+            fields.extend(json.dumps(item, ensure_ascii=False) for item in value if isinstance(item, dict))
+    return "$" in " ".join(str(field) for field in fields if field is not None)
+
+
+def metadata_rejected_visual_detail_without_usd(metadata: dict[str, Any]) -> bool:
+    blockers = metadata.get("blockers")
+    if not isinstance(blockers, list):
+        return False
+    return any("missing USD price marker" in str(blocker) for blocker in blockers)
+
+
 def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     metadata = normalize_metadata_paths(metadata)
-    if str(metadata.get("screen_id") or "unknown") != "unknown":
-        return metadata
     image_path = str(metadata.get("image_path") or "")
+    provided_screen_id = str(metadata.get("screen_id") or "unknown")
+    if provided_screen_id != "unknown":
+        if provided_screen_id == "product_detail_page" and looks_like_product_detail_frame(image_path) and not metadata_has_usd_price_marker(metadata):
+            metadata["screen_id"] = "unknown"
+            metadata.setdefault("blockers", []).append("visual product detail frame rejected: missing USD price marker")
+        else:
+            return metadata
     text = " ".join(str(metadata.get(key) or "") for key in ("ocr_text", "note", "product_name", "price_text"))
     if text.strip():
         recognizer = load_module(RECOGNIZER_PATH, "steam_wotb_screen_recognizer_for_store_page_runner")
@@ -1248,6 +2139,13 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
         metadata["screen_id"] = "payment_page"
         metadata["screen_inference"] = {"method": "visual_steam_checkout_frame", "confidence": 0.65, "anchors": ["steam_browser_toolbar", "steam_blue_checkout_panel"]}
         return metadata
+    if looks_like_product_detail_frame(image_path):
+        if not metadata_has_usd_price_marker(metadata):
+            metadata.setdefault("blockers", []).append("visual product detail frame rejected: missing USD price marker")
+        else:
+            metadata["screen_id"] = "product_detail_page"
+            metadata["screen_inference"] = {"method": "visual_product_detail_frame", "confidence": 0.68, "anchors": ["green_buy_button", "dark_product_panel", "usd_price_marker"]}
+            return metadata
     if looks_like_loading_frame(image_path):
         metadata["screen_id"] = "loading_page"
         metadata["screen_inference"] = {"method": "visual_loading_frame", "confidence": 0.64, "anchors": ["center_loading_text", "sync_emblem", "no_action_controls"]}
@@ -1255,10 +2153,6 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
     if training_room_visible(image_path):
         metadata["screen_id"] = "training_room_page"
         metadata["screen_inference"] = {"method": "visual_training_room", "confidence": 0.75, "anchors": ["training_room_green_button", "team_columns"]}
-        return metadata
-    if looks_like_product_detail_frame(image_path):
-        metadata["screen_id"] = "product_detail_page"
-        metadata["screen_inference"] = {"method": "visual_product_detail_frame", "confidence": 0.68, "anchors": ["green_buy_button", "dark_product_panel"]}
         return metadata
     if looks_like_store_frame(image_path) and not has_green_cart_anchor(image_path):
         metadata["screen_id"] = "shop_page"
@@ -1330,6 +2224,21 @@ def absolute_point(metadata: dict[str, Any], relative_point: list[int] | None) -
     return None
 
 
+def window_rect_size(rect: object) -> tuple[int, int, int, int] | None:
+    if not isinstance(rect, list) or len(rect) < 4:
+        return None
+    try:
+        left = int(rect[0])
+        top = int(rect[1])
+        width = int(rect[2])
+        height = int(rect[3])
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return left, top, width, height
+
+
 def execution_absolute_point(metadata: dict[str, Any], relative_point: list[int] | None, hwnd: int | None = None) -> list[int] | None:
     point = absolute_point(metadata, relative_point)
     if not relative_point:
@@ -1337,13 +2246,10 @@ def execution_absolute_point(metadata: dict[str, Any], relative_point: list[int]
     size = image_size(str(metadata.get("image_path") or ""))
     if not size:
         return point
-    rect = metadata.get("window_rect")
-    if isinstance(rect, list) and len(rect) >= 4:
+    rect_size = window_rect_size(metadata.get("window_rect"))
+    if rect_size:
         try:
-            window_left = int(rect[0])
-            window_top = int(rect[1])
-            window_width = int(rect[2])
-            window_height = int(rect[3])
+            window_left, window_top, window_width, window_height = rect_size
             if abs(int(size[0]) - window_width) <= 3 and abs(int(size[1]) - window_height) <= 3:
                 return point
             image_width, image_height = max(1, int(size[0])), max(1, int(size[1]))
@@ -1380,15 +2286,17 @@ def click_point(point: list[int], hwnd: int | None = None) -> None:
     import win32gui
 
     screen_point = (int(point[0]), int(point[1]))
-    win32api.SetCursorPos(screen_point)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
     if hwnd:
-        client_x, client_y = win32gui.ScreenToClient(hwnd, screen_point)
-        lparam = (client_y << 16) | (client_x & 0xFFFF)
-        win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
-        win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
-        win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+    win32api.SetCursorPos((int(screen_point[0]), int(screen_point[1])))
+    time.sleep(0.05)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.03)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.05)
 
 
 def click_point_repeated(point: list[int], count: int, hwnd: int | None = None) -> None:
@@ -1396,6 +2304,27 @@ def click_point_repeated(point: list[int], count: int, hwnd: int | None = None) 
         click_point(point, hwnd=hwnd)
         if index + 1 < count:
             time.sleep(0.25)
+
+
+def click_point_with_hover_delay(
+    point: list[int],
+    delay_seconds: float,
+    hwnd: int | None = None,
+) -> None:
+    if platform.system().lower() != "windows":
+        raise RuntimeError("execution requires Windows")
+    import win32api
+    import win32gui
+
+    screen_point = (int(point[0]), int(point[1]))
+    if hwnd:
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+    win32api.SetCursorPos(screen_point)
+    time.sleep(max(0.0, float(delay_seconds)))
+    click_point(point, hwnd=hwnd)
 
 
 def press_escape(hwnd: int | None = None) -> None:
@@ -1525,12 +2454,17 @@ def training_room_visible(image_path: str | None) -> bool:
     x0, x1 = round(width * 0.78), round(width * 0.99)
     y0, y1 = round(height * 0.04), round(height * 0.16)
     green_pixels = 0
+    total_samples = 0
     for y in range(y0, y1, 3):
         for x in range(x0, x1, 3):
             r, g, b = image.getpixel((x, y))
+            total_samples += 1
             if g > 80 and g > r + 20 and g > b + 20:
                 green_pixels += 1
-    return green_pixels >= 700
+    if total_samples <= 0:
+        return False
+    green_ratio = green_pixels / float(total_samples)
+    return green_pixels >= 700 and green_ratio >= 0.28
 
 
 def logout_return_back_clicks(screen_id: str, metadata: dict[str, Any] | None = None) -> int:
@@ -1654,10 +2588,11 @@ def perform_post_checkout_reveal(
     payload[payload_key] = {
         "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
         "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
+        "post_action_observe_delay_seconds": POST_ACTION_OBSERVE_STABILIZE_SECONDS,
         "execution_owner": "runner_same_operation",
         "reason": "after an in-game product-detail purchase action opens Steam checkout, wait briefly and run bounded reveal in the same runner operation",
     }
-    time.sleep(POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS)
+    wait_post_action_stabilize(POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS, sleep_fn=time.sleep)
     reveal_source = capture_current_page_like(metadata)
     reveal_relative_point = post_buy_payment_reveal_point(image_size(str(reveal_source.get("image_path") or "")))
     reveal_exec_point = (
@@ -1667,7 +2602,7 @@ def perform_post_checkout_reveal(
     )
     if reveal_exec_point and str(reveal_source.get("screen_id") or "") == "payment_page":
         scroll_window(reveal_exec_point, PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA, hwnd=hwnd)
-        time.sleep(0.4)
+        wait_post_action_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
         post_reveal = capture_current_page_like(reveal_source)
         payload[payload_key]["executed"] = True
         payload[payload_key]["screen_id"] = str(post_reveal.get("screen_id") or reveal_source.get("screen_id") or "unknown")
@@ -1946,6 +2881,38 @@ def plan_has_usd_match(payload: dict[str, Any]) -> bool:
     return isinstance(candidate, dict) and candidate.get("name_signal") is True and candidate.get("price_signal") is True
 
 
+def points_near(left: list[int] | None, right: list[int] | None, *, tolerance: int = 96) -> bool:
+    if not left or not right or len(left) != 2 or len(right) != 2:
+        return False
+    return abs(int(left[0]) - int(right[0])) <= tolerance and abs(int(left[1]) - int(right[1])) <= tolerance
+
+
+def usd_preferred_select_product_blocker(
+    planner: Any,
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    decision: dict[str, Any],
+    relative_point: list[int] | None,
+) -> str:
+    if str(metadata.get("screen_id") or "") != "shop_page":
+        return ""
+    base_plan = planner.build_plan(dispatch, metadata)
+    base_payload = asdict(base_plan)
+    if base_payload.get("next_command") != "select_product" or not plan_has_usd_match(base_payload):
+        return ""
+    preferred = base_payload.get("matched_candidate")
+    if not isinstance(preferred, dict):
+        return ""
+    preferred_point = candidate_relative_point(preferred)
+    if not preferred_point:
+        return ""
+    if points_near(relative_point, preferred_point):
+        return ""
+    if _prices_equal(decision.get("price_text") or decision.get("price_usd"), _target_expected_price(dispatch)):
+        return ""
+    return "same-title USD product card is visible; select_product must target the USD-priced card"
+
+
 def normalize_label(value: object) -> str:
     return " ".join(str(value or "").strip().lower().split())
 
@@ -2002,6 +2969,29 @@ def validate_command_target(dispatch: dict[str, Any], command: dict[str, Any], d
         evidence = [value for value in (decision_product, decision_variant) if value]
         if not any(labels_match(command_target, value) for value in evidence):
             blockers.append("exact lucky variant evidence missing from agent decision")
+
+
+def validate_variant_command_target(dispatch: dict[str, Any], command: dict[str, Any], decision: dict[str, Any], blockers: list[str]) -> None:
+    dispatch_target = normalize_label(dispatch.get("target_product_name"))
+    command_target = normalize_label(command.get("target_product_name") or decision.get("requested_product_name") or decision.get("product_name"))
+    if not command_target:
+        blockers.append("command target_product_name missing for product/payment action")
+        return
+    if not labels_match(dispatch_target, command_target):
+        blockers.append("command target_product_name does not match dispatch target_product_name")
+        return
+
+    target_quantity = target_variant_quantity(command_target) or target_variant_quantity(dispatch_target)
+    if target_quantity is None:
+        validate_command_target(dispatch, command, decision, blockers)
+        return
+
+    decision_variant_raw = str(decision.get("variant_label") or "")
+    decision_quantity = _variant_quantity_from_text(decision_variant_raw) or target_variant_quantity(decision_variant_raw)
+    if decision_quantity is None:
+        blockers.append("agent decision variant_label quantity missing")
+    elif decision_quantity != target_quantity:
+        blockers.append("agent decision variant_label quantity does not match command target_product_name")
 
 
 def agent_select_product_override_allowed(
@@ -2117,7 +3107,7 @@ def build_store_page_action(
     execute: bool,
 ) -> StorePageAction:
     planner = load_module(PLANNER_PATH, "steam_wotb_purchase_planner_for_store_page_runner")
-    metadata = infer_screen_id(enrich_metadata_with_ocr(dict(metadata)))
+    metadata = infer_screen_id(enrich_metadata_with_ocr(dict(metadata), target_product_name=dispatch.get("target_product_name")))
     action = str(command.get("action") or "").strip()
     decision = visual_decision(command)
     blockers: list[str] = []
@@ -2133,12 +3123,24 @@ def build_store_page_action(
         decision_screen_matches(decision, metadata, blockers)
         if str(metadata.get("screen_id") or "") == "payment_page":
             blockers.append("payment_page forbids shop navigation actions; use reveal_payment_authorize, confirm_payment, or logout_account")
-        relative_point = decision_relative_point(decision, metadata)
+        decision_point = decision_relative_point(decision, metadata)
+        relative_point = decision_point
         selected_column = str(decision.get("target_category") or decision.get("selected_column") or "").strip() or None
-        if not relative_point:
+        screen_id_for_action = str(metadata.get("screen_id") or "")
+        if str(dispatch.get("store_entry_hint") or "") == "garage_right_promo_panel":
+            if not relative_point:
+                blockers.append("agent decision relative_point missing")
+        elif screen_id_for_action in {"lobby_page", "profile_page"}:
+            relative_point = normalize_lobby_shop_entry_point(action, metadata, decision_point)
+            if not relative_point:
+                blockers.append("runner shop cart visual anchor missing")
+        elif screen_id_for_action == "shop_page" and selected_column:
+            category_decision = category_point_from_metadata(metadata, selected_column)
+            relative_point = category_decision.get("relative_point") if category_decision.get("ok") else None
+            if not relative_point:
+                blockers.append("runner shop category visual anchor missing")
+        elif not relative_point:
             blockers.append("agent decision relative_point missing")
-        if str(dispatch.get("store_entry_hint") or "") != "garage_right_promo_panel":
-            relative_point = normalize_lobby_shop_entry_point(action, metadata, relative_point)
         if str(metadata.get("screen_id") or "") == "shop_page" and top_right_shop_cart_entry_region(metadata, relative_point):
             blockers.append("already on shop_page; top-right cart is not a shop entry here, use scroll_store/select_product or an explicit left category point")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
@@ -2177,23 +3179,24 @@ def build_store_page_action(
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
             blockers.append("agent decision relative_point missing")
-        plan = planner.build_plan(dispatch, metadata_with_agent_candidate(metadata, decision))
-        payload = asdict(plan)
-        if payload.get("next_command") != "select_product":
-            if agent_select_product_override_allowed(dispatch, command, metadata, decision, relative_point):
-                payload = plan_payload_for_agent_decision(action, metadata, decision)
-                payload["agent_decision_override"] = {
-                    "reason": "agent selected a visible target-matching shop card; details/payment pages must still verify price and final authorization",
-                    "product_name": str(decision.get("product_name") or ""),
-                    "variant_label": str(decision.get("variant_label") or ""),
-                    "requires_later_price_verification": True,
-                }
-            else:
-                blockers.append(f"planner did not authorize product selection: {payload.get('next_command')}")
+        usd_priority_blocker = usd_preferred_select_product_blocker(planner, dispatch, metadata, decision, relative_point)
+        if usd_priority_blocker:
+            blockers.append(usd_priority_blocker)
+        if not agent_select_product_override_allowed(dispatch, command, metadata, decision, relative_point):
+            blockers.append("QQMA image decision did not match the target product")
+        payload = plan_payload_for_agent_decision(action, metadata, decision)
+        payload["qqma_image_selection"] = {
+            "owner": "QQMA image recognition",
+            "reason": "QQMA selected the visible shop/push product from the current screenshot; runner only executes the supplied point",
+            "product_name": str(decision.get("product_name") or ""),
+            "variant_label": str(decision.get("variant_label") or ""),
+            "price_text": str(decision.get("price_text") or decision.get("price_usd") or ""),
+            "requires_later_price_verification": True,
+        }
         requires_post_action_screenshot = False
     elif action == "select_product_variant":
         decision_screen_matches(decision, metadata, blockers)
-        validate_command_target(dispatch, command, decision, blockers)
+        validate_variant_command_target(dispatch, command, decision, blockers)
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
             blockers.append("agent decision relative_point missing")
@@ -2223,6 +3226,12 @@ def build_store_page_action(
         payload["purchase_page_switch"] = {
             "direction": direction,
             "target_product_name": str(dispatch.get("target_product_name") or ""),
+        }
+        payload["post_switch_payment_reveal"] = {
+            "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
+            "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
+            "execution_owner": "runner_same_operation",
+            "reason": "some detail-page purchase-mode switches open Steam checkout directly; runner reveals authorization if checkout appears",
         }
     elif action == "confirm_payment":
         decision = normalize_confirm_payment_decision(decision)
@@ -2278,7 +3287,7 @@ def build_store_page_action(
         payload = plan_payload_for_agent_decision(action, metadata, decision)
     elif action == "return_to_shop":
         decision_screen_matches(decision, metadata, blockers)
-        if str(metadata.get("screen_id") or "") not in {"product_detail_page", "product_page"}:
+        if str(metadata.get("screen_id") or "") not in {"product_detail_page", "product_page"} and not metadata_rejected_visual_detail_without_usd(metadata):
             blockers.append("return_to_shop requires product_detail_page")
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
@@ -2286,6 +3295,11 @@ def build_store_page_action(
         if not relative_point:
             blockers.append("agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
+        if metadata_rejected_visual_detail_without_usd(metadata):
+            payload["non_usd_detail_recovery"] = {
+                "reason": "visual product detail frame has no USD price marker; return to shop and try another same-title/USD candidate",
+                "metadata_blockers": list(metadata.get("blockers") or []),
+            }
         requires_post_action_screenshot = True
     elif action == "reveal_payment_authorize":
         decision_screen_matches(decision, metadata, blockers)
@@ -2345,7 +3359,7 @@ def build_store_page_action(
         blockers.append(f"unsupported store page action: {action}")
         payload = plan_payload_for_agent_decision(action or "unsupported", metadata, decision)
 
-    point = absolute_point(metadata, relative_point)
+    point = execution_absolute_point(metadata, relative_point)
     if relative_point and not point:
         blockers.append("window_rect missing for absolute point")
     executed = False
@@ -2358,11 +3372,7 @@ def build_store_page_action(
             if screen_id == "payment_page":
                 cancel_transaction_clicked = False
                 if decision.get("payment_overlay_close") or steam_cancel_transaction_dialog_visible(metadata):
-                    absolute_overlay_close = (
-                        absolute_point(metadata, points.get("payment_overlay_close"))
-                        if decision.get("payment_overlay_close")
-                        else execution_absolute_point(metadata, points.get("payment_overlay_close"), hwnd=hwnd)
-                    )
+                    absolute_overlay_close = execution_absolute_point(metadata, points.get("payment_overlay_close"), hwnd=hwnd)
                     if not absolute_overlay_close:
                         raise RuntimeError("window_rect missing for payment overlay close")
                     click_point_repeated(absolute_overlay_close, int(decision.get("click_count") or 1), hwnd=hwnd)
@@ -2413,11 +3423,16 @@ def build_store_page_action(
         else:
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
             assert exec_point is not None
-            click_point_repeated(exec_point, 1, hwnd=hwnd)
+            if action == "switch_purchase_page":
+                click_point_with_hover_delay(exec_point, DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS, hwnd=hwnd)
+            else:
+                click_point_repeated(exec_point, 1, hwnd=hwnd)
             if action == "click_product_buy":
                 perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_buy_payment_reveal")
             elif action == "select_product_variant":
                 perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_variant_payment_reveal")
+            elif action == "switch_purchase_page":
+                perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_switch_payment_reveal")
         executed = True
 
     return StorePageAction(

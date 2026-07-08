@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_orders, qqma_recharge_dispatcher
+from qq_agent_service.app import arsenal_orders
 from qq_agent_service.app.audit_logger import audit
 
 
@@ -16,7 +16,7 @@ IDLE_SLA_SECONDS = 45
 FIRST_ACTION_IDLE_SLA_SECONDS = 15
 REPOKE_SECONDS = 45
 MAX_TASK_AGE_SECONDS = 7200
-ACTIVE_RUNNER_STATUSES = {'qqma_tool_loop_submitted'}
+ACTIVE_RUNNER_STATUSES = {'login_runner_ready'}
 TERMINAL_ORDER_STATUSES = {'cancelled', 'completed'}
 TERMINAL_REPORT_STATUSES = {
     'purchase_completed',
@@ -128,47 +128,30 @@ def run_once(*, now: float | None = None) -> dict[str, Any]:
         state['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(current))
         _write_state(state)
         return {'checked': 0, 'watchdog_pokes_submitted': 0, 'watchdog_disabled': True}
-    pokes = state.setdefault('pokes', {})
-    submitted = 0
     checked = 0
+    idle_observed = 0
     for path in sorted(RUN_ARTIFACT_ROOT.glob('qqma-recharge-*_dispatch.json')):
         checked += 1
         candidate = _candidate_idle_task(path, now=current)
         if not candidate:
             continue
+        idle_observed += 1
         task_safe_id = str(candidate.get('task_safe_id') or '')
-        last_poke = float((pokes.get(task_safe_id) or {}).get('submitted_at') or 0)
-        if current - last_poke < REPOKE_SECONDS:
-            continue
-        dispatch = candidate.get('dispatch') if isinstance(candidate.get('dispatch'), dict) else {}
-        result = qqma_recharge_dispatcher.submit_recharge_watchdog_poke(
-            dispatch,
-            operator_user_id=str(dispatch.get('operator_user_id') or '534612161'),
-            idle_seconds=float(candidate.get('idle_seconds') or 0),
-            idle_sla_seconds=float(candidate.get('idle_sla_seconds') or 0),
-            last_action=str(candidate.get('last_action') or ''),
-            last_action_source=str(candidate.get('last_action_source') or ''),
-        )
-        pokes[task_safe_id] = {
-            'submitted_at': current,
-            'submitted': bool(result.get('submitted')),
-            'reason': str(result.get('reason') or ''),
+        state.setdefault('idle_observations', {})[task_safe_id] = {
+            'observed_at': current,
             'idle_seconds': round(float(candidate.get('idle_seconds') or 0), 3),
             'idle_sla_seconds': round(float(candidate.get('idle_sla_seconds') or 0), 3),
             'last_action': str(candidate.get('last_action') or ''),
             'last_action_source': str(candidate.get('last_action_source') or ''),
         }
-        submitted += 1 if result.get('submitted') else 0
         audit(
-            'qqma_recharge_watchdog_poke',
+            'qqma_recharge_watchdog_idle_observed',
             task_id=task_safe_id,
-            submitted=bool(result.get('submitted')),
             idle_seconds=round(float(candidate.get('idle_seconds') or 0), 3),
             idle_sla_seconds=round(float(candidate.get('idle_sla_seconds') or 0), 3),
             last_action=str(candidate.get('last_action') or ''),
             last_action_source=str(candidate.get('last_action_source') or ''),
-            reason=str(result.get('reason') or ''),
         )
     state['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(current))
     _write_state(state)
-    return {'checked': checked, 'watchdog_pokes_submitted': submitted}
+    return {'checked': checked, 'watchdog_pokes_submitted': 0, 'idle_tasks_observed': idle_observed}
