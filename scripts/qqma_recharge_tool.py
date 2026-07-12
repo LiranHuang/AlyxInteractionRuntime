@@ -3,11 +3,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_orders
+from qq_agent_service.app.qqma_recharge_main_control_planner import (
+    _advance_runner_for_main_control as _core_advance_runner_for_main_control,
+    _current_category_label as _core_current_category_label,
+    _main_control_suggested_next_tools as _core_main_control_suggested_next_tools,
+    _mark_main_control_payment_boundary_started as _core_mark_main_control_payment_boundary_started,
+    _payment_reveal_attempt_count as _core_payment_reveal_attempt_count,
+    _points_near as _core_points_near,
+    _purchase_plan_context as _core_purchase_plan_context,
+)
 from qq_agent_service.app.qqma_recharge_runner import (
     RECHARGE_FLOW_CATEGORY_LABELS,
     RECHARGE_FLOW_SCREEN_MACROS,
@@ -17,16 +27,33 @@ from qq_agent_service.app.qqma_recharge_runner import (
 from qq_agent_service.app.qqma_recharge_login_worker import (
     PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS,
     _artifact_paths,
+    _autonomous_buy_command,
+    _autonomous_confirm_payment_command,
+    _autonomous_logout_command,
+    _autonomous_select_command,
+    _autonomous_variant_command,
     _build_autonomous_next_command,
     _execute_command,
-    _capture_payload,
+    _center_green_confirm_popup_point,
+    _current_purchase_plan,
+    _detail_purchase_page_switch_command,
     _json_from_stdout,
+    _latest_observation,
+    _looks_like_wotb_logged_out_start_page,
+    _looks_like_wotb_login_page,
+    _load_observation_metadata,
+    _observe_current_page,
+    _load_purchase_plan,
     _load_dispatch_override,
+    _load_store_page_runner,
     _local_artifact_path,
     _logout_completed,
+    _payment_authorize_reveal_command,
+    _payment_authorization_completed,
     _payment_authorization_click_skipped,
-    _run_windows_capture_current_page,
     _top_left_close_point,
+    _visual_grid_for_screenshot,
+    _write_current_purchase_plan,
     _write_terminal_intervention_report,
     run as _run_login_runner,
 )
@@ -39,7 +66,6 @@ QQMA_VISIBLE_TOOLS = {
 RUNNER_OWNED_TOOLS = {
     'continue_to_shop',
     'scroll_store',
-    'adjust_view',
     'return_to_shop',
     'reveal_payment_authorize',
     'switch_purchase_page',
@@ -55,7 +81,6 @@ VISUAL_HANDOFF_TOOLS = {'select_product', 'select_product_variant'}
 STORE_ACTIONS = {
     'continue_to_shop',
     'scroll_store',
-    'adjust_view',
     'return_to_shop',
     'reveal_payment_authorize',
     'select_product',
@@ -64,16 +89,151 @@ STORE_ACTIONS = {
     'click_product_buy',
     'confirm_payment',
     'logout_account',
+    'coordinate_click',
 }
 SAFE_ACTIONS = {
     'dismiss_popup',
     'retry_server_connect',
+    'coordinate_click',
 }
 TERMINAL_ACTIONS = {'finalize_purchase_success'}
 TERMINAL_ACTIONS.add('abort_with_report')
 LOGIN_TOOL_ACTIONS = {'start_login_runner', 'retry_login'}
 MAX_SCROLLS_PER_CATEGORY_VISIT = 2
 MAX_CATEGORY_PASSES = 2
+QQMA_MAIN_CONTROL_FLOW_MODE = 'qqma_intervention_recharge_flow'
+QQMA_MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_ocr_v1'
+QQMA_MAIN_CONTROL_TOOLS = {
+    'advance_runner',
+    'retry_server_connect',
+    'scroll_store',
+    'logout_account',
+    'finalize_purchase_success',
+    'abort_with_report',
+    'coordinate_click',
+}
+QQMA_MAIN_CONTROL_REMOVED_TOOLS = {
+    'dismiss_popup',
+    'continue_to_shop',
+    'return_to_shop',
+    'select_product',
+    'select_product_variant',
+    'switch_purchase_page',
+    'click_product_buy',
+    'reveal_payment_authorize',
+    'confirm_payment',
+}
+QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS = {
+    'coordinate_click',
+    'scroll_store',
+    'retry_server_connect',
+    'logout_account',
+    'finalize_purchase_success',
+}
+
+CATEGORY_KEY_TO_LABEL = {
+    'hot': '当红爆款',
+    'discount': '优惠',
+    'single_discount': '单人优惠',
+    'resource': '资源',
+    'tank': '坦克',
+    'gold': '金币',
+    'premium': '高级账号',
+    'container': '集装箱',
+}
+CATEGORY_LABEL_TO_KEY = {label: key for key, label in CATEGORY_KEY_TO_LABEL.items()}
+
+
+def _normalized_price_text(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        return f"${float(text):.2f} USD"
+    except Exception:
+        return text
+
+
+def _normalize_select_product_variant_decision(
+    tool: str,
+    decision: dict[str, Any],
+    dispatch: dict[str, Any],
+) -> dict[str, Any]:
+    if tool != "select_product_variant" or not isinstance(decision, dict):
+        return decision
+    normalized = dict(decision)
+    product_name = str(
+        normalized.get("product_name")
+        or normalized.get("target_product_name")
+        or dispatch.get("target_product_name")
+        or ""
+    )
+    variant_label = str(
+        normalized.get("variant_label")
+        or normalized.get("variant")
+        or dispatch.get("target_product_name")
+        or ""
+    )
+    price_text = _normalized_price_text(
+        normalized.get("price_text")
+        or normalized.get("price_usd")
+        or normalized.get("usd_price")
+        or dispatch.get("expected_usd_price")
+        or dispatch.get("max_usd_price")
+        or ""
+    )
+    normalized["screen_id"] = str(normalized.get("screen_id") or "product_detail_page")
+    normalized["product_name"] = product_name
+    normalized["variant_label"] = variant_label
+    normalized["price_text"] = price_text
+    if "variant" in normalized and "variant_label" in normalized:
+        normalized.pop("variant", None)
+    return normalized
+
+
+def _normalize_coordinate_click_decision(
+    tool: str,
+    decision: dict[str, Any],
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any]:
+    if tool != 'coordinate_click' or not isinstance(decision, dict):
+        return decision
+    normalized = dict(decision)
+    _payload, plan, metadata = _purchase_plan_context(paths)
+    screen_id = str(normalized.get('screen_id') or metadata.get('screen_id') or '').strip()
+    if screen_id:
+        normalized['screen_id'] = screen_id
+    target_type = str(normalized.get('target_type') or '').strip().lower()
+    next_command = str(plan.get('next_command') or '').strip()
+    if not target_type:
+        if next_command == 'click_product_buy':
+            target_type = 'buy_button'
+        elif next_command == 'select_product_variant':
+            target_type = 'purchase_option'
+    if not target_type:
+        reason = str(normalized.get('reason') or '').lower()
+        if 'purchase option' in reason:
+            target_type = 'purchase_option'
+        elif 'buy button' in reason or 'click_product_buy' in reason:
+            target_type = 'buy_button'
+    if target_type:
+        normalized['target_type'] = target_type
+    if target_type == 'purchase_option':
+        normalized.setdefault('variant_label', str(
+            normalized.get('variant_label')
+            or ((plan.get('matched_candidate') or {}) if isinstance(plan.get('matched_candidate'), dict) else {}).get('variant_label')
+            or dispatch.get('target_product_name')
+            or ''
+        ))
+        normalized.setdefault('price_text', _normalized_price_text(
+            normalized.get('price_text')
+            or ((plan.get('matched_candidate') or {}) if isinstance(plan.get('matched_candidate'), dict) else {}).get('price_text')
+            or dispatch.get('expected_usd_price')
+            or dispatch.get('max_usd_price')
+            or ''
+        ))
+    return normalized
 
 
 def _load_json_stdin() -> dict[str, Any]:
@@ -137,17 +297,18 @@ def _latest_screen_id(result: dict[str, Any]) -> str:
 
 def _payment_reveal_attempt_count(paths: dict[str, Path]) -> int:
     history_dir = paths.get('command_history')
-    if not history_dir or not history_dir.exists():
-        return 0
     count = 0
-    for path in history_dir.glob('*.json'):
-        try:
-            payload = json.loads(path.read_text(encoding='utf-8'))
-        except Exception:
-            continue
-        if isinstance(payload, dict) and str(payload.get('action') or '') == 'reveal_payment_authorize':
-            count += 1
-    return count
+    if history_dir and history_dir.exists():
+        for path in history_dir.glob('*.json'):
+            try:
+                payload = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if isinstance(payload, dict) and str(payload.get('action') or '') == 'reveal_payment_authorize':
+                count += 1
+    state = _load_autonomous_state(paths)
+    state_count = int(state.get('payment_authorize_reveal_attempts') or 0)
+    return max(count, state_count)
 
 
 def _command_history_actions(paths: dict[str, Path]) -> list[dict[str, Any]]:
@@ -173,6 +334,80 @@ def _last_recorded_action(paths: dict[str, Path]) -> str:
     return str(actions[-1].get('action') or '').strip()
 
 
+PENDING_FEEDBACK_ACTIONS = {
+    'coordinate_click',
+    'continue_to_shop',
+    'scroll_store',
+    'select_product',
+    'select_product_variant',
+    'switch_purchase_page',
+    'click_product_buy',
+    'dismiss_popup',
+    'confirm_payment',
+    'logout_account',
+    'return_to_shop',
+    'retry_server_connect',
+}
+
+
+def _latest_recorded_command(paths: dict[str, Path]) -> dict[str, Any] | None:
+    actions = _command_history_actions(paths)
+    return actions[-1] if actions else None
+
+
+def _latest_feedback_mtime(paths: dict[str, Path]) -> float:
+    latest = 0.0
+    purchase_plan_path = paths.get('purchase_plan')
+    if isinstance(purchase_plan_path, Path) and purchase_plan_path.exists():
+        latest = max(latest, purchase_plan_path.stat().st_mtime)
+    payload, _plan, metadata = _purchase_plan_context(paths)
+    for value in (
+        payload.get('metadata_path') if isinstance(payload, dict) else '',
+        payload.get('screenshot_path') if isinstance(payload, dict) else '',
+        metadata.get('metadata_path') if isinstance(metadata, dict) else '',
+        metadata.get('image_path') if isinstance(metadata, dict) else '',
+        metadata.get('screenshot_path') if isinstance(metadata, dict) else '',
+    ):
+        path = _local_artifact_path(str(value or ''))
+        if path and path.exists():
+            latest = max(latest, path.stat().st_mtime)
+    store_scan_dir = purchase_plan_path.parent / 'store_scans' if isinstance(purchase_plan_path, Path) else None
+    if store_scan_dir and store_scan_dir.exists():
+        for path in store_scan_dir.glob('raw_observation_*.json'):
+            try:
+                latest = max(latest, path.stat().st_mtime)
+            except OSError:
+                continue
+    return latest
+
+
+def _pending_feedback_action_block(tool: str, paths: dict[str, Path]) -> dict[str, Any] | None:
+    if tool == 'advance_runner':
+        return None
+    latest_command = _latest_recorded_command(paths)
+    if not isinstance(latest_command, dict):
+        return None
+    last_action = str(latest_command.get('action') or '').strip()
+    if last_action not in PENDING_FEEDBACK_ACTIONS:
+        return None
+    command_path = latest_command.get('_history_path')
+    if not command_path:
+        return None
+    try:
+        command_mtime = Path(str(command_path)).stat().st_mtime
+    except Exception:
+        return None
+    if _latest_feedback_mtime(paths) > command_mtime:
+        return None
+    return {
+        'status': 'state_transition_blocked',
+        'action': tool,
+        'required_next_action': 'advance_runner',
+        'suggested_next_tools': ['advance_runner'],
+        'reason': f'previous runner action {last_action} is still pending fresh feedback; do not submit another visual/macro action before advance_runner returns a newer capture',
+    }
+
+
 def _scrolls_since_category_entry(paths: dict[str, Path]) -> int:
     count = 0
     for command in reversed(_command_history_actions(paths)):
@@ -185,6 +420,97 @@ def _scrolls_since_category_entry(paths: dict[str, Path]) -> int:
         if action in {'select_product', 'select_product_variant', 'click_product_buy', 'confirm_payment', 'logout_account'}:
             break
     return count
+
+
+def _normalize_category_key(value: Any) -> str:
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    if text in CATEGORY_KEY_TO_LABEL:
+        return text
+    return CATEGORY_LABEL_TO_KEY.get(text, '')
+
+
+def _current_shop_category(paths: dict[str, Path]) -> str:
+    _payload, _plan, metadata = _purchase_plan_context(paths)
+    return _normalize_category_key(metadata.get('shop_column') or metadata.get('selected_column'))
+
+
+def _active_category_scan_gate(dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any] | None:
+    current_category = _current_shop_category(paths)
+    if not current_category:
+        return None
+    candidates = [_normalize_category_key(item) for item in dispatch.get('shop_category_candidates') or []]
+    candidates = [item for item in candidates if item]
+    if current_category not in candidates:
+        return None
+    scrolls_used = _scrolls_since_category_entry(paths)
+    if scrolls_used >= MAX_SCROLLS_PER_CATEGORY_VISIT:
+        return None
+    return {
+        'current_category': current_category,
+        'current_category_label': CATEGORY_KEY_TO_LABEL.get(current_category, current_category),
+        'scrolls_used': scrolls_used,
+        'scrolls_required': MAX_SCROLLS_PER_CATEGORY_VISIT,
+    }
+
+
+def _coordinate_click_category_switch_blocked(
+    command: dict[str, Any],
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any] | None:
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    if str(command.get('action') or '') != 'coordinate_click':
+        return None
+    if str(decision.get('target_type') or '').strip() != 'category':
+        return None
+    target_category = _normalize_category_key(
+        decision.get('category') or decision.get('target_category') or decision.get('label')
+    )
+    if not target_category:
+        return None
+    gate = _active_category_scan_gate(dispatch, paths)
+    if not gate:
+        return None
+    current_category = str(gate.get('current_category') or '')
+    if current_category == target_category:
+        return None
+    candidates = [_normalize_category_key(item) for item in dispatch.get('shop_category_candidates') or []]
+    candidates = [item for item in candidates if item]
+    if target_category not in candidates:
+        return None
+    current_label = str(gate.get('current_category_label') or current_category)
+    target_label = CATEGORY_KEY_TO_LABEL.get(target_category, target_category)
+    return {
+        'status': 'state_transition_blocked',
+        'action': 'coordinate_click',
+        'required_next_action': 'scroll_store',
+        'suggested_next_tools': ['scroll_store', 'advance_runner'],
+        'reason': f'current category {current_label} has not completed the minimum local scan yet; do not switch early to fallback category {target_label}',
+    }
+
+
+def _abort_before_category_scan_complete_blocked(
+    command: dict[str, Any],
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any] | None:
+    if str(command.get('action') or '') != 'abort_with_report':
+        return None
+    gate = _active_category_scan_gate(dispatch, paths)
+    if not gate:
+        return None
+    current_label = str(gate.get('current_category_label') or gate.get('current_category') or '')
+    scrolls_used = int(gate.get('scrolls_used') or 0)
+    scrolls_required = int(gate.get('scrolls_required') or MAX_SCROLLS_PER_CATEGORY_VISIT)
+    return {
+        'status': 'state_transition_blocked',
+        'action': 'abort_with_report',
+        'required_next_action': 'scroll_store',
+        'suggested_next_tools': ['scroll_store', 'advance_runner'],
+        'reason': f'current category {current_label} has not completed the minimum local scan yet ({scrolls_used}/{scrolls_required}); do not abort early before finishing this category visit',
+    }
 
 
 def _state_transition_blocked(tool: str, paths: dict[str, Path]) -> dict[str, Any] | None:
@@ -245,10 +571,10 @@ def _steam_authorize_button_visible(result: dict[str, Any]) -> bool:
     except Exception:
         return False
     width, height = image.size
-    crop = image.crop((round(width * 0.68), round(height * 0.58), round(width * 0.88), round(height * 0.88)))
+    crop = image.crop((round(width * 0.72), round(height * 0.40), round(width * 0.97), round(height * 0.82)))
     green_pixels = 0
     for red, green, blue in crop.getdata():
-        if 65 <= green <= 175 and green > red + 20 and red >= 45 and blue < 45:
+        if green >= 100 and red >= 80 and blue <= 60 and green > red + 8:
             green_pixels += 1
     return green_pixels >= 900
 
@@ -288,7 +614,9 @@ def _auto_popup_safe_action(tool: str, payload: dict[str, Any], decision: dict[s
     except Exception:
         return {}
     screenshot_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or payload.get('screenshot_path') or '').strip()
-    close_point = _top_left_close_point(screenshot_path)
+    close_point = _center_green_confirm_popup_point(screenshot_path) if screen_id == 'task_popup' else None
+    if close_point is None:
+        close_point = _top_left_close_point(screenshot_path)
     grid_json = local_metadata.with_suffix('.auto_dismiss_grid.json')
     grid_json.write_text(
         json.dumps({'cells': [{'id': 'auto_popup_close', 'center': close_point}]}, ensure_ascii=False, indent=2) + '\n',
@@ -312,6 +640,27 @@ def _path_value(value: Any) -> str:
     return str(value or '').strip()
 
 
+def _flow_mode(dispatch: dict[str, Any], payload: dict[str, Any] | None = None) -> str:
+    if isinstance(payload, dict):
+        prompt_mode = str(payload.get('recharge_prompt_mode') or '').strip()
+        if prompt_mode == QQMA_MAIN_CONTROL_PROMPT_MODE:
+            return QQMA_MAIN_CONTROL_FLOW_MODE
+    return str(dispatch.get('recharge_flow_mode') or '').strip()
+
+
+def _is_main_control_flow(dispatch: dict[str, Any], payload: dict[str, Any] | None = None) -> bool:
+    return _flow_mode(dispatch, payload) == QQMA_MAIN_CONTROL_FLOW_MODE
+
+
+_purchase_plan_context = _core_purchase_plan_context
+_current_category_label = _core_current_category_label
+_points_near = _core_points_near
+_payment_reveal_attempt_count = _core_payment_reveal_attempt_count
+_mark_main_control_payment_boundary_started = _core_mark_main_control_payment_boundary_started
+_main_control_suggested_next_tools = _core_main_control_suggested_next_tools
+_advance_runner_for_main_control = _core_advance_runner_for_main_control
+
+
 def _skip_click_logout_pending(paths: dict[str, Path]) -> bool:
     return _payment_authorization_click_skipped(paths) and not _logout_completed(paths)
 
@@ -325,15 +674,53 @@ def _skip_click_logout_required_result(tool: str) -> dict[str, Any]:
     }
 
 
+def _autofill_main_control_decision(
+    tool: str,
+    payload: dict[str, Any],
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any]:
+    if isinstance(payload.get('agent_decision'), dict) and payload.get('agent_decision'):
+        return dict(payload.get('agent_decision') or {})
+    _purchase_plan_payload, plan, metadata = _purchase_plan_context(paths)
+    if not metadata:
+        return {}
+    if tool == 'scroll_store':
+        runner = _load_store_page_runner()
+        return runner.default_store_scroll_decision(metadata)
+    if tool == 'logout_account':
+        command = _autonomous_logout_command(dispatch, metadata, 'QQMA main-control requested verified logout')
+        return dict(command.get('agent_decision') or {}) if isinstance(command.get('agent_decision'), dict) else {}
+    if tool == 'coordinate_click':
+        screen_id = str(metadata.get('screen_id') or 'unknown')
+        decision = {
+            'screen_id': screen_id,
+            'reason': 'QQMA OCR-driven coordinate click on a current pre-payment target; runner only executes the supplied safe point',
+        }
+        if isinstance(payload.get('relative_point'), list):
+            decision['relative_point'] = payload.get('relative_point')
+        return decision
+    return {}
+
+
 def _suggested_next_tools(result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path]) -> list[str]:
     status = str(result.get('status') or '')
     action = str(result.get('action') or '')
+    if status in {
+        'qqma_main_control_observed',
+        'runner_bootstrap_in_progress',
+        'runner_owned_steam_authorization_chain_running',
+        'runner_owned_steam_authorization_chain_complete',
+    } and _is_main_control_flow(dispatch):
+        return _main_control_suggested_next_tools(dispatch, result, paths)
     if status == 'runner_visual_handoff_required':
         required = str(result.get('required_next_action') or '')
         return [required, 'advance_runner'] if required in VISUAL_HANDOFF_TOOLS else ['advance_runner']
     if status == 'runner_advance_complete':
         return ['advance_runner']
     if status == 'runner_owned_tool_not_exposed_to_qqma':
+        return ['advance_runner']
+    if status == 'tool_removed_from_main_control_flow':
         return ['advance_runner']
     if status == 'state_transition_blocked':
         suggested = result.get('suggested_next_tools')
@@ -377,7 +764,7 @@ def _suggested_next_tools(result: dict[str, Any], dispatch: dict[str, Any], path
         if status != 'store_page_action_executed' and _latest_screen_id(result) == 'product_popup':
             return ['advance_runner']
         return ['advance_runner']
-    if action in {'reveal_payment_authorize', 'adjust_view'}:
+    if action in {'reveal_payment_authorize'}:
         return ['advance_runner']
     if action in {'select_product', 'select_product_variant'}:
         next_from_capture = _observed_next_tools(_latest_screen_id(result), paths)
@@ -409,7 +796,7 @@ def _terminal(result: dict[str, Any]) -> bool:
 def _compact_capture(capture: dict[str, Any]) -> dict[str, Any]:
     return {
         key: capture.get(key)
-        for key in ('ok', 'returncode', 'screen_id', 'screen_id_inference', 'screenshot_path', 'metadata_path')
+        for key in ('ok', 'returncode', 'screenshot_path', 'metadata_path')
         if key in capture and capture.get(key) not in ('', None)
     }
 
@@ -417,7 +804,7 @@ def _compact_capture(capture: dict[str, Any]) -> dict[str, Any]:
 def _compact_purchase_plan(plan: dict[str, Any]) -> dict[str, Any]:
     compact = {
         key: plan.get(key)
-        for key in ('ok', 'screen_id', 'next_command', 'blockers', 'payment_gate_policy', 'skip_click_execution')
+        for key in ('ok', 'next_command', 'blockers', 'payment_gate_policy', 'skip_click_execution')
         if key in plan and plan.get(key) not in ('', None, [])
     }
     next_command = str(plan.get('next_command') or '')
@@ -425,15 +812,34 @@ def _compact_purchase_plan(plan: dict[str, Any]) -> dict[str, Any]:
         compact['reason'] = 'QQMA visual handoff required; runner local visual candidates are intentionally not supplied'
     elif plan.get('reason') not in ('', None):
         compact['reason'] = plan.get('reason')
+    matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
+    if matched:
+        compact['matched_candidate'] = {
+            key: matched.get(key)
+            for key in ('product_name', 'price_text', 'price_usd', 'usd_price', 'relative_center', 'variant_label')
+            if key in matched and matched.get(key) not in ('', None, [])
+        }
     for key in ('post_variant_payment_reveal', 'post_buy_payment_reveal'):
         reveal = plan.get(key) if isinstance(plan.get(key), dict) else {}
         if reveal:
             compact[key] = {
                 item_key: reveal.get(item_key)
-                for item_key in ('screen_id', 'screenshot_path', 'wheel_delta', 'executed', 'reason')
+                for item_key in ('screenshot_path', 'wheel_delta', 'executed', 'reason')
                 if item_key in reveal and reveal.get(item_key) not in ('', None)
             }
     return compact
+
+
+def _strip_screen_id_fields(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_screen_id_fields(item)
+            for key, item in value.items()
+            if key != 'screen_id'
+        }
+    if isinstance(value, list):
+        return [_strip_screen_id_fields(item) for item in value]
+    return value
 
 
 def _visual_handoff_command_for_model(command: dict[str, Any], dispatch: dict[str, Any]) -> dict[str, Any]:
@@ -466,6 +872,8 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
             'authorization_channel',
             'skip_click_execution',
             'visual_handoff_command',
+            'tool_execution_status',
+            'tool_execution_reason',
         )
         if key in result and result.get(key) not in ('', None, [], {})
     }
@@ -476,7 +884,7 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
     if store_action:
         compact['store_action'] = {
             key: store_action.get(key)
-            for key in ('screen_id', 'screenshot_path', 'scroll_method', 'executed', 'requires_post_action_screenshot')
+            for key in ('screenshot_path', 'scroll_method', 'executed', 'requires_post_action_screenshot')
             if key in store_action and store_action.get(key) not in ('', None)
         }
         for key in ('post_variant_payment_reveal', 'post_buy_payment_reveal'):
@@ -484,7 +892,7 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
             if reveal:
                 compact['store_action'][key] = {
                     item_key: reveal.get(item_key)
-                    for item_key in ('screen_id', 'screenshot_path', 'wheel_delta', 'executed', 'reason')
+                    for item_key in ('screenshot_path', 'wheel_delta', 'executed', 'reason')
                     if item_key in reveal and reveal.get(item_key) not in ('', None)
                 }
     capture = result.get('post_action_capture') if isinstance(result.get('post_action_capture'), dict) else {}
@@ -493,6 +901,31 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
     purchase_plan = result.get('purchase_plan') if isinstance(result.get('purchase_plan'), dict) else {}
     if purchase_plan:
         compact['purchase_plan'] = _compact_purchase_plan(purchase_plan)
+    page_summary = result.get('ocr_page_summary') if isinstance(result.get('ocr_page_summary'), dict) else {}
+    if page_summary:
+        compact['ocr_page_summary'] = page_summary
+    click_targets = result.get('ocr_click_targets') if isinstance(result.get('ocr_click_targets'), list) else []
+    if click_targets:
+        if str(result.get('required_next_action') or '') == 'coordinate_click':
+            compact['ocr_click_targets'] = click_targets[:1]
+        else:
+            compact['ocr_click_targets'] = click_targets[:12]
+    if result.get('decision_prompt') not in ('', None):
+        prompt = str(result.get('decision_prompt') or '')
+        sanitized_parts = []
+        for part in prompt.split(' | '):
+            stripped = part.strip()
+            if stripped.startswith('screen_id=') or stripped.startswith('raw_screen_id=') or stripped.startswith('page_contract='):
+                continue
+            sanitized_parts.append(stripped)
+        compact['decision_prompt'] = ' | '.join(item for item in sanitized_parts if item)
+    visual_grid = result.get('visual_grid') if isinstance(result.get('visual_grid'), dict) else {}
+    if visual_grid and str(result.get('required_next_action') or '') != 'coordinate_click':
+        compact['visual_grid'] = {
+            key: visual_grid.get(key)
+            for key in ('ok', 'grid_json', 'overlay_image', 'rows', 'cols', 'blockers')
+            if key in visual_grid and visual_grid.get(key) not in ('', None, [])
+        }
     auto_terminal = result.get('auto_terminal_result') if isinstance(result.get('auto_terminal_result'), dict) else {}
     if auto_terminal:
         compact['auto_terminal_result'] = {
@@ -503,25 +936,138 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
-def _annotate(tool: str, result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any]:
-    terminal = _terminal(result)
+def _response_meta(tool: str, dispatch: dict[str, Any]) -> dict[str, Any]:
     return {
-        'ok': bool(result.get('status')),
-        'tool_action': tool,
+        'schema_version': 'qqma_runner_response_v2',
+        'tool': str(tool or ''),
         'task_id': str(dispatch.get('task_id') or ''),
         'order_id': str(dispatch.get('source_order_id') or ''),
-        'status': str(result.get('status') or ''),
-        'result': _compact_result_for_model(result),
-        'terminal': terminal,
-        'terminal_reason': str(result.get('status') or '') if terminal else '',
-        'suggested_next_tools': [] if terminal else _suggested_next_tools(result, dispatch, paths),
-        'current_screen_summary': _latest_summary(result),
-        'qqma_loop_instruction': (
-            'terminal=true: stop the recharge tool loop and finish with NO_REPLY.'
-            if terminal
-            else 'terminal=false: continue in this same assistant run by calling one of suggested_next_tools; do not finish with NO_REPLY yet.'
-        ),
     }
+
+
+def _response_page(result: dict[str, Any]) -> dict[str, Any]:
+    compact = _compact_result_for_model(result)
+    summary = compact.get('ocr_page_summary') or _latest_summary(result)
+    return {
+        key: value for key, value in {
+            'summary': _strip_screen_id_fields(summary or {}),
+            'capture': _strip_screen_id_fields(compact.get('post_action_capture') or {}),
+            'plan': _strip_screen_id_fields(compact.get('purchase_plan') or {}),
+            'targets': _strip_screen_id_fields(compact.get('ocr_click_targets') or []),
+            'visual_grid': _strip_screen_id_fields(compact.get('visual_grid') or {}),
+        }.items() if value not in ('', None, [], {})
+    }
+
+
+def _response_decision(result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path], terminal: bool) -> dict[str, Any]:
+    compact = _compact_result_for_model(result)
+    suggested_next_tools = [] if terminal else _suggested_next_tools(result, dispatch, paths)
+    return {
+        key: value for key, value in {
+            'suggested_next_tools': suggested_next_tools,
+            'required_next_action': compact.get('required_next_action'),
+            'visual_handoff': compact.get('visual_handoff_command') or {},
+            'decision_prompt': compact.get('decision_prompt'),
+            'blockers': compact.get('blockers') or [],
+        }.items() if value not in ('', None, [], {})
+    }
+
+
+def _response_execution(result: dict[str, Any], terminal: bool) -> dict[str, Any]:
+    compact = _compact_result_for_model(result)
+    return {
+        key: value for key, value in {
+            'status': str(result.get('status') or ''),
+            'action': compact.get('action'),
+            'reason': compact.get('reason'),
+            'tool_execution_status': compact.get('tool_execution_status'),
+            'tool_execution_reason': compact.get('tool_execution_reason'),
+            'terminal': terminal,
+            'terminal_reason': str(result.get('status') or '') if terminal else '',
+            'manual_handoff_required': compact.get('manual_handoff_required'),
+            'order_status': compact.get('order_status'),
+            'verified_logout': compact.get('verified_logout'),
+            'authorization_channel': compact.get('authorization_channel'),
+            'skip_click_execution': compact.get('skip_click_execution'),
+            'auto_terminal_result': compact.get('auto_terminal_result') or {},
+        }.items() if value not in ('', None, [], {})
+    }
+
+
+def _template_response(
+    tool: str,
+    result: dict[str, Any],
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    *,
+    terminal_override: bool | None = None,
+) -> dict[str, Any]:
+    terminal = _terminal(result) if terminal_override is None else bool(terminal_override)
+    return {
+        'ok': bool(result.get('status')),
+        'status': str(result.get('status') or ''),
+        'meta': _response_meta(tool, dispatch),
+        'page': _response_page(result),
+        'decision': _response_decision(result, dispatch, paths, terminal),
+        'execution': _response_execution(result, terminal),
+        'terminal': terminal,
+    }
+
+
+def _annotate(tool: str, result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any]:
+    return _template_response(tool, result, dispatch, paths)
+
+
+def _autofollow_main_control_observation(
+    tool: str,
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    if not _is_main_control_flow(dispatch):
+        return result
+    if tool not in QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS:
+        return result
+    if _terminal(result):
+        return result
+    followup = _advance_runner_for_main_control(dispatch, paths)
+    merged = dict(followup)
+    merged['action'] = tool
+    merged['tool_execution_status'] = str(result.get('status') or '')
+    if result.get('reason') not in ('', None):
+        merged['tool_execution_reason'] = str(result.get('reason') or '')
+    store_action = result.get('store_action') if isinstance(result.get('store_action'), dict) else {}
+    if store_action:
+        merged['store_action'] = store_action
+    if 'post_action_capture' not in merged and isinstance(result.get('post_action_capture'), dict):
+        merged['post_action_capture'] = dict(result.get('post_action_capture') or {})
+    if 'purchase_plan' not in merged and isinstance(result.get('purchase_plan'), dict):
+        merged['purchase_plan'] = dict(result.get('purchase_plan') or {})
+    if str(merged.get('status') or '') == 'qqma_main_control_observed':
+        merged['reason'] = f'{tool} executed; same-tool fresh OCR/page truth returned without requiring a separate advance_runner call'
+    _append_advance_runner_timing_event(paths, {
+        'event': 'main_control_tool_followup_observed',
+        'tool': tool,
+        'task_id': str(dispatch.get('task_id') or ''),
+        'source_order_id': str(dispatch.get('source_order_id') or ''),
+        'tool_execution_status': str(result.get('status') or ''),
+        'followup_status': str(merged.get('status') or ''),
+        'followup_observed_at': datetime.now(timezone.utc).isoformat(),
+        'followup_observed_ms': int(time.time() * 1000),
+    })
+    return merged
+
+
+def _append_advance_runner_timing_event(paths: dict[str, Path], event: dict[str, Any]) -> None:
+    path = paths.get('advance_runner_timing')
+    if not isinstance(path, Path):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(event)
+    payload.setdefault('recorded_at', datetime.now(timezone.utc).isoformat())
+    payload.setdefault('recorded_at_ms', int(time.time() * 1000))
+    with path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + '\n')
 
 
 def _autonomous_state_path(paths: dict[str, Path]) -> Path:
@@ -589,6 +1135,9 @@ def _product_search_exhausted(dispatch: dict[str, Any], state: dict[str, Any]) -
 
 def _runner_bootstrap_in_progress(paths: dict[str, Path]) -> dict[str, Any] | None:
     status_path = paths.get('status')
+    newest_runner_context_mtime = 0.0
+    if isinstance(status_path, Path) and status_path.exists():
+        newest_runner_context_mtime = max(newest_runner_context_mtime, status_path.stat().st_mtime)
     if not isinstance(status_path, Path) or not status_path.exists():
         return {
             'status': 'runner_bootstrap_in_progress',
@@ -603,6 +1152,32 @@ def _runner_bootstrap_in_progress(paths: dict[str, Path]) -> dict[str, Any] | No
     status = str(payload.get('status') or '').strip()
     if status in {'login_runner_ready', 'needs_qqma_intervention'}:
         return None
+    for key in ('event', 'intervention_report'):
+        state_path = paths.get(key)
+        if not isinstance(state_path, Path) or not state_path.exists():
+            continue
+        newest_runner_context_mtime = max(newest_runner_context_mtime, state_path.stat().st_mtime)
+        try:
+            state_payload = json.loads(state_path.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if str(state_payload.get('status') or '').strip() == 'needs_qqma_intervention':
+            return None
+    purchase_plan_path = paths.get('purchase_plan')
+    if isinstance(purchase_plan_path, Path) and purchase_plan_path.exists():
+        purchase_plan_mtime = purchase_plan_path.stat().st_mtime
+        purchase_plan_payload = _load_purchase_plan(paths)
+        plan = purchase_plan_payload.get('purchase_plan') if isinstance(purchase_plan_payload.get('purchase_plan'), dict) else {}
+        observed_screen_id = str(
+            purchase_plan_payload.get('screen_id')
+            or plan.get('screen_id')
+            or ''
+        ).strip()
+        if (
+            purchase_plan_mtime >= newest_runner_context_mtime
+            and observed_screen_id not in {'', 'unknown', 'login_page', 'loading_page'}
+        ):
+            return None
     return {
         'status': 'runner_bootstrap_in_progress',
         'action': 'advance_runner',
@@ -613,24 +1188,13 @@ def _runner_bootstrap_in_progress(paths: dict[str, Path]) -> dict[str, Any] | No
 
 
 def _capture_result(paths: dict[str, Path]) -> dict[str, Any]:
-    capture = _run_windows_capture_current_page(paths)
-    capture_payload = _capture_payload(capture)
+    capture_payload = _observe_current_page(paths)
     result = {
-        'status': 'observed' if capture.returncode == 0 else 'observe_failed',
+        'status': 'observed' if bool(capture_payload.get('ok')) else 'observe_failed',
         'action': 'observe_page',
-        'returncode': capture.returncode,
-        'post_action_capture': {
-            'ok': bool(capture_payload.get('ok')),
-            'returncode': int(capture_payload.get('returncode') or capture.returncode),
-            'metadata_path': str(capture_payload.get('metadata_path') or ''),
-            'screenshot_path': str(capture_payload.get('screenshot_path') or capture_payload.get('image_path') or ''),
-            'screen_id': str(capture_payload.get('screen_id') or 'unknown'),
-            'stdout_tail': capture.stdout[-1000:],
-            'stderr_tail': capture.stderr[-1000:],
-        },
+        'returncode': int(capture_payload.get('returncode') or 0),
+        'post_action_capture': dict(capture_payload),
     }
-    if capture_payload.get('screen_id_inference'):
-        result['post_action_capture']['screen_id_inference'] = str(capture_payload.get('screen_id_inference') or '')
     return result
 
 
@@ -762,7 +1326,21 @@ def _existing_terminal_result(paths: dict[str, Path]) -> dict[str, Any] | None:
 
 
 def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -> dict[str, Any]:
+    if _is_main_control_flow(dispatch, payload) and tool in QQMA_MAIN_CONTROL_REMOVED_TOOLS:
+        return {
+            'schema_version': 'qqma_runner_command_v1',
+            'task_id': str(dispatch.get('task_id') or ''),
+            'source_order_id': str(dispatch.get('source_order_id') or ''),
+            'action': tool,
+            'reason': 'this tool is removed from qqma main-control flow; use coordinate_click from current OCR page targets instead',
+            'removed_from_main_control': True,
+        }
     decision = payload.get('agent_decision') if isinstance(payload.get('agent_decision'), dict) else {}
+    decision = _normalize_select_product_variant_decision(tool, decision, dispatch)
+    if not decision and _is_main_control_flow(dispatch, payload):
+        decision = _autofill_main_control_decision(tool, payload, dispatch, _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')))
+        decision = _normalize_select_product_variant_decision(tool, decision, dispatch)
+    decision = _normalize_coordinate_click_decision(tool, decision, dispatch, _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')))
     command = {
         'schema_version': 'qqma_runner_command_v1',
         'task_id': str(dispatch.get('task_id') or ''),
@@ -784,7 +1362,7 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
             safe_action = {
                 'grid_json': _path_value(decision.get('grid_json') or decision.get('visual_grid_json') or payload.get('grid_json')),
                 'metadata_json': _path_value(decision.get('metadata_json') or decision.get('sample_metadata') or payload.get('metadata_json')),
-                'action': str(decision.get('safe_action_label') or tool),
+                'action': str(decision.get('safe_action_label') or ('coordinate_click' if tool == 'coordinate_click' else tool)),
                 'relative_point': relative_point,
                 'cell': str(decision.get('grid_cell') or decision.get('grid_cell_id') or decision.get('cell_id') or ''),
             }
@@ -801,8 +1379,25 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     order_id = str(payload.get('source_order_id') or payload.get('order_id') or '').strip()
     task_id = str(payload.get('task_id') or (f'qqma-recharge-{order_id}' if order_id else '')).strip()
     if not order_id or not task_id:
-        return {'ok': False, 'status': 'missing_order_or_task_id', 'terminal': True, 'suggested_next_tools': []}
+        dispatch = {'task_id': task_id, 'source_order_id': order_id}
+        return _template_response(
+            tool,
+            {'status': 'missing_order_or_task_id', 'action': tool, 'reason': 'task_id or source_order_id is missing'},
+            dispatch,
+            {},
+            terminal_override=True,
+        )
     paths = _artifact_paths(task_id)
+    request_received_at = datetime.now(timezone.utc).isoformat()
+    request_received_ms = int(time.time() * 1000)
+    _append_advance_runner_timing_event(paths, {
+        'event': 'qqma_tool_request_received',
+        'tool': tool,
+        'task_id': task_id,
+        'source_order_id': order_id,
+        'request_received_at': request_received_at,
+        'request_received_ms': request_received_ms,
+    })
     cancelled = _cancelled_result(order_id)
     dispatch = _load_dispatch_override(order_id, str(payload.get('operator_user_id') or '534612161'))
     if not dispatch and paths['dispatch'].exists():
@@ -819,8 +1414,12 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     if cancelled:
         return _annotate(tool, cancelled, dispatch, paths)
     if not dispatch.get('target_product_name'):
-        dispatch = arsenal_orders.create_qqma_recharge_dispatch(order_id, str(payload.get('operator_user_id') or '534612161'))
-    if _skip_click_logout_pending(paths) and tool != 'advance_runner':
+        dispatch = arsenal_orders.create_qqma_recharge_dispatch(
+            order_id,
+            str(payload.get('operator_user_id') or '534612161'),
+            flow_mode=_flow_mode(dispatch, payload) or 'autonomous_full_recharge_flow',
+        )
+    if _skip_click_logout_pending(paths) and tool not in {'advance_runner', 'logout_account'}:
         return _annotate(tool, _skip_click_logout_required_result(tool), dispatch, paths)
     if tool == 'observe_page':
         return _annotate(tool, {
@@ -830,6 +1429,9 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             'reason': 'QQMA must use advance_runner for fresh screenshots; runner returns current capture without exposing a separate observe loop',
             'blockers': ['qqma_observe_tool_removed'],
         }, dispatch, paths)
+    pending_feedback_block = _pending_feedback_action_block(tool, paths)
+    if pending_feedback_block:
+        return _annotate(tool, pending_feedback_block, dispatch, paths)
     transition_block = _state_transition_blocked(tool, paths)
     if transition_block:
         return _annotate(tool, transition_block, dispatch, paths)
@@ -843,36 +1445,96 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
         }
         return _annotate(tool, result, dispatch, paths)
     if tool == 'advance_runner':
-        return _annotate(tool, _advance_runner_until_visual_handoff(dispatch, paths), dispatch, paths)
+        if _is_main_control_flow(dispatch, payload):
+            raw_result = _advance_runner_for_main_control(dispatch, paths)
+        else:
+            raw_result = _advance_runner_until_visual_handoff(dispatch, paths)
+        capture = raw_result.get('post_action_capture') if isinstance(raw_result.get('post_action_capture'), dict) else {}
+        _append_advance_runner_timing_event(paths, {
+            'event': 'advance_runner_response_ready',
+            'tool': tool,
+            'task_id': task_id,
+            'source_order_id': order_id,
+            'request_received_at': request_received_at,
+            'request_received_ms': request_received_ms,
+            'response_ready_at': datetime.now(timezone.utc).isoformat(),
+            'response_ready_ms': int(time.time() * 1000),
+            'status': str(raw_result.get('status') or ''),
+            'screen_id': str(capture.get('screen_id') or raw_result.get('screen_id') or ''),
+            'metadata_path': str(capture.get('metadata_path') or ''),
+            'screenshot_path': str(capture.get('screenshot_path') or ''),
+        })
+        return _annotate(tool, raw_result, dispatch, paths)
+    if _is_main_control_flow(dispatch, payload) and tool in QQMA_MAIN_CONTROL_REMOVED_TOOLS:
+        return _annotate(tool, {
+            'status': 'tool_removed_from_main_control_flow',
+            'action': tool,
+            'reason': 'this tool is removed from qqma main-control flow; use coordinate_click on current OCR targets before Steam, then advance_runner; after Steam starts, only advance_runner is allowed until runner reports the authorization-chain result',
+            'blockers': ['tool_removed_from_main_control_flow'],
+        }, dispatch, paths)
     if tool in STORE_ACTIONS or tool in SAFE_ACTIONS or tool in TERMINAL_ACTIONS:
         command = _command_for(tool, payload, dispatch)
+        category_switch_block = _coordinate_click_category_switch_blocked(command, dispatch, paths)
+        if category_switch_block:
+            return _annotate(tool, category_switch_block, dispatch, paths)
+        abort_scan_block = _abort_before_category_scan_complete_blocked(command, dispatch, paths)
+        if abort_scan_block:
+            return _annotate(tool, abort_scan_block, dispatch, paths)
         ok, blockers, normalized = validate_runner_command(command, dispatch)
     else:
         command = {}
         ok, blockers, normalized = False, [f'unknown_tool:{tool}'], {}
     if not ok:
-        return {
-            'ok': False,
-            'tool_action': tool,
-            'task_id': str(dispatch.get('task_id') or ''),
-            'order_id': str(dispatch.get('source_order_id') or ''),
-            'status': 'command_input_invalid',
-            'blockers': blockers,
-            'terminal': False,
-            'terminal_reason': '',
-            'suggested_next_tools': ['advance_runner'],
-            'current_screen_summary': {'screen_id': 'unknown', 'screenshot_path': '', 'metadata_path': '', 'blockers': blockers},
-            'qqma_loop_instruction': 'terminal=false: call advance_runner, then retry only when it asks for current screenshot geometry.',
-        }
+        if command.get('removed_from_main_control'):
+            blockers.append('tool removed from qqma main-control flow; use coordinate_click plus advance_runner OCR loop instead')
+        return _template_response(
+            tool,
+            {
+                'status': 'command_input_invalid',
+                'action': tool,
+                'reason': 'runner command validation failed',
+                'blockers': blockers,
+            },
+            dispatch,
+            paths,
+            terminal_override=False,
+        )
     if tool in STORE_ACTIONS or tool in SAFE_ACTIONS or tool in TERMINAL_ACTIONS:
         paths['command_history'].mkdir(parents=True, exist_ok=True)
         command_path = paths['command_history'] / f'{datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")}_{tool}_tool.json'
         command_path.write_text(json.dumps(normalized, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        _append_advance_runner_timing_event(paths, {
+            'event': 'qqma_command_writeback',
+            'tool': tool,
+            'task_id': task_id,
+            'source_order_id': order_id,
+            'request_received_at': request_received_at,
+            'request_received_ms': request_received_ms,
+            'command_written_at': datetime.now(timezone.utc).isoformat(),
+            'command_written_ms': int(time.time() * 1000),
+            'command_path': str(command_path),
+            'action': str(normalized.get('action') or tool),
+        })
         result = _execute_command(dispatch, paths, normalized, command_path=command_path)
+        if _is_main_control_flow(dispatch, payload) and tool == 'coordinate_click':
+            decision = normalized.get('agent_decision') if isinstance(normalized.get('agent_decision'), dict) else {}
+            _mark_main_control_payment_boundary_started(
+                dispatch,
+                paths,
+                decision.get('relative_point') if isinstance(decision.get('relative_point'), list) else None,
+                result,
+            )
+        result = _autofollow_main_control_observation(tool, dispatch, paths, result)
         if _terminal(result):
             _write_terminal_intervention_report(dispatch, paths, result, commands_processed=0)
         return _annotate(tool, result, dispatch, paths)
-    return {'ok': False, 'status': f'unknown_tool:{tool}', 'terminal': True, 'suggested_next_tools': []}
+    return _template_response(
+        tool,
+        {'status': f'unknown_tool:{tool}', 'action': tool, 'reason': 'tool is not supported by qqma_recharge_tool'},
+        dispatch,
+        paths,
+        terminal_override=True,
+    )
 
 
 def main() -> int:

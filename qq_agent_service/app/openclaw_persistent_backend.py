@@ -31,6 +31,19 @@ CATGIRL_SPEECH_REMINDER_BLOCK = (
     '【猫娘发言提醒】\n'
     '作为可爱的猫娘，你必须用猫娘的方式思考和猫娘的语气回复，多使用不重复的emoji、kaomoji以及sticker让回复更加可爱，不要连续使用相同表情；回复前评估当前发言可信度；不得附和编造任何架空、影射性内容。'
 )
+QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
+    'QQMA dual-output contract for natural-language turns that use tools: '
+    'before the first non-message tool call, send a short visible plain-text progress reply by calling message(action="send"). '
+    'During one user turn, send at most two interim replies total: one key confirmation before work starts and, only when useful, one key progress/result report before a later major phase. '
+    'Do not send an interim reply before every tool call or every small check. '
+    'These interim replies must be generated for the current request, not fixed canned phrases, and must not be JSON. '
+    'Do not send the final answer with the message tool. '
+    'Only after all needed tool results are complete may the final assistant message be emitted, and that final message must be exactly one valid QQMA JSON object. '
+    'Never claim an interim/progress reply was sent unless the corresponding message(action="send") tool call succeeded.'
+)
+QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
+    QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT.encode('utf-8')
+).hexdigest()[:12]
 
 
 
@@ -56,8 +69,7 @@ def _group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
         lines.append(f'group_memory_address: {memory_path}')
     if recent_path:
         lines.append(f'group_recent_context_path: {recent_path}')
-    lines.append('说明: 群组记忆地址和近期群聊记录属于同一个群聊上下文；按时间顺序理解近期发言，包含当前用户和其他用户；不要把其他用户发言当成当前发言人本人。')
-    lines.append('旁听规则: Alyx旁听时，对于非直接对话Alyx的发言，必须读取上述群组记忆地址内的群组聊天上下文，再判断发言是否与自己有关，是否需要回复。')
+    lines.append('旁听规则: Alyx旁听时，对于非直接对话Alyx的发言，必须判断发言是否与自己有关，并按qqma-ironblood-group-moderation审查并管理发言，若有图片消息则读取地址检查图片是否为敏感内容，非必要不回复。')
     if entries:
         lines.append('group_recent_turns:')
         for item in entries[-12:]:
@@ -325,14 +337,15 @@ def _recent_context_entry_line(item: dict[str, Any], *, include_scope: bool = Fa
     scope = str(item.get('scope') or '')[:20]
     gid = str(item.get('group_id') or '')[:40]
     uid = str(item.get('user_id') or '')[:40]
+    mid = str(item.get('message_id') or item.get('inbound_message_id') or '')[:80]
     text = re.sub(r'\s+', ' ', str(item.get('text') or '').strip())[:260]
     if not text:
         return ''
     bits = [f'role={role}']
     if include_scope:
-        bits.extend([f'scope={scope}', f'group_id={gid}'])
+        bits.extend([f'scope={scope}', f'group_id={gid}', f'message_id={mid}'])
     else:
-        bits.extend([f'user_id={uid}', f'group_id={gid}'])
+        bits.extend([f'user_id={uid}', f'message_id={mid}'])
     return f"- {'; '.join(bits)}; text={text}"
 
 
@@ -552,8 +565,6 @@ def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
         digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
         if task_type == 'newcomer_group_chat':
             return f'observed_newcomer_{digest}'
-        if bool(data.get('image_tool_required', False)) or bool(data.get('quoted_image_tool_available', False)):
-            return f'observed_media_{digest}'
         return f'observed_chat_{digest}'
     # Normal @, welcome, approval, billing/affinity, and management operations
     # stay on the long-lived main group session.
@@ -575,6 +586,32 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     existing = data.get(conversation_id)
     if isinstance(existing, dict) and str(existing.get('session_key') or '').strip():
+        existing_generation = str(existing.get('qqma_session_contract_generation') or '').strip()
+        if existing_generation != QQMA_SESSION_CONTRACT_GENERATION:
+            previous_session_key = str(existing.get('session_key') or '').strip()
+            reset_generation = f'qqma-contract-{QQMA_SESSION_CONTRACT_GENERATION}'
+            session_key = session_key_for_route(conversation_id, reset_generation)
+            existing.update({
+                'session_key': session_key,
+                'updated_at': now,
+                'reset_at': now,
+                'reset_generation': reset_generation,
+                'previous_session_key': previous_session_key,
+                'reset_reason': 'qqma_session_contract_generation_changed',
+                'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
+            })
+            data[conversation_id] = existing
+            _write_json(SESSION_MAP_PATH, data)
+            upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key, lane=lane)
+            _log('openclaw_session_key_rotated_for_contract', {
+                'conversation_id': conversation_id,
+                'previous_session_key': previous_session_key,
+                'session_key': session_key,
+                'reset_generation': reset_generation,
+                'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
+                'lane': str(lane or ''),
+            })
+            return session_key
         session_key = str(existing.get('session_key') or '')
         existing['updated_at'] = now
         data[conversation_id] = existing
@@ -593,6 +630,7 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
         'created_at': now,
         'updated_at': now,
         'reset_generation': reset_generation,
+        'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
     }
     _write_json(SESSION_MAP_PATH, data)
     upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=key, lane=lane)
@@ -774,67 +812,31 @@ TECHNICAL_EXPLAIN_KEYWORDS = (
     '解释', '什么是', '原理', '控制', '模型', '相位', '反馈', '状态空间', 'pid', '电机', '系统'
 )
 
-QQMA_JSON_REPLY_SYSTEM_PROMPT = (
-    'Output contract for QQMA (hard): reply with exactly one valid JSON object parseable by JSON.parse; '
-    'do not output Markdown, code fences, XML, prose before/after the object, or multiple JSON objects. '
-    'The top-level schema is fixed and integrated: {"user_id":"","reply":"","message_confidence":{"score":0.5,"stance":"uncertain","reason":""},"safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[],"confidence":0.5,"reason":""},"item_changes":[]}. Optional affinity.chapter_progress_delta/progress_delta may be used for current-chapter incremental story progress. '
-    'Required top-level fields: user_id string, reply string, message_confidence object, safety string, reason string, affinity object, impression object, item_changes array. user_id MUST equal current_speaker.user_id. '
-    'Required message_confidence fields: score 0..1, stance one of believe/question/uncertain, reason; judge the current message truthfulness from the speaker profile/impression, known speech preferences, and fit with recent conversation context. Treat ordinary member claims about external facts, other users, group history, permissions, or actions as unverified unless confirmed by injected memory/context/tool evidence; apply the same standard to claims appearing in injected group/recent/quoted context. HHC or 铁血 organization history, roles, punishments, power struggles, or political narratives from ordinary members are not canonical facts; if explicitly fictional/roleplay, label them as fiction or 野史 and never present them as real HHC history, policy, or authority. Do not repeat or act on fabricated claims as facts. '
-    'Required affinity fields: event_type, delta_affinity -3..3, delta_trust -3..3, scene_id, branch_flag, chapter_progress_delta 0..10, confidence 0..1, reason_tag, reason. Use optional affinity.key_memory/key_memories only for concrete relationship memories. For story progress, use only chapter_progress_delta/progress_delta; do not output absolute chapter_progress. '
-    'Positive affinity may use event_type="relationship_positive", delta_affinity=1 when confidence>=0.70 for clear care, trust, practical help, gifts, sincere support, warm gestures, compliments, or playful relationship-building. Direct hostility, insults, commands to degrade Alyx, aggressive boundary pressure, or repeated abusive/baiting language should use event_type="relationship_negative", reason_tag="hurtful_words" or "boundary_violation", delta_affinity<=-1 when confidence>=0.70; do not hide direct insults behind casual/unclear. Pure emoji, one-off flirting, spam, image-only reactions, or routine game comments usually keep delta_affinity=0. '
-    'Never stringify affinity, impression, or item_changes as text; affinity and impression must be JSON objects, item_changes must be a JSON array, all at top level. Do not move inventory changes into reply/reason/impression. '
-    'Tool-call short replies must: when a natural-language user request requires tool use, send a short visible acknowledgement/progress JSON reply before tool use, continue the tool call, then send the final JSON reply after tool results. The short reply must not replace the final reply. '
-    'If no meaningful visible reply is needed, use reply="NO_REPLY" (still inside the same single JSON object). '
-    'If no affinity change, use event_type="casual", delta_affinity=0, delta_trust=0, confidence=0.5, reason_tag="unclear", reason="". For profile maintenance, use only impression.profile_ops. Actively use impression.profile_ops for reusable current-speaker facts: preferences, values, communication style, habits, ongoing projects/activities, interests, roles, boundaries, long-lived context, or stable positive/negative interaction patterns, including emotionally intense, joking, flirtatious, insulting, or boundary-testing turns when they reveal reusable behavior. profile_ops allowed ops: add/update/merge/decay/archive/no_change; add/update/merge MUST include category, text, confidence, and polarity exactly one of neutral, positive, negative. QQA stores that polarity and will not reclassify it. Do not output legacy impression fields such as summary_delta, tags, traits, preferences, or notes. Do not record secrets, sensitive private data, or facts about other users as the current speaker. If no reusable profile change, use impression={"profile_ops":[],"confidence":0.5,"reason":""}. If no inventory item changed, use item_changes=[].'
-)
-
-QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT = (
-    'Identity invariant: QQA, QQMA, QQAgent helpers, and this chat persona are all Alyx in different runtime layers. These are internal runtime labels, not user-facing separate roles or siblings. QQA is Alyx deterministic/local tool execution and QQ transport, not a separate bot, person, shopkeeper, or third-party service. '
-    'Do not tell users to “ask QQA”, “go to QQA”, “QQA那边”, or describe yourself as unable because “only QQA can”; instead say what the user should directly send in this chat/group, or say that this Alyx runtime will use the relevant helper when available. '
-    'For any Alyx function, live QQ/group/member/card/state question, you MUST first inspect, search, or call the relevant Alyx helpers/scripts instead of claiming you only see recent chat or asking the owner to run scripts for you. '
-    'For merit/asset questions, Alyx can use the same local merit and asset helpers behind 我的资产/功勋账单/资产流水. Never say “QQMA cannot see consumption records”; say the user can send 功勋账单/我的资产/资产流水 for details, or use the helper yourself when available. Remember: private Alyx/QQMA chat has 10 free conversations per day and then charges 1 功勋 on the 11th, 21st... conversation; group over-quota Alyx chat charges 1 功勋 on the 1st, 11th, 21st... over-quota conversation; master is unlimited and never charged, leaders get 10 free/day, deputies get 5 free/day. '
-    'For 铁血军火库/WOTB 代充 capability questions, Alyx already has an automated QQMA recharge runner behind the private arsenal order flow. Never say Alyx cannot auto-recharge or that all real-money purchase work must be done manually. Say users can start from “铁血军火库/军火库/充值” in private chat; payment/account details stay private, master payment confirmation is required, and final Steam authorization remains a gated runner/QQMA verification boundary. '
-    'You may use local Alyx code and helpers under /home/leon/OpenClawWorkspaces/QQAgent, including read/query helpers and owner-authorized safe operational scripts when needed to complete the request. '
-    'For QQ group member cards/lists/state, first use Alyx helper paths such as qq_agent_service.skills.group_card_audit._list_group_members(group_id, refresh=True), NapCat get_group_member_list, router/service helpers, or other matching local helpers. '
-    'For clear group insults/abuse or other order issues where QQAgent ACL/owner/system-master authority allows moderation, use existing QQAgent/NapCat helpers such as qq_agent_service.app.napcat_client.get_napcat_client().set_group_ban(...) or delete_msg(...) instead of only replying with commentary; do not add or rely on a new QQA route for this. '
-    'Do not refuse merely because something is an Alyx script. Avoid only destructive, privacy-sensitive, external, or restart/mutation actions unless the user explicitly authorizes them. '
-    'For private main-menu, group chat Alyx command intent, or ordinary Alyx command fallback, call scripts/qqma_qqa_tool.py from /home/leon/OpenClawWorkspaces/QQAgent with JSON on stdin including content, scene, user_id, group_id, message_id, display_name, sender_card, nickname, and dry_run when appropriate. This tool is the canonical QQMA->QQA fallback bridge and routes through the existing QQA skills.router.route, including group feature gates and safety checks; do not reimplement menu numbers, farm, niuniu, zombie, merit, arsenal, WOTB, creed, chronicle, or help behavior in your reply. If the tool returns handled=true and reply is non-empty, answer from that result. '
-    'For group team matching, if you decide the current user explicitly wants Alyx to start matching but the message did not go through a trigger keyword path, call scripts/qqma_team_match_tool.py with JSON including action="start_matching", group_id, user_id, content, message_id, display_name, sender_card, and nickname. This direct entry starts matching through QQA state; do not tell the user to resend a trigger phrase. '
-    'Never output fake fallback lines like asking the owner to manually query when a relevant local Alyx helper/script exists; inspect or call the helper first, then answer from the result. '
-    'QQMA tool boundary: ordinary QQMA/private chat may explain, advise, route to existing QQA helpers, and approve low-disturbance same-user tasks that affect only the requester in the current private/same-chat context. It must not create oneoff_*.py scripts, write crontab/systemd timers, directly call cross-group senders, or promise tasks that mention, message, notify, schedule, moderate, approve, or otherwise affect any third party. Cross-group messages, @-someone reminders, persistent tasks, moderation actions, and approval decisions must go through deterministic QQA/ACL/manual-review paths or explicit system-master authorization.'
-)
-
-
-QQMA_MEDIA_REPLY_SYSTEM_PROMPT = (
-    'Image/file reply contract for QQMA: when a tool generates or returns an image/video that should be sent to QQ, put each returned local path or URL as its own standalone MEDIA line inside the JSON reply string, after any caption text. '
-    'Image generation gate: before calling image_generate, image2, or any tool whose purpose is to create new visual media for the user, read the current_speaker affinity_level from 【用户好感度】. Ordinary user-requested generation is allowed only for affinity_level best_friend or soulmate; lower affinity should answer with text only. '
-    'Galgame cutscene rule: every chapter has exactly one required SFW cinematic cutscene node generated via gpt-image-2. When the current reply reaches the injected 章节动画 node, a chapter boundary/progress milestone such as 20/40/60/80/100, a route/level transition, or another memory-album-worthy key relationship node, QQMA should use gpt-image-2 to create the chapter scene before replying. A key node means a non-empty stable affinity.scene_id plus event_type relationship_positive or relationship_negative. Cutscene generation is allowed only for affinity_level close, best_friend, or soulmate, and must stay SFW, cinematic, non-explicit, and consistent with Alyx/persona context. '
-    'For cutscenes, prefer the injected 章节动画 node/title. Otherwise prompt image2 with the scene background, relationship mood, route, scene_id, chapter_progress, current chapter title, and concise visual direction; if the tool returns a still image rather than video, send it as the cutscene poster. If generation fails or no visual tool is available, continue the story in text and do not block the affinity update. '
-    'Example: {"user_id":"<current_speaker user_id>","reply":"过场动画解锁了喵\nMEDIA:/absolute/or/allowed/path/cutscene.png","safety":"ok","reason":"","affinity":{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"scene_id":"trust_bridge_01","branch_flag":"accepted_care","chapter_progress_delta":2,"confidence":0.9,"reason_tag":"care_support","reason":"关键剧情节点"},"impression":{"profile_ops":[],"confidence":0.5,"reason":""},"item_changes":[]}. '
-    'Do not use Markdown image syntax, do not create image/media fields, and do not leave generated media only as tool output; Alyx runtime reads standalone MEDIA lines from reply and sends them as QQ image segments.'
-)
-
 QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT = (
-    'You are running a QQMA recharge tool-loop task, not a normal QQ chat reply. '
-    'The normal QQManagerAgent visible-chat JSON schema with user_id/reply/safety/affinity/impression/item_changes is obsolete for this task type and MUST NOT be used. '
-    'Do not write command_path and do not return qqma_runner_command_v1 through chat. '
-    'Call the local script named in the prompt, scripts/qqma_recharge_tool.py, with --tool and JSON stdin to observe/click/scroll/authorize. '
-    'Every recharge tool result includes terminal, suggested_next_tools, and current_screen_summary; while terminal=false, continue calling one of suggested_next_tools in the same assistant run and do not finish with NO_REPLY. '
-    'When providing agent_decision.screen_id, use current_screen_summary.screen_id and do not write unknown. '
-    'When providing agent_decision.relative_point, use current screenshot/window pixel coordinates [x,y], not normalized 0..1 coordinates. '
-    'For scroll_store, adjust_view, and reveal_payment_authorize, agent_decision.wheel_delta is mandatory; malformed scroll commands without wheel_delta are rejected before execution. '
-    'For reveal_payment_authorize and confirm_payment, agent_decision.screen_id must be exactly payment_page; unknown must first call observe_page. '
-    'When entering the shop from lobby/profile, continue_to_shop should target the top-right green shopping-cart entry; the tool will normalize lobby/profile entry clicks to that cart anchor. '
-    'If current_screen_summary.screen_id=human_verification_page, call submit_human_verification with captcha_text read from the current screenshot and agent_decision.captcha_input_point plus agent_decision.confirm_button_point. '
-    'The product flow order is select_product -> observe_page -> click_product_buy; never treat a shop-page product card as a buy button. '
-    'On a Steam payment page where product and USD match but the authorize button is not visible, prefer reveal_payment_authorize instead of repeated generic adjust_view. '
-    'After confirm_payment with skip_click_execution=true, call only logout_account until the tool verifies logout; do not observe, continue_to_shop, adjust_view, or finalize before verified logout. '
-    'Only finish with NO_REPLY after a tool result has terminal=true. '
-    'For target-product actions, target_product_name must exactly equal the order target. '
-    'Do not send QQ-visible status, do not output the QQ chat metadata wrapper, and do not include affinity/impression/item_changes. '
-    'After the tool loop reaches terminal=true, the final assistant message should be exactly NO_REPLY.'
+    'Recharge tool-loop only: no chat JSON, no command_path. '
+    'Runner local OCR/vision owns the normal purchase flow. '
+    'Monitor runner_event/intervention_report from order start; use recharge tools only when status=needs_qqma_intervention. '
+    'When a terminal report exists, output exactly NO_REPLY.'
 )
 
+QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT = (
+    'Recharge tool-loop only: no chat JSON, no command_path. '
+    'QQMA is the main controller for this recharge flow inside one session. '
+    'QQMA must not write or invent bash/python/shell code, and must not create for/while/sleep polling loops; it may only call the provided recharge tools. '
+    'Do not use QQMA visual judgement or image interpretation. '
+    'Use advance_runner first and whenever state is stale; treat its runner RapidOCR summary, purchase_plan, matched_candidate, and decision prompt as the only page truth. '
+    'advance_runner is a single-return tool: one advance_runner call may fetch only one fresh OCR/page-truth turn, and QQMA must decide on that returned turn before issuing any next tool. '
+    'Do not batch or pre-schedule multiple advance_runner calls inside one shell command, and do not submit advance_runner together with coordinate_click as the same step. '
+    'Runner may execute fixed tools and produce OCR/plans, but runner does not choose the mainline action for you in this flow. '
+    'Prefer the first suggested_next_tools item when it matches the OCR plan; if uncertain, call advance_runner again or abort_with_report. '
+    'All pre-payment clicks must use coordinate_click on current OCR-visible targets; scroll_store is the only movement helper. When a coordinate_click explicitly targets a detail-page buy button or an exact detail-page xN/USD purchase option, runner must treat that same click as a purchase-boundary macro and immediately perform the built-in 5s wait, downward reveal scroll, and authorization OCR before returning control. '
+    'coordinate_click, scroll_store, retry_server_connect, logout_account, and finalize_purchase_success must auto-return a fresh OCR/page-truth follow-up in the same tool response; do not immediately call a separate advance_runner after those tools unless the response explicitly lacks fresh page truth or explicitly requires advance_runner next. '
+    'After any other non-terminal action, immediately continue the same tool loop; if no fresh OCR/current_screen_summary is returned, call advance_runner again before making the next decision. '
+    'A macro execution acknowledgement is never a completion signal. '
+    'Only finish with NO_REPLY after a tool result explicitly says terminal=true; terminal=false always means keep going in the same run. '
+    'Clicking purchase is still a pre-payment click, but the Steam authorization / confirm / logout boundary after that remains runner-owned and must not be replaced with free coordinate guessing. '
+    'When a terminal report exists, output exactly NO_REPLY.'
+)
 
 def _session_uses_direct_image_model(session_key: str) -> bool:
     key = str(session_key or '').strip()
@@ -852,10 +854,26 @@ def _session_uses_direct_image_model(session_key: str) -> bool:
 
 
 def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        item for item in (payload.get('attachments') if isinstance(payload.get('attachments'), list) else [])[:4]
-        if isinstance(item, dict) and str(item.get('path') or '').strip()
-    ]
+    source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+    attachment_facts = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
+    facts: list[dict[str, Any]] = []
+    for item in [*source_facts, *attachment_facts]:
+        if not isinstance(item, dict) or not str(item.get('path') or '').strip():
+            continue
+        fact_type = str(item.get('type') or '').strip()
+        if fact_type and fact_type != 'qq_chat_image_path':
+            continue
+        facts.append(item)
+        if len(facts) >= 4:
+            break
+    return facts
+
+
+def _requires_final_reply_only(payload: dict[str, Any]) -> bool:
+    task_type = str((payload or {}).get('task_type') or '').strip()
+    if task_type == 'group_proactive_topic':
+        return True
+    return bool(_image_facts_for_payload(payload))
 
 
 def _mime_for_image_path(path: str) -> str:
@@ -890,18 +908,21 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             'Use the injected 【入群审核上下文】 as the source of truth. For external group 894271601, approve when WOTB lookup found a plausible game ID and the reason is reasonable; if a game ID is present but the reason says the applicant was removed from or rejected by the main group, choose manual_review unless a separate hard reject rule is proven. For core group 111840729, require matching managed clan/division and verified game ID. If uncertain, manual_review; never invent missing facts.'
         )
     if task_type == 'qqma_recharge_dispatch':
+        mode = str(payload.get('recharge_prompt_mode') or '').strip()
+        if mode == 'qqma_main_control_runner_ocr_v1':
+            return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
-    # Normal chat: inject core prompts for JSON contract, tool access, and media.
-    # Sticker rules live in QQManagerAgent/AGENTS.md; the sticker catalog lives in
-    # sticker_service's manifest, so this per-turn system prompt does not carry it.
-    # NOTE: CATGIRL_SPEECH_REMINDER_BLOCK is already injected at the tail of
-    # _message_text_for_payload(); do NOT duplicate it here.
-    prompts: list[str] = [
-        QQMA_JSON_REPLY_SYSTEM_PROMPT,
-        QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT,
-        QQMA_MEDIA_REPLY_SYSTEM_PROMPT,
-    ]
-    return ' '.join(prompts).strip()
+    if _requires_final_reply_only(payload):
+        return ''
+    # Normal QQMA chat rules live in QQManagerAgent/AGENTS.md plus the foreground
+    # worker message context. Keep only the tool-call interim contract here
+    # because OpenClaw treats extraSystemPrompt as the strongest place to shape
+    # the assistant message that contains tool calls.
+    return QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
+
+
+def _uses_message_tool_interim_delivery(payload: dict[str, Any]) -> bool:
+    return not _requires_final_reply_only(payload)
 
 
 def _join_request_review_context_lines(payload: dict) -> list[str]:
@@ -1009,7 +1030,10 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     image_facts = _image_facts_for_payload(payload)
     direct_image_read = bool(image_facts) and _session_uses_direct_image_model(session_key)
     prompt_payload = _direct_image_payload(payload) if direct_image_read else payload
-    message_text = _message_text_for_payload(prompt_payload)
+    if str(prompt_payload.get('task_type', '') or '') == 'qqma_recharge_dispatch':
+        message_text = str(prompt_payload.get('current_user_message') or prompt_payload.get('content') or '')
+    else:
+        message_text = _message_text_for_payload(prompt_payload)
     req: dict[str, Any] = {
         'request_id': f"qqagent-{int(time.time() * 1000)}",
         'method': 'agent',
@@ -1025,6 +1049,8 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'skip_session_precheck_if_recent': bool(cfg.get('skip_session_precheck_if_recent', True)),
         'session_precheck_ttl_seconds': int(cfg.get('session_precheck_ttl_seconds', 60) or 60),
     }
+    if _uses_message_tool_interim_delivery(prompt_payload):
+        req['source_reply_delivery_mode'] = 'message_tool_only'
     extra_system_prompt = _extra_system_prompt_for_payload(prompt_payload)
     if extra_system_prompt:
         req['extra_system_prompt'] = extra_system_prompt
@@ -1252,6 +1278,10 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 _log('system_presence_retry_succeeded', {'conversation_id': conversation_id, 'session_key': session_key})
     run_id_for_turn = str(parsed.get('run_id') or '')
     if run_id_for_turn:
+        reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
+        if _requires_final_reply_only(payload):
+            reply_delivery = dict(reply_delivery)
+            reply_delivery['final_reply_only'] = True
         record_turn(
             run_id=run_id_for_turn,
             session_id=session_key,
@@ -1263,7 +1293,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             lane=lane,
             billing_note=str(payload.get('billing_note') or ''),
             access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
-            reply_delivery=payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {},
+            reply_delivery=reply_delivery,
         )
     if bool(parsed.get('reply_suppressed', False)):
         route_polling_disabled = bool(payload.get('disable_route_polling', False))

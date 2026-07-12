@@ -26,12 +26,6 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from steam_wotb_window_placement import ensure_window_on_target_monitor
-except ModuleNotFoundError:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from steam_wotb_window_placement import ensure_window_on_target_monitor
-
-try:
     from qq_agent_service.app.qqma_recharge_post_action import (
         POST_ACTION_STABILIZE_SECONDS,
         wait_post_action_stabilize,
@@ -60,10 +54,13 @@ STEAM_CHECKOUT_ESCAPE_ANCHOR_RATIO = (0.500, 0.500)
 STEAM_POST_CANCEL_EXIT_TIMEOUT_SECONDS = 4.0
 STEAM_POST_CANCEL_EXIT_POLL_SECONDS = 0.5
 STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS = 5.0
-POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = POST_ACTION_STABILIZE_SECONDS
+POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = 5.0
 POST_ACTION_OBSERVE_STABILIZE_SECONDS = POST_ACTION_STABILIZE_SECONDS
 DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS = 1.2
 POST_BUY_PAYMENT_REVEAL_POINT_RATIO = (0.50, 0.50)
+SCROLL_CURSOR_SETTLE_SECONDS = 0.08
+SCROLL_WHEEL_STEP_DELAY_SECONDS = 0.02
+SCROLL_WHEEL_STEP_DELTA = 120
 POST_STEAM_CLOSE_MIN_BACK_CLICKS = 2
 STEAM_CANCEL_DIALOG_APPEAR_DELAY_SECONDS = 0.85
 GAME_LOGOUT_GARAGE_WAIT_MAX_BACK_CLICKS = 4
@@ -85,8 +82,30 @@ SHOP_CATEGORY_SLOTS = (
     ("gold", "金币"),
     ("premium", "高级账号"),
     ("container", "集装箱"),
+    ("paint", "涂装"),
 )
-SHOP_CATEGORY_Y_FRACTIONS = (0.233, 0.313, 0.406, 0.489, 0.587, 0.679, 0.770, 0.858)
+# Fallback visual centers for the left shop rail on current live UI captures.
+# These are used only when dynamic rail-point detection fails.
+SHOP_CATEGORY_Y_FRACTIONS = (0.238, 0.314, 0.390, 0.466, 0.542, 0.618, 0.694, 0.770, 0.846)
+SHOP_CATEGORY_X_FRACTION = 0.040
+PRIMARY_SHOP_CATEGORY_SLOTS = SHOP_CATEGORY_SLOTS[:-1]
+SEVEN_SLOT_SHOP_CATEGORY_SLOTS = (
+    ("hot", "当红爆款"),
+    ("discount", "优惠"),
+    ("resource", "资源"),
+    ("tank", "坦克"),
+    ("gold", "金币"),
+    ("premium", "高级账号"),
+    ("container", "集装箱"),
+)
+VISIBLE_SHOP_CATEGORY_SLOTS_BY_COUNT = {
+    7: SEVEN_SLOT_SHOP_CATEGORY_SLOTS,
+    8: PRIMARY_SHOP_CATEGORY_SLOTS,
+    9: SHOP_CATEGORY_SLOTS,
+}
+SHOP_CATEGORY_RAIL_THRESHOLD_RATIO = 0.26
+SHOP_CATEGORY_RAIL_SMOOTH_WINDOW = 2
+SHOP_CATEGORY_RAIL_MIN_GROUP_HEIGHT = 10
 SHOP_CATEGORY_ALIASES = {
     "hot": "hot",
     "当红爆款": "hot",
@@ -114,6 +133,12 @@ SHOP_CATEGORY_ALIASES = {
     "container": "container",
     "containers": "container",
     "集装箱": "container",
+    "paint": "paint",
+    "style": "paint",
+    "appearance": "paint",
+    "camo": "paint",
+    "camouflage": "paint",
+    "涂装": "paint",
 }
 SECONDARY_TITLE_OCR_PROVIDER_ENV = "WOTB_RECHARGE_SECONDARY_TITLE_OCR_PROVIDER"
 _SECONDARY_TITLE_OCR_ENGINE: Any | None = None
@@ -305,6 +330,43 @@ def image_size(path: str | None) -> tuple[int, int] | None:
 
         with Image.open(path) as image:
             return int(image.width), int(image.height)
+    except Exception:
+        return None
+
+
+def top_left_close_x_point(image_path: str | None) -> list[int] | None:
+    if not image_path:
+        return None
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        crop = image.crop((0, 0, min(width, 220), min(height, 220)))
+        bright: set[tuple[int, int]] = set()
+        for y in range(crop.height):
+            for x in range(crop.width):
+                red, green, blue = crop.getpixel((x, y))
+                if red >= 210 and green >= 210 and blue >= 210 and max(red, green, blue) - min(red, green, blue) <= 35:
+                    bright.add((x, y))
+        if len(bright) < 25:
+            return None
+        best_point: list[int] | None = None
+        best_score = 0
+        for center_x in range(45, min(150, crop.width - 15)):
+            for center_y in range(45, min(150, crop.height - 15)):
+                diag_a = 0
+                diag_b = 0
+                for offset in range(-18, 19):
+                    if (center_x + offset, center_y + offset) in bright:
+                        diag_a += 1
+                    if (center_x + offset, center_y - offset) in bright:
+                        diag_b += 1
+                score = min(diag_a, diag_b)
+                if score >= 10 and score > best_score:
+                    best_score = score
+                    best_point = [center_x, center_y]
+        return best_point
     except Exception:
         return None
 
@@ -512,6 +574,264 @@ def looks_like_product_detail_frame(image_path: str | None) -> bool:
         )
     except Exception:
         return False
+
+
+def news_popup_green_cta_point(image_path: str | None) -> list[int] | None:
+    if not image_path:
+        return None
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+    except Exception:
+        return None
+    width, height = image.size
+    left = round(width * 0.64)
+    right = width
+    top = round(height * 0.74)
+    bottom = height
+    crop = image.crop((left, top, right, bottom))
+    if crop.width <= 0 or crop.height <= 0:
+        return None
+
+    mask = [
+        [
+            red <= 120 and blue <= 120 and green >= 105 and green >= red + 25 and green >= blue + 20
+            for red, green, blue in (crop.getpixel((x, y)) for x in range(crop.width))
+        ]
+        for y in range(crop.height)
+    ]
+    visited = [[False] * crop.width for _ in range(crop.height)]
+    min_area = max(1600, round(width * height * 0.003))
+    best_point: list[int] | None = None
+    best_area = 0
+
+    for start_y in range(crop.height):
+        for start_x in range(crop.width):
+            if not mask[start_y][start_x] or visited[start_y][start_x]:
+                continue
+            stack = [(start_x, start_y)]
+            visited[start_y][start_x] = True
+            area = 0
+            min_x = max_x = start_x
+            min_y = max_y = start_y
+            while stack:
+                x, y = stack.pop()
+                area += 1
+                min_x = min(min_x, x)
+                max_x = max(max_x, x)
+                min_y = min(min_y, y)
+                max_y = max(max_y, y)
+                for next_x, next_y in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= next_x < crop.width and 0 <= next_y < crop.height and mask[next_y][next_x] and not visited[next_y][next_x]:
+                        visited[next_y][next_x] = True
+                        stack.append((next_x, next_y))
+            box_width = max_x - min_x + 1
+            box_height = max_y - min_y + 1
+            fill_ratio = area / max(1, box_width * box_height)
+            center_x = left + round((min_x + max_x) / 2)
+            center_y = top + round((min_y + max_y) / 2)
+            if area < min_area:
+                continue
+            if not (round(width * 0.10) <= box_width <= round(width * 0.28)):
+                continue
+            if not (round(height * 0.035) <= box_height <= round(height * 0.12)):
+                continue
+            if fill_ratio < 0.80:
+                continue
+            if center_x < round(width * 0.76) or center_y < round(height * 0.82):
+                continue
+            if area > best_area:
+                best_area = area
+                best_point = [center_x, center_y]
+    return best_point
+
+
+def has_news_popup_promo_text(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        crop = image.crop((round(width * 0.03), round(height * 0.64), round(width * 0.62), round(height * 0.96)))
+        bright = 0
+        warm = 0
+        area = crop.width * crop.height
+        for red, green, blue in crop.getdata():
+            if red >= 185 and green >= 185 and blue >= 185:
+                bright += 1
+            if red >= 170 and 110 <= green <= 210 and blue <= 120:
+                warm += 1
+        return bright > area * 0.02 and warm > area * 0.003
+    except Exception:
+        return False
+
+
+def center_green_confirm_popup_point(image_path: str | None) -> list[int] | None:
+    if not image_path:
+        return None
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+    except Exception:
+        return None
+    width, height = image.size
+    left = round(width * 0.20)
+    right = round(width * 0.80)
+    top = round(height * 0.52)
+    bottom = round(height * 0.88)
+    crop = image.crop((left, top, right, bottom))
+    if crop.width <= 0 or crop.height <= 0:
+        return None
+    mask = [
+        [
+            red <= 120 and blue <= 105 and green >= 110 and green >= red + 25 and green >= blue + 25
+            for red, green, blue in (crop.getpixel((x, y)) for x in range(crop.width))
+        ]
+        for y in range(crop.height)
+    ]
+    visited = [[False] * crop.width for _ in range(crop.height)]
+    min_area = max(1200, round(width * height * 0.002))
+    best_point: list[int] | None = None
+    best_area = 0
+    for start_y in range(crop.height):
+        for start_x in range(crop.width):
+            if not mask[start_y][start_x] or visited[start_y][start_x]:
+                continue
+            stack = [(start_x, start_y)]
+            visited[start_y][start_x] = True
+            area = 0
+            min_x = max_x = start_x
+            min_y = max_y = start_y
+            while stack:
+                x, y = stack.pop()
+                area += 1
+                min_x = min(min_x, x)
+                max_x = max(max_x, x)
+                min_y = min(min_y, y)
+                max_y = max(max_y, y)
+                for next_x, next_y in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= next_x < crop.width and 0 <= next_y < crop.height and mask[next_y][next_x] and not visited[next_y][next_x]:
+                        visited[next_y][next_x] = True
+                        stack.append((next_x, next_y))
+            box_width = max_x - min_x + 1
+            box_height = max_y - min_y + 1
+            fill_ratio = area / max(1, box_width * box_height)
+            center_x = left + round((min_x + max_x) / 2)
+            center_y = top + round((min_y + max_y) / 2)
+            if area < min_area:
+                continue
+            if not (round(width * 0.10) <= box_width <= round(width * 0.32)):
+                continue
+            if not (round(height * 0.03) <= box_height <= round(height * 0.14)):
+                continue
+            if fill_ratio < 0.60:
+                continue
+            if not (round(width * 0.32) <= center_x <= round(width * 0.68)):
+                continue
+            if not (round(height * 0.58) <= center_y <= round(height * 0.86)):
+                continue
+            if area > best_area:
+                best_area = area
+                best_point = [center_x, center_y]
+    return best_point
+
+
+def looks_like_green_confirm_popup_frame(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+    except Exception:
+        return False
+    width, height = image.size
+    if width < 500 or height < 400:
+        return False
+    if has_left_category_rail(image_path) or looks_like_steam_checkout_frame(image_path) or looks_like_product_detail_frame(image_path):
+        return False
+    if looks_like_login_frame(image_path) or looks_like_lobby_frame(image_path) or looks_like_store_frame(image_path) or training_room_visible(image_path):
+        return False
+    confirm_point = center_green_confirm_popup_point(image_path)
+    if confirm_point is None:
+        return False
+    body = image.crop((0, round(height * 0.08), width, round(height * 0.94)))
+    body_area = body.width * body.height
+    body_dark = sum(1 for red, green, blue in body.getdata() if red < 75 and green < 75 and blue < 75)
+    return body_dark > body_area * 0.32
+
+
+def has_news_popup_pagination_dots(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        crop = image.crop((round(width * 0.12), round(height * 0.88), round(width * 0.48), round(height * 0.98)))
+        mask = set()
+        for y in range(crop.height):
+            for x in range(crop.width):
+                red, green, blue = crop.getpixel((x, y))
+                if red >= 215 and green >= 215 and blue >= 215 and max(red, green, blue) - min(red, green, blue) <= 35:
+                    mask.add((x, y))
+        if len(mask) < 20:
+            return False
+        components = 0
+        while mask:
+            start = mask.pop()
+            stack = [start]
+            count = 1
+            min_x = max_x = start[0]
+            min_y = max_y = start[1]
+            while stack:
+                x, y = stack.pop()
+                min_x = min(min_x, x)
+                max_x = max(max_x, x)
+                min_y = min(min_y, y)
+                max_y = max(max_y, y)
+                for next_x, next_y in (
+                    (x - 1, y),
+                    (x + 1, y),
+                    (x, y - 1),
+                    (x, y + 1),
+                    (x - 1, y - 1),
+                    (x + 1, y - 1),
+                    (x - 1, y + 1),
+                    (x + 1, y + 1),
+                ):
+                    if (next_x, next_y) not in mask:
+                        continue
+                    mask.remove((next_x, next_y))
+                    stack.append((next_x, next_y))
+                    count += 1
+            if 10 <= count <= 220 and max_x - min_x <= 22 and max_y - min_y <= 22:
+                components += 1
+                if components >= 2:
+                    return True
+        return False
+    except Exception:
+        return False
+
+
+def looks_like_news_popup_frame(image_path: str | None) -> bool:
+    if not image_path:
+        return False
+    if has_left_category_rail(image_path) or looks_like_steam_checkout_frame(image_path) or looks_like_product_detail_frame(image_path):
+        return False
+    if looks_like_login_frame(image_path) or looks_like_lobby_frame(image_path) or training_room_visible(image_path):
+        return False
+    return (
+        top_left_close_x_point(image_path) is not None
+        and news_popup_green_cta_point(image_path) is not None
+        and has_news_popup_promo_text(image_path)
+        and has_news_popup_pagination_dots(image_path)
+    )
 
 
 def looks_like_profile_frame(image_path: str | None) -> bool:
@@ -780,35 +1100,275 @@ def normalize_shop_category(value: object) -> str:
     return SHOP_CATEGORY_ALIASES.get(text, SHOP_CATEGORY_ALIASES.get(text.lower(), text))
 
 
-def category_slot_index(category: object) -> int | None:
+def category_slot_index(category: object, visible_slots: tuple[tuple[str, str], ...] | None = None) -> int | None:
     normalized = normalize_shop_category(category)
-    for index, (key, label) in enumerate(SHOP_CATEGORY_SLOTS):
+    slots = visible_slots or PRIMARY_SHOP_CATEGORY_SLOTS
+    for index, (key, label) in enumerate(slots):
         if normalized in {key, label}:
             return index
     return None
 
 
-def category_point_from_metadata(metadata: dict[str, Any], category: object) -> dict[str, Any]:
-    index = category_slot_index(category)
-    if index is None:
-        return {"ok": False, "reason": "unknown_category", "category": str(category or "")}
+def consolidate_shop_category_rail_points(points: list[list[int]]) -> list[list[int]]:
+    if len(points) < 2:
+        return points
+    sorted_points = sorted(
+        ([int(point[0]), int(point[1])] for point in points if isinstance(point, list) and len(point) == 2),
+        key=lambda point: point[1],
+    )
+    if len(sorted_points) < 2:
+        return sorted_points
+    gaps = [sorted_points[idx + 1][1] - sorted_points[idx][1] for idx in range(len(sorted_points) - 1)]
+    large_gaps = [gap for gap in gaps if gap >= 45]
+    if large_gaps:
+        min_slot_gap = max(45, int(min(large_gaps) * 0.5))
+    else:
+        min_slot_gap = 45
+    merged: list[list[int]] = []
+    current_cluster: list[list[int]] = [sorted_points[0]]
+    for point in sorted_points[1:]:
+        if point[1] - current_cluster[-1][1] < min_slot_gap:
+            current_cluster.append(point)
+            continue
+        merged.append(
+            [
+                round(sum(item[0] for item in current_cluster) / len(current_cluster)),
+                round(sum(item[1] for item in current_cluster) / len(current_cluster)),
+            ]
+        )
+        current_cluster = [point]
+    merged.append(
+        [
+            round(sum(item[0] for item in current_cluster) / len(current_cluster)),
+            round(sum(item[1] for item in current_cluster) / len(current_cluster)),
+        ]
+    )
+    return merged
+
+
+def _smooth_shop_category_row_counts(counts: list[int], radius: int = SHOP_CATEGORY_RAIL_SMOOTH_WINDOW) -> list[float]:
+    if not counts:
+        return []
+    smoothed: list[float] = []
+    for index in range(len(counts)):
+        window = counts[max(0, index - radius):min(len(counts), index + radius + 1)]
+        smoothed.append(sum(window) / max(1, len(window)))
+    return smoothed
+
+
+def _group_shop_category_row_bands(
+    counts: list[int],
+    *,
+    threshold_ratio: float = SHOP_CATEGORY_RAIL_THRESHOLD_RATIO,
+    min_group_height: int = SHOP_CATEGORY_RAIL_MIN_GROUP_HEIGHT,
+) -> list[tuple[int, int]]:
+    if not counts:
+        return []
+    peak = max(counts)
+    if peak <= 0:
+        return []
+    threshold = max(8, int(peak * threshold_ratio))
+    smoothed_counts = _smooth_shop_category_row_counts(counts)
+    groups: list[tuple[int, int]] = []
+    start: int | None = None
+    for y, count in enumerate(smoothed_counts):
+        if count >= threshold:
+            if start is None:
+                start = y
+        elif start is not None:
+            if y - start >= min_group_height:
+                groups.append((start, y - 1))
+            start = None
+    if start is not None and len(smoothed_counts) - start >= min_group_height:
+        groups.append((start, len(smoothed_counts) - 1))
+    return groups
+
+
+def _shop_category_center_orange_score(image: "Image.Image", point: list[int], *, radius: int = 24) -> float:
+    width, height = image.size
+    center_x = int(point[0])
+    center_y = int(point[1])
+    left = max(0, center_x - radius)
+    top = max(0, center_y - radius)
+    right = min(width, center_x + radius + 1)
+    bottom = min(height, center_y + radius + 1)
+    if right <= left or bottom <= top:
+        return 0.0
+    patch = image.crop((left, top, right, bottom)).convert("RGB")
+    orange_pixels = 0
+    total_pixels = 0
+    for red, green, blue in patch.getdata():
+        total_pixels += 1
+        if red >= 165 and 45 <= green <= 190 and blue <= 130 and red > green:
+            orange_pixels += 1
+    if total_pixels <= 0:
+        return 0.0
+    return orange_pixels / total_pixels
+
+
+def selected_shop_category_from_image(image_path: str) -> dict[str, Any]:
+    size = image_size(image_path)
+    if not size:
+        return {"ok": False, "reason": "image_size_unavailable"}
+    if not looks_like_store_frame(image_path):
+        return {"ok": False, "reason": "store_frame_not_visible"}
+    rail_points = detect_shop_category_rail_points(image_path)
+    visible_slots = VISIBLE_SHOP_CATEGORY_SLOTS_BY_COUNT.get(len(rail_points))
+    if not rail_points or visible_slots is None or len(rail_points) != len(visible_slots):
+        return {
+            "ok": False,
+            "reason": "dynamic_category_rail_unavailable",
+            "detected_slots": len(rail_points),
+        }
+    try:
+        from PIL import Image
+
+        with Image.open(image_path) as image:
+            scores = [_shop_category_center_orange_score(image, point) for point in rail_points]
+    except Exception:
+        return {"ok": False, "reason": "image_open_failed"}
+    if not scores:
+        return {"ok": False, "reason": "category_scores_unavailable"}
+    best_index = max(range(len(scores)), key=scores.__getitem__)
+    best_score = float(scores[best_index])
+    other_scores = [float(score) for idx, score in enumerate(scores) if idx != best_index]
+    second_score = max(other_scores) if other_scores else 0.0
+    if best_score < 0.04 or best_score < second_score * 1.25:
+        return {
+            "ok": False,
+            "reason": "selected_category_not_confident",
+            "best_score": round(best_score, 4),
+            "second_score": round(second_score, 4),
+            "detected_slots": len(rail_points),
+        }
+    category, label = visible_slots[best_index]
+    return {
+        "ok": True,
+        "category": category,
+        "label": label,
+        "relative_point": rail_points[best_index],
+        "detected_slots": len(rail_points),
+        "confidence": round(min(0.93, 0.68 + best_score), 3),
+        "reason": f"orange-selected dynamic category slot {best_index + 1}/{len(visible_slots)}: {label}",
+        "orange_score": round(best_score, 4),
+        "second_orange_score": round(second_score, 4),
+    }
+
+
+def selected_shop_category_from_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    image_path = str(metadata.get("image_path") or "")
+    if not image_path:
+        return {"ok": False, "reason": "image_path_unavailable"}
+    observed = selected_shop_category_from_image(image_path)
+    if observed.get("ok"):
+        observed["screen_id"] = str(metadata.get("screen_id") or "shop_page")
+    return observed
+
+
+def detect_shop_category_rail_points(image_path: str | None) -> list[list[int]]:
+    if not image_path:
+        return []
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+        width, height = image.size
+        if width < 500 or height < 400:
+            return []
+        rail_left = 0
+        rail_top = round(height * 0.12)
+        rail_right = round(width * 0.12)
+        rail_bottom = round(height * 0.96)
+        rail = image.crop((rail_left, rail_top, rail_right, rail_bottom))
+        if rail.width <= 0 or rail.height <= 0:
+            return []
+        bright_pixels: list[list[int]] = [[] for _ in range(rail.height)]
+        for y in range(rail.height):
+            row = bright_pixels[y]
+            for x in range(rail.width):
+                red, green, blue = rail.getpixel((x, y))
+                is_neutral_bright = min(red, green, blue) >= 170 and (max(red, green, blue) - min(red, green, blue) <= 45)
+                is_selected_orange = red >= 170 and 40 <= green <= 185 and blue <= 120
+                if is_neutral_bright or is_selected_orange:
+                    row.append(x)
+        counts = [len(row) for row in bright_pixels]
+        if not counts:
+            return []
+        groups = _group_shop_category_row_bands(counts)
+        if len(groups) not in VISIBLE_SHOP_CATEGORY_SLOTS_BY_COUNT:
+            return []
+        points: list[list[int]] = []
+        for start_y, end_y in groups:
+            xs: list[int] = []
+            ys: list[int] = []
+            for y in range(start_y, end_y + 1):
+                xs.extend(bright_pixels[y])
+                ys.extend([y] * len(bright_pixels[y]))
+            if not xs or not ys:
+                return []
+            center_x = rail_left + round(sum(xs) / len(xs))
+            center_y = rail_top + round(sum(ys) / len(ys))
+            points.append([center_x, center_y])
+        points = consolidate_shop_category_rail_points(points)
+        if len(points) not in VISIBLE_SHOP_CATEGORY_SLOTS_BY_COUNT:
+            return []
+        return points
+    except Exception:
+        return []
+
+
+def category_point_from_metadata(
+    metadata: dict[str, Any],
+    category: object,
+    *,
+    allow_fallback: bool = True,
+) -> dict[str, Any]:
     image_path = str(metadata.get("image_path") or "")
     size = image_size(image_path)
     if not size:
         return {"ok": False, "reason": "image_size_unavailable", "category": str(category or "")}
     if not looks_like_store_frame(image_path):
         return {"ok": False, "reason": "store_frame_not_visible", "category": str(category or "")}
-    width, height = size
-    key, label = SHOP_CATEGORY_SLOTS[index]
-    point = [round(width * 0.055), round(height * SHOP_CATEGORY_Y_FRACTIONS[index])]
+    rail_points = detect_shop_category_rail_points(image_path)
+    visible_slots = VISIBLE_SHOP_CATEGORY_SLOTS_BY_COUNT.get(len(rail_points))
+    if visible_slots is not None:
+        index = category_slot_index(category, visible_slots)
+        if index is None:
+            return {
+                "ok": False,
+                "reason": "category_not_visible_in_detected_rail",
+                "category": normalize_shop_category(category),
+                "detected_slots": len(rail_points),
+            }
+        key, label = visible_slots[index]
+        point = rail_points[index]
+        reason = f"dynamic visual category rail slot {index + 1}/{len(visible_slots)}: {label}"
+        confidence = 0.76
+    else:
+        fallback_index = category_slot_index(category, SHOP_CATEGORY_SLOTS)
+        if fallback_index is None:
+            return {"ok": False, "reason": "unknown_category", "category": str(category or "")}
+        key, label = SHOP_CATEGORY_SLOTS[fallback_index]
+        if not allow_fallback:
+            return {
+                "ok": False,
+                "reason": "dynamic_category_rail_unavailable",
+                "category": key,
+                "label": label,
+                "detected_slots": len(rail_points),
+            }
+        width, height = size
+        point = [round(width * SHOP_CATEGORY_X_FRACTION), round(height * SHOP_CATEGORY_Y_FRACTIONS[fallback_index])]
+        reason = f"fallback visual category rail slot {fallback_index + 1}: {label}"
+        confidence = 0.62
     return {
         "ok": True,
         "category": key,
         "label": label,
         "relative_point": point,
         "screen_id": "shop_page",
-        "reason": f"weak visual category rail slot {index + 1}: {label}",
-        "confidence": 0.62,
+        "reason": reason,
+        "confidence": confidence,
     }
 
 
@@ -1068,6 +1628,16 @@ def _price_from_word(word: dict[str, Any]) -> str | None:
     if not match:
         return None
     return f"${match.group(1) or match.group(2)}"
+
+
+def _looks_like_malformed_usd_price_word(word: dict[str, Any]) -> bool:
+    text = str(word.get("text") or "").strip()
+    if not text or _price_from_word(word):
+        return False
+    digits = re.sub(r"\D", "", text)
+    if len(digits) < 3:
+        return False
+    return "$" in text or bool(re.search(r"[\.\',:;]", text))
 
 
 def _price_value(value: object) -> float | None:
@@ -1439,9 +2009,18 @@ def visual_detail_variant_candidates_from_ocr_words(
             price_x, price_y = _word_center(price_word)
             dy = abs(price_y - quantity_y)
             dx = abs(price_x - quantity_x)
-            if dy > max(38.0, height * 0.055) or dx > max(260.0, width * 0.24):
+            same_row = dy <= max(38.0, height * 0.055) and dx <= max(260.0, width * 0.24)
+            stacked_column = (
+                price_y < quantity_y
+                and (quantity_y - price_y) <= max(170.0, height * 0.11)
+                and dx <= max(75.0, width * 0.055)
+            )
+            if not same_row and not stacked_column:
                 continue
-            score = dy * 2.0 + dx * 0.25
+            if same_row:
+                score = dy * 2.0 + dx * 0.25
+            else:
+                score = dx * 2.0 + abs((quantity_y - price_y) - height * 0.07) * 0.2
             if best is None or score < best[0]:
                 best = (score, price_word, price_text)
         if best is None:
@@ -1479,7 +2058,8 @@ def visual_target_detail_variant_candidate(dispatch: dict[str, Any], metadata: d
     if target_quantity is None or expected_price is None:
         return None
     words = _ocr_words_from_metadata(metadata)
-    candidates = visual_detail_variant_candidates_from_ocr_words(words, image_size_value=image_size(str(metadata.get("image_path") or "")))
+    size = image_size(str(metadata.get("image_path") or ""))
+    candidates = visual_detail_variant_candidates_from_ocr_words(words, image_size_value=size)
     for candidate in candidates:
         if int(candidate.get("quantity") or 0) != target_quantity:
             continue
@@ -1488,7 +2068,50 @@ def visual_target_detail_variant_candidate(dispatch: dict[str, Any], metadata: d
         enriched = dict(candidate)
         enriched["product_name"] = str(dispatch.get("target_product_name") or "")
         return enriched
-    size = image_size(str(metadata.get("image_path") or ""))
+    target_quantity_words = [
+        word
+        for word in words
+        if float(word.get("confidence") or -1) >= 10
+        and _variant_quantity_from_text(word.get("text")) == target_quantity
+    ]
+    if target_quantity_words:
+        width = size[0] if size else 1200
+        height = size[1] if size else 900
+        for quantity_word in sorted(target_quantity_words, key=lambda item: _word_center(item)[1], reverse=True):
+            quantity_x, quantity_y = _word_center(quantity_word)
+            for word in words:
+                if float(word.get("confidence") or -1) < 10:
+                    continue
+                if not _looks_like_malformed_usd_price_word(word):
+                    continue
+                price_x, price_y = _word_center(word)
+                if price_y >= quantity_y:
+                    continue
+                if (quantity_y - price_y) > max(170.0, height * 0.11):
+                    continue
+                if abs(price_x - quantity_x) > max(75.0, width * 0.055):
+                    continue
+                return {
+                    "variant_label": f"x{target_quantity}",
+                    "quantity": target_quantity,
+                    "price_text": f"${expected_price:.2f}",
+                    "relative_center": [round(quantity_x), round(quantity_y)],
+                    "bbox": [
+                        int(quantity_word.get("left") or 0),
+                        int(word.get("top") or 0),
+                        max(
+                            int(quantity_word.get("left") or 0) + int(quantity_word.get("width") or 0),
+                            int(word.get("left") or 0) + int(word.get("width") or 0),
+                        ) - min(int(quantity_word.get("left") or 0), int(word.get("left") or 0)),
+                        max(
+                            int(quantity_word.get("top") or 0) + int(quantity_word.get("height") or 0),
+                            int(word.get("top") or 0) + int(word.get("height") or 0),
+                        ) - int(word.get("top") or 0),
+                    ],
+                    "source": "visual_ocr_detail_variant_quantity_price_fallback",
+                    "product_name": str(dispatch.get("target_product_name") or ""),
+                    "price_evidence_text": str(word.get("text") or ""),
+                }
     if size:
         width, height = size
         for word in words:
@@ -1962,45 +2585,55 @@ def visual_shop_product_title_anchor_candidates_from_ocr_words(
             ):
                 continue
             deduped.append(word)
-        title_parts = []
-        for word in deduped:
-            text = _word_text(word)
-            if text and text not in title_parts:
-                title_parts.append(text)
-        line_text = "".join(title_parts)
-        if any(term in line_text for term in ("每个", "可能包含", "可能", "包含")):
-            continue
-        product_name = (
-            _canonical_title_from_target_fill(deduped, target_product_name)
-            or _pick_target_matching_shop_title_part(title_parts, target_product_name)
-            or _join_shop_title_parts(title_parts)
-        )
-        normalized_title = re.sub(r"[\W_]+", "", product_name, flags=re.UNICODE)
-        if len(normalized_title) < 4:
-            continue
-        if not valid_shop_product_title_candidate(product_name):
-            continue
-        left = min(int(word.get("left") or 0) for word in deduped)
-        top = min(int(word.get("top") or 0) for word in deduped)
-        right = max(int(word.get("left") or 0) + int(word.get("width") or 0) for word in deduped)
-        bottom = max(int(word.get("top") or 0) + int(word.get("height") or 0) for word in deduped)
-        key = (normalized_title.lower(), round(left / 25), round(top / 25))
-        if key in seen:
-            continue
-        seen.add(key)
-        click_x = round((left + right) / 2)
-        click_y = round(max(height * 0.24, top - max(72.0, height * 0.10)))
-        candidates.append({
-            "product_name": product_name,
-            "price_text": "",
-            "relative_center": [click_x, click_y],
-            "title_bbox": [left, top, right - left, bottom - top],
-            "bbox": [left, top, right - left, bottom - top],
-            "target_title_visible": True,
-            "requires_detail_usd_verification": True,
-            "click_point_reason": "estimated card body point above readable title anchor",
-            "source": "visual_ocr_shop_title_anchor",
-        })
+        title_clusters = _split_shop_title_clusters(deduped, max_gap_px=max(120.0, width * 0.09))
+        for cluster in title_clusters:
+            title_parts = []
+            for word in cluster:
+                text = _word_text(word)
+                if text and text not in title_parts:
+                    title_parts.append(text)
+            line_text = "".join(title_parts)
+            if any(term in line_text for term in ("每个", "可能包含", "可能", "包含")):
+                continue
+            product_name = (
+                _canonical_title_from_target_fill(cluster, target_product_name)
+                or _pick_target_matching_shop_title_part(title_parts, target_product_name)
+                or _join_shop_title_parts(title_parts)
+            )
+            normalized_title = re.sub(r"[\W_]+", "", product_name, flags=re.UNICODE)
+            if len(normalized_title) < 4:
+                continue
+            if not valid_shop_product_title_candidate(product_name):
+                continue
+            left = min(int(word.get("left") or 0) for word in cluster)
+            top = min(int(word.get("top") or 0) for word in cluster)
+            right = max(int(word.get("left") or 0) + int(word.get("width") or 0) for word in cluster)
+            bottom = max(int(word.get("top") or 0) + int(word.get("height") or 0) for word in cluster)
+            key = (normalized_title.lower(), round(left / 25), round(top / 25))
+            if key in seen:
+                continue
+            seen.add(key)
+            click_x = round((left + right) / 2)
+            is_pass_family_title = any(term in product_name for term in ("战令", "通行证"))
+            if is_pass_family_title:
+                title_height = max(1, bottom - top)
+                title_body_offset = min(height * 0.18, max(64.0, title_height * 3.0))
+                click_y = round(min(height * 0.78, bottom + title_body_offset))
+                click_reason = "estimated card body point below readable pass-family title anchor"
+            else:
+                click_y = round(max(height * 0.24, top - max(72.0, height * 0.10)))
+                click_reason = "estimated card body point above readable title anchor"
+            candidates.append({
+                "product_name": product_name,
+                "price_text": "",
+                "relative_center": [click_x, click_y],
+                "title_bbox": [left, top, right - left, bottom - top],
+                "bbox": [left, top, right - left, bottom - top],
+                "target_title_visible": True,
+                "requires_detail_usd_verification": True,
+                "click_point_reason": click_reason,
+                "source": "visual_ocr_shop_title_anchor",
+            })
     return candidates
 
 
@@ -2046,12 +2679,64 @@ def _has_target_title_anchor_product(products: list[dict[str, Any]], target_prod
     return False
 
 
+def _shop_column_from_ocr_words(
+    words: list[dict[str, Any]],
+    *,
+    image_size_value: tuple[int, int] | None,
+) -> dict[str, Any]:
+    if not words or not image_size_value:
+        return {"ok": False, "reason": "shop_title_ocr_inputs_unavailable"}
+    width, height = image_size_value
+    if width <= 0 or height <= 0:
+        return {"ok": False, "reason": "shop_title_image_size_unavailable"}
+    best: dict[str, Any] | None = None
+    for word in words:
+        text = str(word.get("text") or "").strip()
+        if not text:
+            continue
+        normalized = normalize_shop_category(text)
+        if normalized not in {slot[0] for slot in SHOP_CATEGORY_SLOTS}:
+            continue
+        left = int(word.get("left") or 0)
+        top = int(word.get("top") or 0)
+        word_width = int(word.get("width") or 0)
+        word_height = int(word.get("height") or 0)
+        confidence = float(word.get("confidence") or word.get("conf") or 0.0)
+        center_x = left + word_width / 2.0
+        if top > height * 0.42:
+            continue
+        if center_x < width * 0.28 or center_x > width * 0.72:
+            continue
+        score = confidence + word_width * 0.2 + word_height * 0.1
+        if best is None or score > float(best.get("score") or 0.0):
+            best = {
+                "ok": True,
+                "category": normalized,
+                "label": next((label for key, label in SHOP_CATEGORY_SLOTS if key == normalized), text),
+                "bbox": [left, top, word_width, word_height],
+                "confidence": round(min(0.95, 0.55 + confidence / 250.0), 3),
+                "reason": f"ocr shop title anchor: {text}",
+                "score": score,
+            }
+    if best is None:
+        return {"ok": False, "reason": "shop_title_not_found_in_ocr"}
+    best.pop("score", None)
+    return best
+
+
 def enrich_metadata_with_ocr(metadata: dict[str, Any], *, target_product_name: object = "") -> dict[str, Any]:
     metadata = normalize_metadata_paths(metadata)
-    if metadata.get("products") or metadata.get("ocr_text"):
-        return metadata
     image_path = str(metadata.get("image_path") or "")
     if not image_path:
+        return metadata
+    needs_ocr = not (metadata.get("products") or metadata.get("ocr_text"))
+    if not needs_ocr:
+        if not metadata.get("shop_column") and has_left_category_rail(image_path):
+            selected_category = selected_shop_category_from_image(image_path)
+            if selected_category.get("ok"):
+                metadata["shop_column"] = str(selected_category.get("category") or "")
+                metadata["selected_column"] = str(selected_category.get("label") or "")
+                metadata["shop_category_selection"] = selected_category
         return metadata
     words = ocr_words_from_image(image_path)
     size = image_size(image_path)
@@ -2082,12 +2767,24 @@ def enrich_metadata_with_ocr(metadata: dict[str, Any], *, target_product_name: o
         metadata["ocr_text"] = " ".join(str(word.get("text") or "") for word in words).strip()
     except Exception as exc:
         metadata.setdefault("blockers", []).append(f"OCR unavailable: {exc}")
+    if not metadata.get("shop_column"):
+        shop_title_category = _shop_column_from_ocr_words(words, image_size_value=size)
+        if shop_title_category.get("ok"):
+            metadata["shop_column"] = str(shop_title_category.get("category") or "")
+            metadata["selected_column"] = str(shop_title_category.get("label") or "")
+            metadata["shop_category_selection"] = shop_title_category
     if products:
         metadata["products"] = products
         metadata["visual_product_anchor_method"] = "ocr_observed_title_usd_card"
     variants = visual_detail_variant_candidates_from_ocr_words(words, image_size_value=size)
     if variants:
         metadata["product_variants"] = variants
+    if not metadata.get("shop_column") and has_left_category_rail(image_path):
+        selected_category = selected_shop_category_from_image(image_path)
+        if selected_category.get("ok"):
+            metadata["shop_column"] = str(selected_category.get("category") or "")
+            metadata["selected_column"] = str(selected_category.get("label") or "")
+            metadata["shop_category_selection"] = selected_category
     return metadata
 
 
@@ -2146,6 +2843,22 @@ def infer_screen_id(metadata: dict[str, Any]) -> dict[str, Any]:
             metadata["screen_id"] = "product_detail_page"
             metadata["screen_inference"] = {"method": "visual_product_detail_frame", "confidence": 0.68, "anchors": ["green_buy_button", "dark_product_panel", "usd_price_marker"]}
             return metadata
+    if looks_like_news_popup_frame(image_path):
+        metadata["screen_id"] = "news_popup"
+        metadata["screen_inference"] = {
+            "method": "visual_news_popup_frame",
+            "confidence": 0.78,
+            "anchors": ["top_left_close_x", "bottom_right_green_cta", "promo_text_block", "pagination_dots"],
+        }
+        return metadata
+    if looks_like_green_confirm_popup_frame(image_path):
+        metadata["screen_id"] = "task_popup"
+        metadata["screen_inference"] = {
+            "method": "visual_green_confirm_popup_frame",
+            "confidence": 0.77,
+            "anchors": ["center_green_confirm_button", "dark_reward_overlay", "center_bright_reward_text"],
+        }
+        return metadata
     if looks_like_loading_frame(image_path):
         metadata["screen_id"] = "loading_page"
         metadata["screen_inference"] = {"method": "visual_loading_frame", "confidence": 0.64, "anchors": ["center_loading_text", "sync_emblem", "no_action_controls"]}
@@ -2344,6 +3057,48 @@ def press_escape(hwnd: int | None = None) -> None:
     win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
+def press_page_down(hwnd: int | None = None, repeat: int = 1) -> None:
+    if platform.system().lower() != "windows":
+        raise RuntimeError("execution requires Windows")
+    import win32api
+    import win32con
+    import win32gui
+
+    if hwnd:
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+    for index in range(max(1, int(repeat))):
+        win32api.keybd_event(win32con.VK_NEXT, 0, 0, 0)
+        time.sleep(0.05)
+        win32api.keybd_event(win32con.VK_NEXT, 0, win32con.KEYEVENTF_KEYUP, 0)
+        if index + 1 < repeat:
+            time.sleep(0.10)
+    time.sleep(0.05)
+
+
+def press_down_arrow(hwnd: int | None = None, repeat: int = 1) -> None:
+    if platform.system().lower() != "windows":
+        raise RuntimeError("execution requires Windows")
+    import win32api
+    import win32con
+    import win32gui
+
+    if hwnd:
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+    for index in range(max(1, int(repeat))):
+        win32api.keybd_event(win32con.VK_DOWN, 0, 0, 0)
+        time.sleep(0.03)
+        win32api.keybd_event(win32con.VK_DOWN, 0, win32con.KEYEVENTF_KEYUP, 0)
+        if index + 1 < repeat:
+            time.sleep(0.04)
+    time.sleep(0.05)
+
+
 def drag_point(start: list[int], end: list[int], hwnd: int | None = None, *, steps: int = 14) -> None:
     if platform.system().lower() != "windows":
         raise RuntimeError("execution requires Windows")
@@ -2382,7 +3137,19 @@ def scroll_window(point: list[int], wheel_delta: int, hwnd: int | None = None) -
         except Exception:
             pass
     win32api.SetCursorPos((int(point[0]), int(point[1])))
-    win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, int(wheel_delta), 0)
+    time.sleep(SCROLL_CURSOR_SETTLE_SECONDS)
+    remaining_delta = int(wheel_delta)
+    step_sign = 1 if remaining_delta >= 0 else -1
+    step_delta = SCROLL_WHEEL_STEP_DELTA * step_sign
+    while remaining_delta:
+        if abs(remaining_delta) <= SCROLL_WHEEL_STEP_DELTA:
+            current_delta = remaining_delta
+        else:
+            current_delta = step_delta
+        win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, int(current_delta), 0)
+        remaining_delta -= current_delta
+        if remaining_delta:
+            time.sleep(SCROLL_WHEEL_STEP_DELAY_SECONDS)
 
 
 def default_logout_point(name: str, size: tuple[int, int] | None) -> list[int] | None:
@@ -2585,32 +3352,30 @@ def perform_post_checkout_reveal(
     *,
     payload_key: str,
 ) -> None:
+    focus_relative_point = post_buy_payment_reveal_point(image_size(str(metadata.get("image_path") or "")))
     payload[payload_key] = {
         "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
         "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
         "post_action_observe_delay_seconds": POST_ACTION_OBSERVE_STABILIZE_SECONDS,
         "execution_owner": "runner_same_operation",
-        "reason": "after an in-game product-detail purchase action opens Steam checkout, wait briefly and run bounded reveal in the same runner operation",
+        "reason": "after an in-game product-detail purchase action opens Steam checkout, wait 5 seconds for stabilization, immediately send a small fixed mouse-wheel down step before OCR, then OCR the moved page",
+        "input_method": "mouse_wheel",
+        "focus_relative_point": focus_relative_point,
     }
     wait_post_action_stabilize(POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS, sleep_fn=time.sleep)
-    reveal_source = capture_current_page_like(metadata)
-    reveal_relative_point = post_buy_payment_reveal_point(image_size(str(reveal_source.get("image_path") or "")))
-    reveal_exec_point = (
-        execution_absolute_point(reveal_source, reveal_relative_point or relative_point, hwnd=hwnd)
-        if reveal_source
-        else None
-    )
-    if reveal_exec_point and str(reveal_source.get("screen_id") or "") == "payment_page":
-        scroll_window(reveal_exec_point, PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA, hwnd=hwnd)
+    if hwnd:
+        focus_absolute_point = execution_absolute_point(metadata, focus_relative_point, hwnd=hwnd)
+        if focus_absolute_point:
+            scroll_window(focus_absolute_point, int(payload[payload_key]["wheel_delta"]), hwnd=hwnd)
         wait_post_action_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
-        post_reveal = capture_current_page_like(reveal_source)
+        post_reveal = capture_current_page_like(metadata)
         payload[payload_key]["executed"] = True
-        payload[payload_key]["screen_id"] = str(post_reveal.get("screen_id") or reveal_source.get("screen_id") or "unknown")
-        payload[payload_key]["screenshot_path"] = str(post_reveal.get("image_path") or reveal_source.get("image_path") or "")
+        payload[payload_key]["screen_id"] = str(post_reveal.get("screen_id") or "unknown")
+        payload[payload_key]["screenshot_path"] = str(post_reveal.get("image_path") or "")
     else:
         payload[payload_key]["executed"] = False
-        payload[payload_key]["screen_id"] = str(reveal_source.get("screen_id") or "unknown")
-        payload[payload_key]["screenshot_path"] = str(reveal_source.get("image_path") or "")
+        payload[payload_key]["screen_id"] = str(metadata.get("screen_id") or "unknown")
+        payload[payload_key]["screenshot_path"] = str(metadata.get("image_path") or "")
 
 
 def execute_game_logout_sequence(
@@ -2713,19 +3478,6 @@ def normalized_scroll_delta(decision: dict[str, Any], metadata: dict[str, Any]) 
     return sign * max(abs(int(value)), DEFAULT_SCROLL_WHEEL_DELTA)
 
 
-def bounded_view_adjust_delta(decision: dict[str, Any], metadata: dict[str, Any], blockers: list[str]) -> int | None:
-    value = decision.get("wheel_delta")
-    if not isinstance(value, int) or int(value) == 0:
-        blockers.append("agent decision wheel_delta missing")
-        return None
-    screen_id = str(metadata.get("screen_id") or "unknown")
-    limit = PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA if screen_id == "payment_page" else VIEW_ADJUST_MAX_WHEEL_DELTA
-    if abs(int(value)) > limit:
-        blockers.append(f"adjust_view wheel_delta exceeds safe limit: {limit}")
-        return None
-    return int(value)
-
-
 def focus_window(title: str | None) -> int | None:
     if platform.system().lower() != "windows" or not title:
         return None
@@ -2746,7 +3498,6 @@ def focus_window(title: str | None) -> int | None:
         return None
     hwnd = matches[0]
     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    ensure_window_on_target_monitor(hwnd)
     win32gui.BringWindowToTop(hwnd)
     win32gui.SetWindowPos(
         hwnd,
@@ -2888,7 +3639,6 @@ def points_near(left: list[int] | None, right: list[int] | None, *, tolerance: i
 
 
 def usd_preferred_select_product_blocker(
-    planner: Any,
     dispatch: dict[str, Any],
     metadata: dict[str, Any],
     decision: dict[str, Any],
@@ -2896,11 +3646,27 @@ def usd_preferred_select_product_blocker(
 ) -> str:
     if str(metadata.get("screen_id") or "") != "shop_page":
         return ""
-    base_plan = planner.build_plan(dispatch, metadata)
-    base_payload = asdict(base_plan)
-    if base_payload.get("next_command") != "select_product" or not plan_has_usd_match(base_payload):
+    expected_price = _target_expected_price(dispatch)
+    if expected_price is None:
         return ""
-    preferred = base_payload.get("matched_candidate")
+    words = _ocr_words_from_metadata(metadata)
+    size = image_size(str(metadata.get("image_path") or ""))
+    candidates = visual_shop_product_candidates_from_ocr_words(
+        words,
+        image_size_value=size,
+        target_product_name=dispatch.get("target_product_name"),
+    )
+    preferred = next(
+        (
+            candidate for candidate in candidates
+            if labels_match(
+                normalize_label(dispatch.get("target_product_name")),
+                normalize_label(candidate.get("product_name") or candidate.get("name")),
+            )
+            and _prices_equal(candidate.get("price_text"), expected_price)
+        ),
+        None,
+    )
     if not isinstance(preferred, dict):
         return ""
     preferred_point = candidate_relative_point(preferred)
@@ -3099,6 +3865,30 @@ def agent_confirm_payment_override_allowed(
     return _prices_equal(decision.get("price_text") or decision.get("price_usd"), _target_expected_price(dispatch))
 
 
+def agent_payment_boundary_facts_verified(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    decision: dict[str, Any],
+    relative_point: list[int] | None,
+) -> bool:
+    if str(metadata.get("screen_id") or "") != "payment_page":
+        return False
+    if not relative_point:
+        return False
+    dispatch_target = normalize_label(dispatch.get("target_product_name"))
+    decision_product = normalize_label(
+        decision.get("product_name")
+        or decision.get("matched_product_name")
+        or decision.get("variant_label")
+    )
+    if not labels_match(dispatch_target, decision_product):
+        return False
+    return _prices_equal(
+        decision.get("price_text") or decision.get("price_usd") or decision.get("matched_price_usd"),
+        _target_expected_price(dispatch),
+    )
+
+
 def build_store_page_action(
     dispatch: dict[str, Any],
     command: dict[str, Any],
@@ -3106,7 +3896,6 @@ def build_store_page_action(
     *,
     execute: bool,
 ) -> StorePageAction:
-    planner = load_module(PLANNER_PATH, "steam_wotb_purchase_planner_for_store_page_runner")
     metadata = infer_screen_id(enrich_metadata_with_ocr(dict(metadata), target_product_name=dispatch.get("target_product_name")))
     action = str(command.get("action") or "").strip()
     decision = visual_decision(command)
@@ -3127,6 +3916,12 @@ def build_store_page_action(
         relative_point = decision_point
         selected_column = str(decision.get("target_category") or decision.get("selected_column") or "").strip() or None
         screen_id_for_action = str(metadata.get("screen_id") or "")
+        if (
+            str(dispatch.get("recharge_flow_mode") or "").strip() == "qqma_intervention_recharge_flow"
+            and screen_id_for_action == "shop_page"
+            and selected_column
+        ):
+            blockers.append("main-control shop category switching via continue_to_shop is removed; use coordinate_click on a current dynamic category rail point")
         if str(dispatch.get("store_entry_hint") or "") == "garage_right_promo_panel":
             if not relative_point:
                 blockers.append("agent decision relative_point missing")
@@ -3153,19 +3948,16 @@ def build_store_page_action(
         visual_buy_point = green_product_buy_button_point(str(metadata.get("image_path") or ""))
         if visual_buy_point:
             relative_point = visual_buy_point
-        plan = planner.build_plan(dispatch, metadata_with_agent_candidate(metadata, decision))
-        payload = asdict(plan)
-        if payload.get("next_command") != "select_product" or not plan_has_usd_match(payload):
-            if agent_click_product_buy_override_allowed(dispatch, command, metadata, decision, relative_point):
-                payload = plan_payload_for_agent_decision(action, metadata, decision)
-                payload["agent_decision_override"] = {
-                    "reason": "QQMA verified the target product and USD price; agent decision overrides weak local visual screen classification before payment boundary",
-                    "product_name": str(decision.get("product_name") or ""),
-                    "variant_label": str(decision.get("variant_label") or ""),
-                    "price_text": str(decision.get("price_text") or decision.get("price_usd") or ""),
-                }
-            else:
-                blockers.append(f"planner did not verify product buy target: {payload.get('next_command')}")
+        payload = plan_payload_for_agent_decision(action, metadata, decision)
+        if agent_click_product_buy_override_allowed(dispatch, command, metadata, decision, relative_point):
+            payload["agent_decision_override"] = {
+                "reason": "QQMA verified the target product and USD price; agent decision directly authorizes the in-game buy before the Steam boundary",
+                "product_name": str(decision.get("product_name") or ""),
+                "variant_label": str(decision.get("variant_label") or ""),
+                "price_text": str(decision.get("price_text") or decision.get("price_usd") or ""),
+            }
+        else:
+            blockers.append("agent decision target/price does not verify the in-game buy target")
         payload["post_buy_payment_reveal"] = {
             "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
             "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
@@ -3179,7 +3971,7 @@ def build_store_page_action(
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
             blockers.append("agent decision relative_point missing")
-        usd_priority_blocker = usd_preferred_select_product_blocker(planner, dispatch, metadata, decision, relative_point)
+        usd_priority_blocker = usd_preferred_select_product_blocker(dispatch, metadata, decision, relative_point)
         if usd_priority_blocker:
             blockers.append(usd_priority_blocker)
         if not agent_select_product_override_allowed(dispatch, command, metadata, decision, relative_point):
@@ -3240,27 +4032,23 @@ def build_store_page_action(
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
             blockers.append("agent decision relative_point missing")
-        plan = planner.build_plan(dispatch, metadata_with_agent_candidate(metadata, decision))
-        payload = asdict(plan)
-        if payload.get("next_command") == "confirm_payment":
-            payload["authorization_channel"] = "live_final_purchase_execution"
-            if final_authorization_skip_click_requested(dispatch, command):
-                payload["skip_click_execution"] = True
-                skip_click_execution = True
-        else:
-            if agent_confirm_payment_override_allowed(dispatch, metadata, decision, relative_point):
-                payload = plan_payload_for_agent_decision(action, metadata, decision)
-                payload["authorization_channel"] = "agent_verified_payment_override"
-                payload["agent_decision_override"] = {
-                    "reason": "agent verified payment page target, USD price, and authorization control; final execution policy still applies",
-                    "product_name": str(decision.get("product_name") or ""),
-                    "price_text": str(decision.get("price_text") or decision.get("price_usd") or ""),
-                }
-                if final_authorization_skip_click_requested(dispatch, command):
+        payload = plan_payload_for_agent_decision(action, metadata, decision)
+        if agent_payment_boundary_facts_verified(dispatch, metadata, decision, relative_point):
+            live_final_execution = dispatch_allows_live_final_execution(dispatch)
+            skip_click_boundary = final_authorization_skip_click_requested(dispatch, command)
+            if not live_final_execution and not skip_click_boundary:
+                blockers.append("agent decision target/price reached payment boundary, but neither live final execution nor skip-click authorization is enabled")
+            else:
+                payload["authorization_channel"] = (
+                    "live_final_purchase_execution"
+                    if live_final_execution
+                    else "agent_verified_payment_boundary"
+                )
+                if live_final_execution or skip_click_boundary:
                     payload["skip_click_execution"] = True
                     skip_click_execution = True
-            else:
-                blockers.append(f"planner did not authorize payment execution: {payload.get('next_command')}")
+        else:
+            blockers.append("agent decision target/price does not authorize payment execution")
     elif action == "scroll_store":
         decision_screen_matches(decision, metadata, blockers)
         relative_point = decision_relative_point(decision, metadata) or candidate_relative_point({"relative_center": decision.get("scroll_origin")})
@@ -3273,17 +4061,6 @@ def build_store_page_action(
         if str(metadata.get("screen_id") or "") == "payment_page":
             blockers.append(PAYMENT_SCROLL_BLOCKER)
         scroll_method = "mouse_wheel"
-        payload = plan_payload_for_agent_decision(action, metadata, decision)
-    elif action == "adjust_view":
-        decision_screen_matches(decision, metadata, blockers)
-        relative_point = decision_relative_point(decision, metadata)
-        if not relative_point:
-            size = image_size(str(metadata.get("image_path") or ""))
-            relative_point = [round(size[0] * 0.72), round(size[1] * 0.60)] if size else None
-        if not relative_point:
-            blockers.append("agent decision relative_point missing")
-        wheel_delta = bounded_view_adjust_delta(decision, metadata, blockers)
-        scroll_method = "manual_view_adjust"
         payload = plan_payload_for_agent_decision(action, metadata, decision)
     elif action == "return_to_shop":
         decision_screen_matches(decision, metadata, blockers)
@@ -3415,7 +4192,7 @@ def build_store_page_action(
                     force_initial_back=force_initial_back,
                     min_back_clicks=logout_uncertain_screen_min_back_clicks(metadata),
                 )
-        elif action in {"adjust_view", "scroll_store", "reveal_payment_authorize"}:
+        elif action in {"scroll_store", "reveal_payment_authorize"}:
             assert wheel_delta is not None
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
             assert exec_point is not None

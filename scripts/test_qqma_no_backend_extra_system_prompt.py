@@ -4,7 +4,7 @@ from __future__ import annotations
 from qq_agent_service.app import openclaw_persistent_backend as backend
 
 
-def test_normal_qqma_turn_keeps_extra_system_prompt_without_runtime_hint_block() -> None:
+def test_image_qqma_turn_is_final_reply_only() -> None:
     payload = {
         'task_type': 'chat',
         'current_user_message': '检查一下这张图',
@@ -15,18 +15,45 @@ def test_normal_qqma_turn_keeps_extra_system_prompt_without_runtime_hint_block()
     assert '检查一下这张图' in req['message']
     assert '【QQMA运行提示】' not in req['message']
     assert 'Current message has qq_chat_image_path source_facts' not in req['message']
-    assert 'extra_system_prompt' in req
-    assert 'Output contract for QQMA' in req['extra_system_prompt']
+    assert 'extra_system_prompt' not in req
+    assert 'source_reply_delivery_mode' not in req
+    assert backend._extra_system_prompt_for_payload(payload) == ''
+
+
+def test_normal_qqma_turn_uses_only_minimal_autonomous_interim_system_prompt() -> None:
+    payload = {
+        'task_type': 'chat',
+        'current_user_message': '检查一下配置',
+        'current_speaker': {'user_id': '534612161'},
+    }
+    req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    prompt = req['extra_system_prompt']
+    assert prompt == backend.QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
+    assert req['source_reply_delivery_mode'] == 'message_tool_only'
+    assert 'QQMA dual-output contract' in prompt
+    assert 'message(action="send")' in prompt
+    assert 'not fixed canned phrases' in prompt
+    assert 'Sticker contract for QQMA' not in prompt
+    assert backend._extra_system_prompt_for_payload(payload) == backend.QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
 
 
 def test_machine_tasks_keep_narrow_system_prompt() -> None:
     join_prompt = backend._extra_system_prompt_for_payload({'task_type': 'join_request_review'})
     runner_prompt = backend._extra_system_prompt_for_payload({'task_type': 'qqma_recharge_dispatch'})
+    main_control_prompt = backend._extra_system_prompt_for_payload({
+        'task_type': 'qqma_recharge_dispatch',
+        'recharge_prompt_mode': 'qqma_main_control_runner_ocr_v1',
+    })
     assert 'join-request review helper' in join_prompt
-    assert 'QQMA recharge controller task' in runner_prompt
-    assert 'dedicated minimal recharge prompt' in runner_prompt
-    assert 'do not read full reports' in runner_prompt
-    assert '已学充值经验' in runner_prompt
+    assert 'Recharge tool-loop only' in runner_prompt
+    assert 'Runner local OCR/vision owns the normal purchase flow' in runner_prompt
+    assert 'status=needs_qqma_intervention' in runner_prompt
+    assert 'QQMA is the main controller for this recharge flow inside one session.' in main_control_prompt
+    assert 'QQMA must not write or invent bash/python/shell code' in main_control_prompt
+    assert 'advance_runner is a single-return tool' in main_control_prompt
+    assert 'must auto-return a fresh OCR/page-truth follow-up in the same tool response' in main_control_prompt
+    assert 'A macro execution acknowledgement is never a completion signal.' in main_control_prompt
+    assert 'Only finish with NO_REPLY after a tool result explicitly says terminal=true' in main_control_prompt
 
 
 def test_recharge_payload_bypasses_normal_context_wrapping() -> None:
@@ -42,11 +69,12 @@ def test_recharge_payload_bypasses_normal_context_wrapping() -> None:
     assert '【当前发言人】' not in req['message']
     assert 'should not appear' not in req['message']
     assert 'quoted should not appear' not in req['message']
-    assert 'dedicated minimal recharge prompt' in req['extra_system_prompt']
+    assert 'Recharge tool-loop only' in req['extra_system_prompt']
 
 
 if __name__ == '__main__':
-    test_normal_qqma_turn_keeps_extra_system_prompt_without_runtime_hint_block()
+    test_image_qqma_turn_is_final_reply_only()
+    test_normal_qqma_turn_uses_only_minimal_autonomous_interim_system_prompt()
     test_machine_tasks_keep_narrow_system_prompt()
     test_recharge_payload_bypasses_normal_context_wrapping()
     print('ok')

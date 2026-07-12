@@ -8,7 +8,8 @@ from qq_agent_service.app.qqma_recharge_order_flow import (
     SCREEN_MACROS,
     SHOP_CATEGORY_LABELS,
     UNKNOWN_SCREEN_TOOLS,
-    build_runner_local_first_flow,
+    build_autonomous_full_recharge_flow,
+    build_qqma_intervention_recharge_flow,
 )
 
 
@@ -19,9 +20,9 @@ RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts/qqma_recharge_runs'
 QQMA_VISIBLE_COMMANDS = (
     'dismiss_popup',
     'retry_server_connect',
+    'coordinate_click',
     'continue_to_shop',
     'scroll_store',
-    'adjust_view',
     'return_to_shop',
     'reveal_payment_authorize',
     'select_product',
@@ -36,9 +37,9 @@ QQMA_VISIBLE_COMMANDS = (
 ALLOWED_QQMA_COMMANDS = (
     'dismiss_popup',
     'retry_server_connect',
+    'coordinate_click',
     'continue_to_shop',
     'scroll_store',
-    'adjust_view',
     'return_to_shop',
     'reveal_payment_authorize',
     'select_product',
@@ -60,11 +61,11 @@ FORBIDDEN_QQMA_COMMANDS = (
 SAFE_ACTION_REQUIRED_COMMANDS = {
     'dismiss_popup',
     'retry_server_connect',
+    'coordinate_click',
 }
 RUNNER_OBSERVED_STORE_COMMANDS = {
     'continue_to_shop',
     'scroll_store',
-    'adjust_view',
     'return_to_shop',
     'reveal_payment_authorize',
     'select_product',
@@ -76,9 +77,9 @@ RUNNER_OBSERVED_STORE_COMMANDS = {
 }
 QQMA_TOOL_DRIVEN_CONTROLLER_MODE = 'qqma_runner_monitor'
 AGENT_DECISION_REQUIRED_COMMANDS = {
+    'coordinate_click',
     'continue_to_shop',
     'scroll_store',
-    'adjust_view',
     'return_to_shop',
     'reveal_payment_authorize',
     'select_product',
@@ -88,6 +89,7 @@ AGENT_DECISION_REQUIRED_COMMANDS = {
     'confirm_payment',
 }
 GEOMETRY_REQUIRED_COMMANDS = {
+    'coordinate_click',
     'select_product',
     'select_product_variant',
     'switch_purchase_page',
@@ -96,7 +98,6 @@ GEOMETRY_REQUIRED_COMMANDS = {
 }
 WHEEL_DELTA_REQUIRED_COMMANDS = {
     'scroll_store',
-    'adjust_view',
     'reveal_payment_authorize',
 }
 PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS = {
@@ -181,15 +182,15 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'purchase_planner_script': str(QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'),
         'allowed_commands': list(QQMA_VISIBLE_COMMANDS),
         'payment_gate_policy': 'runner_local_first_with_qqma_intervention_payment_gate',
-        'runner_local_first_flow': build_runner_local_first_flow(),
+        'autonomous_full_recharge_flow': build_autonomous_full_recharge_flow(),
+        'qqma_intervention_recharge_flow': build_qqma_intervention_recharge_flow(),
         'decision_sla_seconds': 15,
             'scroll_policy': {
                 'default_wheel_delta': -2400,
                 'wheel_delta_required_for': sorted(WHEEL_DELTA_REQUIRED_COMMANDS),
                 'payment_page_scrolling': 'runner_bounded_reveal_only',
                 'payment_authorize_reveal_wheel_delta': -360,
-                'manual_adjust_view_payment_wheel_delta_limit': 480,
-            'precise_scroll_override': 'agent_decision.precise_scroll=true',
+                'precise_scroll_override': 'agent_decision.precise_scroll=true',
         },
         'terminal_requirements': [
             'steam_authorization_page_visible',
@@ -209,7 +210,7 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
             'purchase_success_evidence_required_for': sorted(SUCCESS_EVIDENCE_REQUIRED_COMMANDS),
             'qqma_visible_commands': list(QQMA_VISIBLE_COMMANDS),
             'runner_internal_commands': [],
-            'usage_boundary': 'QQMA starts with the runner as monitor, but should only use these tools after runner_event/intervention_report status=needs_qqma_intervention.',
+            'usage_boundary': 'Autonomous flow: QQMA should only use these tools after runner_event/intervention_report status=needs_qqma_intervention. QQMA intervention flow: QQMA may drive the order from advance_runner OCR/planner output but must not use self-vision or bypass the guarded tool contract.',
         },
     }
 

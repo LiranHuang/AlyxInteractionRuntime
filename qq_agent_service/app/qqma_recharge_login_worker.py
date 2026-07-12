@@ -68,7 +68,9 @@ AUTONOMOUS_SCAN_MAX_ACTIONS = 8
 AUTONOMOUS_SCROLLS_PER_CATEGORY = 2
 AUTONOMOUS_CATEGORY_PASSES = 2
 GOLD_VISUAL_ANCHOR_RECOVERY_SCROLL_DELTA = 2400
-PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS = 2
+NON_USD_DETAIL_RECOVERY_SCROLL_DELTA = 960
+NON_USD_DETAIL_RECOVERY_EXTRA_ACTIONS = 3
+PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS = 1
 DETAIL_PURCHASE_PAGE_SWITCH_MAX_ATTEMPTS = 5
 AUTONOMOUS_CATEGORY_KEYS = {
     'hot',
@@ -366,6 +368,25 @@ def _looks_like_wotb_human_verification_page(image_path: str) -> bool:
         return False
 
 
+def _steam_authorize_button_visible_in_image(image_path: str) -> bool:
+    path = _local_artifact_path(image_path)
+    if not path or not path.exists():
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(path).convert('RGB')
+    except Exception:
+        return False
+    width, height = image.size
+    crop = image.crop((round(width * 0.72), round(height * 0.40), round(width * 0.97), round(height * 0.82)))
+    green_pixels = 0
+    for red, green, blue in crop.getdata():
+        if green >= 100 and red >= 80 and blue <= 60 and green > red + 8:
+            green_pixels += 1
+    return green_pixels >= 900
+
+
 def _post_login_observation_is_human_verification_page(report: dict[str, Any]) -> bool:
     capture = _post_login_observation_capture(report)
     screenshot_path = str(capture.get('screenshot_path') or '').strip()
@@ -440,6 +461,99 @@ def _top_left_close_point(image_path: str) -> list[int]:
         return detected
     width, height = _image_size(image_path) or (1280, 960)
     return [round(width * 0.045), round(height * 0.09)]
+
+
+def _center_green_confirm_popup_point(image_path: str) -> list[int] | None:
+    path = _local_artifact_path(image_path)
+    if not path or not path.exists():
+        return None
+    try:
+        from PIL import Image
+
+        image = Image.open(path).convert('RGB')
+    except Exception:
+        return None
+    width, height = image.size
+    left = round(width * 0.20)
+    right = round(width * 0.80)
+    top = round(height * 0.52)
+    bottom = round(height * 0.88)
+    crop = image.crop((left, top, right, bottom))
+    if crop.width <= 0 or crop.height <= 0:
+        return None
+
+    mask = [
+        [
+            red <= 120 and blue <= 105 and green >= 110 and green >= red + 25 and green >= blue + 25
+            for red, green, blue in (crop.getpixel((x, y)) for x in range(crop.width))
+        ]
+        for y in range(crop.height)
+    ]
+    visited = [[False] * crop.width for _ in range(crop.height)]
+    min_area = max(1200, round(width * height * 0.002))
+    best_point: list[int] | None = None
+    best_area = 0
+
+    for start_y in range(crop.height):
+        for start_x in range(crop.width):
+            if not mask[start_y][start_x] or visited[start_y][start_x]:
+                continue
+            stack = [(start_x, start_y)]
+            visited[start_y][start_x] = True
+            area = 0
+            min_x = max_x = start_x
+            min_y = max_y = start_y
+            while stack:
+                x, y = stack.pop()
+                area += 1
+                if x < min_x:
+                    min_x = x
+                elif x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                elif y > max_y:
+                    max_y = y
+                for next_x, next_y in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= next_x < crop.width and 0 <= next_y < crop.height and mask[next_y][next_x] and not visited[next_y][next_x]:
+                        visited[next_y][next_x] = True
+                        stack.append((next_x, next_y))
+
+            box_width = max_x - min_x + 1
+            box_height = max_y - min_y + 1
+            fill_ratio = area / max(1, box_width * box_height)
+            center_x = left + round((min_x + max_x) / 2)
+            center_y = top + round((min_y + max_y) / 2)
+            if area < min_area:
+                continue
+            if not (round(width * 0.10) <= box_width <= round(width * 0.32)):
+                continue
+            if not (round(height * 0.03) <= box_height <= round(height * 0.14)):
+                continue
+            if fill_ratio < 0.60:
+                continue
+            if not (round(width * 0.32) <= center_x <= round(width * 0.68)):
+                continue
+            if not (round(height * 0.58) <= center_y <= round(height * 0.86)):
+                continue
+            if area > best_area:
+                best_area = area
+                best_point = [center_x, center_y]
+    return best_point
+
+
+def _news_popup_green_cta_point(image_path: str) -> list[int] | None:
+    path = _local_artifact_path(image_path)
+    if not path or not path.exists():
+        return None
+    try:
+        runner = _load_store_page_runner()
+        point = runner.news_popup_green_cta_point(str(path))
+    except Exception:
+        return None
+    if isinstance(point, (list, tuple)) and len(point) >= 2:
+        return [int(point[0]), int(point[1])]
+    return None
 
 
 def _garage_right_push_panel_point(image_path: str) -> list[int] | None:
@@ -526,6 +640,16 @@ def _return_order_to_credential_collection_after_login_failure(
 ) -> dict[str, Any]:
     user_id = str(order.get('user_id') or '').strip()
     order_id = str(order.get('order_id') or status.get('source_order_id') or '').strip()
+    release_result: dict[str, Any] | None = None
+    if order_id:
+        try:
+            release_result = arsenal_orders.return_order_to_credential_collection(
+                order_id,
+                'qqma_recharge_login_worker',
+                note='login failed after runner retries; requesting refreshed credentials',
+            )
+        except Exception as exc:
+            release_result = {'released': False, 'reason': f'{exc.__class__.__name__}: {exc}'}
     marker = _login_failure_notice_marker(paths)
     credential_owner = str((order.get('credential_resolution') or {}).get('owner') or '')
     if order.get('suppress_login_failure_user_notification') is True or credential_owner == 'validation_runtime_encrypted':
@@ -538,12 +662,19 @@ def _return_order_to_credential_collection_after_login_failure(
             'notified_at': datetime.now(timezone.utc).isoformat(),
             'suppressed': True,
             'suppression_reason': 'validation_runtime_encrypted',
+            'order_release': release_result,
         }, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        return {'success': True, 'suppressed': True, 'reason': 'validation_runtime_encrypted', 'marker_path': str(marker)}
+        return {
+            'success': True,
+            'suppressed': True,
+            'reason': 'validation_runtime_encrypted',
+            'marker_path': str(marker),
+            'order_release': release_result,
+        }
     if user_id and order_id:
         arsenal_orders.set_session(user_id, {'step': 'collect_credentials', 'order_id': order_id})
     if marker.exists():
-        return {'success': True, 'deduped': True, 'marker_path': str(marker)}
+        return {'success': True, 'deduped': True, 'marker_path': str(marker), 'order_release': release_result}
     sent = _notify_order_user(order, _credential_retry_prompt(order, status), source='qqma_recharge_login_failed')
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({
@@ -553,8 +684,11 @@ def _return_order_to_credential_collection_after_login_failure(
         'attempts': len(list(status.get('login_attempts') or [])),
         'notified_at': datetime.now(timezone.utc).isoformat(),
         'send_result': sent,
+        'order_release': release_result,
     }, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    return sent
+    result = dict(sent) if isinstance(sent, dict) else {'success': bool(sent)}
+    result['order_release'] = release_result
+    return result
 
 
 def _agent_point_arg(agent_decision: dict[str, Any], *names: str) -> str:
@@ -569,25 +703,6 @@ def _agent_point_arg(agent_decision: dict[str, Any], *names: str) -> str:
         return f'{int(round(float(value[0])))},{int(round(float(value[1])))}'
     except (TypeError, ValueError) as exc:
         raise RuntimeError(f'agent_decision point must be numeric for {names}') from exc
-
-
-def _login_control_points_from_timing(timing_payload: dict[str, Any]) -> dict[str, Any]:
-    controls = timing_payload.get('controls') if isinstance(timing_payload.get('controls'), dict) else {}
-    points: dict[str, Any] = {}
-    for source_name, target_name in (
-        ('email', 'email_point'),
-        ('password', 'password_point'),
-        ('login_button', 'login_button_point'),
-    ):
-        item = controls.get(source_name) if isinstance(controls.get(source_name), dict) else {}
-        center = item.get('center')
-        if not isinstance(center, list) or len(center) != 2:
-            return {}
-        try:
-            points[target_name] = [int(round(float(center[0]))), int(round(float(center[1])))]
-        except (TypeError, ValueError):
-            return {}
-    return points
 
 
 def _run_windows_login(
@@ -626,6 +741,7 @@ def _run_windows_login(
             f' --password-point {_cmd_quote(_agent_point_arg(agent_decision, "password_point", "password"))}'
             f' --login-button-point {_cmd_quote(_agent_point_arg(agent_decision, "login_button_point", "login_button"))}'
         )
+    retry_clear_args = ' --force-clear-fields' if isinstance(agent_decision, dict) and agent_decision else ''
     review_arg = f' --agent-review-output {_ps_quote(_windows_path(agent_review_path))}' if agent_review_path else ''
     target_server_arg = f' --target-server {_cmd_quote(str(target_server).strip().lower())}' if str(target_server or '').strip() else ''
     command = (
@@ -633,7 +749,7 @@ def _run_windows_login(
         f'python scripts\\steam_wotb_login_once.py --window-title-keyword "Blitz" '
         f'--timing-output {_ps_quote(timing)} '
         f'--wait-login-ready-timeout {max(1, int(wait_launch_seconds))} '
-        f'--wait-login-exit-timeout 45{target_server_arg}{review_arg}{point_args}; '
+        f'--wait-login-exit-timeout 45{target_server_arg}{review_arg}{point_args}{retry_clear_args}; '
         'exit $LASTEXITCODE'
     )
     return subprocess.run(
@@ -646,6 +762,21 @@ def _run_windows_login(
         errors='replace',
         timeout=max(90, int(wait_launch_seconds) + 75),
     )
+
+
+def _archive_login_attempt_artifacts(paths: dict[str, Path], attempt: int) -> None:
+    timing_path = paths.get('timing')
+    if timing_path and timing_path.exists():
+        archived_timing = timing_path.with_name(f'{timing_path.stem}_attempt_{attempt}{timing_path.suffix}')
+        shutil.copy2(timing_path, archived_timing)
+    review_path = paths.get('login_agent_review')
+    if review_path and review_path.exists():
+        archived_review = review_path.with_name(f'{review_path.stem}_attempt_{attempt}{review_path.suffix}')
+        shutil.copy2(review_path, archived_review)
+        review_png = review_path.with_suffix('.png')
+        if review_png.exists():
+            archived_review_png = archived_review.with_suffix('.png')
+            shutil.copy2(review_png, archived_review_png)
 
 
 def _load_command(command_path: Path) -> dict[str, Any]:
@@ -671,6 +802,36 @@ def _safe_action_args(safe_action: dict[str, Any]) -> list[str]:
     return args
 
 
+def _safe_action_post_capture(paths: dict[str, Path]) -> dict[str, Any]:
+    return _observe_current_page(paths)
+
+
+def _coordinate_click_target_type(command: dict[str, Any]) -> str:
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    return str(decision.get('target_type') or '').strip().lower()
+
+
+def _coordinate_click_should_reveal_payment(command: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    target_type = _coordinate_click_target_type(command)
+    if target_type not in {'purchase_option', 'buy_button'}:
+        return False
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    decision_screen_id = str(decision.get('screen_id') or '').strip()
+    observed_screen_id = str(metadata.get('screen_id') or '').strip()
+    if observed_screen_id == 'payment_page':
+        return True
+    return decision_screen_id in {'product_detail_page', 'product_popup'}
+
+
+def _write_runner_history_command(paths: dict[str, Path], command: dict[str, Any]) -> Path:
+    history_dir = paths.get('command_history') or (paths.get('purchase_plan') or Path('.')).parent / 'command_history'
+    history_dir.mkdir(parents=True, exist_ok=True)
+    action = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '_' for ch in str(command.get('action') or 'command'))
+    path = history_dir / f'{datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")}_{action}_runner.json'
+    path.write_text(json.dumps(command, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    return path
+
+
 def _run_windows_safe_action(command: dict[str, Any]) -> subprocess.CompletedProcess[str]:
     safe_action = command.get('safe_action') if isinstance(command.get('safe_action'), dict) else {}
     safe_args = _safe_action_args(safe_action)
@@ -693,6 +854,13 @@ def _run_windows_safe_action(command: dict[str, Any]) -> subprocess.CompletedPro
 
 
 def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -> subprocess.CompletedProcess[str]:
+    action = ''
+    try:
+        payload = json.loads(command_path.read_text(encoding='utf-8'))
+        if isinstance(payload, dict):
+            action = str(payload.get('action') or '').strip()
+    except Exception:
+        action = ''
     cwd = _windows_path(QQAGENT_ROOT)
     command_text = (
         f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
@@ -711,7 +879,7 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
         text=True,
         encoding='utf-8',
         errors='replace',
-        timeout=45,
+        timeout=120 if action == 'logout_account' else 45,
     )
 
 
@@ -761,8 +929,9 @@ def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.Comp
         f'--output-dir {_cmd_quote(_windows_path(paths["purchase_plan"].parent / "store_scans"))}; '
         'exit $LASTEXITCODE'
     )
-    return subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command_text],
+    command = [_powershell_bin(), '-NoProfile', '-Command', command_text]
+    result = subprocess.run(
+        command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -770,6 +939,71 @@ def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.Comp
         errors='replace',
         timeout=30,
     )
+    stderr_text = str(result.stderr or '')
+    if result.returncode != 0 and 'UtilAcceptVsock' in stderr_text and 'accept4 failed 110' in stderr_text:
+        time.sleep(1.0)
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=30,
+    )
+    return result
+
+
+def _persist_capture_metadata_enrichment(
+    payload: dict[str, Any],
+    *,
+    target_product_name: object = "",
+) -> dict[str, Any]:
+    metadata_path_raw = str(payload.get('metadata_path') or '').strip()
+    screenshot_path = str(payload.get('image_path') or '').strip()
+    metadata: dict[str, Any]
+    metadata = {
+        'screen_id': str(payload.get('screen_id') or 'unknown'),
+        'image_path': screenshot_path,
+        'metadata_path': metadata_path_raw,
+        'window_rect': payload.get('window_rect'),
+        'note': str(payload.get('note') or ''),
+    }
+    if not metadata_path_raw or not screenshot_path:
+        local_metadata = None
+    else:
+        local_metadata = _local_artifact_path(metadata_path_raw)
+        if local_metadata and local_metadata.exists():
+            try:
+                loaded = json.loads(local_metadata.read_text(encoding='utf-8'))
+            except Exception:
+                loaded = {}
+            if isinstance(loaded, dict):
+                metadata = loaded
+    if local_metadata is None and not screenshot_path:
+        return {}
+    metadata.setdefault('screen_id', str(payload.get('screen_id') or 'unknown'))
+    metadata.setdefault('image_path', screenshot_path)
+    metadata.setdefault('metadata_path', metadata_path_raw)
+    metadata.setdefault('window_rect', payload.get('window_rect'))
+    metadata.setdefault('note', str(payload.get('note') or ''))
+    try:
+        runner = _load_store_page_runner()
+        try:
+            enriched_metadata = runner.enrich_metadata_with_ocr(
+                metadata,
+                target_product_name=target_product_name,
+            )
+        except TypeError:
+            enriched_metadata = runner.enrich_metadata_with_ocr(metadata)
+        enriched = runner.infer_screen_id(
+            enriched_metadata
+        )
+        if local_metadata:
+            local_metadata.write_text(json.dumps(enriched, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        return enriched if isinstance(enriched, dict) else {}
+    except Exception:
+        return metadata
 
 
 def _run_windows_click_capture_point(
@@ -891,19 +1125,7 @@ def _execute_known_point_command_fast(
     }
     if result.returncode == 0:
         wait_post_action_stabilize(POST_ACTION_CAPTURE_DELAY_SECONDS, sleep_fn=time.sleep)
-        post_capture = _run_windows_capture_current_page(paths)
-        capture_payload = _capture_payload(post_capture)
-        report['post_action_capture'] = {
-            'ok': bool(capture_payload.get('ok')),
-            'returncode': int(capture_payload.get('returncode') or post_capture.returncode),
-            'metadata_path': str(capture_payload.get('metadata_path') or ''),
-            'screenshot_path': str(capture_payload.get('screenshot_path') or capture_payload.get('image_path') or ''),
-            'screen_id': str(capture_payload.get('screen_id') or 'unknown'),
-            'stdout_tail': post_capture.stdout[-1000:],
-            'stderr_tail': post_capture.stderr[-1000:],
-        }
-        if capture_payload.get('screen_id_inference'):
-            report['post_action_capture']['screen_id_inference'] = str(capture_payload.get('screen_id_inference') or '')
+        report['post_action_capture'] = _observe_current_page(paths)
     return report
 
 
@@ -945,7 +1167,18 @@ def _mark_autonomous_category_entered(paths: dict[str, Path], category: str) -> 
     categories = state.setdefault('categories_entered', [])
     if isinstance(categories, list) and category not in categories:
         categories.append(category)
+    started = state.setdefault('started_category_visits', {})
+    if isinstance(started, dict):
+        try:
+            prior_started = int(started.get(category) or 0)
+        except (TypeError, ValueError):
+            prior_started = 0
+        started[category] = max(1, prior_started)
+    scrolls = state.setdefault('scrolls_by_category', {})
+    if isinstance(scrolls, dict):
+        scrolls[category] = int(scrolls.get(category) or 0)
     state['current_category'] = category
+    state.pop('category_start_reset_pending', None)
     state.pop('category_switch_handoff', None)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
@@ -983,25 +1216,19 @@ def _merge_categories_entered_from_command_history(paths: dict[str, Path], state
         state['current_category'] = last_category
 
 
-def _capture_payload(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+def _capture_payload(
+    result: subprocess.CompletedProcess[str],
+    *,
+    target_product_name: object = "",
+) -> dict[str, Any]:
     payload = _json_from_stdout(result.stdout)
-    screen_id = str(payload.get('screen_id') or 'unknown')
-    screenshot_path = str(payload.get('image_path') or '')
+    enriched = _persist_capture_metadata_enrichment(payload, target_product_name=target_product_name)
+    screen_id = str(enriched.get('screen_id') or payload.get('screen_id') or 'unknown')
+    screenshot_path = str(enriched.get('image_path') or payload.get('image_path') or '')
     screen_id_inference = ''
-    if screen_id == 'unknown' and payload.get('image_path'):
+    if screen_id == 'unknown' and screenshot_path:
         try:
-            runner = _load_store_page_runner()
-            metadata = {
-                'screen_id': screen_id,
-                'image_path': screenshot_path,
-                'metadata_path': str(payload.get('metadata_path') or ''),
-                'window_rect': payload.get('window_rect'),
-                'ocr_text': str(payload.get('ocr_text') or ''),
-                'note': str(payload.get('note') or ''),
-            }
-            inferred = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata))
-            if isinstance(inferred, dict):
-                screen_id = str(inferred.get('screen_id') or screen_id)
+            screen_id = str(enriched.get('screen_id') or screen_id)
         except Exception:
             screen_id = screen_id or 'unknown'
     shop_cart_point = _top_right_shop_cart_point(screenshot_path)
@@ -1021,21 +1248,50 @@ def _capture_payload(result: subprocess.CompletedProcess[str]) -> dict[str, Any]
         'metadata_path': str(payload.get('metadata_path') or ''),
         'screenshot_path': screenshot_path,
         'screen_id': screen_id,
+        'ocr_text': str(enriched.get('ocr_text') or ''),
+        'word_count': len(enriched.get('ocr_words') or []),
         'screen_id_inference': screen_id_inference,
         'stdout_tail': result.stdout[-1000:],
         'stderr_tail': result.stderr[-1000:],
     }
 
 
+def _observe_current_page(
+    paths: dict[str, Path],
+    *,
+    target_product_name: object = "",
+) -> dict[str, Any]:
+    capture = _run_windows_capture_current_page(paths)
+    payload = _capture_payload(capture, target_product_name=target_product_name)
+    observation = {
+        'ok': bool(payload.get('ok')),
+        'returncode': int(payload.get('returncode') or capture.returncode),
+        'metadata_path': str(payload.get('metadata_path') or ''),
+        'screenshot_path': str(payload.get('screenshot_path') or payload.get('image_path') or ''),
+        'screen_id': str(payload.get('screen_id') or 'unknown'),
+        'ocr_text': str(payload.get('ocr_text') or ''),
+        'word_count': int(payload.get('word_count') or 0),
+        'stdout_tail': capture.stdout[-1000:],
+        'stderr_tail': capture.stderr[-1000:],
+    }
+    if payload.get('screen_id_inference'):
+        observation['screen_id_inference'] = str(payload.get('screen_id_inference') or '')
+    return observation
+
+
 def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
-    first_capture = _capture_payload(_run_windows_capture_current_page(paths))
+    first_capture = _observe_current_page(paths)
     screenshot_path = str(first_capture.get('screenshot_path') or '')
     screen_id = str(first_capture.get('screen_id') or '')
     runner_auto_dismiss = screen_id in {'news_popup', 'task_popup'}
     close_x_detected = _has_top_left_close_x(screenshot_path)
+    green_confirm_point = _center_green_confirm_popup_point(screenshot_path)
+    news_popup_cta_point = _news_popup_green_cta_point(screenshot_path) if screen_id == 'news_popup' else None
     report: dict[str, Any] = {
         'first_capture': first_capture,
         'close_x_detected': close_x_detected,
+        'green_confirm_detected': green_confirm_point is not None,
+        'news_popup_cta_detected': news_popup_cta_point is not None,
         'runner_auto_dismiss': runner_auto_dismiss,
         'dismissed': False,
     }
@@ -1043,16 +1299,31 @@ def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
         report['close_x_detected'] = False
         report['close_x_skipped_reason'] = 'shop_cart_already_visible'
         return report
-    if _looks_like_wotb_login_page(screenshot_path):
+    if _looks_like_wotb_login_page(screenshot_path) and not (
+        close_x_detected or runner_auto_dismiss or green_confirm_point is not None or news_popup_cta_point is not None
+    ):
         report['close_x_skipped_reason'] = 'login_page_back_arrow'
         return report
     if str(first_capture.get('screen_id') or '') == 'product_popup':
         report['close_x_skipped_reason'] = 'product_popup_requires_order_match'
         return report
-    if close_x_detected or runner_auto_dismiss:
+    if close_x_detected or runner_auto_dismiss or green_confirm_point is not None or news_popup_cta_point is not None:
         report['screen_id_macro'] = 'dismiss_popup' if runner_auto_dismiss else ''
-        report['auto_dismiss_reason'] = 'screen_id_macro' if runner_auto_dismiss else 'visible_close_x'
-        close_point = _top_left_close_point(screenshot_path)
+        if close_x_detected:
+            report['auto_dismiss_reason'] = 'visible_close_x'
+            close_point = _top_left_close_point(screenshot_path)
+        elif news_popup_cta_point is not None:
+            report['auto_dismiss_reason'] = 'visible_news_popup_cta'
+            close_point = list(news_popup_cta_point)
+        elif green_confirm_point is not None:
+            report['auto_dismiss_reason'] = 'visible_green_confirm'
+            close_point = list(green_confirm_point or _top_left_close_point(screenshot_path))
+        elif runner_auto_dismiss:
+            report['auto_dismiss_reason'] = 'screen_id_macro'
+            close_point = _top_left_close_point(screenshot_path)
+        else:
+            report['auto_dismiss_reason'] = 'fallback_close_point'
+            close_point = _top_left_close_point(screenshot_path)
         result = _run_windows_click_capture_point(first_capture, close_point)
         report['dismissed'] = result.returncode == 0
         report['close_point'] = close_point
@@ -1063,7 +1334,7 @@ def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
         }
         if result.returncode == 0:
             time.sleep(2)
-            report['post_dismiss_capture'] = _capture_payload(_run_windows_capture_current_page(paths))
+            report['post_dismiss_capture'] = _observe_current_page(paths)
         else:
             report['close_x_skipped_reason'] = 'close_click_failed'
     return report
@@ -1087,9 +1358,27 @@ def _post_login_observation_capture(report: dict[str, Any]) -> dict[str, Any]:
 def _post_login_observation_is_login_page(report: dict[str, Any]) -> bool:
     capture = _post_login_observation_capture(report)
     screenshot_path = str(capture.get('screenshot_path') or '').strip()
+    screen_id = str(capture.get('screen_id') or '').strip()
+    if screen_id in {'news_popup', 'task_popup', 'product_popup'}:
+        return False
     if not screenshot_path:
         return False
     return _looks_like_wotb_login_page(screenshot_path)
+
+
+def _post_login_observation_requires_immediate_followup(report: dict[str, Any]) -> bool:
+    capture = _post_login_observation_capture(report)
+    screenshot_path = str(capture.get('screenshot_path') or '').strip()
+    screen_id = str(capture.get('screen_id') or '').strip()
+    if screen_id in {'news_popup', 'task_popup'}:
+        return True
+    if not screenshot_path:
+        return False
+    return (
+        _has_top_left_close_x(screenshot_path)
+        or _center_green_confirm_popup_point(screenshot_path) is not None
+        or _news_popup_green_cta_point(screenshot_path) is not None
+    )
 
 
 def _wait_for_post_login_observation(paths: dict[str, Path]) -> dict[str, Any]:
@@ -1110,6 +1399,12 @@ def _wait_for_post_login_observation(paths: dict[str, Path]) -> dict[str, Any]:
             report['shop_cart_point'] = shop_cart_point
             return report
         last_report = report
+        if report.get('dismissed') and _post_login_observation_requires_immediate_followup(report):
+            if time.monotonic() >= deadline:
+                last_report['ready_for_shop_bootstrap'] = False
+                last_report['timeout_seconds'] = POST_LOGIN_READY_TIMEOUT_SECONDS
+                return last_report
+            continue
         if time.monotonic() >= deadline:
             last_report['ready_for_shop_bootstrap'] = False
             last_report['timeout_seconds'] = POST_LOGIN_READY_TIMEOUT_SECONDS
@@ -1278,6 +1573,22 @@ def _run_post_login_target_category_bootstrap(
             'target_category': category,
             'screen_id': str(metadata.get('screen_id') or 'unknown'),
         }
+    selected_category = runner.selected_shop_category_from_metadata(metadata) if hasattr(runner, 'selected_shop_category_from_metadata') else {}
+    current_category = str(
+        (selected_category.get('category') if isinstance(selected_category, dict) else '')
+        or metadata.get('shop_column')
+        or ''
+    ).strip()
+    if current_category == category:
+        _mark_autonomous_category_entered(paths, category)
+        return {
+            'status': 'post_login_target_category_bootstrap_skipped',
+            'executed': False,
+            'reason': 'target_category_already_selected',
+            'target_category': category,
+            'current_category': current_category,
+            'selected_category': selected_category if isinstance(selected_category, dict) else {},
+        }
     command = _autonomous_category_command(dispatch, metadata, category)
     if not command:
         return {
@@ -1343,11 +1654,27 @@ def _run_post_login_target_category_bootstrap(
 
 
 def _json_from_stdout(stdout: str) -> dict[str, Any]:
+    text = str(stdout or '').strip()
+    if not text:
+        return {}
     try:
-        payload = json.loads(stdout or '{}')
+        payload = json.loads(text)
         return payload if isinstance(payload, dict) else {}
     except Exception:
-        return {}
+        decoder = json.JSONDecoder()
+        last_payload: dict[str, Any] = {}
+        last_end = -1
+        for idx, ch in enumerate(text):
+            if ch != '{':
+                continue
+            try:
+                candidate, end = decoder.raw_decode(text, idx)
+            except Exception:
+                continue
+            if isinstance(candidate, dict) and end >= last_end:
+                last_payload = candidate
+                last_end = end
+        return last_payload
 
 
 def _archive_consumed_command(paths: dict[str, Path], command: dict[str, Any]) -> str:
@@ -1443,16 +1770,58 @@ def _payment_authorization_click_skipped(paths: dict[str, Path]) -> bool:
     )
 
 
-def _write_payment_authorization_marker(paths: dict[str, Path], result: dict[str, Any], payload: dict[str, Any]) -> None:
+def _dispatch_skip_final_authorization_click(dispatch: dict[str, Any]) -> bool:
+    final_execution = dispatch.get('final_purchase_execution') if isinstance(dispatch.get('final_purchase_execution'), dict) else {}
+    return bool(final_execution.get('skip_click_execution'))
+
+
+def _skip_click_terminal_ready(dispatch: dict[str, Any], paths: dict[str, Path]) -> bool:
+    if _payment_authorization_click_skipped(paths):
+        return True
+    if not _dispatch_skip_final_authorization_click(dispatch):
+        return False
+    return (
+        _command_history_contains_action(paths, 'confirm_payment')
+        or _command_history_contains_action(paths, 'reveal_payment_authorize')
+    )
+
+
+def _command_history_contains_action(paths: dict[str, Path], action: str) -> bool:
+    target = str(action or '').strip()
+    if not target:
+        return False
+    history_dir = paths.get('command_history')
+    if not isinstance(history_dir, Path) or not history_dir.exists():
+        return False
+    for path in sorted(history_dir.glob('*.json')):
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if str(payload.get('action') or '').strip() == target:
+            return True
+    return False
+
+
+def _write_payment_authorization_marker(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    result: dict[str, Any],
+    payload: dict[str, Any],
+) -> None:
     marker = _payment_authorization_marker_path(paths)
     purchase_plan = payload.get('purchase_plan') if isinstance(payload.get('purchase_plan'), dict) else {}
+    skip_click_execution = bool(purchase_plan.get('skip_click_execution')) or _dispatch_skip_final_authorization_click(dispatch)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({
         'status': str(result.get('status') or ''),
         'action': str(result.get('action') or ''),
         'executed': bool(payload.get('executed')),
-        'authorization_channel': str(purchase_plan.get('authorization_channel') or ('live_final_purchase_execution' if payload.get('executed') else '')),
-        'skip_click_execution': bool(purchase_plan.get('skip_click_execution')),
+        'authorization_channel': str(
+            purchase_plan.get('authorization_channel')
+            or ('live_final_purchase_execution' if bool(payload.get('executed')) or skip_click_execution else '')
+        ),
+        'skip_click_execution': skip_click_execution,
         'recorded_at': datetime.now(timezone.utc).isoformat(),
         'purchase_plan': purchase_plan,
         'screenshot_path': str(payload.get('screenshot_path') or ''),
@@ -1483,7 +1852,7 @@ def _write_logout_marker(paths: dict[str, Path], result: dict[str, Any]) -> None
 def _auto_terminal_command_after_verified_logout(dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any] | None:
     if not _logout_completed(paths):
         return None
-    if _payment_authorization_click_skipped(paths):
+    if _skip_click_terminal_ready(dispatch, paths):
         return {
             'schema_version': 'qqma_runner_command_v1',
             'task_id': str(dispatch.get('task_id') or ''),
@@ -1548,6 +1917,11 @@ def _execute_command(
             return {'status': status, 'action': action, 'report': report, 'master_notifications': sent}
         order = arsenal_orders.get_order(order_id)
         order_status = str(order.get('status') or '') if isinstance(order, dict) else ''
+        report = _sanitize_abort_report_for_terminal(
+            paths,
+            report,
+            command_reason=str(command.get('reason') or status),
+        )
         target = str(dispatch.get('target_product_name') or report.get('target_product_name') or '')
         price = str(dispatch.get('expected_usd_price') or dispatch.get('max_usd_price') or report.get('target_usd') or '')
         reason = str(report.get('reason') or command.get('reason') or status)
@@ -1574,7 +1948,8 @@ def _execute_command(
             'reason': 'login is owned by the autonomous runner started at order dispatch time',
         }
     if action == 'finalize_purchase_success':
-        if _payment_authorization_click_skipped(paths):
+        skip_click_verified = _skip_click_terminal_ready(dispatch, paths)
+        if skip_click_verified:
             order_id = str(dispatch.get('source_order_id') or '').strip()
             evidence = command.get('purchase_success_evidence') if isinstance(command.get('purchase_success_evidence'), dict) else {}
             note = (
@@ -1636,13 +2011,31 @@ def _execute_command(
         }
     if action in SAFE_ACTION_REQUIRED_COMMANDS:
         result = _run_windows_safe_action(command)
-        return {
+        report = {
             'status': 'safe_action_executed' if result.returncode == 0 else 'safe_action_failed',
             'action': action,
             'returncode': result.returncode,
             'stdout_tail': result.stdout[-1000:],
             'stderr_tail': result.stderr[-1000:],
         }
+        if result.returncode == 0:
+            post_action_capture = _safe_action_post_capture(paths)
+            metadata = _load_observation_metadata(post_action_capture)
+            if metadata:
+                runner = _load_store_page_runner()
+                metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
+                post_action_capture['screen_id'] = str(metadata.get('screen_id') or post_action_capture.get('screen_id') or 'unknown')
+            report['post_action_capture'] = post_action_capture
+            if metadata and _coordinate_click_should_reveal_payment(command, metadata):
+                reveal_command = _payment_authorize_reveal_command(dispatch, metadata)
+                reveal_path = _write_runner_history_command(paths, reveal_command)
+                reveal_result = _execute_command(dispatch, paths, reveal_command, command_path=reveal_path)
+                report['post_click_payment_reveal'] = reveal_result
+                if isinstance(reveal_result.get('post_action_capture'), dict):
+                    report['post_action_capture'] = dict(reveal_result.get('post_action_capture') or {})
+                if isinstance(reveal_result.get('store_action'), dict):
+                    report['store_action'] = dict(reveal_result.get('store_action') or {})
+        return report
     if action in RUNNER_OBSERVED_STORE_COMMANDS:
         result = _run_windows_store_page_action(paths, command_path or paths['command'])
         payload = _json_from_stdout(result.stdout)
@@ -1672,23 +2065,18 @@ def _execute_command(
             post_switch_reveal = purchase_plan.get('post_switch_payment_reveal') if isinstance(purchase_plan.get('post_switch_payment_reveal'), dict) else {}
             if post_switch_reveal:
                 report['store_action']['post_switch_payment_reveal'] = post_switch_reveal
-            if action == 'confirm_payment' and result.returncode == 0 and (bool(payload.get('executed')) or bool(purchase_plan.get('skip_click_execution'))):
-                _write_payment_authorization_marker(paths, report, payload)
+            if action == 'confirm_payment' and result.returncode == 0 and (
+                bool(payload.get('executed'))
+                or bool(purchase_plan.get('skip_click_execution'))
+                or _dispatch_skip_final_authorization_click(dispatch)
+            ):
+                _write_payment_authorization_marker(dispatch, paths, report, payload)
         if result.returncode == 0:
             wait_post_action_stabilize(POST_ACTION_CAPTURE_DELAY_SECONDS, sleep_fn=time.sleep)
-            capture = _run_windows_capture_current_page(paths)
-            capture_payload = _capture_payload(capture)
-            report['post_action_capture'] = {
-                'ok': bool(capture_payload.get('ok')),
-                'returncode': int(capture_payload.get('returncode') or capture.returncode),
-                'metadata_path': str(capture_payload.get('metadata_path') or ''),
-                'screenshot_path': str(capture_payload.get('screenshot_path') or capture_payload.get('image_path') or ''),
-                'screen_id': str(capture_payload.get('screen_id') or 'unknown'),
-                'stdout_tail': capture.stdout[-1000:],
-                'stderr_tail': capture.stderr[-1000:],
-            }
-            if capture_payload.get('screen_id_inference'):
-                report['post_action_capture']['screen_id_inference'] = str(capture_payload.get('screen_id_inference') or '')
+            report['post_action_capture'] = _observe_current_page(
+                paths,
+                target_product_name=dispatch.get('target_product_name'),
+            )
             if action == 'logout_account':
                 _write_logout_marker(paths, report)
                 terminal_command = _auto_terminal_command_after_verified_logout(dispatch, paths)
@@ -1741,12 +2129,157 @@ def _load_purchase_plan(paths: dict[str, Path]) -> dict[str, Any]:
         return {}
 
 
+def _base_facts_only_purchase_plan(screen_id: str) -> dict[str, Any]:
+    return {
+        'ok': True,
+        'screen_id': str(screen_id or 'unknown'),
+        'candidates': [],
+        'matched_candidate': None,
+        'blockers': [],
+        'payment_gate_policy': 'agent_verified_dual_signal_required',
+        'planned_at': datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _facts_only_shop_candidate(
+    dispatch: dict[str, Any],
+    candidate: dict[str, Any],
+    runner: Any,
+) -> dict[str, Any]:
+    enriched = dict(candidate)
+    source = str(enriched.get('source') or '')
+    if source == 'visual_ocr_shop_title_usd_card':
+        enriched['name_signal'] = True
+        enriched['price_signal'] = True
+    if source == 'visual_ocr_shop_title_anchor':
+        enriched['title_anchor_signal'] = True
+    target_name = str(dispatch.get('target_product_name') or '')
+    observed_name = str(enriched.get('product_name') or enriched.get('name') or '')
+    if target_name and observed_name and runner.labels_match(target_name, observed_name):
+        enriched['target_title_visible'] = True
+    return enriched
+
+
+def _facts_only_shop_match_score(
+    dispatch: dict[str, Any],
+    candidate: dict[str, Any],
+    runner: Any,
+) -> tuple[int, int, int, int]:
+    target_name = str(dispatch.get('target_product_name') or '')
+    observed_name = str(candidate.get('product_name') or candidate.get('name') or '')
+    price_text = candidate.get('price_text') or candidate.get('price_usd') or candidate.get('usd_price')
+    center = _point_from_candidate(candidate) or [0, 0]
+    return (
+        1 if target_name and observed_name and runner.labels_match(target_name, observed_name) else 0,
+        1 if runner._prices_equal(price_text, dispatch.get('expected_usd_price') or dispatch.get('max_usd_price')) else 0,
+        1 if candidate.get('title_anchor_signal') or candidate.get('requires_detail_usd_verification') else 0,
+        int(center[1]),
+    )
+
+
+def _facts_only_shop_or_product_plan(dispatch: dict[str, Any], metadata: dict[str, Any], runner: Any) -> dict[str, Any]:
+    screen_id = str(metadata.get('screen_id') or 'shop_page')
+    plan = _base_facts_only_purchase_plan(screen_id)
+    image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    words = runner._ocr_words_from_metadata(metadata)
+    size = runner.image_size(image_path)
+    raw_candidates = runner._visual_products_from_ocr_words(
+        words,
+        image_size_value=size,
+        image_path=image_path,
+        target_product_name=dispatch.get('target_product_name'),
+    )
+    candidates = [
+        _facts_only_shop_candidate(dispatch, candidate, runner)
+        for candidate in raw_candidates
+        if isinstance(candidate, dict)
+    ]
+    plan['candidates'] = candidates
+    if candidates:
+        best = max(candidates, key=lambda candidate: _facts_only_shop_match_score(dispatch, candidate, runner))
+        if _facts_only_shop_match_score(dispatch, best, runner)[0] > 0:
+            plan['matched_candidate'] = best
+    return plan
+
+
+def _facts_only_detail_plan(dispatch: dict[str, Any], metadata: dict[str, Any], runner: Any) -> dict[str, Any]:
+    plan = _base_facts_only_purchase_plan('product_detail_page')
+    image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    words = runner._ocr_words_from_metadata(metadata)
+    size = runner.image_size(image_path)
+    candidates: list[dict[str, Any]] = []
+    for candidate in runner.visual_detail_variant_candidates_from_ocr_words(words, image_size_value=size):
+        if not isinstance(candidate, dict):
+            continue
+        enriched = dict(candidate)
+        enriched['variant_inspection_signal'] = True
+        enriched['product_name'] = str(candidate.get('product_name') or dispatch.get('target_product_name') or '')
+        candidates.append(enriched)
+    matched = runner.visual_target_detail_variant_candidate(dispatch, metadata)
+    if isinstance(matched, dict):
+        matched = {**matched, 'variant_inspection_signal': True}
+    buy_candidate = runner.visual_target_detail_buy_candidate(dispatch, metadata)
+    if isinstance(buy_candidate, dict):
+        buy_enriched = {**buy_candidate, 'name_signal': True, 'price_signal': True}
+        if not any(_points_near(_point_from_candidate(item), _point_from_candidate(buy_enriched)) for item in candidates):
+            candidates.append(buy_enriched)
+        if matched is None:
+            matched = buy_enriched
+    plan['candidates'] = candidates
+    plan['matched_candidate'] = matched
+    return plan
+
+
+def _facts_only_payment_plan(dispatch: dict[str, Any], metadata: dict[str, Any], runner: Any) -> dict[str, Any]:
+    plan = _base_facts_only_purchase_plan('payment_page')
+    image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    expected_price = runner._target_expected_price(dispatch)
+    authorize_visible = _steam_authorize_button_visible_in_image(image_path)
+    plan['authorization_button_visible'] = authorize_visible
+    size = runner.image_size(image_path)
+    if size:
+        relative_center = [round(size[0] * 0.86), round(size[1] * 0.73)]
+    else:
+        relative_center = [1115, 735]
+    matched_candidate = {
+        'product_name': str(dispatch.get('target_product_name') or ''),
+        'relative_center': relative_center,
+    }
+    if expected_price is not None:
+        matched_candidate['price_text'] = f'${float(expected_price):.2f} USD'
+    plan['matched_candidate'] = matched_candidate
+    return plan
+
+
 def _current_purchase_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+    runner = _load_store_page_runner()
+    screen_id = str(metadata.get('screen_id') or '').strip()
+    if screen_id in {'shop_page', 'product_page'}:
+        return _facts_only_shop_or_product_plan(dispatch, metadata, runner)
+    if screen_id == 'product_detail_page':
+        return _facts_only_detail_plan(dispatch, metadata, runner)
+    if screen_id == 'product_popup':
+        return _base_facts_only_purchase_plan(screen_id)
+    if screen_id == 'payment_page':
+        return _facts_only_payment_plan(dispatch, metadata, runner)
     planner = _load_purchase_planner()
     return asdict(planner.build_plan(dispatch, metadata))
 
 
+def _strip_store_stage_planner_guidance(metadata: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(plan, dict):
+        return {}
+    screen_id = str(metadata.get('screen_id') or plan.get('screen_id') or '').strip()
+    if screen_id not in {'shop_page', 'product_page', 'product_detail_page', 'product_popup'}:
+        return dict(plan)
+    sanitized = dict(plan)
+    sanitized.pop('next_command', None)
+    sanitized.pop('reason', None)
+    return sanitized
+
+
 def _write_current_purchase_plan(paths: dict[str, Path], metadata: dict[str, Any], plan: dict[str, Any]) -> None:
+    plan = _strip_store_stage_planner_guidance(metadata, plan)
     payload = {
         'ok': bool(plan.get('ok')),
         'action': 'observe_current_page',
@@ -1757,6 +2290,58 @@ def _write_current_purchase_plan(paths: dict[str, Path], metadata: dict[str, Any
         'observed_at': datetime.now(timezone.utc).isoformat(),
     }
     paths['purchase_plan'].write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _current_terminal_page_context(paths: dict[str, Path]) -> tuple[str, str]:
+    payload = _load_purchase_plan(paths)
+    plan = payload.get('purchase_plan') if isinstance(payload.get('purchase_plan'), dict) else {}
+    screen_id = str(payload.get('screen_id') or plan.get('screen_id') or '').strip()
+    reason = str(plan.get('reason') or '').strip()
+    if screen_id:
+        return screen_id, reason
+    try:
+        logout_payload = json.loads(_logout_marker_path(paths).read_text(encoding='utf-8'))
+    except Exception:
+        logout_payload = {}
+    capture = logout_payload.get('post_action_capture') if isinstance(logout_payload.get('post_action_capture'), dict) else {}
+    return str(capture.get('screen_id') or '').strip(), reason
+
+
+def _sanitize_abort_report_for_terminal(
+    paths: dict[str, Path],
+    report: dict[str, Any],
+    *,
+    command_reason: str,
+) -> dict[str, Any]:
+    sanitized = dict(report) if isinstance(report, dict) else {}
+    original_reason = str(sanitized.get('reason') or '').strip()
+    last_screen_id = str(sanitized.get('last_screen_id') or '').strip()
+    current_screen_id, current_page_reason = _current_terminal_page_context(paths)
+    effective_screen_id = current_screen_id or last_screen_id
+    if effective_screen_id != 'login_page':
+        if current_screen_id and not sanitized.get('last_screen_id'):
+            sanitized['last_screen_id'] = current_screen_id
+        return sanitized
+
+    search_exhausted = any(
+        token in text
+        for text in (original_reason, command_reason)
+        for token in ('shop columns exhausted', 'no dual-signal product match')
+    )
+    no_purchase_confirmed = any(
+        'No purchase or Steam authorization was confirmed.' in text
+        for text in (original_reason, command_reason)
+    )
+    reason_parts = ['Runner-owned logout completed; current terminal page is login_page.']
+    if search_exhausted:
+        reason_parts.append('Shop search ended without a verified target product/USD match before logout.')
+    if current_page_reason:
+        reason_parts.append(f'Current page OCR/purchase_plan: {current_page_reason}.')
+    if search_exhausted or no_purchase_confirmed:
+        reason_parts.append('No purchase or Steam authorization was confirmed.')
+    sanitized['reason'] = ' '.join(reason_parts)
+    sanitized['last_screen_id'] = 'login_page'
+    return sanitized
 
 
 def _latest_observation(last_result: dict[str, Any] | None) -> dict[str, Any]:
@@ -1802,6 +2387,10 @@ def _dispatch_ingame_category_hint(dispatch: dict[str, Any]) -> str:
     if 'jpanther' in target and '集装箱' in target:
         return 'discount'
     return category
+
+
+def _dispatch_uses_main_control_flow(dispatch: dict[str, Any]) -> bool:
+    return str(dispatch.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow'
 
 
 def _dispatch_shop_category_candidates(dispatch: dict[str, Any]) -> list[str]:
@@ -1942,6 +2531,117 @@ def _candidate_rejected_as_non_usd_detail(candidate: dict[str, Any], state: dict
     return any(isinstance(item, dict) and _points_near(point, _point_from_candidate(item)) for item in rejected)
 
 
+def _non_usd_detail_recovery_active(state: dict[str, Any]) -> bool:
+    return isinstance(state.get('non_usd_detail_recovery'), dict)
+
+
+def _autonomous_action_budget(state: dict[str, Any], base_limit: int = AUTONOMOUS_SCAN_MAX_ACTIONS) -> int:
+    budget = int(base_limit)
+    if _non_usd_detail_recovery_active(state):
+        budget += NON_USD_DETAIL_RECOVERY_EXTRA_ACTIONS
+    return budget
+
+
+def _candidate_matches_target_variant_hint(candidate: dict[str, Any], target_product_name: str) -> bool:
+    try:
+        planner = _load_purchase_planner()
+    except Exception:
+        return False
+    target_quantity = planner.target_variant_quantity(target_product_name)
+    if target_quantity is None:
+        return False
+    candidate_text = " ".join(
+        str(value or "")
+        for value in (
+            candidate.get('product_name'),
+            candidate.get('name'),
+            candidate.get('raw_text'),
+            candidate.get('ocr_text'),
+        )
+    )
+    candidate_quantity = planner.target_variant_quantity(candidate_text)
+    return candidate_quantity == target_quantity
+
+
+def _candidate_shop_select_priority(candidate: dict[str, Any], target_product_name: str) -> tuple[int, int, int, int, int, int]:
+    center = _point_from_candidate(candidate) or [0, 0]
+    return (
+        1 if candidate.get('name_signal') and candidate.get('price_signal') else 0,
+        1 if _candidate_matches_target_variant_hint(candidate, target_product_name) else 0,
+        1 if candidate.get('variant_family_entry_signal') else 0,
+        1 if candidate.get('variant_inspection_signal') else 0,
+        1 if candidate.get('title_anchor_signal') else 0,
+        int(center[1]),
+    )
+
+
+def _best_non_rejected_shop_candidate(plan: dict[str, Any], state: dict[str, Any], dispatch: dict[str, Any]) -> dict[str, Any] | None:
+    candidates = plan.get('candidates') if isinstance(plan.get('candidates'), list) else []
+    eligible: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        if _candidate_rejected_as_non_usd_detail(candidate, state):
+            continue
+        if not _point_from_candidate(candidate):
+            continue
+        if not (
+            candidate.get('variant_family_entry_signal')
+            or candidate.get('variant_inspection_signal')
+            or candidate.get('title_anchor_signal')
+            or (candidate.get('name_signal') and candidate.get('price_signal'))
+        ):
+            continue
+        eligible.append(candidate)
+    if not eligible:
+        return None
+    target_product_name = str(dispatch.get('target_product_name') or '')
+    return max(eligible, key=lambda candidate: _candidate_shop_select_priority(candidate, target_product_name))
+
+
+def _shop_candidate_for_current_pass(plan: dict[str, Any], state: dict[str, Any], dispatch: dict[str, Any]) -> dict[str, Any] | None:
+    matched_candidate = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else None
+    if not _non_usd_detail_recovery_active(state):
+        return matched_candidate
+    recovery_candidate = _best_non_rejected_shop_candidate(plan, state, dispatch)
+    return recovery_candidate or matched_candidate
+
+
+def _non_usd_detail_recovery_scroll_command(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    anchor_candidate: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    runner = _load_store_page_runner()
+    command = _base_command(
+        dispatch,
+        'scroll_store',
+        'autonomous non-USD detail recovery: rejected current same-title detail, scroll gently to bring the next candidate into view',
+    )
+    decision = runner.default_store_scroll_decision(metadata, wheel_delta=NON_USD_DETAIL_RECOVERY_SCROLL_DELTA * -1)
+    anchor_point = _point_from_candidate(anchor_candidate)
+    if not anchor_point:
+        last_skipped = state.get('last_skipped_non_usd_detail_candidate')
+        if isinstance(last_skipped, dict):
+            anchor_point = _point_from_candidate(last_skipped)
+    if not anchor_point:
+        rejected = state.get('non_usd_detail_rejected_candidates')
+        if isinstance(rejected, list) and rejected:
+            latest = rejected[-1]
+            if isinstance(latest, dict):
+                anchor_point = _point_from_candidate(latest)
+    if anchor_point:
+        decision['relative_point'] = anchor_point
+    decision['precise_scroll'] = True
+    decision['reason'] = 'non-USD detail recovery scroll: keep series region in view and search the next same-title/USD candidate'
+    command['agent_decision'] = decision
+    attempts = int(state.get('non_usd_detail_recovery_scroll_attempts') or 0)
+    state['non_usd_detail_recovery_scroll_attempts'] = attempts + 1
+    return command
+
+
 def _non_usd_detail_return_to_shop_command(dispatch: dict[str, Any]) -> dict[str, Any]:
     command = _target_command(
         dispatch,
@@ -1959,14 +2659,28 @@ def _autonomous_select_command(dispatch: dict[str, Any], candidate: dict[str, An
     point = _point_from_candidate(candidate)
     if not point:
         return None
-    reason = 'autonomous planner found target name and USD price in current viewport'
+    family_entry = candidate.get('variant_family_entry_signal') is True
+    command_target_name = str(
+        candidate.get('inferred_target_variant')
+        if family_entry and candidate.get('inferred_target_variant')
+        else candidate.get('product_name') or candidate.get('name') or dispatch.get('target_product_name') or ''
+    )
+    reason = (
+        'autonomous planner found related variant family entry in current viewport'
+        if family_entry
+        else 'autonomous planner found target name and USD price in current viewport'
+    )
     command = _target_command(dispatch, 'select_product', reason)
     command['agent_decision'] = {
         'screen_id': screen_id,
-        'product_name': str(candidate.get('product_name') or candidate.get('name') or ''),
+        'product_name': command_target_name,
         'price_text': str(candidate.get('price_text') or candidate.get('price_usd') or candidate.get('usd_price') or ''),
         'relative_point': point,
-        'reason': 'local planner dual-signal match; open product detail before payment gate',
+        'reason': (
+            'local planner family-entry match; open product detail before variant verification'
+            if family_entry
+            else 'local planner dual-signal match; open product detail before payment gate'
+        ),
     }
     return command
 
@@ -2241,13 +2955,6 @@ def _gold_visual_anchor_recovery_command(
     if not state.get('gold_visual_anchor_recovery_scrolled'):
         state['gold_visual_anchor_recovery_scrolled'] = True
         return _gold_visual_anchor_recovery_scroll_command(dispatch, metadata)
-    state['gold_visual_anchor_handoff'] = {
-        'target_product_name': str(dispatch.get('target_product_name') or ''),
-        'current_category': current_category,
-        'screen_id': screen_id,
-        'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
-        'reason': 'Gold target still lacked a generic amount/USD visual anchor after bounded reverse recovery; hold instead of switching into league or unrelated categories.',
-    }
     return _base_command(dispatch, 'abort_with_report', 'gold visual anchor recovery failed after bounded reverse scroll; report instead of switching category')
 
 
@@ -2325,7 +3032,7 @@ def _build_autonomous_next_command(
     last_result: dict[str, Any] | None,
     state: dict[str, Any],
 ) -> dict[str, Any] | None:
-    if int(state.get('generated_actions') or 0) >= AUTONOMOUS_SCAN_MAX_ACTIONS:
+    if _dispatch_uses_main_control_flow(dispatch):
         return None
     observation = _latest_observation(last_result)
     metadata = _load_observation_metadata(observation)
@@ -2334,6 +3041,11 @@ def _build_autonomous_next_command(
     runner = _load_store_page_runner()
     metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
     screen_id = str(metadata.get('screen_id') or 'unknown')
+    if int(state.get('generated_actions') or 0) >= _autonomous_action_budget(state):
+        # The bounded search budget should stop store scanning, not truncate a
+        # payment-boundary skip-click/logout sequence that is already in flight.
+        if screen_id != 'payment_page' and not _payment_authorization_click_skipped(paths):
+            return None
     plan = _current_purchase_plan(dispatch, metadata)
     _write_current_purchase_plan(paths, metadata, plan)
     last_action = str((last_result or {}).get('action') or '')
@@ -2353,6 +3065,7 @@ def _build_autonomous_next_command(
             'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
             'reason': 'visual product detail frame has no $/USD marker; return to shop and try another same-title/USD candidate',
         }
+        state['non_usd_detail_recovery_scroll_attempts'] = 0
         return _non_usd_detail_return_to_shop_command(dispatch)
 
     if last_action == 'confirm_payment':
@@ -2364,16 +3077,12 @@ def _build_autonomous_next_command(
 
     if screen_id == 'payment_page':
         matched_candidate = plan.get('matched_candidate') if isinstance(plan, dict) and isinstance(plan.get('matched_candidate'), dict) else {}
-        if isinstance(plan, dict) and plan.get('next_command') == 'confirm_payment' and matched_candidate:
+        authorize_visible = _steam_authorize_button_visible_in_image(str(metadata.get('image_path') or metadata.get('screenshot_path') or ''))
+        if matched_candidate and authorize_visible:
             command = _autonomous_confirm_payment_command(dispatch, matched_candidate, metadata)
             if command:
                 state['payment_confirmation_handoff'] = _payment_confirmation_handoff(dispatch, metadata, plan)
                 return command
-        reveal_count = int(state.get('payment_authorize_reveal_attempts') or 0)
-        if reveal_count < PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS:
-            state['payment_authorize_reveal_attempts'] = reveal_count + 1
-            state['payment_authorize_reveal_attempted'] = True
-            return _payment_authorize_reveal_command(dispatch, metadata)
         state['payment_confirmation_handoff'] = _payment_confirmation_handoff(dispatch, metadata, plan)
         return None
 
@@ -2389,13 +3098,6 @@ def _build_autonomous_next_command(
                 'report': out_of_stock,
             }
         if last_action == 'select_product_variant':
-            state['detail_variant_handoff'] = {
-                'target_product_name': str(dispatch.get('target_product_name') or ''),
-                'screen_id': screen_id,
-                'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
-                'reason': 'target quantity/USD variant was selected, but Steam checkout did not open; green detail button semantics are unsafe for autonomous buy',
-                'required_agent_command': 'abort_with_report',
-            }
             return None
         command = _autonomous_variant_command(dispatch, metadata)
         if command:
@@ -2415,19 +3117,11 @@ def _build_autonomous_next_command(
             if command:
                 state['detail_purchase_page_switch_attempts'] = switch_count + 1
                 return command
-        state['detail_purchase_page_switch_handoff'] = {
-            'target_product_name': str(dispatch.get('target_product_name') or ''),
-            'screen_id': screen_id,
-            'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
-            'attempts': switch_count,
-            'max_attempts': DETAIL_PURCHASE_PAGE_SWITCH_MAX_ATTEMPTS,
-            'reason': 'detail page next/previous purchase-mode switch exceeded the bounded attempt limit without matching target quantity and USD price',
-            'required_agent_command': 'abort_with_report',
-        }
         return None
 
     if screen_id in {'shop_page', 'product_page'} and isinstance(plan, dict) and plan.get('next_command') == 'select_product' and isinstance(plan.get('matched_candidate'), dict):
         matched_candidate = plan['matched_candidate']
+        candidate_to_select = _shop_candidate_for_current_pass(plan, state, dispatch) or matched_candidate
         if _candidate_rejected_as_non_usd_detail(matched_candidate, state):
             state['last_skipped_non_usd_detail_candidate'] = {
                 'product_name': str(matched_candidate.get('product_name') or matched_candidate.get('name') or ''),
@@ -2435,17 +3129,33 @@ def _build_autonomous_next_command(
                 'relative_point': _point_from_candidate(matched_candidate),
                 'reason': 'candidate previously opened a non-USD detail page; runner will continue scanning for another same-title/USD card',
             }
-        else:
-            command = _autonomous_select_command(dispatch, matched_candidate, screen_id)
+        if candidate_to_select and not _candidate_rejected_as_non_usd_detail(candidate_to_select, state):
+            command = _autonomous_select_command(dispatch, candidate_to_select, screen_id)
             if command:
-                state['last_selected_product_candidate'] = dict(matched_candidate)
+                state['last_selected_product_candidate'] = dict(candidate_to_select)
                 state.pop('detail_purchase_page_switch_attempts', None)
                 state.pop('non_usd_detail_recovery', None)
+                state.pop('non_usd_detail_recovery_scroll_attempts', None)
                 return command
+        if _non_usd_detail_recovery_active(state):
+            attempts = int(state.get('non_usd_detail_recovery_scroll_attempts') or 0)
+            if attempts < AUTONOMOUS_SCROLLS_PER_CATEGORY:
+                return _non_usd_detail_recovery_scroll_command(
+                    dispatch,
+                    metadata,
+                    state,
+                    anchor_candidate=matched_candidate,
+                )
 
     _merge_categories_entered_from_command_history(paths, state)
     hint = _dispatch_ingame_category_hint(dispatch)
     categories_entered = state.setdefault('categories_entered', [])
+    observed_category = _observed_shop_category(metadata)
+    if hint and hint not in categories_entered and observed_category == hint:
+        categories_entered.append(hint)
+        state['current_category'] = hint
+        _mark_category_visit_started(state, hint)
+        state.pop('category_switch_handoff', None)
     if hint and hint not in categories_entered:
         command = _autonomous_category_command(dispatch, metadata, hint)
         if command:
@@ -2462,9 +3172,14 @@ def _build_autonomous_next_command(
         )
         return None
 
-    current_category = str(metadata.get('shop_column') or metadata.get('selected_column') or state.get('current_category') or hint or 'unknown')
+    current_category = str(state.get('current_category') or observed_category or hint or 'unknown')
     scrolls_by_category = state.setdefault('scrolls_by_category', {})
     scroll_count = int(scrolls_by_category.get(current_category) or 0)
+    observed_other_category = (
+        last_action == 'scroll_store'
+        and bool(observed_category)
+        and observed_category != current_category
+    )
     command = _gold_visual_anchor_recovery_command(
         dispatch,
         metadata,
@@ -2476,7 +3191,7 @@ def _build_autonomous_next_command(
     )
     if command:
         return command
-    if scroll_count < AUTONOMOUS_SCROLLS_PER_CATEGORY:
+    if not observed_other_category:
         scrolls_by_category[current_category] = scroll_count + 1
         return _autonomous_scroll_command(dispatch, metadata)
     if _requires_lucky_container_handoff(dispatch, state, current_category, scroll_count):
@@ -2492,6 +3207,13 @@ def _build_autonomous_next_command(
 
     if current_category in _dispatch_shop_category_candidates(dispatch):
         _mark_category_visit_completed(state, current_category)
+    if observed_other_category and observed_category in _dispatch_shop_category_candidates(dispatch):
+        if observed_category not in categories_entered:
+            categories_entered.append(observed_category)
+        state['current_category'] = observed_category
+        _ensure_category_visit_started(state, observed_category)
+        scrolls_by_category[observed_category] = int(scrolls_by_category.get(observed_category) or 0)
+        return _autonomous_scroll_command(dispatch, metadata)
 
     next_category = _next_category_pass_target(dispatch, state)
     if next_category:
@@ -2550,10 +3272,6 @@ def _completed_category_visits(state: dict[str, Any], category: str) -> int:
             value = 0
         if value > 0:
             return value
-    entered = {str(item) for item in state.get('categories_entered') or []}
-    scrolls = state.get('scrolls_by_category') if isinstance(state.get('scrolls_by_category'), dict) else {}
-    if category in entered and int(scrolls.get(category) or 0) >= AUTONOMOUS_SCROLLS_PER_CATEGORY:
-        return 1
     return 0
 
 
@@ -2590,6 +3308,25 @@ def _mark_category_visit_completed(state: dict[str, Any], category: str) -> None
         completed[category] = started_count
 
 
+def _ensure_category_visit_started(state: dict[str, Any], category: str) -> None:
+    started = state.get('started_category_visits') if isinstance(state.get('started_category_visits'), dict) else {}
+    completed = state.get('completed_category_visits') if isinstance(state.get('completed_category_visits'), dict) else {}
+    try:
+        started_count = int(started.get(category) or 0)
+    except (TypeError, ValueError):
+        started_count = 0
+    try:
+        completed_count = int(completed.get(category) or 0)
+    except (TypeError, ValueError):
+        completed_count = 0
+    if started_count <= completed_count:
+        _mark_category_visit_started(state, category)
+
+
+def _observed_shop_category(metadata: dict[str, Any]) -> str:
+    return str(metadata.get('shop_column') or metadata.get('selected_column') or '').strip()
+
+
 def _next_category_pass_target(dispatch: dict[str, Any], state: dict[str, Any]) -> str:
     candidates = _dispatch_shop_category_candidates(dispatch)
     for pass_index in range(AUTONOMOUS_CATEGORY_PASSES):
@@ -2623,20 +3360,10 @@ def _terminal_result(result: dict[str, Any]) -> bool:
 
 
 def _capture_as_last_result(paths: dict[str, Path]) -> dict[str, Any]:
-    capture = _run_windows_capture_current_page(paths)
-    payload = _capture_payload(capture)
     return {
         'status': 'observed',
         'action': 'runner_local_observe',
-        'post_action_capture': {
-            'ok': bool(payload.get('ok')),
-            'returncode': int(payload.get('returncode') or capture.returncode),
-            'metadata_path': str(payload.get('metadata_path') or ''),
-            'screenshot_path': str(payload.get('screenshot_path') or payload.get('image_path') or ''),
-            'screen_id': str(payload.get('screen_id') or 'unknown'),
-            'stdout_tail': capture.stdout[-1000:],
-            'stderr_tail': capture.stderr[-1000:],
-        },
+        'post_action_capture': _observe_current_page(paths),
     }
 
 
@@ -2672,7 +3399,7 @@ def _run_local_first_purchase_flow(
     state = _load_autonomous_state(paths)
     last_result = _capture_as_last_result(paths)
     executed: list[dict[str, Any]] = []
-    for _ in range(max_actions):
+    for _ in range(_autonomous_action_budget(state, max_actions)):
         command = _build_autonomous_next_command(dispatch, paths, last_result, state)
         _save_autonomous_state(paths, state)
         if not command:
@@ -2751,17 +3478,17 @@ def _candidate_report(
             related_variant_entry = summary
     suggested_agent_decision = ''
     if related_variant_entry:
-        suggested_agent_decision = 'Lucky-family entry visible: select exact visible card/variant, otherwise advance_runner.'
+        suggested_agent_decision = 'Lucky-family entry visible: use coordinate_click on the exact visible entry point, then advance_runner for fresh OCR.'
     elif isinstance(autonomous_state.get('variant_family_scan_handoff'), dict):
-        suggested_agent_decision = 'Lucky scan limit: select confirmed Lucky entry or advance_runner.'
+        suggested_agent_decision = 'Lucky scan limit: use coordinate_click only when the Lucky entry point is OCR-confirmed; otherwise advance_runner.'
     elif isinstance(autonomous_state.get('category_entry_product_handoff'), dict):
-        suggested_agent_decision = 'Category entered: select visible target card, otherwise advance_runner.'
+        suggested_agent_decision = 'Category entered: use coordinate_click on a visible target card, otherwise advance_runner.'
     elif isinstance(autonomous_state.get('limited_bundle_exposure_handoff'), dict):
-        suggested_agent_decision = 'Limited bundle exposure: select visible target card, otherwise advance_runner.'
+        suggested_agent_decision = 'Limited bundle exposure: use coordinate_click on a visible target card, otherwise advance_runner.'
     elif isinstance(autonomous_state.get('payment_confirmation_handoff'), dict):
         suggested_agent_decision = 'Steam boundary: advance_runner handles verification/skip-click/logout.'
     elif isinstance(autonomous_state.get('category_switch_handoff'), dict):
-        suggested_agent_decision = 'Category switch handoff: advance_runner keeps category switching runner-owned.'
+        suggested_agent_decision = 'Category switch handoff: use OCR-visible category rail points via coordinate_click or continue scanning with advance_runner.'
     return {
         'target_product_name': str(dispatch.get('target_product_name') or ''),
         'max_usd_price': dispatch.get('max_usd_price'),
@@ -2787,13 +3514,13 @@ def _candidate_report(
         'limited_bundle_exposure_handoff': autonomous_state.get('limited_bundle_exposure_handoff') if isinstance(autonomous_state.get('limited_bundle_exposure_handoff'), dict) else {},
         'payment_confirmation_handoff': autonomous_state.get('payment_confirmation_handoff') if isinstance(autonomous_state.get('payment_confirmation_handoff'), dict) else {},
         'category_switch_handoff': autonomous_state.get('category_switch_handoff') if isinstance(autonomous_state.get('category_switch_handoff'), dict) else {},
-        'visual_handoff_rule': 'Only select_product for visible shop/push card; only select_product_variant for bottom xN+USD detail button; all macro recovery uses advance_runner.',
+        'visual_handoff_rule': 'QQMA must use coordinate_click for all authorization-before-click targets on the current OCR-visible page, then call advance_runner for fresh OCR.',
         'suggested_agent_decision': suggested_agent_decision,
-        'qqma_decision_options': ['advance_runner', 'select_product', 'select_product_variant'],
+        'qqma_decision_options': ['advance_runner', 'coordinate_click', 'scroll_store'],
         'qqma_command_mapping': {
-            'advance_runner': 'runner-owned macro flow',
-            'select_product': 'current screenshot target product-card point',
-            'select_product_variant': 'current detail bottom xN+USD point',
+            'advance_runner': 'refresh current page OCR / planner / target-point summary',
+            'coordinate_click': 'click one current OCR-visible target point before Steam authorization boundary',
+            'scroll_store': 'move the current store viewport vertically, then advance_runner',
         },
     }
 
@@ -3082,7 +3809,6 @@ def run_dispatch(
     login_attempts: list[dict[str, Any]] = []
     post_login: dict[str, Any] = {}
     result: subprocess.CompletedProcess[str] | None = None
-    retry_login_control_points: dict[str, Any] = {}
     try:
         for attempt in range(1, LOGIN_RUNNER_MAX_ATTEMPTS + 1):
             try:
@@ -3096,7 +3822,6 @@ def run_dispatch(
                 timing_path=paths['timing'],
                 wait_launch_seconds=wait_launch_seconds if attempt == 1 else LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
                 agent_review_path=paths.get('login_agent_review'),
-                agent_decision=retry_login_control_points if attempt > 1 else None,
                 launch_game=bool(launch_game_first_attempt and attempt == 1),
             )
             timing_exists = paths['timing'].exists()
@@ -3106,6 +3831,7 @@ def run_dispatch(
                     timing_payload = json.loads(paths['timing'].read_text(encoding='utf-8'))
                 except Exception:
                     timing_payload = {}
+            _archive_login_attempt_artifacts(paths, attempt)
             attempt_report = {
                 'attempt': attempt,
                 'returncode': result.returncode,
@@ -3113,10 +3839,6 @@ def run_dispatch(
                 'submitted': timing_payload.get('submitted'),
                 'login_form_exited': timing_payload.get('login_form_exited'),
             }
-            if not retry_login_control_points:
-                retry_login_control_points = _login_control_points_from_timing(timing_payload)
-            if retry_login_control_points:
-                attempt_report['reused_login_control_points'] = attempt > 1
             login_attempts.append(attempt_report)
             status.update({
                 'status': 'login_submitted' if result.returncode == 0 and timing_exists else 'login_failed',
@@ -3250,6 +3972,12 @@ def run_dispatch(
             )
             write_runner_status(paths['status'], status)
             return status
+        status['status'] = 'login_runner_ready'
+        status['post_login_observation'] = post_login
+        status['post_login_shop_bootstrap'] = shop_bootstrap
+        if _dispatch_uses_main_control_flow(dispatch):
+            write_runner_status(paths['status'], status)
+            return status
         category_bootstrap = _run_post_login_target_category_bootstrap(dispatch, paths, shop_bootstrap)
         post_login['target_category_bootstrap'] = category_bootstrap
         if str(category_bootstrap.get('status') or '').endswith('_failed') or str(category_bootstrap.get('status') or '').endswith('_rejected'):
@@ -3276,9 +4004,6 @@ def run_dispatch(
             )
             write_runner_status(paths['status'], status)
             return status
-        status['status'] = 'login_runner_ready'
-        status['post_login_observation'] = post_login
-        status['post_login_shop_bootstrap'] = shop_bootstrap
         status['post_login_target_category_bootstrap'] = category_bootstrap
         if not continue_local_first:
             write_runner_status(paths['status'], status)
@@ -3322,7 +4047,7 @@ def run(
     return run_dispatch(
         dispatch,
         wait_launch_seconds=wait_launch_seconds,
-        continue_local_first=True,
+        continue_local_first=not _dispatch_uses_main_control_flow(dispatch),
         launch_game_first_attempt=True,
     )
 
