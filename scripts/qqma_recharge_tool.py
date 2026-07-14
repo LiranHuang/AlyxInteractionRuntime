@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_orders
+from qq_agent_service.app import qqma_recharge_main_control_planner as _main_control_planner_module
 from qq_agent_service.app.qqma_recharge_main_control_planner import (
     _advance_runner_for_main_control as _core_advance_runner_for_main_control,
     _current_category_label as _core_current_category_label,
+    _main_control_page_analysis as _core_main_control_page_analysis,
+    _main_control_page_targets as _core_main_control_page_targets,
     _main_control_suggested_next_tools as _core_main_control_suggested_next_tools,
     _mark_main_control_payment_boundary_started as _core_mark_main_control_payment_boundary_started,
-    _payment_reveal_attempt_count as _core_payment_reveal_attempt_count,
     _points_near as _core_points_near,
     _purchase_plan_context as _core_purchase_plan_context,
 )
@@ -25,7 +27,6 @@ from qq_agent_service.app.qqma_recharge_runner import (
     validate_runner_command,
 )
 from qq_agent_service.app.qqma_recharge_login_worker import (
-    PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS,
     _artifact_paths,
     _autonomous_buy_command,
     _autonomous_confirm_payment_command,
@@ -99,7 +100,6 @@ SAFE_ACTIONS = {
 TERMINAL_ACTIONS = {'finalize_purchase_success'}
 TERMINAL_ACTIONS.add('abort_with_report')
 LOGIN_TOOL_ACTIONS = {'start_login_runner', 'retry_login'}
-MAX_SCROLLS_PER_CATEGORY_VISIT = 2
 MAX_CATEGORY_PASSES = 2
 QQMA_MAIN_CONTROL_FLOW_MODE = 'qqma_intervention_recharge_flow'
 QQMA_MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_ocr_v1'
@@ -191,11 +191,57 @@ def _normalize_select_product_variant_decision(
     return normalized
 
 
+def _detail_purchase_runner_handoff_required(
+    decision: dict[str, Any],
+    matched_candidate: dict[str, Any],
+    metadata: dict[str, Any],
+    dispatch: dict[str, Any],
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    target_type = str(decision.get('target_type') or '').strip().lower()
+    if target_type in {'purchase_option', 'buy_button'}:
+        return True
+    if bool(
+        matched_candidate.get('variant_label')
+        or matched_candidate.get('quantity') is not None
+    ):
+        return True
+    screen_id = str(decision.get('screen_id') or metadata.get('screen_id') or '').strip()
+    if screen_id != 'product_detail_page':
+        return False
+    reason_text = ' '.join(
+        str(text or '')
+        for text in (
+            (payload or {}).get('reason'),
+            decision.get('reason'),
+        )
+    )
+    lowered_reason = reason_text.casefold()
+    if (
+        'purchase-boundary' in lowered_reason
+        or 'buy button' in lowered_reason
+        or 'ocr-visible buy button' in lowered_reason
+        or '购买' in reason_text
+    ):
+        return True
+    ocr_text = str(metadata.get('ocr_text') or '')
+    expected_price = str(
+        matched_candidate.get('price_text')
+        or dispatch.get('expected_usd_price')
+        or dispatch.get('max_usd_price')
+        or ''
+    ).strip()
+    if expected_price and not expected_price.startswith('$'):
+        expected_price = f'${expected_price}'
+    return bool(('购买' in ocr_text or 'buy' in ocr_text.casefold()) and expected_price and expected_price in ocr_text)
+
+
 def _normalize_coordinate_click_decision(
     tool: str,
     decision: dict[str, Any],
     dispatch: dict[str, Any],
     paths: dict[str, Path],
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if tool != 'coordinate_click' or not isinstance(decision, dict):
         return decision
@@ -204,35 +250,43 @@ def _normalize_coordinate_click_decision(
     screen_id = str(normalized.get('screen_id') or metadata.get('screen_id') or '').strip()
     if screen_id:
         normalized['screen_id'] = screen_id
+    matched_candidate = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
     target_type = str(normalized.get('target_type') or '').strip().lower()
-    next_command = str(plan.get('next_command') or '').strip()
-    if not target_type:
-        if next_command == 'click_product_buy':
-            target_type = 'buy_button'
-        elif next_command == 'select_product_variant':
-            target_type = 'purchase_option'
-    if not target_type:
-        reason = str(normalized.get('reason') or '').lower()
-        if 'purchase option' in reason:
-            target_type = 'purchase_option'
-        elif 'buy button' in reason or 'click_product_buy' in reason:
-            target_type = 'buy_button'
     if target_type:
         normalized['target_type'] = target_type
     if target_type == 'purchase_option':
         normalized.setdefault('variant_label', str(
             normalized.get('variant_label')
-            or ((plan.get('matched_candidate') or {}) if isinstance(plan.get('matched_candidate'), dict) else {}).get('variant_label')
+            or matched_candidate.get('variant_label')
             or dispatch.get('target_product_name')
             or ''
         ))
         normalized.setdefault('price_text', _normalized_price_text(
             normalized.get('price_text')
-            or ((plan.get('matched_candidate') or {}) if isinstance(plan.get('matched_candidate'), dict) else {}).get('price_text')
+            or matched_candidate.get('price_text')
             or dispatch.get('expected_usd_price')
             or dispatch.get('max_usd_price')
             or ''
         ))
+    metadata_path = _path_value(
+        normalized.get('metadata_json')
+        or normalized.get('sample_metadata')
+        or metadata.get('metadata_path')
+    )
+    if metadata_path:
+        normalized.setdefault('metadata_json', metadata_path)
+    grid_json = _path_value(normalized.get('grid_json') or normalized.get('visual_grid_json'))
+    if not grid_json:
+        visual_grid = _visual_grid_for_screenshot(
+            str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+        )
+        if isinstance(visual_grid, dict) and visual_grid.get('ok'):
+            grid_json = _path_value(visual_grid.get('grid_json'))
+    if grid_json:
+        normalized.setdefault('grid_json', grid_json)
+    normalized.setdefault('safe_action_label', 'coordinate_click')
+    if _detail_purchase_runner_handoff_required(normalized, matched_candidate, metadata, dispatch, payload):
+        normalized.setdefault('runner_post_click_flow', 'steam_authorization')
     return normalized
 
 
@@ -293,23 +347,6 @@ def _latest_screen_id(result: dict[str, Any]) -> str:
         if screen_id and screen_id != 'unknown':
             return screen_id
     return 'unknown'
-
-
-def _payment_reveal_attempt_count(paths: dict[str, Path]) -> int:
-    history_dir = paths.get('command_history')
-    count = 0
-    if history_dir and history_dir.exists():
-        for path in history_dir.glob('*.json'):
-            try:
-                payload = json.loads(path.read_text(encoding='utf-8'))
-            except Exception:
-                continue
-            if isinstance(payload, dict) and str(payload.get('action') or '') == 'reveal_payment_authorize':
-                count += 1
-    state = _load_autonomous_state(paths)
-    state_count = int(state.get('payment_authorize_reveal_attempts') or 0)
-    return max(count, state_count)
-
 
 def _command_history_actions(paths: dict[str, Path]) -> list[dict[str, Any]]:
     history_dir = paths.get('command_history')
@@ -381,8 +418,36 @@ def _latest_feedback_mtime(paths: dict[str, Path]) -> float:
     return latest
 
 
+def _payment_authorization_marker_payload(paths: dict[str, Path]) -> dict[str, Any]:
+    marker_path = paths.get('payment_authorization_marker')
+    if not isinstance(marker_path, Path) or not marker_path.exists():
+        return {}
+    try:
+        payload = json.loads(marker_path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _payment_authorization_logout_ready(paths: dict[str, Path]) -> bool:
+    payload = _payment_authorization_marker_payload(paths)
+    return (
+        str(payload.get('status') or '') == 'store_page_action_executed'
+        and str(payload.get('action') or '') == 'confirm_payment'
+        and (
+            bool(payload.get('executed'))
+            or (
+                str(payload.get('authorization_channel') or '') == 'live_final_purchase_execution'
+                and bool(payload.get('skip_click_execution'))
+            )
+        )
+    )
+
+
 def _pending_feedback_action_block(tool: str, paths: dict[str, Path]) -> dict[str, Any] | None:
     if tool == 'advance_runner':
+        return None
+    if tool == 'logout_account' and _payment_authorization_logout_ready(paths):
         return None
     latest_command = _latest_recorded_command(paths)
     if not isinstance(latest_command, dict):
@@ -444,14 +509,9 @@ def _active_category_scan_gate(dispatch: dict[str, Any], paths: dict[str, Path])
     candidates = [item for item in candidates if item]
     if current_category not in candidates:
         return None
-    scrolls_used = _scrolls_since_category_entry(paths)
-    if scrolls_used >= MAX_SCROLLS_PER_CATEGORY_VISIT:
-        return None
     return {
         'current_category': current_category,
         'current_category_label': CATEGORY_KEY_TO_LABEL.get(current_category, current_category),
-        'scrolls_used': scrolls_used,
-        'scrolls_required': MAX_SCROLLS_PER_CATEGORY_VISIT,
     }
 
 
@@ -487,7 +547,7 @@ def _coordinate_click_category_switch_blocked(
         'action': 'coordinate_click',
         'required_next_action': 'scroll_store',
         'suggested_next_tools': ['scroll_store', 'advance_runner'],
-        'reason': f'current category {current_label} has not completed the minimum local scan yet; do not switch early to fallback category {target_label}',
+        'reason': f'current category {current_label} is still active on the page and no other category title has been observed yet; continue scrolling instead of switching early to fallback category {target_label}',
     }
 
 
@@ -502,27 +562,51 @@ def _abort_before_category_scan_complete_blocked(
     if not gate:
         return None
     current_label = str(gate.get('current_category_label') or gate.get('current_category') or '')
-    scrolls_used = int(gate.get('scrolls_used') or 0)
-    scrolls_required = int(gate.get('scrolls_required') or MAX_SCROLLS_PER_CATEGORY_VISIT)
     return {
         'status': 'state_transition_blocked',
         'action': 'abort_with_report',
         'required_next_action': 'scroll_store',
         'suggested_next_tools': ['scroll_store', 'advance_runner'],
-        'reason': f'current category {current_label} has not completed the minimum local scan yet ({scrolls_used}/{scrolls_required}); do not abort early before finishing this category visit',
+        'reason': f'current category {current_label} is still active on the page and no other category title has been observed yet; do not abort early before finishing this category visit',
+    }
+
+
+def _detail_purchase_runner_handoff_blocked(
+    command: dict[str, Any],
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any] | None:
+    if str(command.get('action') or '') != 'coordinate_click':
+        return None
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    _payload, plan, metadata = _purchase_plan_context(paths)
+    matched_candidate = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
+    if not _detail_purchase_runner_handoff_required(decision, matched_candidate, metadata, dispatch, command):
+        return None
+    requested_flow = str(
+        command.get('runner_post_click_flow')
+        or decision.get('runner_post_click_flow')
+        or ''
+    ).strip().lower()
+    if requested_flow == 'steam_authorization':
+        return None
+    return {
+        'status': 'detail_purchase_handoff_required',
+        'action': 'coordinate_click',
+        'required_next_action': 'coordinate_click',
+        'required_field': 'runner_post_click_flow',
+        'required_value': 'steam_authorization',
+        'reason': (
+            'detail purchase confirmation must explicitly hand off to the runner Steam authorization flow; '
+            'QQMA must resend coordinate_click with runner_post_click_flow=steam_authorization'
+        ),
+        'blockers': ['missing_runner_post_click_flow_for_detail_purchase_confirmation'],
+        'suggested_payload_patch': {'runner_post_click_flow': 'steam_authorization'},
     }
 
 
 def _state_transition_blocked(tool: str, paths: dict[str, Path]) -> dict[str, Any] | None:
     last_action = _last_recorded_action(paths)
-    if tool == 'scroll_store' and _scrolls_since_category_entry(paths) >= MAX_SCROLLS_PER_CATEGORY_VISIT:
-        return {
-            'status': 'state_transition_blocked',
-            'action': tool,
-            'required_next_action': 'advance_runner',
-            'suggested_next_tools': ['advance_runner'],
-            'reason': 'current category already used two runner-owned scroll actions; continue through advance_runner',
-        }
     if tool == 'select_product' and last_action == 'select_product':
         return {
             'status': 'state_transition_blocked',
@@ -655,10 +739,100 @@ def _is_main_control_flow(dispatch: dict[str, Any], payload: dict[str, Any] | No
 _purchase_plan_context = _core_purchase_plan_context
 _current_category_label = _core_current_category_label
 _points_near = _core_points_near
-_payment_reveal_attempt_count = _core_payment_reveal_attempt_count
 _mark_main_control_payment_boundary_started = _core_mark_main_control_payment_boundary_started
 _main_control_suggested_next_tools = _core_main_control_suggested_next_tools
-_advance_runner_for_main_control = _core_advance_runner_for_main_control
+
+
+def _main_control_page_targets(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    plan: dict[str, Any],
+    paths: dict[str, Path] | None = None,
+) -> list[dict[str, Any]]:
+    original_loader = _main_control_planner_module.worker._load_store_page_runner
+    _main_control_planner_module.worker._load_store_page_runner = _load_store_page_runner
+    try:
+        return _core_main_control_page_targets(dispatch, metadata, plan, paths or {})
+    finally:
+        _main_control_planner_module.worker._load_store_page_runner = original_loader
+
+
+def _main_control_page_analysis(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    plan: dict[str, Any],
+    paths: dict[str, Path] | None = None,
+    *,
+    page_targets: list[dict[str, Any]] | None = None,
+    visual_grid: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    original_loader = _main_control_planner_module.worker._load_store_page_runner
+    _main_control_planner_module.worker._load_store_page_runner = _load_store_page_runner
+    try:
+        return _core_main_control_page_analysis(
+            dispatch,
+            metadata,
+            plan,
+            paths or {},
+            page_targets=page_targets,
+            visual_grid=visual_grid,
+        )
+    finally:
+        _main_control_planner_module.worker._load_store_page_runner = original_loader
+
+
+def _advance_runner_for_main_control(dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any]:
+    original_capture = _main_control_planner_module._capture_result
+    original_targets = _main_control_planner_module._main_control_page_targets
+    original_analysis = _main_control_planner_module._main_control_page_analysis
+    original_runner_loader = _main_control_planner_module.worker._load_store_page_runner
+    original_current_plan = _main_control_planner_module.worker._current_purchase_plan
+    original_visual_grid = _main_control_planner_module.worker._visual_grid_for_screenshot
+    original_write_plan = _main_control_planner_module.worker._write_current_purchase_plan
+
+    def prefer_tool_override(tool_impl: Any, tool_default: Any, planner_impl: Any) -> Any:
+        return tool_impl if tool_impl is not tool_default else planner_impl
+
+    capture_impl = prefer_tool_override(_capture_result, _DEFAULT_MAIN_CONTROL_CAPTURE_RESULT, original_capture)
+    targets_impl = prefer_tool_override(_main_control_page_targets, _DEFAULT_MAIN_CONTROL_PAGE_TARGETS, original_targets)
+    analysis_impl = prefer_tool_override(_main_control_page_analysis, _DEFAULT_MAIN_CONTROL_PAGE_ANALYSIS, original_analysis)
+    runner_loader_impl = prefer_tool_override(_load_store_page_runner, _DEFAULT_MAIN_CONTROL_RUNNER_LOADER, original_runner_loader)
+    visual_grid_impl = prefer_tool_override(_visual_grid_for_screenshot, _DEFAULT_MAIN_CONTROL_VISUAL_GRID, original_visual_grid)
+    write_plan_impl = prefer_tool_override(_write_current_purchase_plan, _DEFAULT_MAIN_CONTROL_WRITE_PLAN, original_write_plan)
+    current_plan_impl = prefer_tool_override(_current_purchase_plan, _DEFAULT_MAIN_CONTROL_CURRENT_PLAN, original_current_plan)
+
+    def current_plan_shim(dispatch_arg: dict[str, Any], metadata_arg: dict[str, Any], paths_arg: dict[str, Path] | None = None) -> dict[str, Any]:
+        try:
+            return current_plan_impl(dispatch_arg, metadata_arg, paths_arg)
+        except TypeError:
+            return current_plan_impl(dispatch_arg, metadata_arg)
+
+    _main_control_planner_module._capture_result = capture_impl
+    _main_control_planner_module._main_control_page_targets = targets_impl
+    _main_control_planner_module._main_control_page_analysis = analysis_impl
+    _main_control_planner_module.worker._load_store_page_runner = runner_loader_impl
+    _main_control_planner_module.worker._current_purchase_plan = current_plan_shim
+    _main_control_planner_module.worker._visual_grid_for_screenshot = visual_grid_impl
+    _main_control_planner_module.worker._write_current_purchase_plan = write_plan_impl
+    try:
+        return _core_advance_runner_for_main_control(dispatch, paths)
+    finally:
+        _main_control_planner_module._capture_result = original_capture
+        _main_control_planner_module._main_control_page_targets = original_targets
+        _main_control_planner_module._main_control_page_analysis = original_analysis
+        _main_control_planner_module.worker._load_store_page_runner = original_runner_loader
+        _main_control_planner_module.worker._current_purchase_plan = original_current_plan
+        _main_control_planner_module.worker._visual_grid_for_screenshot = original_visual_grid
+        _main_control_planner_module.worker._write_current_purchase_plan = original_write_plan
+
+
+_DEFAULT_MAIN_CONTROL_CAPTURE_RESULT = None
+_DEFAULT_MAIN_CONTROL_PAGE_TARGETS = _main_control_page_targets
+_DEFAULT_MAIN_CONTROL_PAGE_ANALYSIS = _main_control_page_analysis
+_DEFAULT_MAIN_CONTROL_RUNNER_LOADER = _load_store_page_runner
+_DEFAULT_MAIN_CONTROL_CURRENT_PLAN = _current_purchase_plan
+_DEFAULT_MAIN_CONTROL_VISUAL_GRID = _visual_grid_for_screenshot
+_DEFAULT_MAIN_CONTROL_WRITE_PLAN = _write_current_purchase_plan
 
 
 def _skip_click_logout_pending(paths: dict[str, Path]) -> bool:
@@ -711,6 +885,7 @@ def _suggested_next_tools(result: dict[str, Any], dispatch: dict[str, Any], path
         'runner_bootstrap_in_progress',
         'runner_owned_steam_authorization_chain_running',
         'runner_owned_steam_authorization_chain_complete',
+        'runner_owned_steam_authorization_chain_failed',
     } and _is_main_control_flow(dispatch):
         return _main_control_suggested_next_tools(dispatch, result, paths)
     if status == 'runner_visual_handoff_required':
@@ -904,6 +1079,9 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
     page_summary = result.get('ocr_page_summary') if isinstance(result.get('ocr_page_summary'), dict) else {}
     if page_summary:
         compact['ocr_page_summary'] = page_summary
+    page_analysis = result.get('page_analysis') if isinstance(result.get('page_analysis'), dict) else {}
+    if page_analysis:
+        compact['page_analysis'] = page_analysis
     click_targets = result.get('ocr_click_targets') if isinstance(result.get('ocr_click_targets'), list) else []
     if click_targets:
         if str(result.get('required_next_action') or '') == 'coordinate_click':
@@ -933,6 +1111,9 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
             for key in ('status', 'action', 'order_status')
             if key in auto_terminal and auto_terminal.get(key) not in ('', None)
         }
+    for key in ('required_field', 'required_value', 'suggested_payload_patch'):
+        if key in result and result.get(key) not in ('', None, [], {}):
+            compact[key] = result.get(key)
     return compact
 
 
@@ -950,6 +1131,7 @@ def _response_page(result: dict[str, Any]) -> dict[str, Any]:
     summary = compact.get('ocr_page_summary') or _latest_summary(result)
     return {
         key: value for key, value in {
+            'page_analysis': compact.get('page_analysis') or {},
             'summary': _strip_screen_id_fields(summary or {}),
             'capture': _strip_screen_id_fields(compact.get('post_action_capture') or {}),
             'plan': _strip_screen_id_fields(compact.get('purchase_plan') or {}),
@@ -966,6 +1148,9 @@ def _response_decision(result: dict[str, Any], dispatch: dict[str, Any], paths: 
         key: value for key, value in {
             'suggested_next_tools': suggested_next_tools,
             'required_next_action': compact.get('required_next_action'),
+            'required_field': compact.get('required_field'),
+            'required_value': compact.get('required_value'),
+            'suggested_payload_patch': compact.get('suggested_payload_patch'),
             'visual_handoff': compact.get('visual_handoff_command') or {},
             'decision_prompt': compact.get('decision_prompt'),
             'blockers': compact.get('blockers') or [],
@@ -1116,10 +1301,6 @@ def _completed_category_visits(state: dict[str, Any], category: str) -> int:
             value = 0
         if value > 0:
             return value
-    entered = {str(item) for item in state.get('categories_entered') or []}
-    scrolls = state.get('scrolls_by_category') if isinstance(state.get('scrolls_by_category'), dict) else {}
-    if category in entered and int(scrolls.get(category) or 0) >= MAX_SCROLLS_PER_CATEGORY_VISIT:
-        return 1
     return 0
 
 
@@ -1195,7 +1376,13 @@ def _capture_result(paths: dict[str, Path]) -> dict[str, Any]:
         'returncode': int(capture_payload.get('returncode') or 0),
         'post_action_capture': dict(capture_payload),
     }
+    if isinstance(capture_payload.get('page_analysis'), dict) and capture_payload.get('page_analysis'):
+        result['page_analysis'] = dict(capture_payload.get('page_analysis') or {})
     return result
+
+
+if _DEFAULT_MAIN_CONTROL_CAPTURE_RESULT is None:
+    _DEFAULT_MAIN_CONTROL_CAPTURE_RESULT = _capture_result
 
 
 def _execute_autonomous_runner_command(
@@ -1340,7 +1527,13 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
     if not decision and _is_main_control_flow(dispatch, payload):
         decision = _autofill_main_control_decision(tool, payload, dispatch, _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')))
         decision = _normalize_select_product_variant_decision(tool, decision, dispatch)
-    decision = _normalize_coordinate_click_decision(tool, decision, dispatch, _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')))
+    decision = _normalize_coordinate_click_decision(
+        tool,
+        decision,
+        dispatch,
+        _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')),
+        payload,
+    )
     command = {
         'schema_version': 'qqma_runner_command_v1',
         'task_id': str(dispatch.get('task_id') or ''),
@@ -1348,8 +1541,14 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
         'action': tool,
         'reason': str(payload.get('reason') or decision.get('reason') or 'QQMA recharge tool-loop action'),
     }
+    payload_runner_post_click_flow = str(payload.get('runner_post_click_flow') or '').strip()
+    if payload_runner_post_click_flow:
+        command['runner_post_click_flow'] = payload_runner_post_click_flow
     if decision:
         command['agent_decision'] = decision
+        runner_post_click_flow = str(decision.get('runner_post_click_flow') or '').strip()
+        if runner_post_click_flow:
+            command['runner_post_click_flow'] = runner_post_click_flow
     if tool in SAFE_ACTIONS:
         safe_action = payload.get('safe_action') if isinstance(payload.get('safe_action'), dict) else {}
         if not safe_action:
@@ -1474,6 +1673,9 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
         }, dispatch, paths)
     if tool in STORE_ACTIONS or tool in SAFE_ACTIONS or tool in TERMINAL_ACTIONS:
         command = _command_for(tool, payload, dispatch)
+        detail_purchase_handoff_block = _detail_purchase_runner_handoff_blocked(command, dispatch, paths)
+        if detail_purchase_handoff_block:
+            return _annotate(tool, detail_purchase_handoff_block, dispatch, paths)
         category_switch_block = _coordinate_click_category_switch_blocked(command, dispatch, paths)
         if category_switch_block:
             return _annotate(tool, category_switch_block, dispatch, paths)

@@ -75,22 +75,6 @@ def _steam_authorize_button_visible(result: dict[str, Any]) -> bool:
     return green_pixels >= 900
 
 
-def _payment_reveal_attempt_count(paths: dict[str, Path]) -> int:
-    history_dir = paths.get('command_history')
-    count = 0
-    if history_dir and history_dir.exists():
-        for path in history_dir.glob('*.json'):
-            try:
-                payload = json.loads(path.read_text(encoding='utf-8'))
-            except Exception:
-                continue
-            if isinstance(payload, dict) and str(payload.get('action') or '') == 'reveal_payment_authorize':
-                count += 1
-    state = worker._load_autonomous_state(paths)
-    state_count = int(state.get('payment_authorize_reveal_attempts') or 0)
-    return max(count, state_count)
-
-
 def _skip_click_logout_pending(paths: dict[str, Path]) -> bool:
     return worker._payment_authorization_click_skipped(paths) and not worker._logout_completed(paths)
 
@@ -186,8 +170,6 @@ def _mark_main_control_payment_boundary_started(
     for key in ('post_variant_payment_reveal', 'post_buy_payment_reveal', 'post_switch_payment_reveal'):
         reveal = store_action.get(key) if isinstance(store_action.get(key), dict) else {}
         if reveal.get('executed') is True:
-            state['payment_authorize_reveal_attempted'] = True
-            state['payment_authorize_reveal_attempts'] = max(int(state.get('payment_authorize_reveal_attempts') or 0), 1)
             state['main_control_post_checkout_reveal'] = {
                 'source': key,
                 'screen_id': str(reveal.get('screen_id') or ''),
@@ -197,17 +179,14 @@ def _mark_main_control_payment_boundary_started(
     worker._save_autonomous_state(paths, state)
 
 
-def _main_control_internal_screen_class(
+def _main_control_page_context(
     dispatch: dict[str, Any],
     metadata: dict[str, Any],
     plan: dict[str, Any],
     paths: dict[str, Path],
-) -> str:
+) -> dict[str, Any]:
+    metadata = worker._normalize_detail_popup_surface_screen_id(dispatch, metadata, paths)
     raw_screen_id = str(metadata.get('screen_id') or plan.get('screen_id') or 'unknown').strip() or 'unknown'
-    if _skip_click_logout_pending(paths):
-        return 'logout_pending_after_skip_click'
-    if raw_screen_id != 'unknown':
-        return raw_screen_id
     screenshot_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
     ocr_text = str(metadata.get('ocr_text') or '').lower()
     runner = worker._load_store_page_runner()
@@ -215,27 +194,49 @@ def _main_control_internal_screen_class(
         detail_variant = runner.visual_target_detail_variant_candidate(dispatch, metadata)
     except Exception:
         detail_variant = None
-    if isinstance(detail_variant, dict):
-        return 'product_detail_variant_page'
     try:
         detail_buy = runner.visual_target_detail_buy_candidate(dispatch, metadata)
     except Exception:
         detail_buy = None
-    if isinstance(detail_buy, dict):
-        return 'product_detail_variant_page'
     candidates = plan.get('candidates') if isinstance(plan.get('candidates'), list) else []
+    candidates_show_detail_variant = False
     for candidate in candidates[:12]:
         if not isinstance(candidate, dict):
             continue
         if candidate.get('variant_label') or candidate.get('price_text') or candidate.get('price_usd') or candidate.get('usd_price'):
-            return 'product_detail_variant_page'
+            candidates_show_detail_variant = True
+            break
     matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
-    if matched and ('$' in ocr_text or 'usd' in ocr_text):
-        return 'payment_page_like'
-    if screenshot_path:
-        if worker._looks_like_wotb_login_page(screenshot_path) or worker._looks_like_wotb_logged_out_start_page(screenshot_path):
-            return 'login_page'
-    return 'unknown'
+    login_page_visual = bool(
+        screenshot_path
+        and (worker._looks_like_wotb_login_page(screenshot_path) or worker._looks_like_wotb_logged_out_start_page(screenshot_path))
+    )
+    page_type = raw_screen_id
+    if page_type == 'unknown' and login_page_visual:
+        page_type = 'login_page'
+    detail_context = bool(
+        page_type == 'product_detail_page'
+        or isinstance(detail_variant, dict)
+        or isinstance(detail_buy, dict)
+        or candidates_show_detail_variant
+    )
+    payment_page_like = bool(
+        raw_screen_id == 'unknown'
+        and not detail_context
+        and matched
+        and ('$' in ocr_text or 'usd' in ocr_text)
+    )
+    return {
+        'page_type': page_type,
+        'raw_page_type': raw_screen_id,
+        'detail_context': detail_context,
+        'detail_variant_visible': isinstance(detail_variant, dict),
+        'detail_buy_visible': isinstance(detail_buy, dict),
+        'payment_page_like': payment_page_like,
+        'logout_pending_after_skip_click': _skip_click_logout_pending(paths),
+        'detail_variant_candidate': detail_variant if isinstance(detail_variant, dict) else {},
+        'detail_buy_candidate': detail_buy if isinstance(detail_buy, dict) else {},
+    }
 
 
 def _main_control_page_targets(
@@ -244,7 +245,9 @@ def _main_control_page_targets(
     plan: dict[str, Any],
     paths: dict[str, Path],
 ) -> list[dict[str, Any]]:
-    screen_class = _main_control_internal_screen_class(dispatch, metadata, plan, paths)
+    page_context = _main_control_page_context(dispatch, metadata, plan, paths)
+    page_type = str(page_context.get('page_type') or 'unknown')
+    detail_context = page_context.get('detail_context') is True
     screenshot_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
     runner = worker._load_store_page_runner()
     targets: list[dict[str, Any]] = []
@@ -273,13 +276,20 @@ def _main_control_page_targets(
             target['reason'] = str(reason)
         targets.append(target)
 
-    if screen_class in {'news_popup', 'product_popup'}:
+    matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
+
+    if page_type == 'news_popup':
         add_target('popup_close', 'close_popup', worker._top_left_close_point(screenshot_path), reason='close popup via visible top-left X')
-    elif screen_class == 'task_popup':
+    elif page_type == 'product_popup':
+        # Once the popup already matches the current order target, keep the main path
+        # single-purpose: expose buy/open targets only and never a competing close X.
+        if not matched:
+            add_target('popup_close', 'close_popup', worker._top_left_close_point(screenshot_path), reason='close popup via visible top-left X')
+    elif page_type == 'task_popup':
         confirm_point = worker._center_green_confirm_popup_point(screenshot_path)
         add_target('popup_primary', 'confirm_popup', confirm_point, reason='green confirmation anchor in current popup')
         add_target('popup_close', 'close_popup', worker._top_left_close_point(screenshot_path), reason='fallback top-left close anchor')
-    elif screen_class in {'lobby_page', 'profile_page'}:
+    elif page_type in {'lobby_page', 'profile_page'}:
         shop_entry_point = None
         if hasattr(runner, 'top_right_shop_cart_entry_point'):
             try:
@@ -288,7 +298,7 @@ def _main_control_page_targets(
                 shop_entry_point = None
         add_target('shop_entry', 'enter_shop', shop_entry_point, reason='top-right shop entry inferred from current screenshot')
 
-    if screen_class in {'shop_page', 'product_page'}:
+    if page_type in {'shop_page', 'product_page'}:
         for category in ([str(item or '').strip() for item in dispatch.get('shop_category_candidates') or []] + [str(dispatch.get('ingame_shop_category_hint') or '').strip()]):
             if not category:
                 continue
@@ -316,8 +326,8 @@ def _main_control_page_targets(
                 reason='visible OCR candidate in current shop viewport',
             )
 
-    if screen_class in {'product_detail_page', 'product_detail_variant_page'}:
-        visual_variant = runner.visual_target_detail_variant_candidate(dispatch, metadata)
+    if detail_context:
+        visual_variant = page_context.get('detail_variant_candidate') if isinstance(page_context.get('detail_variant_candidate'), dict) else {}
         if isinstance(visual_variant, dict):
             add_target(
                 'purchase_option',
@@ -339,7 +349,7 @@ def _main_control_page_targets(
                 price_text=str(candidate.get('price_text') or candidate.get('price_usd') or candidate.get('usd_price') or ''),
                 reason='visible OCR purchase option / detail candidate',
             )
-        visual_buy_candidate = runner.visual_target_detail_buy_candidate(dispatch, metadata)
+        visual_buy_candidate = page_context.get('detail_buy_candidate') if isinstance(page_context.get('detail_buy_candidate'), dict) else {}
         if isinstance(visual_buy_candidate, dict):
             add_target(
                 'buy_button',
@@ -369,6 +379,56 @@ def _main_control_page_summary(dispatch: dict[str, Any], metadata: dict[str, Any
     return {key: value for key, value in summary.items() if value not in ('', None, [], {})}
 
 
+def _main_control_page_analysis(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    plan: dict[str, Any],
+    paths: dict[str, Path],
+    *,
+    page_targets: list[dict[str, Any]] | None = None,
+    visual_grid: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    page_context = _main_control_page_context(dispatch, metadata, plan, paths)
+    inference = metadata.get('screen_inference') if isinstance(metadata.get('screen_inference'), dict) else {}
+    matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
+    signals = {
+        'detail_context': page_context.get('detail_context') is True,
+        'detail_variant_visible': page_context.get('detail_variant_visible') is True,
+        'detail_buy_visible': page_context.get('detail_buy_visible') is True,
+        'payment_page_like': page_context.get('payment_page_like') is True,
+        'logout_pending_after_skip_click': page_context.get('logout_pending_after_skip_click') is True,
+    }
+    analysis = {
+        'page_type': str(page_context.get('page_type') or 'unknown'),
+        'ocr_excerpt': str(metadata.get('ocr_text') or '')[:400],
+        'initial_judgment': {
+            'page_type': str(page_context.get('page_type') or 'unknown'),
+            'raw_page_type': str(page_context.get('raw_page_type') or 'unknown'),
+            'method': str(inference.get('method') or metadata.get('screen_id_inference') or ''),
+            'confidence': inference.get('confidence'),
+            'anchors': inference.get('anchors') or [],
+        },
+        'signals': {key: value for key, value in signals.items() if value},
+        'coordinate_targets': page_targets if isinstance(page_targets, list) else [],
+    }
+    if isinstance(visual_grid, dict) and visual_grid:
+        analysis['visual_grid'] = {
+            key: visual_grid.get(key)
+            for key in ('ok', 'grid_json', 'overlay_image', 'rows', 'cols', 'blockers')
+            if key in visual_grid and visual_grid.get(key) not in ('', None, [])
+        }
+    if matched:
+        analysis['matched_candidate'] = {
+            key: matched.get(key)
+            for key in ('product_name', 'name', 'price_text', 'price_usd', 'usd_price', 'relative_center', 'center', 'click_point', 'variant_label')
+            if key in matched and matched.get(key) not in ('', None, [], {})
+        }
+    return {
+        key: value for key, value in analysis.items()
+        if value not in ('', None, [], {}, {'page_type': 'unknown', 'raw_page_type': 'unknown', 'method': '', 'confidence': None, 'anchors': []})
+    }
+
+
 def _main_control_payment_plan(metadata: dict[str, Any], plan: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any]:
     raw_screen_id = str(metadata.get('screen_id') or plan.get('screen_id') or '')
     if raw_screen_id != 'payment_page' and not _skip_click_logout_pending(paths):
@@ -383,7 +443,6 @@ def _main_control_payment_plan(metadata: dict[str, Any], plan: dict[str, Any], p
         updated['next_command'] = 'logout_account'
         updated['reason'] = 'skip-click authorization boundary is already recorded; stop re-checking payment_page and perform verified logout immediately'
         return updated
-    reveal_attempts = _payment_reveal_attempt_count(paths)
     state = worker._load_autonomous_state(paths)
     post_checkout_reveal_executed = isinstance(state.get('main_control_post_checkout_reveal'), dict)
     authorize_visible = _steam_authorize_button_visible({
@@ -392,19 +451,18 @@ def _main_control_payment_plan(metadata: dict[str, Any], plan: dict[str, Any], p
     })
     updated = dict(plan)
     updated['authorization_button_visible'] = authorize_visible
-    updated['reveal_payment_authorize_attempts'] = reveal_attempts
     if not authorize_visible:
-        updated['next_command'] = 'logout_account'
+        updated['next_command'] = 'abort_with_report'
         if post_checkout_reveal_executed:
-            updated['reason'] = 'runner already consumed the only allowed post-buy 5s plus one downward reveal inside the same buy action; the authorize button is still not visible, so do not emit any standalone payment reveal and logout instead'
+            updated['reason'] = 'runner already consumed the only allowed post-buy 5s plus one downward reveal inside the same buy action; the authorize button is still not visible, so fail fast and hand off instead of logging out'
             return updated
-        updated['reason'] = 'payment_page was reached without a recorded post-buy reveal result; standalone payment reveals are removed, so do not create a separate reveal step here and logout instead'
+        updated['reason'] = 'payment_page was reached without a recorded post-buy reveal result; standalone payment reveals are removed, so fail fast and hand off instead of inventing another reveal or logging out'
         return updated
     return updated
 
 
-def _main_control_fast_click_target(plan: dict[str, Any], page_targets: list[dict[str, Any]], screen_class: str) -> dict[str, Any] | None:
-    if screen_class not in {'shop_page', 'product_page'}:
+def _main_control_fast_click_target(plan: dict[str, Any], page_targets: list[dict[str, Any]], page_type: str) -> dict[str, Any] | None:
+    if page_type not in {'shop_page', 'product_page'}:
         return None
     matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
     if not matched:
@@ -434,6 +492,7 @@ def _steam_authorization_chain_result(
     runner_actions: list[dict[str, Any]] | None = None,
     metadata: dict[str, Any] | None = None,
     plan: dict[str, Any] | None = None,
+    page_analysis: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     plan_for_model = dict(plan) if isinstance(plan, dict) else {}
     plan_for_model.pop('next_command', None)
@@ -447,12 +506,16 @@ def _steam_authorization_chain_result(
         'purchase_plan': plan_for_model,
         'observed_metadata': metadata if isinstance(metadata, dict) else {},
     }
+    if isinstance(page_analysis, dict) and page_analysis:
+        result['page_analysis'] = page_analysis
     if required_next_action:
         result['required_next_action'] = required_next_action
         if required_next_action == 'advance_runner':
             result['decision_prompt'] = 'steam_authorization_chain=runner_owned_in_progress | QQMA must not inspect or act on Steam page details directly | only call advance_runner until runner reports the authorization-chain result'
         elif required_next_action == 'logout_account':
             result['decision_prompt'] = 'steam_authorization_chain=runner_owned_complete | runner has finished confirm_payment/skip-click handling | QQMA must dispatch logout_account next and then advance_runner only to verify logout'
+        elif required_next_action == 'abort_with_report':
+            result['decision_prompt'] = 'steam_authorization_chain=runner_owned_failed | runner already consumed the only allowed authorization reveal but the authorize button is still not visible | abort_with_report now for manual handoff; do not logout and do not invent another reveal step'
     if authorization_result:
         result['authorization_result'] = authorization_result
         result['ocr_page_summary']['authorization_result'] = authorization_result
@@ -470,15 +533,18 @@ def _advance_runner_for_main_control_steam_authorization(
     state = worker._load_autonomous_state(paths)
     in_flight = isinstance(state.get('main_control_steam_authorization_in_flight'), dict)
     plan = _main_control_payment_plan(metadata, plan, paths)
-    screen_class = _main_control_internal_screen_class(dispatch, metadata, plan, paths)
-    if not in_flight and screen_class not in {'payment_page', 'payment_page_like', 'loading_page', 'login_page', 'logout_pending_after_skip_click'}:
+    page_context = _main_control_page_context(dispatch, metadata, plan, paths)
+    page_type = str(page_context.get('page_type') or 'unknown')
+    payment_context = page_type == 'payment_page' or page_context.get('payment_page_like') is True
+    logout_pending = page_context.get('logout_pending_after_skip_click') is True
+    if not in_flight and not (payment_context or page_type in {'loading_page', 'login_page'} or logout_pending):
         return None
     if worker._payment_authorization_click_skipped(paths):
-        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization boundary under skip-click policy; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='skip_click_completed', metadata=metadata, plan=plan)
+        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization boundary under skip-click policy; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='skip_click_completed', metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
     if worker._payment_authorization_completed(paths):
-        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization click path; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='confirm_payment_executed', metadata=metadata, plan=plan)
-    if screen_class not in {'payment_page', 'payment_page_like'}:
-        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_running', reason='runner is waiting for the Steam authorization page to stabilize before continuing the boundary sequence', signal='steam_authorization_chain_running', required_next_action='advance_runner', metadata=metadata, plan=plan)
+        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization click path; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='confirm_payment_executed', metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
+    if not payment_context:
+        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_running', reason='runner is waiting for the Steam authorization page to stabilize before continuing the boundary sequence', signal='steam_authorization_chain_running', required_next_action='advance_runner', metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
 
     matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
     authorize_visible = plan.get('authorization_button_visible') is True
@@ -494,16 +560,23 @@ def _advance_runner_for_main_control_steam_authorization(
         if refreshed_metadata:
             runner = worker._load_store_page_runner()
             refreshed_metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(refreshed_metadata, target_product_name=dispatch.get('target_product_name')))
-            refreshed_plan = _main_control_payment_plan(refreshed_metadata, worker._current_purchase_plan(dispatch, refreshed_metadata), paths)
+            refreshed_metadata = worker._normalize_detail_popup_surface_screen_id(dispatch, refreshed_metadata, paths)
+            refreshed_plan = _main_control_payment_plan(refreshed_metadata, worker._current_purchase_plan(dispatch, refreshed_metadata, paths), paths)
             worker._write_current_purchase_plan(paths, refreshed_metadata, refreshed_plan)
             metadata = refreshed_metadata
             plan = refreshed_plan
         if worker._payment_authorization_click_skipped(paths):
-            return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization boundary under skip-click policy; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='skip_click_completed', runner_actions=runner_actions, metadata=metadata, plan=plan)
+            return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization boundary under skip-click policy; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='skip_click_completed', runner_actions=runner_actions, metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
         if worker._payment_authorization_completed(paths):
-            return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization click path; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='confirm_payment_executed', runner_actions=runner_actions, metadata=metadata, plan=plan)
-        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_running', reason='runner is executing the Steam authorization chain; QQMA must keep polling advance_runner until the boundary finishes', signal='steam_authorization_chain_running', required_next_action='advance_runner', runner_actions=runner_actions, metadata=metadata, plan=plan)
-    return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner does not emit standalone payment reveals on payment_page; the only allowed reveal is the immediate post-buy 5s plus one downward scroll, so QQMA must dispatch logout_account next when the authorize button is still absent', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='authorization_button_not_revealed', metadata=metadata, plan=plan)
+            return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_complete', reason='runner completed the Steam authorization click path; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', required_next_action='logout_account', authorization_result='confirm_payment_executed', runner_actions=runner_actions, metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
+        return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_running', reason='runner is executing the Steam authorization chain; QQMA must keep polling advance_runner until the boundary finishes', signal='steam_authorization_chain_running', required_next_action='advance_runner', runner_actions=runner_actions, metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
+    state = worker._load_autonomous_state(paths)
+    post_checkout_reveal_executed = isinstance(state.get('main_control_post_checkout_reveal'), dict)
+    if post_checkout_reveal_executed:
+        reason = 'runner already consumed the only allowed post-buy 5s plus one downward reveal, but the authorize button is still not visible; abort with report instead of logging out'
+    else:
+        reason = 'payment_page was reached without a recorded post-buy reveal result; abort with report instead of inventing another reveal or logging out'
+    return _steam_authorization_chain_result(status='runner_owned_steam_authorization_chain_failed', reason=reason, signal='steam_authorization_chain_failed', required_next_action='abort_with_report', authorization_result='authorization_button_not_revealed', metadata=metadata, plan=plan, page_analysis=_main_control_page_analysis(dispatch, metadata, plan, paths))
 
 
 def _strip_main_control_planner_guidance(metadata: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
@@ -526,16 +599,21 @@ def _main_control_suggested_next_tools(dispatch: dict[str, Any], result: dict[st
         return ['advance_runner']
     if status == 'runner_owned_steam_authorization_chain_complete':
         return ['logout_account', 'advance_runner']
+    if status == 'runner_owned_steam_authorization_chain_failed':
+        return ['abort_with_report']
     if status != 'qqma_main_control_observed':
         return ['advance_runner']
+    page_analysis = result.get('page_analysis') if isinstance(result.get('page_analysis'), dict) else {}
+    signals = page_analysis.get('signals') if isinstance(page_analysis.get('signals'), dict) else {}
+    page_type = str(page_analysis.get('page_type') or 'unknown')
     plan = result.get('purchase_plan') if isinstance(result.get('purchase_plan'), dict) else {}
-    metadata = result.get('observed_metadata') if isinstance(result.get('observed_metadata'), dict) else {}
-    screen_class = _main_control_internal_screen_class(dispatch, metadata, plan, paths)
-    if screen_class == 'logout_pending_after_skip_click':
+    if signals.get('logout_pending_after_skip_click') is True:
         return ['logout_account', 'advance_runner']
-    if screen_class in {'payment_page', 'payment_page_like'} and isinstance(plan.get('matched_candidate'), dict):
+    if (page_type == 'payment_page' or signals.get('payment_page_like') is True) and isinstance(plan.get('matched_candidate'), dict):
         return ['advance_runner']
-    by_screen = {
+    if signals.get('detail_context') is True and page_type == 'unknown':
+        return ['coordinate_click', 'advance_runner']
+    by_page_type = {
         'loading_page': ['advance_runner'],
         'news_popup': ['coordinate_click', 'advance_runner'],
         'task_popup': ['coordinate_click', 'advance_runner'],
@@ -545,22 +623,20 @@ def _main_control_suggested_next_tools(dispatch: dict[str, Any], result: dict[st
         'shop_page': ['coordinate_click', 'scroll_store', 'advance_runner'],
         'product_page': ['coordinate_click', 'scroll_store', 'advance_runner'],
         'product_detail_page': ['coordinate_click', 'advance_runner'],
-        'product_detail_variant_page': ['coordinate_click', 'advance_runner'],
         'payment_page': ['advance_runner'],
-        'payment_page_like': ['advance_runner'],
-        'logout_pending_after_skip_click': ['logout_account', 'advance_runner'],
         'human_verification_page': ['abort_with_report', 'advance_runner'],
         'unknown': ['advance_runner', 'abort_with_report'],
     }
     suggestions: list[str] = []
-    for tool in by_screen.get(screen_class, by_screen['unknown']):
+    for tool in by_page_type.get(page_type, by_page_type['unknown']):
         if tool not in suggestions:
             suggestions.append(tool)
     return suggestions
 
 
 def _main_control_decision_prompt(dispatch: dict[str, Any], metadata: dict[str, Any], plan: dict[str, Any], paths: dict[str, Path]) -> str:
-    screen_class = _main_control_internal_screen_class(dispatch, metadata, plan, paths)
+    page_context = _main_control_page_context(dispatch, metadata, plan, paths)
+    page_type = str(page_context.get('page_type') or 'unknown')
     current_category = _current_category_label(dispatch, metadata)
     blockers = plan.get('blockers') if isinstance(plan.get('blockers'), list) else []
     matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
@@ -579,13 +655,13 @@ def _main_control_decision_prompt(dispatch: dict[str, Any], metadata: dict[str, 
         parts.append(matched_text)
     if blockers:
         parts.append('blockers=' + '; '.join(str(item)[:120] for item in blockers[:3]))
-    if screen_class in {'shop_page', 'product_page'}:
-        parts.append('category_scan_rule=the minimum local scan rule applies only when the current category has not yet hit the target product; once a visible target product is matched, click that product into detail immediately; only when the current category still has no target hit may QQMA continue scroll_store/advance_runner, and before that minimum scan finishes do not switch early to a fallback category or abort_with_report')
-    if screen_class == 'product_detail_variant_page':
-        parts.append('detail_rule=current OCR/visual evidence shows a detail variant page; do not reuse old shop-card coordinates; choose only current visible xN/USD variant targets on this page and then advance_runner again')
-    if screen_class in {'payment_page', 'payment_page_like', 'loading_page', 'login_page'}:
+    if page_type in {'shop_page', 'product_page'}:
+        parts.append('category_scan_rule=while the current page still does not show another category title and the target product has not been matched yet, QQMA must continue scroll_store/advance_runner in the same category with no fixed scroll limit; once a visible target product is matched, click it into detail immediately; do not switch early to a fallback category or abort_with_report before another category title appears on the page')
+    if page_context.get('detail_context') is True and page_type in {'unknown', 'product_detail_page'}:
+        parts.append('detail_rule=current OCR/visual evidence shows a detail variant page / detail-page purchase target surface on this page; do not reuse old shop-card coordinates; choose only current visible xN/USD variant targets on this page and then advance_runner again')
+    if page_type in {'payment_page', 'loading_page', 'login_page'} or page_context.get('payment_page_like') is True:
         parts.append('steam_boundary_rule=after QQMA clicks the detail-page buy button, runner owns the Steam authorization chain; QQMA must not issue reveal_payment_authorize or confirm_payment, and should only poll advance_runner until runner reports the chain complete')
-    if screen_class == 'logout_pending_after_skip_click':
+    if page_context.get('logout_pending_after_skip_click') is True:
         parts.append('payment_boundary_rule=skip-click authorization boundary is already recorded; do not keep observing the same Steam payment page; issue logout_account now and then advance_runner only to verify logout')
     parts.append('rules=QQMA must choose only from runner OCR/plan; no self-vision; all pre-payment clicks must use coordinate_click on current OCR-visible targets; scroll_store is the only movement tool; reveal_payment_authorize/confirm_payment/logout_account stay runner-owned after the buy click boundary; after any coordinate_click or scroll, call advance_runner only when the returned tool response does not already contain fresh OCR/page truth.')
     return ' | '.join(parts)
@@ -610,7 +686,8 @@ def _advance_runner_for_main_control(dispatch: dict[str, Any], paths: dict[str, 
         }
     store_runner = worker._load_store_page_runner()
     metadata = store_runner.infer_screen_id(store_runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
-    plan = worker._current_purchase_plan(dispatch, metadata)
+    metadata = worker._normalize_detail_popup_surface_screen_id(dispatch, metadata, paths)
+    plan = worker._current_purchase_plan(dispatch, metadata, paths)
     plan = _main_control_payment_plan(metadata, plan, paths)
     payment_boundary_result = _advance_runner_for_main_control_steam_authorization(dispatch, paths, metadata, plan)
     if payment_boundary_result:
@@ -619,9 +696,11 @@ def _advance_runner_for_main_control(dispatch: dict[str, Any], paths: dict[str, 
     worker._write_current_purchase_plan(paths, metadata, plan)
     visual_grid = worker._visual_grid_for_screenshot(str(metadata.get('image_path') or metadata.get('screenshot_path') or ''))
     page_targets = _main_control_page_targets(dispatch, metadata, plan, paths)
+    page_analysis = _main_control_page_analysis(dispatch, metadata, plan, paths, page_targets=page_targets, visual_grid=visual_grid)
     page_summary = _main_control_page_summary(dispatch, metadata, plan)
-    screen_class = _main_control_internal_screen_class(dispatch, metadata, plan, paths)
-    fast_click_target = _main_control_fast_click_target(plan, page_targets, screen_class)
+    page_type = str(page_analysis.get('page_type') or 'unknown')
+    signals = page_analysis.get('signals') if isinstance(page_analysis.get('signals'), dict) else {}
+    fast_click_target = _main_control_fast_click_target(plan, page_targets, page_type)
     result = dict(capture)
     result.update({
         'status': 'qqma_main_control_observed',
@@ -629,6 +708,7 @@ def _advance_runner_for_main_control(dispatch: dict[str, Any], paths: dict[str, 
         'purchase_plan': plan,
         'observed_metadata': metadata,
         'ocr_page_summary': page_summary,
+        'page_analysis': page_analysis,
         'ocr_click_targets': [fast_click_target] if fast_click_target else page_targets,
         'visual_grid': {} if fast_click_target else visual_grid,
         'decision_prompt': _main_control_decision_prompt(dispatch, metadata, plan, paths),
@@ -636,6 +716,9 @@ def _advance_runner_for_main_control(dispatch: dict[str, Any], paths: dict[str, 
     if fast_click_target:
         result['required_next_action'] = 'coordinate_click'
         result['decision_prompt'] = 'fast_click_rule=current OCR already matched the exact visible target product card; issue coordinate_click on the single matched target immediately, then advance_runner for fresh OCR'
-    if screen_class == 'logout_pending_after_skip_click':
+        if isinstance(result.get('page_analysis'), dict):
+            result['page_analysis']['coordinate_targets'] = [fast_click_target]
+            result['page_analysis'].pop('visual_grid', None)
+    if signals.get('logout_pending_after_skip_click') is True:
         result['required_next_action'] = 'logout_account'
     return result

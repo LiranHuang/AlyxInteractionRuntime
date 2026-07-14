@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
@@ -39,6 +40,7 @@ PURCHASE_PLANNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'
 GRID_OVERLAY_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_grid_overlay.py'
 HUMAN_VERIFICATION_RUNNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_human_verification.py'
 STEAM_WOTB_APP_ID = '444200'
+RUNTIME_LOCK_PATH = QQAGENT_ROOT / 'state' / 'qqma_recharge_runtime.lock'
 
 
 def _load_dispatch_override(order_id: str, operator_user_id: str) -> dict[str, Any] | None:
@@ -72,6 +74,7 @@ NON_USD_DETAIL_RECOVERY_SCROLL_DELTA = 960
 NON_USD_DETAIL_RECOVERY_EXTRA_ACTIONS = 3
 PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS = 1
 DETAIL_PURCHASE_PAGE_SWITCH_MAX_ATTEMPTS = 5
+PUSH_DETAIL_NEXT_BEFORE_RETURN_ATTEMPTS = 3
 AUTONOMOUS_CATEGORY_KEYS = {
     'hot',
     'discount',
@@ -162,6 +165,20 @@ def _event_payload(
     if extra:
         payload.update(extra)
     return payload
+
+
+class _QQMARechargeRuntimeLock:
+    def __enter__(self):
+        RUNTIME_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = RUNTIME_LOCK_PATH.open('a+', encoding='utf-8')
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._fh.close()
 
 
 def _powershell_bin() -> str:
@@ -806,21 +823,12 @@ def _safe_action_post_capture(paths: dict[str, Path]) -> dict[str, Any]:
     return _observe_current_page(paths)
 
 
-def _coordinate_click_target_type(command: dict[str, Any]) -> str:
-    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
-    return str(decision.get('target_type') or '').strip().lower()
-
-
-def _coordinate_click_should_reveal_payment(command: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    target_type = _coordinate_click_target_type(command)
-    if target_type not in {'purchase_option', 'buy_button'}:
-        return False
-    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
-    decision_screen_id = str(decision.get('screen_id') or '').strip()
-    observed_screen_id = str(metadata.get('screen_id') or '').strip()
-    if observed_screen_id == 'payment_page':
+def _coordinate_click_requests_runner_steam_authorization(command: dict[str, Any]) -> bool:
+    requested_flow = str(command.get('runner_post_click_flow') or '').strip().lower()
+    if requested_flow == 'steam_authorization':
         return True
-    return decision_screen_id in {'product_detail_page', 'product_popup'}
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    return str(decision.get('runner_post_click_flow') or '').strip().lower() == 'steam_authorization'
 
 
 def _write_runner_history_command(paths: dict[str, Path], command: dict[str, Any]) -> Path:
@@ -1242,6 +1250,17 @@ def _capture_payload(
         elif screen_id == 'lobby_page':
             screen_id_inference = 'post_login_lobby_without_shop_cart'
             screen_id = 'news_popup'
+    screen_inference = enriched.get('screen_inference') if isinstance(enriched.get('screen_inference'), dict) else {}
+    page_analysis = {
+        'page_type': screen_id,
+        'ocr_excerpt': str(enriched.get('ocr_text') or '')[:400],
+        'initial_judgment': {
+            'page_type': screen_id,
+            'method': str(screen_inference.get('method') or screen_id_inference or ''),
+            'confidence': screen_inference.get('confidence'),
+            'anchors': screen_inference.get('anchors') or [],
+        },
+    }
     return {
         'ok': result.returncode == 0,
         'returncode': result.returncode,
@@ -1251,6 +1270,8 @@ def _capture_payload(
         'ocr_text': str(enriched.get('ocr_text') or ''),
         'word_count': len(enriched.get('ocr_words') or []),
         'screen_id_inference': screen_id_inference,
+        'screen_inference': screen_inference,
+        'page_analysis': page_analysis,
         'stdout_tail': result.stdout[-1000:],
         'stderr_tail': result.stderr[-1000:],
     }
@@ -1276,6 +1297,10 @@ def _observe_current_page(
     }
     if payload.get('screen_id_inference'):
         observation['screen_id_inference'] = str(payload.get('screen_id_inference') or '')
+    if isinstance(payload.get('screen_inference'), dict) and payload.get('screen_inference'):
+        observation['screen_inference'] = dict(payload.get('screen_inference') or {})
+    if isinstance(payload.get('page_analysis'), dict) and payload.get('page_analysis'):
+        observation['page_analysis'] = dict(payload.get('page_analysis') or {})
     return observation
 
 
@@ -1309,7 +1334,10 @@ def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
         return report
     if close_x_detected or runner_auto_dismiss or green_confirm_point is not None or news_popup_cta_point is not None:
         report['screen_id_macro'] = 'dismiss_popup' if runner_auto_dismiss else ''
-        if close_x_detected:
+        if _task_popup_prefers_green_confirm(first_capture) and green_confirm_point is not None:
+            report['auto_dismiss_reason'] = 'visible_green_confirm'
+            close_point = list(green_confirm_point)
+        elif close_x_detected:
             report['auto_dismiss_reason'] = 'visible_close_x'
             close_point = _top_left_close_point(screenshot_path)
         elif news_popup_cta_point is not None:
@@ -1353,6 +1381,23 @@ def _post_login_observation_capture(report: dict[str, Any]) -> dict[str, Any]:
         if isinstance(capture, dict) and (capture.get('screenshot_path') or capture.get('metadata_path') or capture.get('screen_id')):
             return dict(capture)
     return {}
+
+
+def _task_popup_prefers_green_confirm(capture: dict[str, Any]) -> bool:
+    if not isinstance(capture, dict):
+        return False
+    if str(capture.get('screen_id') or '').strip() != 'task_popup':
+        return False
+    ocr_text = str(capture.get('ocr_text') or '').strip()
+    if not ocr_text:
+        return False
+    normalized = ocr_text.casefold()
+    semantic_groups = (
+        ('确认', 'confirm'),
+        ('拒绝', 'refuse'),
+        ('邀请', 'invitation'),
+    )
+    return any(any(token in ocr_text or token in normalized for token in group) for group in semantic_groups)
 
 
 def _post_login_observation_is_login_page(report: dict[str, Any]) -> bool:
@@ -2026,7 +2071,7 @@ def _execute_command(
                 metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
                 post_action_capture['screen_id'] = str(metadata.get('screen_id') or post_action_capture.get('screen_id') or 'unknown')
             report['post_action_capture'] = post_action_capture
-            if metadata and _coordinate_click_should_reveal_payment(command, metadata):
+            if metadata and _coordinate_click_requests_runner_steam_authorization(command):
                 reveal_command = _payment_authorize_reveal_command(dispatch, metadata)
                 reveal_path = _write_runner_history_command(paths, reveal_command)
                 reveal_result = _execute_command(dispatch, paths, reveal_command, command_path=reveal_path)
@@ -2199,6 +2244,7 @@ def _facts_only_shop_or_product_plan(dispatch: dict[str, Any], metadata: dict[st
         best = max(candidates, key=lambda candidate: _facts_only_shop_match_score(dispatch, candidate, runner))
         if _facts_only_shop_match_score(dispatch, best, runner)[0] > 0:
             plan['matched_candidate'] = best
+            plan['next_command'] = 'select_product'
     return plan
 
 
@@ -2251,7 +2297,38 @@ def _facts_only_payment_plan(dispatch: dict[str, Any], metadata: dict[str, Any],
     return plan
 
 
-def _current_purchase_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+def _detail_surface_treated_as_push_detail(dispatch: dict[str, Any]) -> bool:
+    return any(
+        str(dispatch.get(key) or '').strip() in {'push', 'garage_right_promo_panel'}
+        for key in ('product_category', 'ingame_shop_category_hint', 'store_entry_hint')
+    )
+
+
+def _normalize_detail_popup_surface_screen_id(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    paths: dict[str, Path] | None = None,
+) -> dict[str, Any]:
+    normalized = dict(metadata)
+    screen_id = str(normalized.get('screen_id') or '').strip()
+    if screen_id not in {'product_popup', 'product_detail_page'}:
+        return normalized
+    if _detail_surface_treated_as_push_detail(dispatch):
+        normalized['screen_id'] = 'product_detail_page'
+        normalized['screen_surface_contract'] = 'push_products_are_forced_to_product_detail_page'
+        return normalized
+    if paths and _command_history_contains_action(paths, 'continue_to_shop'):
+        normalized['screen_id'] = 'product_detail_page'
+        normalized['screen_surface_contract'] = 'post_continue_to_shop_forces_product_detail_page'
+        return normalized
+    if screen_id == 'product_detail_page':
+        normalized['screen_id'] = 'product_popup'
+        normalized['screen_surface_contract'] = 'pre_continue_to_shop_product_detail_treated_as_product_popup'
+    return normalized
+
+
+def _current_purchase_plan(dispatch: dict[str, Any], metadata: dict[str, Any], paths: dict[str, Path] | None = None) -> dict[str, Any]:
+    metadata = _normalize_detail_popup_surface_screen_id(dispatch, metadata, paths)
     runner = _load_store_page_runner()
     screen_id = str(metadata.get('screen_id') or '').strip()
     if screen_id in {'shop_page', 'product_page'}:
@@ -2655,6 +2732,26 @@ def _non_usd_detail_return_to_shop_command(dispatch: dict[str, Any]) -> dict[str
     return command
 
 
+def _push_detail_next_before_return_command(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    state: dict[str, Any],
+) -> dict[str, Any] | None:
+    # Push-detail traversal is one step per failed observation: after each
+    # next-page click, runner must recapture and re-run OCR before issuing the
+    # next next-page click or finally returning to shop.
+    if str(dispatch.get('store_entry_hint') or '') != 'garage_right_promo_panel':
+        return None
+    next_attempts = int(state.get('push_detail_next_before_return_attempts') or 0)
+    if next_attempts >= PUSH_DETAIL_NEXT_BEFORE_RETURN_ATTEMPTS:
+        return None
+    command = _detail_purchase_page_switch_command(dispatch, metadata, 'next')
+    if not command:
+        return None
+    state['push_detail_next_before_return_attempts'] = next_attempts + 1
+    return command
+
+
 def _autonomous_select_command(dispatch: dict[str, Any], candidate: dict[str, Any], screen_id: str) -> dict[str, Any] | None:
     point = _point_from_candidate(candidate)
     if not point:
@@ -3046,7 +3143,8 @@ def _build_autonomous_next_command(
         # payment-boundary skip-click/logout sequence that is already in flight.
         if screen_id != 'payment_page' and not _payment_authorization_click_skipped(paths):
             return None
-    plan = _current_purchase_plan(dispatch, metadata)
+    metadata = _normalize_detail_popup_surface_screen_id(dispatch, metadata, paths)
+    plan = _current_purchase_plan(dispatch, metadata, paths)
     _write_current_purchase_plan(paths, metadata, plan)
     last_action = str((last_result or {}).get('action') or '')
 
@@ -3059,6 +3157,9 @@ def _build_autonomous_next_command(
 
     if _metadata_rejected_visual_detail_without_usd(metadata):
         _remember_non_usd_detail_rejection(state)
+        push_next_command = _push_detail_next_before_return_command(dispatch, metadata, state)
+        if push_next_command:
+            return push_next_command
         state.pop('detail_purchase_page_switch_attempts', None)
         state['non_usd_detail_recovery'] = {
             'target_product_name': str(dispatch.get('target_product_name') or ''),
@@ -3134,6 +3235,7 @@ def _build_autonomous_next_command(
             if command:
                 state['last_selected_product_candidate'] = dict(candidate_to_select)
                 state.pop('detail_purchase_page_switch_attempts', None)
+                state.pop('push_detail_next_before_return_attempts', None)
                 state.pop('non_usd_detail_recovery', None)
                 state.pop('non_usd_detail_recovery_scroll_attempts', None)
                 return command
@@ -3799,99 +3901,112 @@ def run_dispatch(
     if not order:
         raise RuntimeError('order not found')
     username, password = _resolve_credentials(order)
+    status['runtime_lock_path'] = str(RUNTIME_LOCK_PATH)
+    status['status'] = 'waiting_for_runtime_lock'
+    write_runner_status(paths['status'], status)
     write_runner_event(paths['event'], _event_payload(
         dispatch,
         phase='login',
-        screen_class='launching',
-        status='login_runner_started',
+        screen_class='not_observed',
+        status='waiting_for_runtime_lock',
         recommended_actions=[],
+        extra={'runtime_lock_path': str(RUNTIME_LOCK_PATH)},
     ))
     login_attempts: list[dict[str, Any]] = []
     post_login: dict[str, Any] = {}
     result: subprocess.CompletedProcess[str] | None = None
     try:
-        for attempt in range(1, LOGIN_RUNNER_MAX_ATTEMPTS + 1):
-            try:
-                paths['timing'].unlink()
-            except FileNotFoundError:
-                pass
-            result = _run_windows_login(
-                username=username,
-                password=password,
-                target_server=str(dispatch.get('target_server') or dispatch.get('region') or ''),
-                timing_path=paths['timing'],
-                wait_launch_seconds=wait_launch_seconds if attempt == 1 else LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
-                agent_review_path=paths.get('login_agent_review'),
-                launch_game=bool(launch_game_first_attempt and attempt == 1),
-            )
-            timing_exists = paths['timing'].exists()
-            timing_payload: dict[str, Any] = {}
-            if timing_exists:
+        with _QQMARechargeRuntimeLock():
+            write_runner_event(paths['event'], _event_payload(
+                dispatch,
+                phase='login',
+                screen_class='launching',
+                status='login_runner_started',
+                recommended_actions=[],
+                extra={'runtime_lock_path': str(RUNTIME_LOCK_PATH)},
+            ))
+            for attempt in range(1, LOGIN_RUNNER_MAX_ATTEMPTS + 1):
                 try:
-                    timing_payload = json.loads(paths['timing'].read_text(encoding='utf-8'))
-                except Exception:
-                    timing_payload = {}
-            _archive_login_attempt_artifacts(paths, attempt)
-            attempt_report = {
-                'attempt': attempt,
-                'returncode': result.returncode,
-                'timing_exists': timing_exists,
-                'submitted': timing_payload.get('submitted'),
-                'login_form_exited': timing_payload.get('login_form_exited'),
-            }
-            login_attempts.append(attempt_report)
-            status.update({
-                'status': 'login_submitted' if result.returncode == 0 and timing_exists else 'login_failed',
-                'returncode': result.returncode,
-                'timing_exists': timing_exists,
-                'stdout_tail': result.stdout[-1000:],
-                'stderr_tail': result.stderr[-1000:],
-                'login_attempts': login_attempts,
-            })
-            write_runner_status(paths['status'], status)
-            login_form_still_visible = timing_payload.get('submitted') is True and timing_payload.get('login_form_exited') is False
-            if status['status'] != 'login_submitted' or login_form_still_visible:
-                attempt_report['retry_reason'] = 'login_form_still_visible' if login_form_still_visible else 'login_runner_failed'
-                if attempt < LOGIN_RUNNER_MAX_ATTEMPTS:
-                    write_runner_event(paths['event'], _event_payload(
-                        dispatch,
-                        phase='login',
-                        screen_class=str(attempt_report['retry_reason']),
-                        status='login_retry_scheduled',
-                        recommended_actions=['advance_runner'],
-                        risk='medium',
-                        extra={'login_attempts': login_attempts},
-                    ))
-                    continue
-                status['status'] = 'login_failed'
-                break
-            post_login = _wait_for_post_login_observation(paths)
-            attempt_report['post_login_ready'] = bool(post_login.get('ready_for_shop_bootstrap'))
-            attempt_report['post_login_still_login_page'] = _post_login_observation_is_login_page(post_login)
-            attempt_report['post_login_human_verification_required'] = _post_login_observation_is_human_verification_page(post_login)
-            status['post_login_observation'] = post_login
-            write_runner_status(paths['status'], status)
-            if attempt_report['post_login_human_verification_required']:
-                status['status'] = LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS
-                status['intervention_report'] = _write_human_verification_intervention_report(dispatch, paths, post_login)
+                    paths['timing'].unlink()
+                except FileNotFoundError:
+                    pass
+                result = _run_windows_login(
+                    username=username,
+                    password=password,
+                    target_server=str(dispatch.get('target_server') or dispatch.get('region') or ''),
+                    timing_path=paths['timing'],
+                    wait_launch_seconds=wait_launch_seconds if attempt == 1 else LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
+                    agent_review_path=paths.get('login_agent_review'),
+                    launch_game=bool(launch_game_first_attempt and attempt == 1),
+                )
+                timing_exists = paths['timing'].exists()
+                timing_payload: dict[str, Any] = {}
+                if timing_exists:
+                    try:
+                        timing_payload = json.loads(paths['timing'].read_text(encoding='utf-8'))
+                    except Exception:
+                        timing_payload = {}
+                _archive_login_attempt_artifacts(paths, attempt)
+                attempt_report = {
+                    'attempt': attempt,
+                    'returncode': result.returncode,
+                    'timing_exists': timing_exists,
+                    'submitted': timing_payload.get('submitted'),
+                    'login_form_exited': timing_payload.get('login_form_exited'),
+                }
+                login_attempts.append(attempt_report)
+                status.update({
+                    'status': 'login_submitted' if result.returncode == 0 and timing_exists else 'login_failed',
+                    'returncode': result.returncode,
+                    'timing_exists': timing_exists,
+                    'stdout_tail': result.stdout[-1000:],
+                    'stderr_tail': result.stderr[-1000:],
+                    'login_attempts': login_attempts,
+                })
                 write_runner_status(paths['status'], status)
-                return status
-            if attempt_report['post_login_still_login_page']:
-                attempt_report['retry_reason'] = 'post_login_still_on_login_page'
-                if attempt < LOGIN_RUNNER_MAX_ATTEMPTS:
-                    write_runner_event(paths['event'], _event_payload(
-                        dispatch,
-                        phase='login',
-                        screen_class='login_page_after_submit',
-                        status='login_retry_scheduled',
-                        recommended_actions=['advance_runner'],
-                        risk='medium',
-                        extra={'login_attempts': login_attempts, 'post_login_observation': post_login},
-                    ))
-                    continue
-                status['status'] = 'login_failed'
+                login_form_still_visible = timing_payload.get('submitted') is True and timing_payload.get('login_form_exited') is False
+                if status['status'] != 'login_submitted' or login_form_still_visible:
+                    attempt_report['retry_reason'] = 'login_form_still_visible' if login_form_still_visible else 'login_runner_failed'
+                    if attempt < LOGIN_RUNNER_MAX_ATTEMPTS:
+                        write_runner_event(paths['event'], _event_payload(
+                            dispatch,
+                            phase='login',
+                            screen_class=str(attempt_report['retry_reason']),
+                            status='login_retry_scheduled',
+                            recommended_actions=['advance_runner'],
+                            risk='medium',
+                            extra={'login_attempts': login_attempts},
+                        ))
+                        continue
+                    status['status'] = 'login_failed'
+                    break
+                post_login = _wait_for_post_login_observation(paths)
+                attempt_report['post_login_ready'] = bool(post_login.get('ready_for_shop_bootstrap'))
+                attempt_report['post_login_still_login_page'] = _post_login_observation_is_login_page(post_login)
+                attempt_report['post_login_human_verification_required'] = _post_login_observation_is_human_verification_page(post_login)
+                status['post_login_observation'] = post_login
+                write_runner_status(paths['status'], status)
+                if attempt_report['post_login_human_verification_required']:
+                    status['status'] = LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS
+                    status['intervention_report'] = _write_human_verification_intervention_report(dispatch, paths, post_login)
+                    write_runner_status(paths['status'], status)
+                    return status
+                if attempt_report['post_login_still_login_page']:
+                    attempt_report['retry_reason'] = 'post_login_still_on_login_page'
+                    if attempt < LOGIN_RUNNER_MAX_ATTEMPTS:
+                        write_runner_event(paths['event'], _event_payload(
+                            dispatch,
+                            phase='login',
+                            screen_class='login_page_after_submit',
+                            status='login_retry_scheduled',
+                            recommended_actions=['advance_runner'],
+                            risk='medium',
+                            extra={'login_attempts': login_attempts, 'post_login_observation': post_login},
+                        ))
+                        continue
+                    status['status'] = 'login_failed'
+                    break
                 break
-            break
     finally:
         password = ''
 
