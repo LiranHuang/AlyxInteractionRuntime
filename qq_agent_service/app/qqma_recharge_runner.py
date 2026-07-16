@@ -24,7 +24,6 @@ QQMA_VISIBLE_COMMANDS = (
     'continue_to_shop',
     'scroll_store',
     'return_to_shop',
-    'reveal_payment_authorize',
     'select_product',
     'select_product_variant',
     'switch_purchase_page',
@@ -34,23 +33,7 @@ QQMA_VISIBLE_COMMANDS = (
     'finalize_purchase_success',
     'abort_with_report',
 )
-ALLOWED_QQMA_COMMANDS = (
-    'dismiss_popup',
-    'retry_server_connect',
-    'coordinate_click',
-    'continue_to_shop',
-    'scroll_store',
-    'return_to_shop',
-    'reveal_payment_authorize',
-    'select_product',
-    'select_product_variant',
-    'switch_purchase_page',
-    'click_product_buy',
-    'confirm_payment',
-    'logout_account',
-    'finalize_purchase_success',
-    'abort_with_report',
-)
+ALLOWED_QQMA_COMMANDS = QQMA_VISIBLE_COMMANDS
 FORBIDDEN_QQMA_COMMANDS = (
     'confirm_steam_payment',
     'click_payment_confirm',
@@ -61,13 +44,12 @@ FORBIDDEN_QQMA_COMMANDS = (
 SAFE_ACTION_REQUIRED_COMMANDS = {
     'dismiss_popup',
     'retry_server_connect',
-    'coordinate_click',
 }
 RUNNER_OBSERVED_STORE_COMMANDS = {
+    'coordinate_click',
     'continue_to_shop',
     'scroll_store',
     'return_to_shop',
-    'reveal_payment_authorize',
     'select_product',
     'select_product_variant',
     'switch_purchase_page',
@@ -81,7 +63,6 @@ AGENT_DECISION_REQUIRED_COMMANDS = {
     'continue_to_shop',
     'scroll_store',
     'return_to_shop',
-    'reveal_payment_authorize',
     'select_product',
     'select_product_variant',
     'switch_purchase_page',
@@ -98,10 +79,8 @@ GEOMETRY_REQUIRED_COMMANDS = {
 }
 WHEEL_DELTA_REQUIRED_COMMANDS = {
     'scroll_store',
-    'reveal_payment_authorize',
 }
 PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS = {
-    'reveal_payment_authorize',
     'confirm_payment',
 }
 TARGET_REQUIRED_COMMANDS = {
@@ -111,6 +90,13 @@ TARGET_REQUIRED_COMMANDS = {
     'click_product_buy',
     'confirm_payment',
 }
+
+
+def _page_type_value(payload: dict[str, Any] | None, default: str = 'unknown') -> str:
+    if not isinstance(payload, dict):
+        return default
+    page_type = str(payload.get('page_type') or '').strip()
+    return page_type or default
 
 
 def _has_agent_geometry(decision: dict[str, Any]) -> bool:
@@ -135,8 +121,9 @@ def _append_agent_decision_contract_blockers(action: str, decision: dict[str, An
         wheel_delta = decision.get('wheel_delta')
         if not isinstance(wheel_delta, int) or int(wheel_delta) == 0:
             blockers.append(f'agent_decision.wheel_delta is required for {action}')
-    if action in PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS and str(decision.get('screen_id') or '') != 'payment_page':
-        blockers.append(f'{action} requires agent_decision.screen_id=payment_page')
+    decision_page_type = _page_type_value(decision, default='')
+    if action in PAYMENT_PAGE_SCREEN_REQUIRED_COMMANDS and decision_page_type != 'payment_page':
+        blockers.append(f'{action} requires agent_decision.page_type=payment_page')
 SUCCESS_EVIDENCE_REQUIRED_COMMANDS = {
     'finalize_purchase_success',
 }
@@ -151,7 +138,9 @@ def safe_task_id(task_id: str) -> str:
 
 def artifact_paths(task_id: str) -> dict[str, Path]:
     safe = safe_task_id(task_id)
+    task_root = RUN_ARTIFACT_ROOT / safe
     return {
+        'task_root': task_root,
         'dispatch': RUN_ARTIFACT_ROOT / f'{safe}_dispatch.json',
         'dispatch_override': RUN_ARTIFACT_ROOT / f'{safe}_dispatch_override.json',
         'schema': RUN_ARTIFACT_ROOT / f'{safe}_schema.json',
@@ -159,10 +148,15 @@ def artifact_paths(task_id: str) -> dict[str, Path]:
         'status': RUN_ARTIFACT_ROOT / f'{safe}_runner_status.json',
         'event': RUN_ARTIFACT_ROOT / f'{safe}_runner_event.json',
         'command': RUN_ARTIFACT_ROOT / f'{safe}_qqma_command.json',
+        'store_action_result': RUN_ARTIFACT_ROOT / f'{safe}_store_action_result.json',
         'command_history': RUN_ARTIFACT_ROOT / f'{safe}_command_history',
         'login_agent_review': RUN_ARTIFACT_ROOT / f'{safe}_login_agent_review.json',
-        'purchase_plan': RUN_ARTIFACT_ROOT / f'{safe}_purchase_plan.json',
+        'page_fact': RUN_ARTIFACT_ROOT / f'{safe}_page_fact.json',
+        'flow_state': RUN_ARTIFACT_ROOT / f'{safe}_flow_state.json',
+        'autonomous_state': RUN_ARTIFACT_ROOT / f'{safe}_autonomous_runner_state.json',
         'intervention_report': RUN_ARTIFACT_ROOT / f'{safe}_intervention_report.json',
+        'store_scans': task_root / 'store_scans',
+        'advance_runner_timing': RUN_ARTIFACT_ROOT / f'{safe}_advance_runner_timing.jsonl',
     }
 
 
@@ -177,7 +171,9 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'event_path': str(paths['event']),
         'qqma_recharge_tool': str(QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
         'command_history_dir': str(paths['command_history']),
-        'purchase_plan_path': str(paths['purchase_plan']),
+        'page_fact_path': str(paths['page_fact']),
+        'flow_state_path': str(paths['flow_state']),
+        'store_action_result_path': str(paths['store_action_result']),
         'intervention_report_path': str(paths['intervention_report']),
         'purchase_planner_script': str(QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'),
         'allowed_commands': list(QQMA_VISIBLE_COMMANDS),
@@ -188,8 +184,7 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
             'scroll_policy': {
                 'default_wheel_delta': -2400,
                 'wheel_delta_required_for': sorted(WHEEL_DELTA_REQUIRED_COMMANDS),
-                'payment_page_scrolling': 'runner_bounded_reveal_only',
-                'payment_authorize_reveal_wheel_delta': -360,
+                'payment_page_scrolling': 'runner_first_reveal_then_optional_qqma_bounded_followup_scroll',
                 'precise_scroll_override': 'agent_decision.precise_scroll=true',
         },
         'terminal_requirements': [
@@ -210,7 +205,7 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
             'purchase_success_evidence_required_for': sorted(SUCCESS_EVIDENCE_REQUIRED_COMMANDS),
             'qqma_visible_commands': list(QQMA_VISIBLE_COMMANDS),
             'runner_internal_commands': [],
-            'usage_boundary': 'Autonomous flow: QQMA should only use these tools after runner_event/intervention_report status=needs_qqma_intervention. QQMA intervention flow: QQMA may drive the order from advance_runner OCR/planner output but must not use self-vision or bypass the guarded tool contract.',
+            'usage_boundary': 'Autonomous flow: QQMA should only use these tools after runner_event/intervention_report status=needs_qqma_intervention. QQMA intervention flow: QQMA may drive the order from advance_runner fresh screenshot/page output, should directly read the fresh screenshot for page judgement and coordinate choice, and must not bypass the guarded tool contract.',
         },
     }
 

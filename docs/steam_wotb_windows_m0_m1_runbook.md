@@ -17,7 +17,7 @@ Run M0 directly:
 Capture the currently visible game page directly:
 
 ```bash
-'/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -Command '$env:PYTHONUTF8="1"; python scripts\steam_wotb_capture_sample.py --screen-id shop_page --window-title-keyword "Blitz" --note "current WOTB shop page after direct Windows launch"'
+'/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe' -NoProfile -Command '$env:PYTHONUTF8="1"; python scripts\steam_wotb_capture_sample.py --page-type shop_page --window-title-keyword "Blitz" --note "current WOTB shop page after direct Windows launch"'
 ```
 
 Use `PYTHONUTF8=1` for Windows console output. Without it, PowerShell may fail to print JSON containing non-GBK characters.
@@ -76,20 +76,20 @@ Do not continue to M1 if:
 Start Steam and WOTB manually. For each page, place the game window in a stable state, then run:
 
 ```powershell
-python scripts\steam_wotb_capture_sample.py --screen-id login_page --window-title-keyword "Tanks" --note "login page baseline"
-python scripts\steam_wotb_capture_sample.py --screen-id lobby_page --window-title-keyword "Tanks" --note "post-login lobby, test account only"
-python scripts\steam_wotb_capture_sample.py --screen-id shop_page --window-title-keyword "Tanks" --note "shop landing page"
-python scripts\steam_wotb_capture_sample.py --screen-id product_page --window-title-keyword "Tanks" --note "USD cash product page, no purchase"
-python scripts\steam_wotb_capture_sample.py --screen-id payment_page --window-title-keyword "Tanks" --note "payment page sample, no click"
-python scripts\steam_wotb_capture_sample.py --screen-id order_done --window-title-keyword "Tanks" --note "completed order sample if manually available"
+python scripts\steam_wotb_capture_sample.py --page-type login_page --window-title-keyword "Tanks" --note "login page baseline"
+python scripts\steam_wotb_capture_sample.py --page-type lobby_page --window-title-keyword "Tanks" --note "post-login lobby, test account only"
+python scripts\steam_wotb_capture_sample.py --page-type shop_page --window-title-keyword "Tanks" --note "shop landing page"
+python scripts\steam_wotb_capture_sample.py --page-type product_detail_page --window-title-keyword "Tanks" --note "USD cash product detail page"
+python scripts\steam_wotb_capture_sample.py --page-type payment_page --window-title-keyword "Tanks" --note "payment page sample, no click"
+python scripts\steam_wotb_capture_sample.py --page-type order_done --window-title-keyword "Tanks" --note "completed order sample if manually available"
 ```
 
-`--label` is accepted as an alias for `--screen-id`.
+`--label` is accepted as an alias for `--page-type`.
 
 If window-title matching fails, omit `--window-title-keyword` and capture fullscreen:
 
 ```powershell
-python scripts\steam_wotb_capture_sample.py --screen-id login_page --note "fullscreen fallback"
+python scripts\steam_wotb_capture_sample.py --page-type login_page --note "fullscreen fallback"
 ```
 
 ## Active Order-Flow Reference
@@ -108,7 +108,7 @@ Collect these files before recognizer implementation:
 - `artifacts/steam_wotb_samples/login_page_*.png`
 - `artifacts/steam_wotb_samples/lobby_page_*.png`
 - `artifacts/steam_wotb_samples/shop_page_*.png`
-- `artifacts/steam_wotb_samples/product_page_*.png`
+- `artifacts/steam_wotb_samples/product_detail_page_*.png`
 - `artifacts/steam_wotb_samples/payment_page_*.png`
 
 ## M1 Recognition Check
@@ -122,10 +122,10 @@ python scripts\steam_wotb_screen_recognizer.py artifacts\steam_wotb_samples\shop
 
 Expected:
 
-- `screen_id` matches the captured page label.
+- `page_type` matches the captured page label.
 - `confidence >= 0.5` for metadata/filename based recognition.
 - If OCR is installed, keyword anchors may raise confidence.
-- `product_page` samples must be USD/cash purchase products. Gold-only products are exclusion samples and cannot enter M2/M3 action planning.
+- `product_detail_page` samples must be USD/cash purchase products. Gold-only products are exclusion samples and cannot enter M2/M3 action planning.
 
 Then run the batch recognizer:
 

@@ -11,12 +11,13 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 
-FORBIDDEN_SCREEN_IDS = {"payment_page", "order_done"}
+FORBIDDEN_PAGE_TYPES = {"payment_page", "order_done"}
 FORBIDDEN_ACTION_TERMS = (
     "buy",
     "purchase",
@@ -32,6 +33,7 @@ FORBIDDEN_ACTION_TERMS = (
 LOGIN_ACTION_TERMS = ("login", "sign in", "signin", "登录", "登陆")
 GOLD_ONLY_TERMS = ("gold purchase", "金币购买", "金币", "gold")
 USD_TERMS = ("usd", "us$", "$", "dollar", "美元", "现金")
+POPUP_DISMISS_ACTION_TERMS = ("dismiss_popup", "close_popup", "close_x", "close_news_popup")
 
 
 @dataclass
@@ -42,7 +44,7 @@ class ActionPlan:
     cell_id: str | None
     relative_center: list[int] | None
     absolute_point: list[int] | None
-    screen_id: str
+    page_type: str
     blockers: list[str] = field(default_factory=list)
     planned_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -77,7 +79,7 @@ def find_cell(grid: dict, cell_id: str) -> dict | None:
 def joined_metadata_text(metadata: dict, action: str) -> str:
     fields = [
         action,
-        metadata.get("screen_id"),
+        metadata.get("page_type"),
         metadata.get("note"),
         metadata.get("product_name"),
         metadata.get("price_text"),
@@ -89,7 +91,7 @@ def joined_metadata_text(metadata: dict, action: str) -> str:
 def joined_action_screen_text(metadata: dict, action: str) -> str:
     fields = [
         action,
-        metadata.get("screen_id"),
+        metadata.get("page_type"),
     ]
     return " ".join(str(field) for field in fields if field is not None).lower()
 
@@ -98,22 +100,30 @@ def has_any(text: str, terms: tuple[str, ...]) -> bool:
     return any(term in text for term in terms)
 
 
+def is_popup_dismiss_action(action: str) -> bool:
+    return has_any(str(action or "").lower(), POPUP_DISMISS_ACTION_TERMS)
+
+
 def validate_plan(action: str, metadata: dict, allow_login_clicks: bool = False) -> list[str]:
     blockers: list[str] = []
-    screen_id = str(metadata.get("screen_id") or "unknown")
+    page_type = str(metadata.get("page_type") or "unknown")
     text = joined_metadata_text(metadata, action)
     action_screen_text = joined_action_screen_text(metadata, action)
+    dismiss_popup = is_popup_dismiss_action(action)
+    payment_surface = page_type == "payment_page"
+    login_surface = page_type == "login_page"
+    product_surface = page_type == "product_detail_page"
 
-    if screen_id in FORBIDDEN_SCREEN_IDS:
-        blockers.append(f"screen is forbidden for action planning: {screen_id}")
-    if not allow_login_clicks and (screen_id == "login_page" or has_any(action_screen_text, LOGIN_ACTION_TERMS)):
+    if page_type in FORBIDDEN_PAGE_TYPES or payment_surface:
+        blockers.append(f"screen is forbidden for action planning: {page_type}")
+    if not allow_login_clicks and (login_surface or has_any(action_screen_text, LOGIN_ACTION_TERMS)):
         blockers.append("login action requires --allow-login-clicks")
     if has_any(text, FORBIDDEN_ACTION_TERMS):
         blockers.append("action text contains purchase/payment term")
     if has_any(text, GOLD_ONLY_TERMS) and not has_any(text, USD_TERMS):
         blockers.append("gold-only product action is forbidden")
-    if screen_id == "product_page" and not has_any(text, USD_TERMS):
-        blockers.append("product_page action requires USD/cash anchor")
+    if (page_type == "product_detail_page" or product_surface) and not dismiss_popup and not has_any(text, USD_TERMS):
+        blockers.append("product_detail_page action requires USD/cash anchor")
     return blockers
 
 
@@ -133,8 +143,10 @@ def execute_click(point: list[int]) -> None:
     import win32con
 
     win32api.SetCursorPos((int(point[0]), int(point[1])))
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, int(point[0]), int(point[1]), 0, 0)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, int(point[0]), int(point[1]), 0, 0)
+    time.sleep(0.08)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.05)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
 def focus_window(title: str | None) -> None:
@@ -218,7 +230,7 @@ def build_plan(
         cell_id=cell_id,
         relative_center=relative_center,
         absolute_point=point,
-        screen_id=str(metadata.get("screen_id") or "unknown"),
+        page_type=str(metadata.get("page_type") or "unknown"),
         blockers=blockers,
     )
 

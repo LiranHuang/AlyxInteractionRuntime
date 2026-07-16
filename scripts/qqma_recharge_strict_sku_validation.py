@@ -2,9 +2,9 @@
 """Strict SKU validation runner for QQMA WOTB recharge flow.
 
 This runner owns validation orchestration only. It starts the autonomous
-login/bootstrap runner and submits the single QQMA runner-monitor session in
-parallel; validation credentials are encrypted before being written to the
-temporary dispatch artifact.
+login/bootstrap runner and waits for the runner terminal report; validation
+credentials are encrypted before being written to the temporary dispatch
+artifact.
 """
 from __future__ import annotations
 
@@ -23,7 +23,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from qq_agent_service.app import arsenal_catalog, arsenal_orders  # noqa: E402
-from qq_agent_service.app import qqma_recharge_dispatcher, qqma_recharge_runner_launcher  # noqa: E402
+from qq_agent_service.app import qqma_recharge_dispatcher, qqma_recharge_queue  # noqa: E402
+from qq_agent_service.app import qqma_recharge_runner_launcher  # noqa: E402
 from qq_agent_service.app.qqma_recharge_runner import artifact_paths, build_runner_control_contract  # noqa: E402
 
 STORE_RUNNER_PATH = REPO_ROOT / "scripts" / "steam_wotb_store_page_runner.py"
@@ -36,8 +37,7 @@ STRICT_CATEGORY_PASSES = 2
 QQMA_LOOP_MAX_WAIT_SECONDS = 1800
 STRICT_STEPS = (
     "start_autonomous_login_runner",
-    "submit_qqma_runner_loop",
-    "qqma_tool_loop_terminal",
+    "runner_terminal",
 )
 TERMINAL_REPORT_STATUSES = {
     "purchase_completed",
@@ -190,6 +190,7 @@ class StrictSkuValidator:
         dispatch = {
             "source_order_id": order_id,
             "task_id": task_id,
+            "recharge_flow_mode": qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW,
             "user_id": str(self.operator_user_id),
             "operator_user_id": self.operator_user_id,
             "account_label": "ASIA / validation",
@@ -255,11 +256,6 @@ class StrictSkuValidator:
             candidates.extend(str(item or "").strip() for item in raw_candidates)
         candidates.append(str(product.get("ingame_shop_category_hint") or "").strip())
         candidates.append(str(product.get("category") or "").strip())
-        name = str(product.get("name") or "")
-        if "集装箱" in name or "container" in name.lower():
-            candidates.append("container")
-        if "金币" in name:
-            candidates.append("gold")
         unique: list[str] = []
         seen: set[str] = set()
         for category in candidates:
@@ -271,7 +267,8 @@ class StrictSkuValidator:
             unique.append(category)
         return unique or ["discount"]
 
-    def submit_qqma_runner_loop(self, dispatch: dict[str, Any], steps: list[dict[str, Any]]) -> str:
+    def start_runner_and_wait_terminal(self, dispatch: dict[str, Any], steps: list[dict[str, Any]]) -> str:
+        dispatch["recharge_flow_mode"] = qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
         runner_started_at = time.monotonic()
         runner_info = qqma_recharge_runner_launcher.start_autonomous_login_runner(
             dispatch,
@@ -281,55 +278,52 @@ class StrictSkuValidator:
             "name": "start_autonomous_login_runner",
             "duration_seconds": round(time.monotonic() - runner_started_at, 1),
             "status": "started" if runner_info.get("started") else "start_failed",
-            "screen_id": "",
+            "page_type": "",
             "screenshot": "",
             "runner": runner_info,
         })
         if not runner_info.get("started"):
             return "autonomous_login_runner_start_failed"
-
-        submit_started = time.monotonic()
-        submission = qqma_recharge_dispatcher.submit_recharge_dispatch(
+        session_submit_started_at = time.monotonic()
+        session_info = qqma_recharge_dispatcher.submit_recharge_dispatch(
             dispatch,
-            operator_user_id=self.operator_user_id,
+            operator_user_id=str(self.operator_user_id or ""),
             runner_info=runner_info,
         )
         steps.append({
-            "name": "submit_qqma_runner_loop",
-            "duration_seconds": round(time.monotonic() - submit_started, 1),
-            "status": "submitted" if submission.get("submitted") else "submit_failed",
-            "screen_id": "",
+            "name": "submit_qqma_main_control_session",
+            "duration_seconds": round(time.monotonic() - session_submit_started_at, 1),
+            "status": "submitted" if session_info.get("submitted") else "submit_failed",
+            "page_type": "",
             "screenshot": "",
-            "submission": submission,
+            "session": session_info,
         })
-        if not submission.get("submitted"):
-            return "qqma_tool_loop_submit_failed"
-        return self.wait_for_qqma_tool_loop(dispatch, steps)
+        return self.wait_for_runner_terminal(dispatch, steps)
 
-    def wait_for_qqma_tool_loop(self, dispatch: dict[str, Any], steps: list[dict[str, Any]]) -> str:
+    def wait_for_runner_terminal(self, dispatch: dict[str, Any], steps: list[dict[str, Any]]) -> str:
         started = time.monotonic()
         while time.monotonic() - started < self.qqma_loop_max_wait_seconds:
             terminal_status = terminal_report_status(dispatch)
             if terminal_status:
                 steps.append({
-                    "name": "qqma_tool_loop_terminal",
+                    "name": "runner_terminal",
                     "duration_seconds": round(time.monotonic() - started, 1),
                     "status": terminal_status,
-                    "screen_id": "",
+                    "page_type": "",
                     "screenshot": "",
                     "suggested_next_tools": [],
                 })
                 return terminal_status
             time.sleep(5)
         steps.append({
-            "name": "qqma_tool_loop_incomplete",
+            "name": "runner_terminal_incomplete",
             "duration_seconds": round(time.monotonic() - started, 1),
             "status": "timeout_without_terminal_report",
-            "screen_id": "",
+            "page_type": "",
             "screenshot": "",
             "suggested_next_tools": ["advance_runner"],
         })
-        return "qqma_tool_loop_incomplete"
+        return "runner_terminal_incomplete"
 
     def append_report(self, record: dict[str, Any]) -> None:
         if self.report_path.exists():
@@ -357,8 +351,8 @@ class StrictSkuValidator:
         status = "unknown"
         error = ""
         try:
-            loop_status = self.submit_qqma_runner_loop(dispatch, steps)
-            status = f"qqma_tool_loop_terminal:{loop_status}" if loop_status in TERMINAL_REPORT_STATUSES else (loop_status or "qqma_tool_loop_incomplete")
+            loop_status = self.start_runner_and_wait_terminal(dispatch, steps)
+            status = f"runner_terminal:{loop_status}" if loop_status in TERMINAL_REPORT_STATUSES else (loop_status or "runner_terminal_incomplete")
         except Exception as exc:
             status = "runner_exception"
             error = str(exc)

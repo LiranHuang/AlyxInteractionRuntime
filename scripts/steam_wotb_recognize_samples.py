@@ -52,7 +52,7 @@ def recognize_sample(script_path: Path, sample: Path) -> dict:
     except json.JSONDecodeError:
         observation = {
             "state": "M1_RECOGNIZE",
-            "screen_id": "unknown",
+            "page_type": "unknown",
             "confidence": 0.0,
             "anchors": [],
             "screenshot_ref": str(sample) if sample.suffix.lower() != ".json" else None,
@@ -68,7 +68,7 @@ def recognize_sample(script_path: Path, sample: Path) -> dict:
 def build_summary(samples_dir: Path) -> dict:
     recognizer = Path(__file__).with_name("steam_wotb_screen_recognizer.py")
     observations = [recognize_sample(recognizer, sample) for sample in sample_paths(samples_dir)]
-    recognized = [item for item in observations if str(item.get("screen_id") or "unknown") != "unknown" and float(item.get("confidence") or 0) >= 0.5]
+    recognized = [item for item in observations if str(item.get("page_type") or "unknown") != "unknown" and float(item.get("confidence") or 0) >= 0.5]
     unknown = [item for item in observations if item not in recognized]
     return {
         "ok": bool(observations) and not unknown,

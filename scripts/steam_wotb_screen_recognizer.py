@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""M1 offline screen recognizer for Steam WOTB samples.
+"""M1 offline page recognizer for Steam WOTB samples.
 
 The recognizer reads a screenshot or capture metadata and returns a structured
-ScreenObservation. It never controls the mouse, keyboard, game, Steam, or
+PageObservation. It never controls the mouse, keyboard, game, Steam, or
 payment page.
 """
 
@@ -22,12 +22,23 @@ SCREEN_KEYWORDS = {
     "lobby_page": ("battle", "garage", "play", "车辆", "车库", "战斗", "大厅"),
     "profile_page": ("profile", "player profile", "资料", "军团资料", "联赛历史", "场均经验", "精准度", "战斗嘉奖", "平均伤害", "拥有王牌勋章", "更改头像", "更改名称"),
     "training_room_page": ("training room", "训练房", "训练室", "队伍 a", "队伍 b", "队伍A", "队伍B", "随机地图", "战斗类型", "邀请至房间"),
-    "shop_page": ("shop", "store", "offers", "bundle", "商店", "商城", "礼包", "当红爆款"),
-    "product_detail_page": ("可能包含", "保底奖励", "每个", "集装箱", "售罄", "打开"),
-    "product_popup": ("special offer", "limited offer", "bundle offer", "限时优惠", "特惠", "礼包详情", "立即购买"),
+    "shop_page": ("当红爆款", "优惠", "单人优惠", "资源", "坦克", "金币", "高级账号", "集装箱", "涂装"),
+    "product_detail_page": ("可能包含", "保底奖励", "每个", "集装箱", "售罄", "打开", "buy", "purchase", "price", "usd", "us$", "$", "dollar", "购买", "商品", "价格", "美元", "现金", "special offer", "limited offer", "bundle offer", "限时优惠", "特惠", "礼包详情", "立即购买"),
     "news_popup": ("news", "announcement", "公告", "新闻", "活动公告", "更新公告"),
-    "task_popup": ("mission", "missions", "task", "tasks", "任务", "每日任务", "战斗任务"),
-    "product_page": ("buy", "purchase", "price", "usd", "us$", "$", "dollar", "购买", "商品", "价格", "美元", "现金"),
+    "task_popup": (
+        "mission",
+        "missions",
+        "task",
+        "tasks",
+        "任务",
+        "每日任务",
+        "战斗任务",
+        "congrats",
+        "congratulations",
+        "恭喜",
+        "确认",
+        "为了庆祝",
+    ),
     "payment_page": ("payment", "checkout", "steam wallet", "authorize", "付款", "支付", "订单"),
     "order_done": ("complete", "success", "thank", "receipt", "完成", "成功", "收据", "到账"),
 }
@@ -47,9 +58,9 @@ def has_gold_purchase_anchor(text: str) -> bool:
 
 
 @dataclass
-class ScreenObservation:
+class PageObservation:
     state: str
-    screen_id: str
+    page_type: str
     confidence: float
     anchors: list[str] = field(default_factory=list)
     screenshot_ref: str | None = None
@@ -102,39 +113,47 @@ def classify_text(text: str) -> tuple[str, float, list[str]]:
     if has_gold_purchase_anchor(normalized) and not has_usd_anchor(normalized):
         return "unknown", 0.0, ["excluded:gold_purchase"]
 
-    best_screen = "unknown"
+    best_page_type = "unknown"
     best_hits: list[str] = []
 
-    for screen_id, keywords in SCREEN_KEYWORDS.items():
+    for page_type, keywords in SCREEN_KEYWORDS.items():
         hits = [
             keyword
             for keyword in keywords
             if keyword.lower() in normalized or re.sub(r"\s+", "", keyword.lower()) in compact
         ]
         if len(hits) > len(best_hits):
-            best_screen = screen_id
+            best_page_type = page_type
             best_hits = hits
 
     if not best_hits:
         return "unknown", 0.0, []
 
     confidence = min(0.85, 0.35 + len(best_hits) * 0.12)
-    if best_screen == "shop_page" and "当红爆款" in best_hits:
+    if best_page_type == "shop_page" and "当红爆款" in best_hits:
         confidence = max(confidence, 0.55)
-    return best_screen, confidence, best_hits
+    return best_page_type, confidence, best_hits
 
 
 def classify_from_filename(path: Path) -> tuple[str, float, list[str]]:
     name = path.name.lower()
-    for screen_id in SCREEN_KEYWORDS:
-        if re.search(rf"(^|[_-]){re.escape(screen_id)}([_-]|$)", name):
-            return screen_id, 0.6, [f"filename:{screen_id}"]
+    for page_type in SCREEN_KEYWORDS:
+        if re.search(rf"(^|[_-]){re.escape(page_type)}([_-]|$)", name):
+            return page_type, 0.6, [f"filename:{page_type}"]
     return "unknown", 0.0, []
 
 
+def page_type_value(metadata: dict | None, default: str = "unknown") -> str:
+    if not isinstance(metadata, dict):
+        return default
+    page_type = str(metadata.get("page_type") or "").strip()
+    return page_type or default
+
+
 def metadata_search_text(metadata: dict) -> str:
+    page_type = page_type_value(metadata)
     fields = [
-        metadata.get("screen_id"),
+        page_type,
         metadata.get("note"),
         metadata.get("product_name"),
         metadata.get("price_text"),
@@ -145,28 +164,28 @@ def metadata_search_text(metadata: dict) -> str:
 
 
 def classify_from_metadata(metadata: dict) -> tuple[str, float, list[str]]:
-    screen_id = str(metadata.get("screen_id") or "unknown")
-    if screen_id == "unknown":
+    page_type = page_type_value(metadata)
+    if page_type == "unknown":
         return "unknown", 0.1, ["metadata:unknown"]
-    if screen_id == "product_page":
+    if page_type == "product_detail_page":
         text = metadata_search_text(metadata)
         if has_gold_purchase_anchor(text) and not has_usd_anchor(text):
             return "unknown", 0.0, ["excluded:gold_purchase"]
         if not has_usd_anchor(text):
             return "unknown", 0.0, ["missing:usd_product_anchor"]
-    return screen_id, 0.75, [f"metadata:{screen_id}"]
+    return page_type, 0.75, [f"metadata:{page_type}"]
 
 
-def recognize(path: Path) -> ScreenObservation:
+def recognize(path: Path) -> PageObservation:
     metadata = sibling_metadata(path)
     text, blockers = extract_text_with_optional_ocr(path)
 
     if text.strip():
-        screen_id, confidence, anchors = classify_text(text)
-        if screen_id != "unknown":
-            return ScreenObservation(
+        page_type, confidence, anchors = classify_text(text)
+        if page_type != "unknown":
+            return PageObservation(
                 state="M1_RECOGNIZE",
-                screen_id=screen_id,
+                page_type=page_type,
                 confidence=confidence,
                 anchors=anchors,
                 screenshot_ref=str(path) if path.suffix.lower() != ".json" else metadata.get("image_path"),
@@ -176,10 +195,10 @@ def recognize(path: Path) -> ScreenObservation:
             )
 
     if metadata:
-        screen_id, confidence, anchors = classify_from_metadata(metadata)
-        return ScreenObservation(
+        page_type, confidence, anchors = classify_from_metadata(metadata)
+        return PageObservation(
             state="M1_RECOGNIZE",
-            screen_id=screen_id,
+            page_type=page_type,
             confidence=confidence,
             anchors=anchors,
             screenshot_ref=metadata.get("image_path") or (str(path) if path.suffix.lower() != ".json" else None),
@@ -188,10 +207,10 @@ def recognize(path: Path) -> ScreenObservation:
             blockers=blockers,
         )
 
-    screen_id, confidence, anchors = classify_from_filename(path)
-    return ScreenObservation(
+    page_type, confidence, anchors = classify_from_filename(path)
+    return PageObservation(
         state="M1_RECOGNIZE",
-        screen_id=screen_id,
+        page_type=page_type,
         confidence=confidence,
         anchors=anchors,
         screenshot_ref=str(path) if path.suffix.lower() != ".json" else None,
@@ -220,7 +239,7 @@ def main() -> int:
         output_path.write_text(text + "\n", encoding="utf-8")
 
     print(text)
-    return 0 if observation.screen_id != "unknown" and observation.confidence >= 0.5 else 2
+    return 0 if observation.page_type != "unknown" and observation.confidence >= 0.5 else 2
 
 
 if __name__ == "__main__":

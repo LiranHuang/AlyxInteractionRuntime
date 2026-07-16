@@ -84,15 +84,15 @@ $samples = @(
   @("login_page", "WOTB login page"),
   @("lobby_page", "post-login lobby with test account only"),
   @("shop_page", "shop landing page"),
-  @("product_page", "USD cash product page, no purchase"),
+  @("product_detail_page", "USD cash product detail page"),
   @("payment_page", "payment page before final click, no payment")
 )
 
 foreach ($sample in $samples) {
-  $screenId = $sample[0]
+  $pageType = $sample[0]
   $note = $sample[1]
-  Read-Host "Prepare screen [$screenId] - $note - then press Enter"
-  python scripts\steam_wotb_capture_sample.py --screen-id $screenId --window-title-keyword "Tanks" --note $note
+  Read-Host "Prepare screen [$pageType] - $note - then press Enter"
+  python scripts\steam_wotb_capture_sample.py --page-type $pageType --window-title-keyword "Tanks" --note $note
 }
 
 Write-Host "Batch recognition check"

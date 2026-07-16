@@ -4,14 +4,18 @@
 
 ## 总原则
 
-- 页面 `screen_id`、弹窗、登录、商店分类和滚动等初步判断优先由 runner 本地视觉/OCR 完成。
-- 正式订单和严格验证单的唯一入口：创建 dispatch 后同时启动 runner 自主登录/入店 bootstrap，并提交一个 QQMA runner-monitor 会话；不得由 runner 完成后再 handoff，也不得由 QQMA 自己调用登录工具。
-- QQMA 会话第一步只观察 runner 状态/截图；启动游戏、登录账号、处理登录后弹窗、入店和目标类别 bootstrap 由并行 runner 自主执行；之后 QQMA 在同一会话里按 `suggested_next_tools` 继续监控推进。
+- 页面 `page_type`、弹窗、登录、商店分类和滚动等初步判断优先由 runner 本地视觉/OCR 完成。
+- 正式订单和严格验证单的唯一入口：创建 dispatch 后只启动 runner 自主完整代充链路；订单入口不再自动提交 QQMA runner-monitor 会话。
+- 启动游戏、登录账号、处理登录后弹窗、入店、目标类别 bootstrap、商品搜索、详情页变体、Steam reveal/skip-click、logout 和终态报告都由 runner 自主执行；若后续需要人工/QQMA介入，必须基于 runner 已落下的 artifacts 明确触发。
 - 非商店宏页面由 runner local-first 决策和执行点位：`lobby_page/profile_page -> continue_to_shop` 必须使用 runner 识别的右上绿色购物车锚点，不接受 QQMA 自由坐标；弹窗、支付页 reveal、登出返回同理优先使用 runner 安全宏动作。
 - 商店页和推送商品的商品识别/商品选择由 QQMA 基于当前截图负责；runner 只执行 QQMA 给出的点位，并在详情页/Steam 页后验商品和价格。
 - 当前截图中出现同标题/同关键词的多个商品卡时，必须优先选择带目标 USD 价格的商品卡；工具层拒绝同标题 USD 卡已可见时选择无 USD/非 USD 卡。
 - QQMA 在商店页/推送商品页只做商品可见性和点位判断；商品详情页只允许 QQMA 对底部数量+USD 变体按钮给点位；类别切换、页面下滑、Steam reveal、skip-click 和登出都属于 runner local-first 宏链路。
-- runner 无法识别页面、无法安全选择下一步宏动作、或关键价格/按钮信号不一致时，工具结果返回给同一个 QQMA 会话处理，不得重新提交新的 QQMA prompt。
+- `product_popup` 和 `product_detail_page` 的视觉差异不能单独作为业务分流依据；主路径必须结合是否已经执行过 `continue_to_shop` 以及订单是否属于“推送”商品做强制归一：
+  - 推送商品：一律按 `product_detail_page` 处理。
+  - 非推送商品且尚未执行 `continue_to_shop`：若当前图被识别成 `product_detail_page`，仍按 `product_popup` 处理。
+  - 非推送商品且已经执行过 `continue_to_shop`：`product_popup/product_detail_page` 一律按 `product_detail_page` 处理。
+- runner 无法识别页面、无法安全选择下一步宏动作、或关键价格/按钮信号不一致时，先保留 runner 证据产物；若需要 QQMA介入，应基于该次 runner 产物显式触发，不得默认存在一个订单启动时就常驻的 QQMA 会话。
 - 每个宏动作后必须有最新截图再决定下一步；如果工具结果已经返回 `post_action_capture/current_screen_summary`，同一 QQMA 会话应直接消费该截图和 `suggested_next_tools`，不得为了刷新截图额外调用只读 observe。
 - 每个判断步骤只能使用该步骤自己的候选页面集合，不能用全局页面集合混判；中间加载态必须独立成步骤：先判断是否为 `loading_page`，为是则只允许等待/观察，为否则才进入下一步弹窗判断。不得把 `loading_page` 作为“是否为商店页”的候选项。
 - Steam 授权页是高风险边界：必须看到目标商品、订单目标、USD 价格和最终“授权/购买”按钮，才能进入确认动作。
@@ -19,8 +23,8 @@
 
 ## 1. 启动与登录
 
-1. 订单确认后，QQA 创建 dispatch，同时启动 runner 自主登录/入店 bootstrap，并提交唯一 QQMA 监控会话。
-2. QQMA 第一条动作只允许观察/监控 runner 状态，不允许调用登录工具或启动第二条登录路径。
+1. 订单确认后，QQA 创建 dispatch，并立即启动 runner 自主完整代充链路。
+2. 订单入口不自动提交 QQMA 监控会话，也不允许并行启动第二条登录/代充路径。
 3. runner 自主启动游戏。
 4. 判断是否为登录页面。
    - 是：进入登录页分支。
@@ -45,10 +49,10 @@
 ## 3. 推送商品路径
 
 1. 判断订单购买是否为推送商品。
-   - 是：QQMA 基于当前截图识别推送商品位；若目标推送商品可见，提供商品名和点击点给 runner 执行。
+   - 是：QQMA 基于当前截图识别推送商品位；若目标推送商品可见，提供商品名和点击点给 runner 执行；点击后后续页面一律按 `product_detail_page` 链路处理，不再按 `product_popup` 分流。
    - 否：点击右上角商店按钮，进入普通商品路径。
 2. 判断是否有目标推送商品。
-   - 是：点击购买按钮，进入 Steam 授权页面路径。
+   - 是：点击目标推送商品，进入商品详情 / 商品确认路径。
    - 否：点击“下一个”切换商品，回到“是否有目标推送商品”。
 
 ## 4. 普通商品路径
@@ -71,34 +75,43 @@
    - 高级账号
    - 集装箱
 5. 按轮次搜索 `shop_category_candidates`。
-   - 第一轮：按候选类别顺序逐个点击类别栏并搜索，每个类别最多下滑 2 次。
-   - 第二轮：再回到第一个候选类别，按同样顺序逐个搜索，每个类别最多下滑 2 次。
+   - 按候选类别顺序逐个点击类别栏并搜索。
+   - 进入某个候选类别后，只要当前页面还没有出现其他栏目标题，就继续在该类别内向下滑动。
+   - 只有当当前页面已经出现其他栏目标题时，才允许把当前候选类别视为已扫尽，并切到下一个候选类别。
 6. 判断当前候选类别页面是否有目标商品字段。
    - 是：QQMA 基于当前截图给出目标商品名和点击点；runner 执行点击，进入商品详情/商品确认路径。
-   - 否：判断当前候选类别是否已完成两轮搜索。
+   - 否：判断当前页面是否已经出现其他栏目标题。
 7. 每个候选类别搜索规则：
    - 每轮先判断当前页面是否有目标商品字段。
-   - 未找到则往下滑动页面。
-   - 每轮最多下滑 2 次。
-   - 每次进入某个候选类别的新一轮时，必须重新点击该候选类别栏，回到该类别起点。
-   - 工具层强制执行该状态机：QQMA 不直接调用 `scroll_store/continue_to_shop`；同一候选类别本轮第 3 次下滑由 `advance_runner` 内部拒绝并切换候选类别或停在人工/QQMA可见性判断。
-8. 当前候选类别两轮仍未找到：
-   - 若全部候选类别两轮都未找到，人工介入；严格验证模式下记录 `live_store_not_found` 并执行完整登出。
+   - 未找到且当前页面还没有出现其他栏目标题，则继续往下滑动页面，不设固定滑动上限。
+   - 当前页面一旦出现其他栏目标题，才允许结束当前候选类别搜索并切换下一个候选类别。
+   - 工具层强制执行该状态机：QQMA 不直接调用 `scroll_store/continue_to_shop`；只要当前页面还没有出现其他栏目标题，就不得提前切到 fallback 栏目，也不得提前 `abort_with_report`。
+8. 当前候选类别仍未找到：
+   - 若全部候选类别都按“出现其他栏目标题才允许结束当前类别”的规则扫描后仍未找到，人工介入；严格验证模式下记录 `live_store_not_found` 并执行完整登出。
 
 ## 4.1 QQMA 工具状态机硬门禁
 
-1. QQMA 从订单启动时进入同一个 runner-monitor 会话，但默认只监控 runner 状态。
-2. runner 是主执行者：启动/登录、弹窗、入店、切栏目、滚动、商品 OCR/本地视觉选择、详情页变体、Steam reveal/skip-click、logout、终态报告都由 runner 自主推进。
-3. 只有 runner 明确写出 `needs_qqma_intervention` 时，QQMA 才按 intervention report 的 `recommended_actions/allowed_commands` 使用完整工具面介入。
+1. runner 是唯一默认主执行者：启动/登录、弹窗、入店、切栏目、滚动、商品 OCR/本地视觉选择、详情页变体、Steam reveal/skip-click、logout、终态报告都由 runner 自主推进。
+2. 订单启动时不自动创建 QQMA runner-monitor 会话。
+3. 只有明确需要后续人工/QQMA介入时，才允许基于 runner artifacts 单次触发工具面处理瓶颈。
 4. intervention 里的 QQMA 操作必须基于当前截图和工具契约；常规搜索不可退回为每张截图一轮 QQMA prompt，也不可用 QQMA 取代 runner 的正常本地 OCR/视觉链路。
-5. 正式订单和严格验证链路仍只提交一个 QQMA runner-monitor 会话；不得拆成多轮 product-selection prompt。
+5. 正式订单和严格验证链路默认不自动提交 QQMA 会话；不得保留旧的“订单启动即并行常驻监控”路径。
 
 ## 5. 商品详情 / 商品确认路径
 
-1. 判断目标商品是否为系列商品。
+进入本路径前，先执行详情面业务归一：
+
+1. 判断订单是否为推送商品。
+   - 是：当前页面按 `product_detail_page` 处理。
+   - 否：进入下一步。
+2. 判断当前 dispatch 是否已经执行过 `continue_to_shop`。
+   - 是：当前页面按 `product_detail_page` 处理。
+   - 否：如果当前图被识别成 `product_detail_page`，仍按 `product_popup` 处理；若被识别成 `product_popup`，保持 `product_popup`。
+
+3. 判断目标商品是否为系列商品。
    - 是：判断当前页面是否有商品规格 `x1 / x3 / x5 / x10 / x20 ...`。
    - 否：判断目标价格和识别价格是否一致。
-2. 判断购买价格和识别价格是否一致。
+4. 判断购买价格和识别价格是否一致。
    - 是：点击购买按钮，进入 Steam 授权页面路径。
    - 否：退出商品详情页，回到普通商品路径。
 
@@ -165,7 +178,6 @@
 | `lobby_page` | 车库/大厅背景；战斗按钮；右侧商店入口或推送商品栏 | 战斗；车库；大厅 | 登录输入框；Steam checkout 工具栏；商店分类栏 | `advance_runner` |
 | `profile_page` | 玩家档案页头；橙/白玩家数据区；左上返回按钮 | 玩家档案；更改头像；更改名称；战斗嘉奖；平均伤害 | 商店分类栏；Steam checkout 工具栏 | `advance_runner` |
 | `shop_page` | 左侧竖排 8 类分类栏；商店页头/标签；商品卡网格和 USD 价格 | 当红爆款；优惠；资源；坦克；金币；高级账号；集装箱 | Steam checkout 工具栏；登录输入框 | `select_product` / `advance_runner` |
-| `product_page` | 商店商品列表；商品卡标题；USD 价格动作区 | 购买；商品；价格；USD；US$；$ | 无 USD 的金币购买页；Steam checkout 工具栏 | `select_product` / `advance_runner` |
 | `product_detail_page` | 深色商品详情面板；目标标题/数量；绿色购买按钮或 `xN` 价格/规格按钮 | 可能包含；保底奖励；每个；集装箱；x1；x5；x10；x20 | Steam checkout 工具栏；登录输入框 | `select_product_variant` / `advance_runner` |
 | `payment_page` | Steam 浏览器工具栏；Steam checkout 面板；目标商品；USD 价格；绿色授权/购买按钮 | Steam；授权；购买；支付；订单；USD；US$；$ | 游戏内绿色购买/打开按钮；商店分类栏 | `advance_runner` |
 | `human_verification_page` | 验证码/人机验证挑战；验证提示；自动化阻断状态 | 验证码；人机验证；verification；captcha | 普通登录输入框；Steam checkout 工具栏 | `advance_runner` |
@@ -179,3 +191,4 @@
 4. 登录页优先于低置信窗口兜底：看到登录输入框、绿色登录按钮、底部服务器字段时必须识别为 `login_page`，不得落到 `lobby_page`。
 5. 商品页必须区分 USD 购买和金币/资源内部购买；没有 USD 锚点时不得进入真钱购买链路。
 6. 页面类型识别先尝试 runner 本地视觉/OCR；商店页/推送商品的商品卡选择由 QQMA 图片识别负责，runner 本地 OCR 只能作为观察材料，不得自动补 select_product 点位。
+7. `product_popup` / `product_detail_page` 允许视觉误判，但不允许业务分流漂移：必须按“推送优先、`continue_to_shop` 前后次之”的强制归一合同执行，不得仅凭当前一张图的视觉直觉改回旧分支。

@@ -14,7 +14,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 SHOP_COLUMNS = (
@@ -55,6 +55,13 @@ UNICODE_ROMAN_MAP = str.maketrans({
 })
 
 
+def page_type_value(metadata: dict[str, Any] | None, default: str = 'unknown') -> str:
+    if not isinstance(metadata, dict):
+        return default
+    page_type = str(metadata.get('page_type') or '').strip()
+    return page_type or default
+
+
 @dataclass
 class ProductCandidate:
     product_name: str
@@ -71,12 +78,13 @@ class ProductCandidate:
     inferred_target_variant: str | None = None
     variant_family_reason: str | None = None
     title_anchor_signal: bool = False
+    record_source: str | None = None
 
 
 @dataclass
 class PurchasePlan:
     ok: bool
-    screen_id: str
+    page_type: str
     next_command: str
     reason: str
     candidates: list[ProductCandidate] = field(default_factory=list)
@@ -84,6 +92,16 @@ class PurchasePlan:
     blockers: list[str] = field(default_factory=list)
     payment_gate_policy: str = 'qqma_verified_confirm_payment_required'
     planned_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+@dataclass(frozen=True)
+class VariantFamilyDefinition:
+    family: str
+    target_resolver: Callable[[str], str | None]
+    required_keywords: tuple[str, ...]
+    marker_total: str | None
+    reason_template: str
+    record_matcher: Callable[[dict[str, Any], str | None], bool] | None = None
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -153,6 +171,21 @@ def lucky_variant_from_text(value: object) -> str | None:
         if f'幸运{rank}级' in text:
             return f'幸运{rank}级'
     return None
+
+
+def target_variant_quantity(value: object) -> int | None:
+    text = str(value or '').strip()
+    match = re.search(r'(?:x|X|×|乘|[*])\s*(\d{1,3})(?!\d)', text)
+    if not match:
+        return None
+    quantity = int(match.group(1))
+    return quantity if quantity > 0 else None
+
+
+def quantity_series_base_name(value: object) -> str:
+    text = str(value or '').strip()
+    text = re.sub(r'(?:x|X|×|乘|[*])\s*\d{1,3}(?!\d).*$', '', text).strip()
+    return normalize_product_text(text)
 
 
 def product_name_matches(target_name: str, observed_name: str) -> bool:
@@ -228,7 +261,7 @@ def pass_hard_negative_allowed(target_name: str, observed_name: str) -> bool:
 
 def metadata_text(metadata: dict[str, Any]) -> str:
     fields = [
-        metadata.get('screen_id'),
+        page_type_value(metadata),
         metadata.get('note'),
         metadata.get('ocr_text'),
         metadata.get('product_name'),
@@ -281,23 +314,6 @@ def page_marker_total(page_marker: str | None) -> str:
     return page_marker.split('/', 1)[1]
 
 
-def lucky_variant_family_entry(record: dict[str, Any], target_name: str, page_marker: str | None) -> dict[str, str] | None:
-    inferred_target = lucky_variant_target(target_name)
-    if not inferred_target or not page_marker:
-        return None
-    marker_total = page_marker_total(page_marker)
-    if marker_total != '4':
-        return None
-    raw = json.dumps(record, ensure_ascii=False)
-    if '幸运' not in raw:
-        return None
-    return {
-        'variant_family': LUCKY_VARIANT_FAMILY,
-        'inferred_target_variant': inferred_target,
-        'variant_family_reason': f'{page_marker} page marker plus 幸运 keyword matches Lucky V/VI/VII/VIII variant family',
-    }
-
-
 def sierra_battle_order_target(target_name: str) -> str | None:
     text = normalize_text(target_name)
     if 'sierra picada' not in text:
@@ -309,21 +325,17 @@ def sierra_battle_order_target(target_name: str) -> str | None:
     return None
 
 
-def sierra_battle_order_family_entry(record: dict[str, Any], target_name: str, page_marker: str | None) -> dict[str, str] | None:
-    inferred_target = sierra_battle_order_target(target_name)
-    if not inferred_target:
-        return None
+def sierra_battle_order_record_matches(record: dict[str, Any], page_marker: str | None) -> bool:
     raw = json.dumps(record, ensure_ascii=False)
-    marker_total = page_marker_total(page_marker)
-    if marker_total and marker_total != '2':
-        return None
-    if '进阶战令' not in raw and '扩展战令' not in raw:
-        return None
-    return {
-        'variant_family': SIERRA_BATTLE_ORDER_FAMILY,
-        'inferred_target_variant': inferred_target,
-        'variant_family_reason': f'{page_marker or "battle-order title"} matches Sierra Picada battle-order family entry; open detail to verify exact pass variant',
-    }
+    compact = normalize_product_text(raw)
+    has_battle_order_title = any(keyword in raw for keyword in ('进阶战令', '扩展战令'))
+    if not has_battle_order_title:
+        return False
+    if page_marker_total(page_marker) == '2':
+        return True
+    has_task_pass_title = '任务战令' in raw
+    has_picada_fragment = any(fragment in compact for fragment in ('sierrapicada', 'picada', 'picda', 'p10da'))
+    return has_task_pass_title and has_picada_fragment
 
 
 def anniversary_pass_target(target_name: str) -> str | None:
@@ -335,26 +347,84 @@ def anniversary_pass_target(target_name: str) -> str | None:
     return None
 
 
-def anniversary_pass_family_entry(record: dict[str, Any], target_name: str, page_marker: str | None) -> dict[str, str] | None:
-    inferred_target = anniversary_pass_target(target_name)
+VARIANT_FAMILY_DEFINITIONS: tuple[VariantFamilyDefinition, ...] = (
+    VariantFamilyDefinition(
+        family=LUCKY_VARIANT_FAMILY,
+        target_resolver=lucky_variant_target,
+        required_keywords=('幸运',),
+        marker_total='4',
+        reason_template='{page_marker} page marker plus 幸运 keyword matches Lucky V/VI/VII/VIII variant family',
+    ),
+    VariantFamilyDefinition(
+        family=SIERRA_BATTLE_ORDER_FAMILY,
+        target_resolver=sierra_battle_order_target,
+        required_keywords=('进阶战令', '扩展战令'),
+        marker_total='2',
+        reason_template='{page_marker_or_default} matches Sierra Picada battle-order family entry; open detail to verify exact pass variant',
+        record_matcher=sierra_battle_order_record_matches,
+    ),
+    VariantFamilyDefinition(
+        family=ANNIVERSARY_PASS_FAMILY,
+        target_resolver=anniversary_pass_target,
+        required_keywords=('任务战令', '强化器战令'),
+        marker_total=None,
+        reason_template='{page_marker_or_default} matches anniversary event pass family entry; open detail to verify exact pass variant',
+    ),
+)
+
+
+def match_variant_family_entry(
+    definition: VariantFamilyDefinition,
+    record: dict[str, Any],
+    target_name: str,
+    page_marker: str | None,
+) -> dict[str, str] | None:
+    inferred_target = definition.target_resolver(target_name)
     if not inferred_target:
         return None
     raw = json.dumps(record, ensure_ascii=False)
-    if '任务战令' not in raw and '强化器战令' not in raw:
-        return None
+    if definition.record_matcher:
+        if not definition.record_matcher(record, page_marker):
+            return None
+    else:
+        if definition.marker_total:
+            marker_total = page_marker_total(page_marker)
+            if marker_total != definition.marker_total:
+                return None
+        if not any(keyword in raw for keyword in definition.required_keywords):
+            return None
     return {
-        'variant_family': ANNIVERSARY_PASS_FAMILY,
+        'variant_family': definition.family,
         'inferred_target_variant': inferred_target,
-        'variant_family_reason': f'{page_marker or "event-pass title"} matches anniversary event pass family entry; open detail to verify exact pass variant',
+        'variant_family_reason': definition.reason_template.format(
+            page_marker=page_marker,
+            page_marker_or_default=page_marker or 'family-entry title',
+        ),
     }
 
 
 def related_variant_family_entry(record: dict[str, Any], target_name: str, page_marker: str | None) -> dict[str, str] | None:
-    return (
-        lucky_variant_family_entry(record, target_name, page_marker)
-        or sierra_battle_order_family_entry(record, target_name, page_marker)
-        or anniversary_pass_family_entry(record, target_name, page_marker)
-    )
+    for definition in VARIANT_FAMILY_DEFINITIONS:
+        family_entry = match_variant_family_entry(definition, record, target_name, page_marker)
+        if family_entry:
+            return family_entry
+    record_name = str(record.get('product_name') or record.get('name') or record.get('title') or '').strip()
+    target_quantity = target_variant_quantity(target_name)
+    record_quantity = target_variant_quantity(record_name)
+    if (
+        page_marker
+        and target_quantity is not None
+        and record_quantity is not None
+        and target_quantity != record_quantity
+        and quantity_series_base_name(target_name)
+        and quantity_series_base_name(target_name) == quantity_series_base_name(record_name)
+    ):
+        return {
+            'variant_family': 'quantity_series_entry',
+            'inferred_target_variant': target_name,
+            'variant_family_reason': f'{page_marker} matches same-series quantity entry; open detail to verify exact target quantity',
+        }
+    return None
 
 
 def candidate_from_record(record: dict[str, Any], source: str, target_name: str, max_usd_price: float | None) -> ProductCandidate | None:
@@ -393,6 +463,7 @@ def candidate_from_record(record: dict[str, Any], source: str, target_name: str,
         inferred_target_variant=family_entry.get('inferred_target_variant') if family_entry else None,
         variant_family_reason=family_entry.get('variant_family_reason') if family_entry else None,
         title_anchor_signal=title_anchor_signal,
+        record_source=str(record.get('source') or ''),
     )
 
 
@@ -432,7 +503,7 @@ def payment_page_ocr_row_candidates(
     target_name: str,
     max_usd_price: float | None,
 ) -> list[ProductCandidate]:
-    if str(metadata.get('screen_id') or '') != 'payment_page':
+    if page_type_value(metadata, default='') != 'payment_page':
         return []
     words = metadata.get('ocr_words')
     if not isinstance(words, list):
@@ -493,7 +564,19 @@ def extract_usd_candidates(metadata: dict[str, Any], *, target_name: str, max_us
     if isinstance(products, list):
         for index, item in enumerate(products):
             if isinstance(item, dict):
-                candidate = candidate_from_record(item, f'products[{index}]', target_name, max_usd_price)
+                candidate_record = dict(item)
+                for key in (
+                    'ocr_text',
+                    'page_type',
+                    'shop_column',
+                    'scanned_columns',
+                    'purchase_page_marker',
+                    'page_marker',
+                    'variant_page_marker',
+                    'switch_page_marker',
+                ):
+                    candidate_record.setdefault(key, metadata.get(key))
+                candidate = candidate_from_record(candidate_record, f'products[{index}]', target_name, max_usd_price)
                 if candidate:
                     candidates.append(candidate)
     product_name = str(metadata.get('product_name') or '').strip()
@@ -516,6 +599,7 @@ def extract_usd_candidates(metadata: dict[str, Any], *, target_name: str, max_us
             variant_family=family_entry.get('variant_family') if family_entry else None,
             inferred_target_variant=family_entry.get('inferred_target_variant') if family_entry else None,
             variant_family_reason=family_entry.get('variant_family_reason') if family_entry else None,
+            record_source='metadata',
         ))
     elif page_marker:
         family_entry = related_variant_family_entry(metadata, target_name, page_marker)
@@ -533,6 +617,7 @@ def extract_usd_candidates(metadata: dict[str, Any], *, target_name: str, max_us
                 variant_family=family_entry['variant_family'],
                 inferred_target_variant=family_entry['inferred_target_variant'],
                 variant_family_reason=family_entry['variant_family_reason'],
+                record_source='metadata',
             ))
     return candidates
 
@@ -552,10 +637,16 @@ def variant_inspection_candidate(candidates: list[ProductCandidate]) -> ProductC
 
 
 def variant_family_entry_candidate(candidates: list[ProductCandidate]) -> ProductCandidate | None:
-    for candidate in candidates:
-        if candidate.variant_family_entry_signal:
-            return candidate
-    return None
+    family_entries = [candidate for candidate in candidates if candidate.variant_family_entry_signal]
+    if not family_entries:
+        return None
+    return max(
+        family_entries,
+        key=lambda candidate: (
+            candidate.record_source == 'visual_ocr_shop_title_anchor',
+            int((candidate.relative_center or [0, 0])[1]),
+        ),
+    )
 
 
 def title_anchor_candidate(candidates: list[ProductCandidate]) -> ProductCandidate | None:
@@ -581,19 +672,48 @@ def payment_execution_authorized(dispatch: dict[str, Any]) -> bool:
 
 
 def next_shop_column(metadata: dict[str, Any]) -> str | None:
+    return next_shop_column_for_dispatch({}, metadata)
+
+
+def dispatch_shop_columns(dispatch: dict[str, Any]) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    raw = dispatch.get('shop_category_candidates')
+    if isinstance(raw, list):
+        for item in raw:
+            value = str(item or '').strip()
+            if not value or value in seen or value in SKIPPED_SHOP_COLUMNS:
+                continue
+            seen.add(value)
+            ordered.append(value)
+    for fallback in (
+        dispatch.get('ingame_shop_category_hint'),
+        dispatch.get('product_category'),
+        dispatch.get('category'),
+    ):
+        value = str(fallback or '').strip()
+        if not value or value in seen or value in SKIPPED_SHOP_COLUMNS:
+            continue
+        seen.add(value)
+        ordered.append(value)
+    return ordered
+
+
+def next_shop_column_for_dispatch(dispatch: dict[str, Any], metadata: dict[str, Any]) -> str | None:
     scanned = metadata.get('scanned_columns')
     scanned_set = {str(item) for item in scanned} if isinstance(scanned, list) else set()
     current = str(metadata.get('shop_column') or '').strip()
     if current:
         scanned_set.add(current)
-    for column in SHOP_COLUMNS:
+    ordered_columns = dispatch_shop_columns(dispatch) or list(SHOP_COLUMNS)
+    for column in ordered_columns:
         if column not in scanned_set:
             return column
     return None
 
 
 def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePlan:
-    screen_id = str(metadata.get('screen_id') or 'unknown')
+    page_type = page_type_value(metadata)
     target_name = str(dispatch.get('target_product_name') or '').strip()
     max_usd_price = parse_max_usd(dispatch.get('max_usd_price'))
     blockers: list[str] = []
@@ -605,12 +725,12 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
     candidates = extract_usd_candidates(metadata, target_name=target_name, max_usd_price=max_usd_price)
     match = matched_candidate(candidates)
 
-    if screen_id == 'payment_page':
+    if page_type == 'payment_page':
         if match:
             if payment_execution_authorized(dispatch):
                 return PurchasePlan(
                     ok=True,
-                    screen_id=screen_id,
+                    page_type=page_type,
                     next_command=PAYMENT_EXECUTE_ACTION,
                     reason='payment_page verified by product name and USD price; live final purchase execution authorized',
                     candidates=candidates,
@@ -619,7 +739,7 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
                 )
             return PurchasePlan(
                 ok=True,
-                screen_id=screen_id,
+                page_type=page_type,
                 next_command=PAYMENT_HOLD_ACTION,
                 reason='payment_page verified by product name and USD price; live final purchase execution not authorized, so verified logout is required',
                 candidates=candidates,
@@ -627,37 +747,37 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
             )
         return PurchasePlan(
             ok=False,
-            screen_id=screen_id,
+            page_type=page_type,
             next_command=PAYMENT_HOLD_ACTION,
             reason='payment_page visible but product/price dual-signal verification failed, so verified logout is required',
             candidates=candidates,
             blockers=blockers or ['payment page dual-signal mismatch'],
         )
 
-    if screen_id in {'shop_page', 'product_page', 'product_detail_page', 'product_popup'}:
+    if page_type in {'shop_page', 'product_detail_page'}:
+        family_entry = variant_family_entry_candidate(candidates)
+        if page_type == 'shop_page' and family_entry:
+            return PurchasePlan(
+                ok=True,
+                page_type=page_type,
+                next_command='select_product',
+                reason='related variant family entry found; open detail to inspect the exact target variant',
+                candidates=candidates,
+                matched_candidate=family_entry,
+            )
         if match:
             return PurchasePlan(
                 ok=True,
-                screen_id=screen_id,
-                next_command='click_product_buy' if screen_id == 'product_popup' else 'select_product',
-                reason='product popup matches order target and USD price' if screen_id == 'product_popup' else 'authorized USD product matched by name and price',
+                page_type=page_type,
+                next_command='select_product',
+                reason='authorized USD product matched by name and price',
                 candidates=candidates,
                 matched_candidate=match,
             )
-        if screen_id == 'product_popup':
-            return PurchasePlan(
-                ok=False,
-                screen_id=screen_id,
-                next_command='advance_runner',
-                reason='product popup visible but order target/USD price comparison did not match',
-                candidates=candidates,
-                blockers=blockers or ['product popup dual-signal mismatch'],
-            )
-        family_entry = variant_family_entry_candidate(candidates)
         if family_entry:
             return PurchasePlan(
                 ok=True,
-                screen_id=screen_id,
+                page_type=page_type,
                 next_command='select_product',
                 reason='related variant family entry found; open detail to inspect the exact target variant',
                 candidates=candidates,
@@ -667,7 +787,7 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
         if inspect_variant:
             return PurchasePlan(
                 ok=True,
-                screen_id=screen_id,
+                page_type=page_type,
                 next_command='select_product',
                 reason='target card has non-USD price but purchase page switcher is visible; open detail to inspect cash/gold purchase variants',
                 candidates=candidates,
@@ -677,17 +797,26 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
         if title_anchor:
             return PurchasePlan(
                 ok=True,
-                screen_id=screen_id,
+                page_type=page_type,
                 next_command='select_product',
                 reason='exact target title anchor is visible but card USD price was not readable; open detail and require USD post-check',
                 candidates=candidates,
                 matched_candidate=title_anchor,
             )
-        next_column = next_shop_column(metadata)
+        if page_type == 'product_detail_page':
+            return PurchasePlan(
+                ok=False,
+                page_type=page_type,
+                next_command='advance_runner',
+                reason='product detail page visible but target quantity/USD variant is not verified yet',
+                candidates=candidates,
+                blockers=blockers or ['product detail dual-signal mismatch'],
+            )
+        next_column = next_shop_column_for_dispatch(dispatch, metadata)
         if next_column:
             return PurchasePlan(
                 ok=True,
-                screen_id=screen_id,
+                page_type=page_type,
                 next_command='continue_to_shop',
                 reason=f'scan next shop column: {next_column}',
                 candidates=candidates,
@@ -695,7 +824,7 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
             )
         return PurchasePlan(
             ok=False,
-            screen_id=screen_id,
+            page_type=page_type,
             next_command='advance_runner',
             reason='no authorized USD product matched after shop columns exhausted',
             candidates=candidates,
@@ -704,9 +833,9 @@ def build_plan(dispatch: dict[str, Any], metadata: dict[str, Any]) -> PurchasePl
 
     return PurchasePlan(
         ok=False,
-        screen_id=screen_id,
+        page_type=page_type,
         next_command='advance_runner',
-        reason=f'unsupported screen for purchase planning: {screen_id}',
+        reason=f'unsupported screen for purchase planning: {page_type}',
         candidates=candidates,
         blockers=blockers or ['unsupported screen'],
     )

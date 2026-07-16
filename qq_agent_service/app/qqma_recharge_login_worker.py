@@ -72,7 +72,7 @@ AUTONOMOUS_CATEGORY_PASSES = 2
 GOLD_VISUAL_ANCHOR_RECOVERY_SCROLL_DELTA = 2400
 NON_USD_DETAIL_RECOVERY_SCROLL_DELTA = 960
 NON_USD_DETAIL_RECOVERY_EXTRA_ACTIONS = 3
-PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS = 1
+PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS = 3
 DETAIL_PURCHASE_PAGE_SWITCH_MAX_ATTEMPTS = 5
 PUSH_DETAIL_NEXT_BEFORE_RETURN_ATTEMPTS = 3
 AUTONOMOUS_CATEGORY_KEYS = {
@@ -91,6 +91,23 @@ TERMINAL_OUT_OF_STOCK_STATUS = 'product_out_of_stock'
 TERMINAL_PURCHASE_COMPLETED_STATUS = 'purchase_completed'
 TERMINAL_AUTHORIZATION_CLICK_SKIPPED_STATUS = 'authorization_click_skipped_no_purchase'
 LOGIN_HUMAN_VERIFICATION_REQUIRED_STATUS = 'login_human_verification_required'
+
+
+def _page_type_value(payload: dict[str, Any] | None, default: str = 'unknown') -> str:
+    if not isinstance(payload, dict):
+        return default
+    page_type = str(payload.get('page_type') or '').strip()
+    return page_type or default
+
+
+def _normalize_page_type_owner(payload: dict[str, Any] | None, default: str = 'unknown') -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {}
+    normalized = dict(payload)
+    page_type = _page_type_value(normalized, default=default)
+    normalized['page_type'] = page_type
+    normalized.pop('screen_id', None)
+    return normalized
 
 
 def _load_task_schema():
@@ -114,6 +131,18 @@ def _load_store_page_runner():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _infer_store_runner_page_type(runner: Any, metadata: dict[str, Any], *, target_product_name: str = '') -> dict[str, Any]:
+    metadata = _normalize_page_type_owner(metadata)
+    try:
+        enriched = runner.enrich_metadata_with_ocr(metadata, target_product_name=target_product_name)
+    except TypeError:
+        enriched = runner.enrich_metadata_with_ocr(metadata)
+    infer = getattr(runner, 'infer_page_type', None)
+    if not callable(infer):
+        raise AttributeError('store page runner missing infer_page_type')
+    return _normalize_page_type_owner(infer(enriched))
 
 
 def _load_purchase_planner():
@@ -256,7 +285,11 @@ def _top_left_close_x_point(image_path: str) -> list[int] | None:
 
         image = Image.open(path).convert('RGB')
         width, height = image.size
-        crop = image.crop((0, 0, min(width, 220), min(height, 220)))
+        crop_left = 0
+        crop_top = min(height - 1, max(0, round(height * 0.07)))
+        crop_right = min(width, max(round(width * 0.18), 220))
+        crop_bottom = min(height, max(crop_top + 80, round(height * 0.22)))
+        crop = image.crop((crop_left, crop_top, crop_right, crop_bottom))
         pixels = crop.load()
         bright: set[tuple[int, int]] = set()
         for y in range(crop.height):
@@ -268,19 +301,60 @@ def _top_left_close_x_point(image_path: str) -> list[int] | None:
             return None
         best_point: list[int] | None = None
         best_score = 0
-        for center_x in range(45, min(145, crop.width - 15)):
-            for center_y in range(55, min(155, crop.height - 15)):
-                diag_a = 0
-                diag_b = 0
-                for offset in range(-18, 19):
-                    if (center_x + offset, center_y + offset) in bright:
-                        diag_a += 1
-                    if (center_x + offset, center_y - offset) in bright:
-                        diag_b += 1
-                score = min(diag_a, diag_b)
-                if score >= 10 and score > best_score:
-                    best_score = score
-                    best_point = [center_x, center_y]
+        remaining = set(bright)
+        while remaining:
+            seed = remaining.pop()
+            stack = [seed]
+            component = [seed]
+            touches_edge = (
+                seed[0] <= 1 or seed[1] <= 1 or seed[0] >= crop.width - 2 or seed[1] >= crop.height - 2
+            )
+            while stack:
+                point_x, point_y = stack.pop()
+                for delta_x in (-1, 0, 1):
+                    for delta_y in (-1, 0, 1):
+                        if delta_x == 0 and delta_y == 0:
+                            continue
+                        neighbor = (point_x + delta_x, point_y + delta_y)
+                        if neighbor not in remaining:
+                            continue
+                        remaining.remove(neighbor)
+                        stack.append(neighbor)
+                        component.append(neighbor)
+                        if (
+                            neighbor[0] <= 1
+                            or neighbor[1] <= 1
+                            or neighbor[0] >= crop.width - 2
+                            or neighbor[1] >= crop.height - 2
+                        ):
+                            touches_edge = True
+            if touches_edge or len(component) < 24:
+                continue
+            xs = [point[0] for point in component]
+            ys = [point[1] for point in component]
+            min_x = min(xs)
+            max_x = max(xs)
+            min_y = min(ys)
+            max_y = max(ys)
+            width_px = max_x - min_x + 1
+            height_px = max_y - min_y + 1
+            if width_px < 10 or height_px < 10 or width_px > 50 or height_px > 50:
+                continue
+            center_x = round((min_x + max_x) / 2)
+            center_y = round((min_y + max_y) / 2)
+            diag_radius = min(20, max(6, min(width_px, height_px) // 2 + 4))
+            component_points = set(component)
+            diag_a = 0
+            diag_b = 0
+            for offset in range(-diag_radius, diag_radius + 1):
+                if (center_x + offset, center_y + offset) in component_points:
+                    diag_a += 1
+                if (center_x + offset, center_y - offset) in component_points:
+                    diag_b += 1
+            score = min(diag_a, diag_b)
+            if score >= 8 and score > best_score:
+                best_score = score
+                best_point = [center_x + crop_left, center_y + crop_top]
         return best_point
     except Exception:
         return None
@@ -396,13 +470,53 @@ def _steam_authorize_button_visible_in_image(image_path: str) -> bool:
     except Exception:
         return False
     width, height = image.size
-    crop = image.crop((round(width * 0.72), round(height * 0.40), round(width * 0.97), round(height * 0.82)))
-    green_pixels = 0
-    for red, green, blue in crop.getdata():
-        if green >= 100 and red >= 80 and blue <= 60 and green > red + 8:
-            green_pixels += 1
-    return green_pixels >= 900
+    crop = image.crop((round(width * 0.62), round(height * 0.70), round(width * 0.97), round(height * 0.96)))
+    green_pixels = []
+    for y in range(crop.height):
+        for x in range(crop.width):
+            red, green, blue = crop.getpixel((x, y))
+            if green >= 96 and red >= 70 and blue <= 95 and green > red + 10 and green > blue + 20:
+                green_pixels.append((x, y))
+    if len(green_pixels) < 1200:
+        return False
+    xs = [point[0] for point in green_pixels]
+    ys = [point[1] for point in green_pixels]
+    width_span = max(xs) - min(xs) + 1
+    height_span = max(ys) - min(ys) + 1
+    return width_span >= round(crop.width * 0.28) and height_span >= round(crop.height * 0.08) and width_span >= height_span * 2
 
+
+def _steam_authorize_button_text_visible_in_metadata(metadata: dict[str, Any]) -> bool:
+    words = metadata.get('ocr_words') if isinstance(metadata.get('ocr_words'), list) else []
+    image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    size = _image_size(image_path)
+    width, height = size if size else (0, 0)
+    tokens = {'授权', 'authorize', 'authorise', '同意', '继续'}
+    for word in words:
+        if not isinstance(word, dict):
+            continue
+        token = str(word.get('text') or '').strip().lower()
+        if token not in tokens:
+            continue
+        left = int(word.get('left') or 0)
+        top = int(word.get('top') or 0)
+        if width and left < round(width * 0.55):
+            continue
+        if height and top < round(height * 0.80):
+            continue
+        return True
+    return False
+
+
+def _steam_authorize_button_visible(metadata: dict[str, Any]) -> bool:
+    image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    color_and_structure_visible = _steam_authorize_button_visible_in_image(image_path)
+    if not color_and_structure_visible:
+        return False
+    words = metadata.get('ocr_words') if isinstance(metadata.get('ocr_words'), list) else []
+    if words:
+        return _steam_authorize_button_text_visible_in_metadata(metadata)
+    return True
 
 def _post_login_observation_is_human_verification_page(report: dict[str, Any]) -> bool:
     capture = _post_login_observation_capture(report)
@@ -831,8 +945,52 @@ def _coordinate_click_requests_runner_steam_authorization(command: dict[str, Any
     return str(decision.get('runner_post_click_flow') or '').strip().lower() == 'steam_authorization'
 
 
+def _normalized_page_type_value(value: Any) -> str:
+    return str(value or '').strip()
+
+
+def _qqma_visual_page_type_override(command: dict[str, Any]) -> str:
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    return _normalized_page_type_value(
+        decision.get('page_type')
+        or command.get('page_type')
+    )
+
+
+def _route_detail_buy_coordinate_click_to_store_runner(
+    command: dict[str, Any],
+) -> dict[str, Any] | None:
+    if str(command.get('action') or '').strip() != 'coordinate_click':
+        return None
+    if not _coordinate_click_requests_runner_steam_authorization(command):
+        return None
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    page_type = _qqma_visual_page_type_override(command)
+    if page_type != 'product_detail_page':
+        return None
+    target_type = str(decision.get('target_type') or '').strip().lower()
+    if target_type not in {'buy_button', 'purchase_button', 'purchase_option'}:
+        return None
+    relative_point = decision.get('relative_point')
+    if not (isinstance(relative_point, list) and len(relative_point) == 2):
+        return None
+    routed = dict(command)
+    routed['action'] = 'click_product_buy'
+    routed.pop('safe_action', None)
+    routed['rerouted_from_action'] = 'coordinate_click'
+    routed['reroute_reason'] = 'detail/product purchase boundary must use runner store-page buy owner, not generic safe_action click'
+    routed['runner_post_click_flow'] = 'steam_authorization'
+    routed_decision = dict(decision)
+    routed_decision['page_type'] = 'product_detail_page'
+    routed_decision['target_type'] = 'buy_button'
+    routed_decision['relative_point'] = [int(relative_point[0]), int(relative_point[1])]
+    routed_decision['runner_post_click_flow'] = 'steam_authorization'
+    routed['agent_decision'] = routed_decision
+    return routed
+
+
 def _write_runner_history_command(paths: dict[str, Path], command: dict[str, Any]) -> Path:
-    history_dir = paths.get('command_history') or (paths.get('purchase_plan') or Path('.')).parent / 'command_history'
+    history_dir = paths.get('command_history') or (paths.get('flow_state') or Path('.')).parent / 'command_history'
     history_dir.mkdir(parents=True, exist_ok=True)
     action = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '_' for ch in str(command.get('action') or 'command'))
     path = history_dir / f'{datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")}_{action}_runner.json'
@@ -869,14 +1027,17 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
             action = str(payload.get('action') or '').strip()
     except Exception:
         action = ''
+    flow_state_path = paths.get('flow_state') or Path('.')
+    store_action_result_path = paths.get('store_action_result') or paths.get('flow_state') or Path('store_action_result.json')
+    store_scans_dir = paths.get('store_scans') or (flow_state_path.parent / 'store_scans')
     cwd = _windows_path(QQAGENT_ROOT)
     command_text = (
         f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
         'python scripts\\steam_wotb_store_page_runner.py '
         f'--dispatch {_cmd_quote(_windows_path(paths["dispatch"]))} '
         f'--command {_cmd_quote(_windows_path(command_path))} '
-        f'--output {_cmd_quote(_windows_path(paths["purchase_plan"]))} '
-        f'--capture-dir {_cmd_quote(_windows_path(paths["purchase_plan"].parent / "store_scans"))} '
+        f'--output {_cmd_quote(_windows_path(store_action_result_path))} '
+        f'--capture-dir {_cmd_quote(_windows_path(store_scans_dir))} '
         '--execute; '
         'exit $LASTEXITCODE'
     )
@@ -927,14 +1088,16 @@ def _run_windows_human_verification(command: dict[str, Any]) -> subprocess.Compl
 
 
 def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.CompletedProcess[str]:
+    flow_state_path = paths.get('flow_state') or Path('.')
+    store_scans_dir = paths.get('store_scans') or (flow_state_path.parent / 'store_scans')
     cwd = _windows_path(QQAGENT_ROOT)
     command_text = (
         f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
         'python scripts\\steam_wotb_capture_sample.py '
-        '--screen-id unknown '
+        '--page-type unknown '
         '--window-title-keyword "Blitz" '
         '--note "qqma_runner_post_action_observation" '
-        f'--output-dir {_cmd_quote(_windows_path(paths["purchase_plan"].parent / "store_scans"))}; '
+        f'--output-dir {_cmd_quote(_windows_path(store_scans_dir))}; '
         'exit $LASTEXITCODE'
     )
     command = [_powershell_bin(), '-NoProfile', '-Command', command_text]
@@ -967,16 +1130,17 @@ def _persist_capture_metadata_enrichment(
     *,
     target_product_name: object = "",
 ) -> dict[str, Any]:
+    payload = _normalize_page_type_owner(payload)
     metadata_path_raw = str(payload.get('metadata_path') or '').strip()
     screenshot_path = str(payload.get('image_path') or '').strip()
     metadata: dict[str, Any]
-    metadata = {
-        'screen_id': str(payload.get('screen_id') or 'unknown'),
+    metadata = _normalize_page_type_owner({
+        'page_type': _page_type_value(payload),
         'image_path': screenshot_path,
         'metadata_path': metadata_path_raw,
         'window_rect': payload.get('window_rect'),
         'note': str(payload.get('note') or ''),
-    }
+    })
     if not metadata_path_raw or not screenshot_path:
         local_metadata = None
     else:
@@ -987,10 +1151,10 @@ def _persist_capture_metadata_enrichment(
             except Exception:
                 loaded = {}
             if isinstance(loaded, dict):
-                metadata = loaded
+                metadata = _normalize_page_type_owner(loaded)
     if local_metadata is None and not screenshot_path:
         return {}
-    metadata.setdefault('screen_id', str(payload.get('screen_id') or 'unknown'))
+    metadata.setdefault('page_type', _page_type_value(payload))
     metadata.setdefault('image_path', screenshot_path)
     metadata.setdefault('metadata_path', metadata_path_raw)
     metadata.setdefault('window_rect', payload.get('window_rect'))
@@ -1004,9 +1168,12 @@ def _persist_capture_metadata_enrichment(
             )
         except TypeError:
             enriched_metadata = runner.enrich_metadata_with_ocr(metadata)
-        enriched = runner.infer_screen_id(
-            enriched_metadata
-        )
+        infer = getattr(runner, 'infer_page_type', None)
+        if not callable(infer):
+            raise AttributeError('store page runner missing infer_page_type')
+        enriched = infer(enriched_metadata)
+        if isinstance(enriched, dict):
+            enriched = _normalize_page_type_owner(enriched)
         if local_metadata:
             local_metadata.write_text(json.dumps(enriched, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         return enriched if isinstance(enriched, dict) else {}
@@ -1066,38 +1233,35 @@ def _run_windows_click_capture_point(
     )
 
 
-def _write_fast_purchase_plan(
+def _write_fast_flow_state(
     paths: dict[str, Path],
     *,
     command: dict[str, Any],
     capture: dict[str, Any],
     result: subprocess.CompletedProcess[str],
 ) -> None:
-    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
-    payload = {
+    decision = _normalize_page_type_owner(command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}, default='')
+    capture = _normalize_page_type_owner(capture)
+    page_type = _page_type_value(decision, default=_page_type_value(capture))
+    flow_state = {
         'ok': result.returncode == 0,
-        'action': str(command.get('action') or ''),
-        'screen_id': str(decision.get('screen_id') or capture.get('screen_id') or 'unknown'),
-        'purchase_plan': {
-            'ok': result.returncode == 0,
-            'screen_id': str(decision.get('screen_id') or capture.get('screen_id') or 'unknown'),
-            'next_command': str(command.get('action') or ''),
-            'reason': str(command.get('reason') or decision.get('reason') or 'runner fast deterministic bootstrap'),
-            'candidates': [],
-            'matched_candidate': None,
-            'blockers': [] if result.returncode == 0 else ['fast bootstrap click failed'],
-            'payment_gate_policy': 'agent_verified_dual_signal_required',
-            'planned_at': datetime.now(timezone.utc).isoformat(),
-        },
-        'metadata_path': str(capture.get('metadata_path') or ''),
-        'screenshot_path': str(capture.get('screenshot_path') or capture.get('image_path') or ''),
-        'selected_column': decision.get('target_category') or decision.get('selected_column'),
-        'relative_point': decision.get('relative_point'),
-        'executed': result.returncode == 0,
+        'page_type': page_type,
         'blockers': [] if result.returncode == 0 else ['fast bootstrap click failed'],
+        'payment_gate_policy': 'agent_verified_dual_signal_required',
+        'current_target_contract': 'current_page_coordinate_targets_only',
+        'reason': str(command.get('reason') or decision.get('reason') or 'runner fast deterministic bootstrap'),
         'observed_at': datetime.now(timezone.utc).isoformat(),
     }
-    paths['purchase_plan'].write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    _write_page_fact(paths, {
+        'page_type': page_type,
+        'image_path': str(capture.get('screenshot_path') or capture.get('image_path') or ''),
+        'metadata_path': str(capture.get('metadata_path') or ''),
+    })
+    _write_flow_state(paths, {
+        'page_type': page_type,
+        'image_path': str(capture.get('screenshot_path') or capture.get('image_path') or ''),
+        'metadata_path': str(capture.get('metadata_path') or ''),
+    }, flow_state)
 
 
 def _execute_known_point_command_fast(
@@ -1105,7 +1269,7 @@ def _execute_known_point_command_fast(
     command: dict[str, Any],
     capture: dict[str, Any],
 ) -> dict[str, Any]:
-    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    decision = _normalize_page_type_owner(command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}, default='')
     point = decision.get('relative_point')
     if not isinstance(point, list) or len(point) != 2:
         return {
@@ -1115,16 +1279,16 @@ def _execute_known_point_command_fast(
             'stderr_tail': 'agent_decision.relative_point is required for fast deterministic bootstrap',
         }
     result = _run_windows_click_capture_point(capture, [int(point[0]), int(point[1])], action_label=str(command.get('action') or 'continue_to_shop'))
-    _write_fast_purchase_plan(paths, command=command, capture=capture, result=result)
+    _write_fast_flow_state(paths, command=command, capture=capture, result=result)
     report = {
         'status': 'store_page_action_executed' if result.returncode == 0 else 'store_page_action_failed',
         'action': str(command.get('action') or ''),
         'returncode': result.returncode,
-        'purchase_plan_path': str(paths['purchase_plan']),
+        'flow_state_path': str(paths.get('flow_state') or ''),
         'stdout_tail': result.stdout[-1000:],
         'stderr_tail': result.stderr[-1000:],
         'store_action': {
-            'screen_id': str(decision.get('screen_id') or capture.get('screen_id') or 'unknown'),
+            'page_type': _page_type_value(decision, default=_page_type_value(capture)),
             'requires_post_action_screenshot': True,
             'screenshot_path': str(capture.get('screenshot_path') or capture.get('image_path') or ''),
             'scroll_method': '',
@@ -1142,7 +1306,13 @@ def _capture_can_fast_click(capture: dict[str, Any]) -> bool:
 
 
 def _autonomous_state_path(paths: dict[str, Path]) -> Path:
-    return paths['purchase_plan'].with_name(paths['purchase_plan'].name.replace('_purchase_plan.json', '_autonomous_runner_state.json'))
+    path = paths.get('autonomous_state')
+    if isinstance(path, Path):
+        return path
+    flow_state_path = paths.get('flow_state')
+    if isinstance(flow_state_path, Path):
+        return flow_state_path.with_name(flow_state_path.name.replace('_flow_state.json', '_autonomous_runner_state.json'))
+    return Path('autonomous_runner_state.json')
 
 
 def _load_autonomous_state(paths: dict[str, Path]) -> dict[str, Any]:
@@ -1229,34 +1399,33 @@ def _capture_payload(
     *,
     target_product_name: object = "",
 ) -> dict[str, Any]:
-    payload = _json_from_stdout(result.stdout)
-    enriched = _persist_capture_metadata_enrichment(payload, target_product_name=target_product_name)
-    screen_id = str(enriched.get('screen_id') or payload.get('screen_id') or 'unknown')
+    payload = _normalize_page_type_owner(_json_from_stdout(result.stdout))
+    enriched = _normalize_page_type_owner(_persist_capture_metadata_enrichment(payload, target_product_name=target_product_name))
+    page_type = _page_type_value(enriched, default=_page_type_value(payload))
     screenshot_path = str(enriched.get('image_path') or payload.get('image_path') or '')
-    screen_id_inference = ''
-    if screen_id == 'unknown' and screenshot_path:
+    page_type_inference = ''
+    if page_type == 'unknown' and screenshot_path:
         try:
-            screen_id = str(enriched.get('screen_id') or screen_id)
+            page_type = _page_type_value(enriched, default=page_type)
         except Exception:
-            screen_id = screen_id or 'unknown'
+            page_type = page_type or 'unknown'
     shop_cart_point = _top_right_shop_cart_point(screenshot_path)
     looks_like_login_page = _looks_like_wotb_login_page(screenshot_path)
     looks_like_logged_out_start = _looks_like_wotb_logged_out_start_page(screenshot_path)
     looks_like_human_verification = _looks_like_wotb_human_verification_page(screenshot_path)
-    if screen_id in {'unknown', 'lobby_page'} and not shop_cart_point and not looks_like_login_page and not looks_like_logged_out_start and not looks_like_human_verification:
+    if page_type in {'unknown', 'lobby_page'} and not shop_cart_point and not looks_like_login_page and not looks_like_logged_out_start and not looks_like_human_verification:
         if _has_top_left_close_x(screenshot_path):
-            screen_id_inference = 'post_login_close_x_without_shop_cart'
-            screen_id = 'news_popup'
-        elif screen_id == 'lobby_page':
-            screen_id_inference = 'post_login_lobby_without_shop_cart'
-            screen_id = 'news_popup'
+            page_type_inference = 'post_login_close_x_without_shop_cart'
+            page_type = 'news_popup'
+        elif page_type == 'lobby_page':
+            page_type_inference = 'post_login_lobby_without_shop_cart'
+            page_type = 'news_popup'
     screen_inference = enriched.get('screen_inference') if isinstance(enriched.get('screen_inference'), dict) else {}
     page_analysis = {
-        'page_type': screen_id,
-        'ocr_excerpt': str(enriched.get('ocr_text') or '')[:400],
+        'page_type': page_type,
         'initial_judgment': {
-            'page_type': screen_id,
-            'method': str(screen_inference.get('method') or screen_id_inference or ''),
+            'page_type': page_type,
+            'method': str(screen_inference.get('method') or page_type_inference or ''),
             'confidence': screen_inference.get('confidence'),
             'anchors': screen_inference.get('anchors') or [],
         },
@@ -1266,10 +1435,8 @@ def _capture_payload(
         'returncode': result.returncode,
         'metadata_path': str(payload.get('metadata_path') or ''),
         'screenshot_path': screenshot_path,
-        'screen_id': screen_id,
-        'ocr_text': str(enriched.get('ocr_text') or ''),
-        'word_count': len(enriched.get('ocr_words') or []),
-        'screen_id_inference': screen_id_inference,
+        'page_type': page_type,
+        'page_type_inference': page_type_inference,
         'screen_inference': screen_inference,
         'page_analysis': page_analysis,
         'stdout_tail': result.stdout[-1000:],
@@ -1283,20 +1450,18 @@ def _observe_current_page(
     target_product_name: object = "",
 ) -> dict[str, Any]:
     capture = _run_windows_capture_current_page(paths)
-    payload = _capture_payload(capture, target_product_name=target_product_name)
+    payload = _normalize_page_type_owner(_capture_payload(capture, target_product_name=target_product_name))
     observation = {
         'ok': bool(payload.get('ok')),
         'returncode': int(payload.get('returncode') or capture.returncode),
         'metadata_path': str(payload.get('metadata_path') or ''),
         'screenshot_path': str(payload.get('screenshot_path') or payload.get('image_path') or ''),
-        'screen_id': str(payload.get('screen_id') or 'unknown'),
-        'ocr_text': str(payload.get('ocr_text') or ''),
-        'word_count': int(payload.get('word_count') or 0),
+        'page_type': _page_type_value(payload),
         'stdout_tail': capture.stdout[-1000:],
         'stderr_tail': capture.stderr[-1000:],
     }
-    if payload.get('screen_id_inference'):
-        observation['screen_id_inference'] = str(payload.get('screen_id_inference') or '')
+    if payload.get('page_type_inference'):
+        observation['page_type_inference'] = str(payload.get('page_type_inference') or '')
     if isinstance(payload.get('screen_inference'), dict) and payload.get('screen_inference'):
         observation['screen_inference'] = dict(payload.get('screen_inference') or {})
     if isinstance(payload.get('page_analysis'), dict) and payload.get('page_analysis'):
@@ -1305,13 +1470,13 @@ def _observe_current_page(
 
 
 def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
-    first_capture = _observe_current_page(paths)
+    first_capture = _normalize_page_type_owner(_observe_current_page(paths))
     screenshot_path = str(first_capture.get('screenshot_path') or '')
-    screen_id = str(first_capture.get('screen_id') or '')
-    runner_auto_dismiss = screen_id in {'news_popup', 'task_popup'}
+    page_type = _page_type_value(first_capture, default='')
+    runner_auto_dismiss = page_type in {'news_popup', 'task_popup'}
     close_x_detected = _has_top_left_close_x(screenshot_path)
     green_confirm_point = _center_green_confirm_popup_point(screenshot_path)
-    news_popup_cta_point = _news_popup_green_cta_point(screenshot_path) if screen_id == 'news_popup' else None
+    news_popup_cta_point = _news_popup_green_cta_point(screenshot_path) if page_type == 'news_popup' else None
     report: dict[str, Any] = {
         'first_capture': first_capture,
         'close_x_detected': close_x_detected,
@@ -1329,11 +1494,11 @@ def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
     ):
         report['close_x_skipped_reason'] = 'login_page_back_arrow'
         return report
-    if str(first_capture.get('screen_id') or '') == 'product_popup':
-        report['close_x_skipped_reason'] = 'product_popup_requires_order_match'
+    if _page_type_value(first_capture, default='') == 'product_detail_page':
+        report['close_x_skipped_reason'] = 'product_detail_page_requires_order_match'
         return report
     if close_x_detected or runner_auto_dismiss or green_confirm_point is not None or news_popup_cta_point is not None:
-        report['screen_id_macro'] = 'dismiss_popup' if runner_auto_dismiss else ''
+        report['page_type_macro'] = 'dismiss_popup' if runner_auto_dismiss else ''
         if _task_popup_prefers_green_confirm(first_capture) and green_confirm_point is not None:
             report['auto_dismiss_reason'] = 'visible_green_confirm'
             close_point = list(green_confirm_point)
@@ -1347,7 +1512,7 @@ def _dismiss_post_login_close_x(paths: dict[str, Path]) -> dict[str, Any]:
             report['auto_dismiss_reason'] = 'visible_green_confirm'
             close_point = list(green_confirm_point or _top_left_close_point(screenshot_path))
         elif runner_auto_dismiss:
-            report['auto_dismiss_reason'] = 'screen_id_macro'
+            report['auto_dismiss_reason'] = 'page_type_macro'
             close_point = _top_left_close_point(screenshot_path)
         else:
             report['auto_dismiss_reason'] = 'fallback_close_point'
@@ -1378,15 +1543,15 @@ def _observation_shop_cart_point(report: dict[str, Any]) -> list[int] | None:
 def _post_login_observation_capture(report: dict[str, Any]) -> dict[str, Any]:
     for key in ('post_dismiss_capture', 'first_capture'):
         capture = report.get(key)
-        if isinstance(capture, dict) and (capture.get('screenshot_path') or capture.get('metadata_path') or capture.get('screen_id')):
-            return dict(capture)
+        if isinstance(capture, dict) and (capture.get('screenshot_path') or capture.get('metadata_path') or capture.get('page_type')):
+            return _normalize_page_type_owner(capture)
     return {}
 
 
 def _task_popup_prefers_green_confirm(capture: dict[str, Any]) -> bool:
     if not isinstance(capture, dict):
         return False
-    if str(capture.get('screen_id') or '').strip() != 'task_popup':
+    if _page_type_value(capture, default='').strip() != 'task_popup':
         return False
     ocr_text = str(capture.get('ocr_text') or '').strip()
     if not ocr_text:
@@ -1403,8 +1568,8 @@ def _task_popup_prefers_green_confirm(capture: dict[str, Any]) -> bool:
 def _post_login_observation_is_login_page(report: dict[str, Any]) -> bool:
     capture = _post_login_observation_capture(report)
     screenshot_path = str(capture.get('screenshot_path') or '').strip()
-    screen_id = str(capture.get('screen_id') or '').strip()
-    if screen_id in {'news_popup', 'task_popup', 'product_popup'}:
+    page_type = _page_type_value(capture, default='').strip()
+    if page_type in {'news_popup', 'task_popup', 'product_detail_page'}:
         return False
     if not screenshot_path:
         return False
@@ -1414,8 +1579,8 @@ def _post_login_observation_is_login_page(report: dict[str, Any]) -> bool:
 def _post_login_observation_requires_immediate_followup(report: dict[str, Any]) -> bool:
     capture = _post_login_observation_capture(report)
     screenshot_path = str(capture.get('screenshot_path') or '').strip()
-    screen_id = str(capture.get('screen_id') or '').strip()
-    if screen_id in {'news_popup', 'task_popup'}:
+    page_type = _page_type_value(capture, default='').strip()
+    if page_type in {'news_popup', 'task_popup'}:
         return True
     if not screenshot_path:
         return False
@@ -1467,7 +1632,7 @@ def _write_post_login_bootstrap_command(
     store_entry_hint = str(dispatch.get('store_entry_hint') or '')
     capture = post_login.get('post_dismiss_capture') or post_login.get('first_capture') or {}
     screenshot_path = str(capture.get('screenshot_path') or '')
-    screen_id = str(capture.get('screen_id') or 'lobby_page').strip() or 'lobby_page'
+    page_type = _page_type_value(capture, default='lobby_page').strip() or 'lobby_page'
     shop_cart_point = post_login.get('shop_cart_point') or _top_right_shop_cart_point(screenshot_path)
     if not store_entry_hint and shop_cart_point:
         store_entry_hint = 'top_right_shop_cart'
@@ -1488,7 +1653,7 @@ def _write_post_login_bootstrap_command(
             'action': 'continue_to_shop',
             'reason': 'deterministic post-login garage push panel bootstrap; target product is bound to 推送',
             'agent_decision': {
-                'screen_id': screen_id,
+                'page_type': page_type,
                 'target_category': 'push',
                 'selected_column': '推送',
                 'relative_point': push_panel_point,
@@ -1516,7 +1681,7 @@ def _write_post_login_bootstrap_command(
         'action': 'continue_to_shop',
         'reason': 'deterministic post-login shop cart bootstrap; runner observed the top-right white shop cart',
         'agent_decision': {
-            'screen_id': screen_id,
+            'page_type': page_type,
             'relative_point': shop_cart_point,
             'reason': 'top-right white shop cart is visible after login; enter the non-payment shop before QQMA product navigation',
         },
@@ -1609,14 +1774,14 @@ def _run_post_login_target_category_bootstrap(
     if not metadata:
         return {'status': 'post_login_target_category_bootstrap_skipped', 'executed': False, 'reason': 'no_post_shop_metadata', 'target_category': category}
     runner = _load_store_page_runner()
-    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
-    if str(metadata.get('screen_id') or '') not in {'shop_page', 'product_page'}:
+    metadata = _infer_store_runner_page_type(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
+    if _page_type_value(metadata, default='') != 'shop_page':
         return {
             'status': 'post_login_target_category_bootstrap_skipped',
             'executed': False,
             'reason': 'post_shop_screen_not_category_rail',
             'target_category': category,
-            'screen_id': str(metadata.get('screen_id') or 'unknown'),
+            'page_type': _page_type_value(metadata),
         }
     selected_category = runner.selected_shop_category_from_metadata(metadata) if hasattr(runner, 'selected_shop_category_from_metadata') else {}
     current_category = str(
@@ -1641,7 +1806,7 @@ def _run_post_login_target_category_bootstrap(
             'executed': False,
             'reason': 'target_category_point_unavailable',
             'target_category': category,
-            'screen_id': str(metadata.get('screen_id') or 'unknown'),
+            'page_type': _page_type_value(metadata),
             'category_switch_handoff': _category_switch_handoff(
                 dispatch,
                 metadata,
@@ -1665,7 +1830,7 @@ def _run_post_login_target_category_bootstrap(
     write_runner_event(paths['event'], _event_payload(
         dispatch,
         phase='purchase_preparation',
-        screen_class=str(metadata.get('screen_id') or 'shop_page'),
+        screen_class=_page_type_value(metadata, default='shop_page'),
         status='post_login_target_category_bootstrap_started',
         recommended_actions=[],
         risk='low',
@@ -1795,9 +1960,12 @@ def _payment_authorization_completed(paths: dict[str, Path]) -> bool:
         payload = json.loads(_payment_authorization_marker_path(paths).read_text(encoding='utf-8'))
     except Exception:
         return False
+    action = str(payload.get('action') or '')
+    channel = str(payload.get('authorization_channel') or '')
     return (
         str(payload.get('status') or '') == 'store_page_action_executed'
-        and str(payload.get('action') or '') == 'confirm_payment'
+        and action in {'confirm_payment', 'coordinate_click'}
+        and (action != 'coordinate_click' or channel == 'qqma_visual_authorization_click')
         and bool(payload.get('executed'))
     )
 
@@ -1827,7 +1995,6 @@ def _skip_click_terminal_ready(dispatch: dict[str, Any], paths: dict[str, Path])
         return False
     return (
         _command_history_contains_action(paths, 'confirm_payment')
-        or _command_history_contains_action(paths, 'reveal_payment_authorize')
     )
 
 
@@ -1855,20 +2022,20 @@ def _write_payment_authorization_marker(
     payload: dict[str, Any],
 ) -> None:
     marker = _payment_authorization_marker_path(paths)
-    purchase_plan = payload.get('purchase_plan') if isinstance(payload.get('purchase_plan'), dict) else {}
-    skip_click_execution = bool(purchase_plan.get('skip_click_execution')) or _dispatch_skip_final_authorization_click(dispatch)
+    flow_state = payload.get('flow_state') if isinstance(payload.get('flow_state'), dict) else {}
+    skip_click_execution = bool(flow_state.get('skip_click_execution')) or _dispatch_skip_final_authorization_click(dispatch)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({
         'status': str(result.get('status') or ''),
         'action': str(result.get('action') or ''),
         'executed': bool(payload.get('executed')),
         'authorization_channel': str(
-            purchase_plan.get('authorization_channel')
+            flow_state.get('authorization_channel')
             or ('live_final_purchase_execution' if bool(payload.get('executed')) or skip_click_execution else '')
         ),
         'skip_click_execution': skip_click_execution,
         'recorded_at': datetime.now(timezone.utc).isoformat(),
-        'purchase_plan': purchase_plan,
+        'flow_state': flow_state,
         'screenshot_path': str(payload.get('screenshot_path') or ''),
     }, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
@@ -1921,7 +2088,7 @@ def _auto_terminal_command_after_verified_logout(dispatch: dict[str, Any], paths
 
 
 def _terminal_requires_logout(action: str) -> bool:
-    return action in {'abort_with_report', 'finalize_purchase_success'}
+    return action in {'finalize_purchase_success'}
 
 
 def _execute_command(
@@ -1931,6 +2098,18 @@ def _execute_command(
     *,
     command_path: Path | None = None,
 ) -> dict[str, Any]:
+    visual_page_type_override = _persist_qqma_visual_page_type_override(paths, command)
+    rerouted_command = _route_detail_buy_coordinate_click_to_store_runner(command)
+    effective_command = rerouted_command if isinstance(rerouted_command, dict) else command
+    effective_command_path = command_path
+    if isinstance(rerouted_command, dict):
+        effective_command_path = paths['command']
+        effective_command_path.write_text(
+            json.dumps(rerouted_command, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+            encoding='utf-8',
+        )
+    command = effective_command
+    command_path = effective_command_path
     action = str(command.get('action') or '').strip()
     if _terminal_requires_logout(action) and not _logout_completed(paths):
         report = command.get('report') if isinstance(command.get('report'), dict) else {}
@@ -2063,23 +2242,22 @@ def _execute_command(
             'stdout_tail': result.stdout[-1000:],
             'stderr_tail': result.stderr[-1000:],
         }
+        if visual_page_type_override:
+            report['qqma_visual_page_type'] = visual_page_type_override
         if result.returncode == 0:
             post_action_capture = _safe_action_post_capture(paths)
             metadata = _load_observation_metadata(post_action_capture)
             if metadata:
                 runner = _load_store_page_runner()
-                metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
-                post_action_capture['screen_id'] = str(metadata.get('screen_id') or post_action_capture.get('screen_id') or 'unknown')
+                metadata = _infer_store_runner_page_type(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
+                post_action_capture['page_type'] = str(
+                    metadata.get('page_type')
+                    or post_action_capture.get('page_type')
+                    or 'unknown'
+                )
+            if visual_page_type_override:
+                post_action_capture['qqma_visual_page_type'] = visual_page_type_override
             report['post_action_capture'] = post_action_capture
-            if metadata and _coordinate_click_requests_runner_steam_authorization(command):
-                reveal_command = _payment_authorize_reveal_command(dispatch, metadata)
-                reveal_path = _write_runner_history_command(paths, reveal_command)
-                reveal_result = _execute_command(dispatch, paths, reveal_command, command_path=reveal_path)
-                report['post_click_payment_reveal'] = reveal_result
-                if isinstance(reveal_result.get('post_action_capture'), dict):
-                    report['post_action_capture'] = dict(reveal_result.get('post_action_capture') or {})
-                if isinstance(reveal_result.get('store_action'), dict):
-                    report['store_action'] = dict(reveal_result.get('store_action') or {})
         return report
     if action in RUNNER_OBSERVED_STORE_COMMANDS:
         result = _run_windows_store_page_action(paths, command_path or paths['command'])
@@ -2088,31 +2266,37 @@ def _execute_command(
             'status': 'store_page_action_executed' if result.returncode == 0 else 'store_page_action_failed',
             'action': action,
             'returncode': result.returncode,
-            'purchase_plan_path': str(paths['purchase_plan']),
+            'flow_state_path': str(paths.get('flow_state') or ''),
             'stdout_tail': result.stdout[-1000:],
             'stderr_tail': result.stderr[-1000:],
         }
+        if isinstance(rerouted_command, dict):
+            report['rerouted_from_action'] = 'coordinate_click'
+            report['reroute_reason'] = str(rerouted_command.get('reroute_reason') or '')
+        if visual_page_type_override:
+            report['qqma_visual_page_type'] = visual_page_type_override
         if payload:
+            payload = _normalize_page_type_owner(payload)
             report['store_action'] = {
-                'screen_id': str(payload.get('screen_id') or ''),
+                'page_type': _page_type_value(payload, default=''),
                 'requires_post_action_screenshot': bool(payload.get('requires_post_action_screenshot', True)),
                 'screenshot_path': str(payload.get('screenshot_path') or ''),
                 'scroll_method': str(payload.get('scroll_method') or ''),
                 'executed': bool(payload.get('executed')),
             }
-            purchase_plan = payload.get('purchase_plan') if isinstance(payload.get('purchase_plan'), dict) else {}
-            post_buy_reveal = purchase_plan.get('post_buy_payment_reveal') if isinstance(purchase_plan.get('post_buy_payment_reveal'), dict) else {}
+            flow_state = payload.get('flow_state') if isinstance(payload.get('flow_state'), dict) else {}
+            post_buy_reveal = flow_state.get('post_buy_payment_reveal') if isinstance(flow_state.get('post_buy_payment_reveal'), dict) else {}
             if post_buy_reveal:
                 report['store_action']['post_buy_payment_reveal'] = post_buy_reveal
-            post_variant_reveal = purchase_plan.get('post_variant_payment_reveal') if isinstance(purchase_plan.get('post_variant_payment_reveal'), dict) else {}
+            post_variant_reveal = flow_state.get('post_variant_payment_reveal') if isinstance(flow_state.get('post_variant_payment_reveal'), dict) else {}
             if post_variant_reveal:
                 report['store_action']['post_variant_payment_reveal'] = post_variant_reveal
-            post_switch_reveal = purchase_plan.get('post_switch_payment_reveal') if isinstance(purchase_plan.get('post_switch_payment_reveal'), dict) else {}
+            post_switch_reveal = flow_state.get('post_switch_payment_reveal') if isinstance(flow_state.get('post_switch_payment_reveal'), dict) else {}
             if post_switch_reveal:
                 report['store_action']['post_switch_payment_reveal'] = post_switch_reveal
-            if action == 'confirm_payment' and result.returncode == 0 and (
+            if action in {'confirm_payment', 'coordinate_click'} and result.returncode == 0 and (
                 bool(payload.get('executed'))
-                or bool(purchase_plan.get('skip_click_execution'))
+                or bool(flow_state.get('skip_click_execution'))
                 or _dispatch_skip_final_authorization_click(dispatch)
             ):
                 _write_payment_authorization_marker(dispatch, paths, report, payload)
@@ -2166,22 +2350,40 @@ def _is_terminal_command_result(result: dict[str, Any]) -> bool:
     }
 
 
-def _load_purchase_plan(paths: dict[str, Path]) -> dict[str, Any]:
+def _load_legacy_selection_snapshot(paths: dict[str, Path]) -> dict[str, Any]:
+    page_fact = _load_page_fact(paths)
+    flow_state = _load_flow_state(paths)
+    if page_fact or flow_state:
+        page_type = _page_type_value(page_fact, default=_page_type_value(flow_state))
+        return {
+            'ok': True,
+            'action': 'observe_current_page',
+            'page_type': page_type,
+            'metadata_path': str(page_fact.get('metadata_path') or ''),
+            'screenshot_path': str(page_fact.get('image_path') or ''),
+            'flow_state': flow_state,
+            'page_fact': page_fact,
+        }
     try:
-        payload = json.loads(paths['purchase_plan'].read_text(encoding='utf-8'))
-        return payload if isinstance(payload, dict) else {}
+        legacy_path = paths.get('store_action_result')
+        if not isinstance(legacy_path, Path) or not legacy_path.exists():
+            return {}
+        if not isinstance(legacy_path, Path):
+            return {}
+        payload = json.loads(legacy_path.read_text(encoding='utf-8'))
+        return _normalize_page_type_owner(payload) if isinstance(payload, dict) else {}
     except Exception:
         return {}
 
 
-def _base_facts_only_purchase_plan(screen_id: str) -> dict[str, Any]:
+def _base_selection_state(page_type: str) -> dict[str, Any]:
+    normalized_page_type = str(page_type or 'unknown')
     return {
         'ok': True,
-        'screen_id': str(screen_id or 'unknown'),
-        'candidates': [],
-        'matched_candidate': None,
+        'page_type': normalized_page_type,
         'blockers': [],
         'payment_gate_policy': 'agent_verified_dual_signal_required',
+        'current_target_contract': 'current_page_coordinate_targets_only',
         'planned_at': datetime.now(timezone.utc).isoformat(),
     }
 
@@ -2223,33 +2425,13 @@ def _facts_only_shop_match_score(
 
 
 def _facts_only_shop_or_product_plan(dispatch: dict[str, Any], metadata: dict[str, Any], runner: Any) -> dict[str, Any]:
-    screen_id = str(metadata.get('screen_id') or 'shop_page')
-    plan = _base_facts_only_purchase_plan(screen_id)
-    image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
-    words = runner._ocr_words_from_metadata(metadata)
-    size = runner.image_size(image_path)
-    raw_candidates = runner._visual_products_from_ocr_words(
-        words,
-        image_size_value=size,
-        image_path=image_path,
-        target_product_name=dispatch.get('target_product_name'),
-    )
-    candidates = [
-        _facts_only_shop_candidate(dispatch, candidate, runner)
-        for candidate in raw_candidates
-        if isinstance(candidate, dict)
-    ]
-    plan['candidates'] = candidates
-    if candidates:
-        best = max(candidates, key=lambda candidate: _facts_only_shop_match_score(dispatch, candidate, runner))
-        if _facts_only_shop_match_score(dispatch, best, runner)[0] > 0:
-            plan['matched_candidate'] = best
-            plan['next_command'] = 'select_product'
+    page_type = _page_type_value(metadata, default='shop_page')
+    plan = _base_selection_state(page_type)
     return plan
 
 
 def _facts_only_detail_plan(dispatch: dict[str, Any], metadata: dict[str, Any], runner: Any) -> dict[str, Any]:
-    plan = _base_facts_only_purchase_plan('product_detail_page')
+    plan = _base_selection_state('product_detail_page')
     image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
     words = runner._ocr_words_from_metadata(metadata)
     size = runner.image_size(image_path)
@@ -2277,10 +2459,10 @@ def _facts_only_detail_plan(dispatch: dict[str, Any], metadata: dict[str, Any], 
 
 
 def _facts_only_payment_plan(dispatch: dict[str, Any], metadata: dict[str, Any], runner: Any) -> dict[str, Any]:
-    plan = _base_facts_only_purchase_plan('payment_page')
+    plan = _base_selection_state('payment_page')
     image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
     expected_price = runner._target_expected_price(dispatch)
-    authorize_visible = _steam_authorize_button_visible_in_image(image_path)
+    authorize_visible = _steam_authorize_button_visible(metadata)
     plan['authorization_button_visible'] = authorize_visible
     size = runner.image_size(image_path)
     if size:
@@ -2304,40 +2486,31 @@ def _detail_surface_treated_as_push_detail(dispatch: dict[str, Any]) -> bool:
     )
 
 
-def _normalize_detail_popup_surface_screen_id(
+def _canonicalize_product_detail_page_type(
     dispatch: dict[str, Any],
     metadata: dict[str, Any],
     paths: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
-    normalized = dict(metadata)
-    screen_id = str(normalized.get('screen_id') or '').strip()
-    if screen_id not in {'product_popup', 'product_detail_page'}:
+    normalized = _normalize_page_type_owner(metadata, default='')
+    page_type = _page_type_value(normalized, default='').strip()
+    if page_type != 'product_detail_page':
         return normalized
+    normalized['page_type'] = 'product_detail_page'
     if _detail_surface_treated_as_push_detail(dispatch):
-        normalized['screen_id'] = 'product_detail_page'
         normalized['screen_surface_contract'] = 'push_products_are_forced_to_product_detail_page'
-        return normalized
-    if paths and _command_history_contains_action(paths, 'continue_to_shop'):
-        normalized['screen_id'] = 'product_detail_page'
-        normalized['screen_surface_contract'] = 'post_continue_to_shop_forces_product_detail_page'
-        return normalized
-    if screen_id == 'product_detail_page':
-        normalized['screen_id'] = 'product_popup'
-        normalized['screen_surface_contract'] = 'pre_continue_to_shop_product_detail_treated_as_product_popup'
     return normalized
 
 
-def _current_purchase_plan(dispatch: dict[str, Any], metadata: dict[str, Any], paths: dict[str, Path] | None = None) -> dict[str, Any]:
-    metadata = _normalize_detail_popup_surface_screen_id(dispatch, metadata, paths)
+def _current_selection_state(dispatch: dict[str, Any], metadata: dict[str, Any], paths: dict[str, Path] | None = None) -> dict[str, Any]:
+    metadata = _canonicalize_product_detail_page_type(dispatch, metadata, paths)
+    metadata = _normalize_page_type_owner(metadata)
     runner = _load_store_page_runner()
-    screen_id = str(metadata.get('screen_id') or '').strip()
-    if screen_id in {'shop_page', 'product_page'}:
+    page_type = _page_type_value(metadata, default='').strip()
+    if page_type == 'shop_page':
         return _facts_only_shop_or_product_plan(dispatch, metadata, runner)
-    if screen_id == 'product_detail_page':
+    if page_type == 'product_detail_page':
         return _facts_only_detail_plan(dispatch, metadata, runner)
-    if screen_id == 'product_popup':
-        return _base_facts_only_purchase_plan(screen_id)
-    if screen_id == 'payment_page':
+    if page_type == 'payment_page':
         return _facts_only_payment_plan(dispatch, metadata, runner)
     planner = _load_purchase_planner()
     return asdict(planner.build_plan(dispatch, metadata))
@@ -2346,42 +2519,40 @@ def _current_purchase_plan(dispatch: dict[str, Any], metadata: dict[str, Any], p
 def _strip_store_stage_planner_guidance(metadata: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(plan, dict):
         return {}
-    screen_id = str(metadata.get('screen_id') or plan.get('screen_id') or '').strip()
-    if screen_id not in {'shop_page', 'product_page', 'product_detail_page', 'product_popup'}:
+    metadata = _normalize_page_type_owner(metadata, default='')
+    plan = _normalize_page_type_owner(plan, default='')
+    page_type = _page_type_value(metadata, default=_page_type_value(plan, default='')).strip()
+    if page_type not in {'shop_page', 'product_detail_page'}:
         return dict(plan)
     sanitized = dict(plan)
+    sanitized.setdefault('page_type', page_type)
+    sanitized.setdefault('current_target_contract', 'current_page_coordinate_targets_only')
     sanitized.pop('next_command', None)
     sanitized.pop('reason', None)
+    if page_type == 'shop_page':
+        sanitized.pop('candidates', None)
+        sanitized.pop('matched_candidate', None)
     return sanitized
 
 
-def _write_current_purchase_plan(paths: dict[str, Path], metadata: dict[str, Any], plan: dict[str, Any]) -> None:
+def _write_current_selection_state(paths: dict[str, Path], metadata: dict[str, Any], plan: dict[str, Any]) -> None:
     plan = _strip_store_stage_planner_guidance(metadata, plan)
-    payload = {
-        'ok': bool(plan.get('ok')),
-        'action': 'observe_current_page',
-        'screen_id': str(metadata.get('screen_id') or plan.get('screen_id') or 'unknown'),
-        'purchase_plan': plan,
-        'metadata_path': str(metadata.get('metadata_path') or ''),
-        'screenshot_path': str(metadata.get('image_path') or ''),
-        'observed_at': datetime.now(timezone.utc).isoformat(),
-    }
-    paths['purchase_plan'].write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    _write_page_fact(paths, _normalize_page_type_owner(metadata))
+    _write_flow_state(paths, _normalize_page_type_owner(metadata), plan)
 
 
 def _current_terminal_page_context(paths: dict[str, Path]) -> tuple[str, str]:
-    payload = _load_purchase_plan(paths)
-    plan = payload.get('purchase_plan') if isinstance(payload.get('purchase_plan'), dict) else {}
-    screen_id = str(payload.get('screen_id') or plan.get('screen_id') or '').strip()
-    reason = str(plan.get('reason') or '').strip()
-    if screen_id:
-        return screen_id, reason
+    flow_state = _load_flow_state(paths)
+    page_type = _page_type_value(flow_state, default='').strip()
+    reason = str(flow_state.get('reason') or '').strip()
+    if page_type:
+        return page_type, reason
     try:
         logout_payload = json.loads(_logout_marker_path(paths).read_text(encoding='utf-8'))
     except Exception:
         logout_payload = {}
     capture = logout_payload.get('post_action_capture') if isinstance(logout_payload.get('post_action_capture'), dict) else {}
-    return str(capture.get('screen_id') or '').strip(), reason
+    return _page_type_value(capture, default='').strip(), reason
 
 
 def _sanitize_abort_report_for_terminal(
@@ -2392,12 +2563,12 @@ def _sanitize_abort_report_for_terminal(
 ) -> dict[str, Any]:
     sanitized = dict(report) if isinstance(report, dict) else {}
     original_reason = str(sanitized.get('reason') or '').strip()
-    last_screen_id = str(sanitized.get('last_screen_id') or '').strip()
-    current_screen_id, current_page_reason = _current_terminal_page_context(paths)
-    effective_screen_id = current_screen_id or last_screen_id
-    if effective_screen_id != 'login_page':
-        if current_screen_id and not sanitized.get('last_screen_id'):
-            sanitized['last_screen_id'] = current_screen_id
+    last_page_type = str(sanitized.get('last_page_type') or '').strip()
+    current_page_type, current_page_reason = _current_terminal_page_context(paths)
+    effective_page_type = current_page_type or last_page_type
+    if effective_page_type != 'login_page':
+        if current_page_type and not sanitized.get('last_page_type'):
+            sanitized['last_page_type'] = current_page_type
         return sanitized
 
     search_exhausted = any(
@@ -2413,11 +2584,11 @@ def _sanitize_abort_report_for_terminal(
     if search_exhausted:
         reason_parts.append('Shop search ended without a verified target product/USD match before logout.')
     if current_page_reason:
-        reason_parts.append(f'Current page OCR/purchase_plan: {current_page_reason}.')
+        reason_parts.append(f'Current page OCR/flow_state: {current_page_reason}.')
     if search_exhausted or no_purchase_confirmed:
         reason_parts.append('No purchase or Steam authorization was confirmed.')
     sanitized['reason'] = ' '.join(reason_parts)
-    sanitized['last_screen_id'] = 'login_page'
+    sanitized['last_page_type'] = 'login_page'
     return sanitized
 
 
@@ -2426,17 +2597,19 @@ def _latest_observation(last_result: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     for key in ('post_action_capture', 'store_action'):
         value = last_result.get(key)
-        if isinstance(value, dict) and (value.get('screenshot_path') or value.get('metadata_path') or value.get('screen_id')):
-            return value
+        if isinstance(value, dict) and (value.get('screenshot_path') or value.get('metadata_path') or value.get('page_type')):
+            return _normalize_page_type_owner(value)
     return {}
 
 
 def _load_observation_metadata(observation: dict[str, Any]) -> dict[str, Any]:
+    observation = _normalize_page_type_owner(observation)
     metadata_path = _local_artifact_path(str(observation.get('metadata_path') or ''))
     if metadata_path and metadata_path.exists():
         try:
             payload = json.loads(metadata_path.read_text(encoding='utf-8'))
             if isinstance(payload, dict):
+                payload = _normalize_page_type_owner(payload)
                 for key in ('image_path', 'metadata_path'):
                     local_path = _local_artifact_path(str(payload.get(key) or ''))
                     if local_path:
@@ -2445,14 +2618,387 @@ def _load_observation_metadata(observation: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             pass
     metadata: dict[str, Any] = {}
-    if observation.get('screen_id'):
-        metadata['screen_id'] = str(observation.get('screen_id') or 'unknown')
+    if observation.get('page_type'):
+        metadata['page_type'] = _page_type_value(observation)
     if observation.get('screenshot_path'):
         local_image = _local_artifact_path(str(observation.get('screenshot_path') or ''))
         metadata['image_path'] = str(local_image or observation.get('screenshot_path') or '')
     if observation.get('metadata_path'):
         metadata['metadata_path'] = str(observation.get('metadata_path') or '')
     return metadata
+
+
+def _page_fact_from_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    metadata = _normalize_page_type_owner(metadata)
+    page_type = _page_type_value(metadata).strip() or 'unknown'
+    page_fact = {
+        'page_type': page_type,
+        'image_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
+        'metadata_path': str(metadata.get('metadata_path') or ''),
+        'ocr_text': str(metadata.get('ocr_text') or ''),
+        'ocr_words': list(metadata.get('ocr_words') or []) if isinstance(metadata.get('ocr_words'), list) else [],
+        'window_rect': metadata.get('window_rect'),
+        'image_size': metadata.get('image_size'),
+        'screen_inference': dict(metadata.get('screen_inference') or {}) if isinstance(metadata.get('screen_inference'), dict) else {},
+        'page_analysis': dict(metadata.get('page_analysis') or {}) if isinstance(metadata.get('page_analysis'), dict) else {},
+        'shop_column': str(metadata.get('shop_column') or ''),
+        'selected_column': str(metadata.get('selected_column') or ''),
+        'qqma_visual_page_type': str(metadata.get('qqma_visual_page_type') or ''),
+        'page_type_source': str(metadata.get('page_type_source') or ''),
+        'observed_at': datetime.now(timezone.utc).isoformat(),
+    }
+    return {
+        key: value for key, value in page_fact.items()
+        if value not in ('', None, [], {})
+    }
+
+
+def _write_page_fact(paths: dict[str, Path], metadata: dict[str, Any]) -> None:
+    path = paths.get('page_fact')
+    if not isinstance(path, Path):
+        return
+    payload = _page_fact_from_metadata(metadata)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _load_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
+    path = paths.get('page_fact')
+    if not isinstance(path, Path) or not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return _normalize_page_type_owner(payload) if isinstance(payload, dict) else {}
+
+
+def _annotate_page_click_targets(targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    annotated: list[dict[str, Any]] = []
+    for index, target in enumerate(targets, start=1):
+        if not isinstance(target, dict):
+            continue
+        item = dict(target)
+        item.setdefault('target_id', f'T{index:02d}')
+        annotated.append(item)
+    return annotated
+
+
+def _main_control_ocr_text_blocks(metadata: dict[str, Any], *, limit: int = 48) -> list[dict[str, Any]]:
+    words = metadata.get('ocr_words') if isinstance(metadata.get('ocr_words'), list) else []
+    blocks: list[dict[str, Any]] = []
+    for word in words:
+        if not isinstance(word, dict):
+            continue
+        text = str(word.get('text') or '').strip()
+        if not text:
+            continue
+        try:
+            left = int(word.get('left') or 0)
+            top = int(word.get('top') or 0)
+            width = int(word.get('width') or 0)
+            height = int(word.get('height') or 0)
+        except Exception:
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        block = {
+            'text': text,
+            'bbox': [left, top, width, height],
+            'relative_center': [left + round(width / 2), top + round(height / 2)],
+        }
+        confidence = word.get('confidence')
+        if confidence not in ('', None):
+            try:
+                block['confidence'] = round(float(confidence), 2)
+            except Exception:
+                pass
+        blocks.append(block)
+        if len(blocks) >= limit:
+            break
+    return blocks
+
+
+def _main_control_page_context(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    plan: dict[str, Any],
+    paths: dict[str, Path],
+) -> dict[str, Any]:
+    metadata = _canonicalize_product_detail_page_type(dispatch, metadata, paths)
+    metadata = _normalize_page_type_owner(metadata)
+    plan = _normalize_page_type_owner(plan)
+    raw_page_type = _page_type_value(metadata, default=_page_type_value(plan)).strip() or 'unknown'
+    screenshot_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    ocr_text = str(metadata.get('ocr_text') or '').lower()
+    runner = _load_store_page_runner()
+    try:
+        detail_variant = runner.visual_target_detail_variant_candidate(dispatch, metadata)
+    except Exception:
+        detail_variant = None
+    try:
+        detail_buy = runner.visual_target_detail_buy_candidate(dispatch, metadata)
+    except Exception:
+        detail_buy = None
+    matched = plan.get('matched_target') if isinstance(plan.get('matched_target'), dict) else {}
+    login_page_visual = bool(
+        screenshot_path
+        and (_looks_like_wotb_login_page(screenshot_path) or _looks_like_wotb_logged_out_start_page(screenshot_path))
+    )
+    page_type = raw_page_type
+    if page_type == 'unknown' and login_page_visual:
+        page_type = 'login_page'
+    detail_context = bool(
+        page_type == 'product_detail_page'
+        or isinstance(detail_variant, dict)
+        or isinstance(detail_buy, dict)
+    )
+    payment_page_like = bool(
+        raw_page_type == 'unknown'
+        and not detail_context
+        and matched
+        and ('$' in ocr_text or 'usd' in ocr_text)
+    )
+    return {
+        'page_type': page_type,
+        'raw_page_type': raw_page_type,
+        'detail_context': detail_context,
+        'detail_variant_visible': isinstance(detail_variant, dict),
+        'detail_buy_visible': isinstance(detail_buy, dict),
+        'payment_page_like': payment_page_like,
+        'logout_pending_after_skip_click': _payment_authorization_click_skipped(paths) and not _logout_completed(paths),
+        'detail_variant_candidate': detail_variant if isinstance(detail_variant, dict) else {},
+        'detail_buy_candidate': detail_buy if isinstance(detail_buy, dict) else {},
+    }
+
+
+def _main_control_page_click_targets(
+    dispatch: dict[str, Any],
+    metadata: dict[str, Any],
+    plan: dict[str, Any],
+    paths: dict[str, Path],
+) -> list[dict[str, Any]]:
+    page_context = _main_control_page_context(dispatch, metadata, plan, paths)
+    page_type = str(page_context.get('page_type') or 'unknown')
+    detail_context = page_context.get('detail_context') is True
+    screenshot_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or '')
+    runner = _load_store_page_runner()
+    targets: list[dict[str, Any]] = []
+
+    def add_target(
+        target_type: str,
+        label: str,
+        point: Any,
+        *,
+        price_text: str = '',
+        category: str = '',
+        reason: str = '',
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        if not isinstance(point, list) or len(point) != 2:
+            return
+        try:
+            relative_point = [int(point[0]), int(point[1])]
+        except Exception:
+            return
+        target = {'target_type': target_type, 'label': str(label or '').strip(), 'relative_point': relative_point}
+        if price_text:
+            target['price_text'] = str(price_text)
+        if category:
+            target['category'] = str(category)
+        if reason:
+            target['reason'] = str(reason)
+        if isinstance(extra, dict):
+            for key, value in extra.items():
+                if key in target or value in ('', None, [], {}):
+                    continue
+                target[key] = value
+        targets.append(target)
+
+    if page_type == 'news_popup':
+        add_target('popup_close', 'close_popup', _top_left_close_point(screenshot_path), reason='close popup via visible top-left X')
+    elif page_type == 'task_popup':
+        confirm_point = _center_green_confirm_popup_point(screenshot_path)
+        add_target('popup_primary', 'confirm_popup', confirm_point, reason='green confirmation anchor in current popup')
+        add_target('popup_close', 'close_popup', _top_left_close_point(screenshot_path), reason='fallback top-left close anchor')
+    elif page_type in {'lobby_page', 'profile_page'}:
+        shop_entry_point = None
+        if hasattr(runner, 'top_right_shop_cart_entry_point'):
+            try:
+                shop_entry_point = runner.top_right_shop_cart_entry_point(metadata)
+            except Exception:
+                shop_entry_point = None
+        add_target('shop_entry', 'enter_shop', shop_entry_point, reason='top-right shop entry inferred from current screenshot')
+    elif page_type == 'shop_page':
+        words = runner._ocr_words_from_metadata(metadata) if hasattr(runner, '_ocr_words_from_metadata') else []
+        image_size_value = runner.image_size(screenshot_path) if hasattr(runner, 'image_size') else None
+        title_anchor_candidates: list[dict[str, Any]] = []
+        if hasattr(runner, 'visual_shop_product_title_anchor_candidates_from_ocr_words'):
+            try:
+                title_anchor_candidates = runner.visual_shop_product_title_anchor_candidates_from_ocr_words(
+                    words,
+                    image_size_value=image_size_value,
+                    target_product_name=dispatch.get('target_product_name') or '',
+                )
+            except Exception:
+                title_anchor_candidates = []
+        for candidate in title_anchor_candidates:
+            if not isinstance(candidate, dict):
+                continue
+            add_target(
+                'product_card',
+                str(candidate.get('product_name') or dispatch.get('target_product_name') or ''),
+                runner.candidate_relative_point(candidate) if hasattr(runner, 'candidate_relative_point') else candidate.get('relative_center'),
+                price_text=str(candidate.get('price_text') or ''),
+                reason=str(candidate.get('click_point_reason') or 'estimated card body point near visible title anchor'),
+                extra={
+                    'target_title_visible': bool(candidate.get('target_title_visible')),
+                    'requires_detail_usd_verification': bool(candidate.get('requires_detail_usd_verification')),
+                    'title_bbox': candidate.get('title_bbox'),
+                    'source': candidate.get('source'),
+                },
+            )
+
+    if detail_context:
+        visual_variant = page_context.get('detail_variant_candidate') if isinstance(page_context.get('detail_variant_candidate'), dict) else {}
+        if isinstance(visual_variant, dict):
+            add_target(
+                'purchase_option',
+                str(visual_variant.get('variant_label') or visual_variant.get('product_name') or dispatch.get('target_product_name') or ''),
+                runner.candidate_relative_point(visual_variant),
+                price_text=str(visual_variant.get('price_text') or visual_variant.get('price_usd') or visual_variant.get('usd_price') or ''),
+                reason='runner visual fallback found the target xN purchase option on the current detail page',
+            )
+        visual_buy_candidate = page_context.get('detail_buy_candidate') if isinstance(page_context.get('detail_buy_candidate'), dict) else {}
+        if isinstance(visual_buy_candidate, dict):
+            add_target(
+                'buy_button',
+                '',
+                runner.candidate_relative_point(visual_buy_candidate),
+                price_text=str(visual_buy_candidate.get('price_text') or visual_buy_candidate.get('price_usd') or visual_buy_candidate.get('usd_price') or ''),
+                reason='green buy button visual anchor on current detail page',
+                extra={
+                    'product_name': str(visual_buy_candidate.get('product_name') or dispatch.get('target_product_name') or ''),
+                },
+            )
+        add_target(
+            'buy_button',
+            '',
+            runner.green_product_buy_button_point(screenshot_path),
+            reason='fallback green buy button point on current detail page',
+            extra={'product_name': str(dispatch.get('target_product_name') or '')},
+        )
+    elif page_type == 'payment_page':
+        size = _image_size(screenshot_path)
+        relative_point = [round(size[0] * 0.86), round(size[1] * 0.73)] if size else [1115, 735]
+        add_target(
+            'authorize_button',
+            'authorize',
+            relative_point,
+            price_text=str(dispatch.get('expected_usd_price') or dispatch.get('max_usd_price') or ''),
+            reason='Steam authorization boundary: QQMA must still verify product name, USD price, and final green authorize button from the current screenshot before clicking',
+        )
+    return _annotate_page_click_targets(targets)
+
+
+def _current_main_control_page_click_targets(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+) -> list[dict[str, Any]]:
+    metadata = _load_page_fact(paths)
+    if not isinstance(metadata, dict) or not metadata:
+        return []
+    current_page_type = _page_type_value(metadata).strip() or 'unknown'
+    if current_page_type == 'shop_page':
+        return []
+    flow_state = _load_flow_state(paths)
+    return _main_control_page_click_targets(
+        dispatch,
+        metadata,
+        flow_state if isinstance(flow_state, dict) else {},
+        paths,
+    )
+
+
+def _flow_state_from_plan(metadata: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    metadata = _normalize_page_type_owner(metadata)
+    plan = _normalize_page_type_owner(plan)
+    page_type = _page_type_value(metadata, default=_page_type_value(plan)).strip() or 'unknown'
+    flow_state: dict[str, Any] = {
+        'page_type': page_type,
+        'payment_gate_policy': str(plan.get('payment_gate_policy') or 'agent_verified_dual_signal_required'),
+        'current_target_contract': str(plan.get('current_target_contract') or 'current_page_coordinate_targets_only'),
+        'observed_at': datetime.now(timezone.utc).isoformat(),
+    }
+    blockers = plan.get('blockers') if isinstance(plan.get('blockers'), list) else []
+    if blockers:
+        flow_state['blockers'] = list(blockers)
+    matched_candidate = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
+    if matched_candidate and page_type in {'product_detail_page', 'payment_page'}:
+        flow_state['matched_target'] = {
+            key: matched_candidate.get(key)
+            for key in ('product_name', 'price_text', 'price_usd', 'usd_price', 'relative_center', 'center', 'click_point', 'variant_label', 'quantity')
+            if key in matched_candidate and matched_candidate.get(key) not in ('', None, [], {})
+        }
+    if 'authorization_button_visible' in plan:
+        flow_state['authorization_button_visible'] = bool(plan.get('authorization_button_visible'))
+    for key in ('post_variant_payment_reveal', 'post_buy_payment_reveal', 'post_switch_payment_reveal'):
+        reveal = plan.get(key) if isinstance(plan.get(key), dict) else {}
+        if reveal:
+            flow_state[key] = dict(reveal)
+    return flow_state
+
+
+def _write_flow_state(paths: dict[str, Path], metadata: dict[str, Any], plan: dict[str, Any]) -> None:
+    path = paths.get('flow_state')
+    if not isinstance(path, Path):
+        return
+    payload = dict(plan) if isinstance(plan, dict) and ('matched_target' in plan or 'current_target_contract' in plan) else _flow_state_from_plan(metadata, plan if isinstance(plan, dict) else {})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _persist_qqma_visual_page_type_override(paths: dict[str, Path], command: dict[str, Any]) -> str:
+    page_type = _qqma_visual_page_type_override(command)
+    if not page_type:
+        return ''
+    page_fact = _load_page_fact(paths)
+    if page_fact:
+        updated_page_fact = _normalize_page_type_owner(page_fact, default=page_type)
+        updated_page_fact['page_type'] = page_type
+        updated_page_fact['qqma_visual_page_type'] = page_type
+        updated_page_fact['page_type_source'] = 'qqma_visual_override'
+        _write_page_fact(paths, updated_page_fact)
+    flow_state = _load_flow_state(paths)
+    if flow_state:
+        updated_flow_state = _normalize_page_type_owner(flow_state, default=page_type)
+        updated_flow_state['page_type'] = page_type
+        updated_flow_state['qqma_visual_page_type'] = page_type
+        updated_flow_state['page_type_source'] = 'qqma_visual_override'
+        _write_flow_state(
+            paths,
+            updated_page_fact if page_fact else _normalize_page_type_owner({'page_type': page_type}, default=page_type),
+            updated_flow_state,
+        )
+    return page_type
+
+
+def _load_flow_state(paths: dict[str, Path]) -> dict[str, Any]:
+    path = paths.get('flow_state')
+    if not isinstance(path, Path) or not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return _normalize_page_type_owner(payload) if isinstance(payload, dict) else {}
+
+
+def _current_flow_state(dispatch: dict[str, Any], metadata: dict[str, Any], paths: dict[str, Path] | None = None) -> dict[str, Any]:
+    plan = _current_selection_state(dispatch, metadata, paths)
+    if not isinstance(plan, dict):
+        return _flow_state_from_plan(metadata, {})
+    return _flow_state_from_plan(metadata, plan)
 
 
 def _dispatch_ingame_category_hint(dispatch: dict[str, Any]) -> str:
@@ -2726,7 +3272,7 @@ def _non_usd_detail_return_to_shop_command(dispatch: dict[str, Any]) -> dict[str
         'selected product detail has no USD price marker; return to shop and continue with another same-title/USD candidate',
     )
     command['agent_decision'] = {
-        'screen_id': 'product_detail_page',
+        'page_type': 'product_detail_page',
         'reason': 'visual product detail frame was rejected because no $/USD price marker is visible',
     }
     return command
@@ -2752,7 +3298,7 @@ def _push_detail_next_before_return_command(
     return command
 
 
-def _autonomous_select_command(dispatch: dict[str, Any], candidate: dict[str, Any], screen_id: str) -> dict[str, Any] | None:
+def _autonomous_select_command(dispatch: dict[str, Any], candidate: dict[str, Any], page_type: str) -> dict[str, Any] | None:
     point = _point_from_candidate(candidate)
     if not point:
         return None
@@ -2769,7 +3315,7 @@ def _autonomous_select_command(dispatch: dict[str, Any], candidate: dict[str, An
     )
     command = _target_command(dispatch, 'select_product', reason)
     command['agent_decision'] = {
-        'screen_id': screen_id,
+        'page_type': page_type,
         'product_name': command_target_name,
         'price_text': str(candidate.get('price_text') or candidate.get('price_usd') or candidate.get('usd_price') or ''),
         'relative_point': point,
@@ -2787,13 +3333,13 @@ def build_visible_shop_select_command(
     *,
     product_name: str,
     relative_point: list[int],
-    screen_id: str = 'shop_page',
+    page_type: str = 'shop_page',
     reason: str = 'open a visible shop product card before the next in-game verification step',
 ) -> dict[str, Any]:
     command = _target_command(dispatch, 'select_product', reason)
     command['target_product_name'] = str(product_name or dispatch.get('target_product_name') or '')
     command['agent_decision'] = {
-        'screen_id': str(screen_id or 'shop_page'),
+        'page_type': str(page_type or 'shop_page'),
         'product_name': str(product_name or ''),
         'relative_point': [int(relative_point[0]), int(relative_point[1])],
         'reason': reason,
@@ -2814,7 +3360,7 @@ def _autonomous_category_command(
         return None
     command = _base_command(dispatch, 'continue_to_shop', f'autonomous weak-vision category switch: {decision.get("label") or category}')
     command['agent_decision'] = {
-        'screen_id': 'shop_page',
+        'page_type': 'shop_page',
         'target_category': str(decision.get('category') or category),
         'selected_column': str(decision.get('label') or ''),
         'relative_point': decision.get('relative_point'),
@@ -2843,7 +3389,7 @@ def _autonomous_buy_command(dispatch: dict[str, Any], candidate: dict[str, Any],
     source = visual_buy_candidate if isinstance(visual_buy_candidate, dict) else candidate
     command = _target_command(dispatch, 'click_product_buy', 'autonomous product detail buy after exact product variant and USD price verification')
     command['agent_decision'] = {
-        'screen_id': 'product_detail_page',
+        'page_type': 'product_detail_page',
         'product_name': str(source.get('product_name') or source.get('name') or dispatch.get('target_product_name') or ''),
         'variant_label': str(source.get('variant_label') or dispatch.get('target_product_name') or ''),
         'price_text': str(source.get('price_text') or source.get('price_usd') or source.get('usd_price') or dispatch.get('expected_usd_price') or ''),
@@ -2895,7 +3441,7 @@ def _autonomous_variant_command(dispatch: dict[str, Any], metadata: dict[str, An
         return None
     command = _target_command(dispatch, 'select_product_variant', 'autonomous product detail variant selection from generic xN/USD visual anchors')
     command['agent_decision'] = {
-        'screen_id': 'product_detail_page',
+        'page_type': 'product_detail_page',
         'product_name': str(candidate.get('product_name') or dispatch.get('target_product_name') or ''),
         'variant_label': str(candidate.get('variant_label') or dispatch.get('target_product_name') or ''),
         'price_text': str(candidate.get('price_text') or dispatch.get('expected_usd_price') or dispatch.get('max_usd_price') or ''),
@@ -2912,7 +3458,7 @@ def _detail_purchase_page_switch_command(dispatch: dict[str, Any], metadata: dic
         return None
     command = _target_command(dispatch, 'switch_purchase_page', 'autonomous product detail purchase-mode switch before judging USD availability')
     command['agent_decision'] = {
-        'screen_id': 'product_detail_page',
+        'page_type': 'product_detail_page',
         'direction': direction,
         'relative_point': point,
         'reason': 'detail page has bottom previous/next purchase-mode controls; switch pages until target USD price is visible before buying or blocking',
@@ -2972,7 +3518,7 @@ def _category_switch_handoff(dispatch: dict[str, Any], metadata: dict[str, Any],
         'target_category_label': visual_guide.get('label') or str(category or ''),
         'category_rail_visual_guide': visual_guide,
         'target_product_name': str(dispatch.get('target_product_name') or ''),
-        'screen_id': str(metadata.get('screen_id') or 'shop_page'),
+        'page_type': _page_type_value(metadata, default='shop_page'),
         'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
         'metadata_path': str(metadata.get('metadata_path') or ''),
         'reason': reason,
@@ -3041,7 +3587,7 @@ def _gold_visual_anchor_recovery_command(
     current_category: str,
     scroll_count: int,
     last_action: str,
-    screen_id: str,
+    page_type: str,
 ) -> dict[str, Any] | None:
     if str(dispatch.get('product_category') or '') != 'gold' or not _target_gold_amount(dispatch):
         return None
@@ -3053,20 +3599,6 @@ def _gold_visual_anchor_recovery_command(
         state['gold_visual_anchor_recovery_scrolled'] = True
         return _gold_visual_anchor_recovery_scroll_command(dispatch, metadata)
     return _base_command(dispatch, 'abort_with_report', 'gold visual anchor recovery failed after bounded reverse scroll; report instead of switching category')
-
-
-def _payment_authorize_reveal_command(dispatch: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
-    runner = _load_store_page_runner()
-    command = _base_command(dispatch, 'reveal_payment_authorize', 'autonomous bounded payment-page reveal before hard-stop verification')
-    size = runner.image_size(str(metadata.get('image_path') or ''))
-    relative_point = [round(size[0] * 0.86), round(size[1] * 0.73)] if size else [1115, 735]
-    command['agent_decision'] = {
-        'screen_id': 'payment_page',
-        'relative_point': relative_point,
-        'wheel_delta': runner.PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
-        'reason': 'small bounded payment-page movement to expose the Steam authorize button; not final authorization',
-    }
-    return command
 
 
 def _autonomous_confirm_payment_command(dispatch: dict[str, Any], matched_candidate: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any] | None:
@@ -3082,7 +3614,7 @@ def _autonomous_confirm_payment_command(dispatch: dict[str, Any], matched_candid
         pass
     command = _target_command(dispatch, 'confirm_payment', 'autonomous payment-page dual-signal verification reached Steam authorize boundary')
     command['agent_decision'] = {
-        'screen_id': 'payment_page',
+        'page_type': 'payment_page',
         'product_name': str(matched_candidate.get('product_name') or dispatch.get('target_product_name') or ''),
         'price_text': price_text,
         'relative_point': point,
@@ -3094,7 +3626,7 @@ def _autonomous_confirm_payment_command(dispatch: dict[str, Any], matched_candid
 def _autonomous_logout_command(dispatch: dict[str, Any], metadata: dict[str, Any], reason: str) -> dict[str, Any]:
     command = _base_command(dispatch, 'logout_account', reason)
     command['agent_decision'] = {
-        'screen_id': str(metadata.get('screen_id') or 'unknown'),
+        'page_type': _page_type_value(metadata),
         'reason': 'runner-owned verified logout after purchase flow boundary',
     }
     return command
@@ -3105,15 +3637,15 @@ def _payment_confirmation_handoff(dispatch: dict[str, Any], metadata: dict[str, 
     return {
         'target_product_name': str(dispatch.get('target_product_name') or ''),
         'expected_usd_price': str(dispatch.get('expected_usd_price') or dispatch.get('max_usd_price') or ''),
-        'screen_id': str(metadata.get('screen_id') or 'payment_page'),
+        'page_type': _page_type_value(metadata, default='payment_page'),
         'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
         'metadata_path': str(metadata.get('metadata_path') or ''),
-        'matched_candidate': matched,
-        'reason': 'Steam authorization page reached with target/price plan; advance_runner must verify screenshot, apply skip-click/final authorization policy, and logout.',
+        'matched_target': matched,
+        'reason': 'Autonomous runner reached the Steam authorization page with a verified target/price plan; runner must verify the screenshot, apply skip-click/final authorization policy, and logout.',
         'required_agent_command': 'advance_runner',
         'agent_decision_fields': {
-            'screen_id': 'payment_page',
-            'reason': 'QQMA observed payment boundary; runner-owned advance_runner handles verification, skip-click/final authorization policy, and logout',
+            'page_type': 'payment_page',
+            'reason': 'runner-owned payment boundary handling continues here; runner verifies the payment screenshot, applies skip-click/final authorization policy, and logs out',
         },
         'manual_view_correction': {
             'required_agent_command': 'advance_runner',
@@ -3136,16 +3668,16 @@ def _build_autonomous_next_command(
     if not metadata:
         return None
     runner = _load_store_page_runner()
-    metadata = runner.infer_screen_id(runner.enrich_metadata_with_ocr(metadata, target_product_name=dispatch.get('target_product_name')))
-    screen_id = str(metadata.get('screen_id') or 'unknown')
+    metadata = _infer_store_runner_page_type(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
+    page_type = _page_type_value(metadata)
     if int(state.get('generated_actions') or 0) >= _autonomous_action_budget(state):
         # The bounded search budget should stop store scanning, not truncate a
         # payment-boundary skip-click/logout sequence that is already in flight.
-        if screen_id != 'payment_page' and not _payment_authorization_click_skipped(paths):
+        if page_type != 'payment_page' and not _payment_authorization_click_skipped(paths):
             return None
-    metadata = _normalize_detail_popup_surface_screen_id(dispatch, metadata, paths)
-    plan = _current_purchase_plan(dispatch, metadata, paths)
-    _write_current_purchase_plan(paths, metadata, plan)
+    metadata = _canonicalize_product_detail_page_type(dispatch, metadata, paths)
+    plan = _current_selection_state(dispatch, metadata, paths)
+    _write_current_selection_state(paths, metadata, plan)
     last_action = str((last_result or {}).get('action') or '')
 
     if _payment_authorization_click_skipped(paths) and not _logout_completed(paths):
@@ -3176,9 +3708,9 @@ def _build_autonomous_next_command(
             reason = 'confirm_payment was blocked or not executed by the payment gate; runner must perform verified logout without marking purchase success'
         return _autonomous_logout_command(dispatch, metadata, reason)
 
-    if screen_id == 'payment_page':
+    if page_type == 'payment_page':
         matched_candidate = plan.get('matched_candidate') if isinstance(plan, dict) and isinstance(plan.get('matched_candidate'), dict) else {}
-        authorize_visible = _steam_authorize_button_visible_in_image(str(metadata.get('image_path') or metadata.get('screenshot_path') or ''))
+        authorize_visible = _steam_authorize_button_visible(metadata)
         if matched_candidate and authorize_visible:
             command = _autonomous_confirm_payment_command(dispatch, matched_candidate, metadata)
             if command:
@@ -3187,10 +3719,10 @@ def _build_autonomous_next_command(
         state['payment_confirmation_handoff'] = _payment_confirmation_handoff(dispatch, metadata, plan)
         return None
 
-    if screen_id not in {'shop_page', 'product_page', 'product_detail_page'}:
+    if page_type not in {'shop_page', 'product_detail_page'}:
         return None
 
-    if screen_id == 'product_detail_page':
+    if page_type == 'product_detail_page':
         out_of_stock = runner.visual_detail_out_of_stock_marker(dispatch, metadata)
         if isinstance(out_of_stock, dict):
             return {
@@ -3220,7 +3752,7 @@ def _build_autonomous_next_command(
                 return command
         return None
 
-    if screen_id in {'shop_page', 'product_page'} and isinstance(plan, dict) and plan.get('next_command') == 'select_product' and isinstance(plan.get('matched_candidate'), dict):
+    if page_type == 'shop_page' and isinstance(plan, dict) and plan.get('next_command') == 'select_product' and isinstance(plan.get('matched_candidate'), dict):
         matched_candidate = plan['matched_candidate']
         candidate_to_select = _shop_candidate_for_current_pass(plan, state, dispatch) or matched_candidate
         if _candidate_rejected_as_non_usd_detail(matched_candidate, state):
@@ -3231,7 +3763,7 @@ def _build_autonomous_next_command(
                 'reason': 'candidate previously opened a non-USD detail page; runner will continue scanning for another same-title/USD card',
             }
         if candidate_to_select and not _candidate_rejected_as_non_usd_detail(candidate_to_select, state):
-            command = _autonomous_select_command(dispatch, candidate_to_select, screen_id)
+            command = _autonomous_select_command(dispatch, candidate_to_select, page_type)
             if command:
                 state['last_selected_product_candidate'] = dict(candidate_to_select)
                 state.pop('detail_purchase_page_switch_attempts', None)
@@ -3289,7 +3821,7 @@ def _build_autonomous_next_command(
         current_category=current_category,
         scroll_count=scroll_count,
         last_action=last_action,
-        screen_id=screen_id,
+        page_type=page_type,
     )
     if command:
         return command
@@ -3526,7 +4058,10 @@ def _run_local_first_purchase_flow(
         executed.append({
             'action': action,
             'status': str(result.get('status') or ''),
-            'screen_id': str(((result.get('post_action_capture') or {}) if isinstance(result.get('post_action_capture'), dict) else {}).get('screen_id') or ''),
+            'page_type': str(
+                ((result.get('post_action_capture') or {}) if isinstance(result.get('post_action_capture'), dict) else {}).get('page_type')
+                or ''
+            ),
         })
         last_result = result
         if _terminal_result(result):
@@ -3547,59 +4082,21 @@ def _candidate_report(
     dispatch: dict[str, Any],
     paths: dict[str, Path],
     observation: dict[str, Any],
-    purchase_plan: dict[str, Any],
-    plan: dict[str, Any],
+    page_fact: dict[str, Any],
+    flow_state: dict[str, Any],
     state: dict[str, Any] | None,
     visual_grid: dict[str, Any] | None = None,
     *,
     commands_processed: int,
 ) -> dict[str, Any]:
     autonomous_state = state if isinstance(state, dict) else {}
-    matched = plan.get('matched_candidate') if isinstance(plan.get('matched_candidate'), dict) else {}
-    candidates = plan.get('candidates') if isinstance(plan.get('candidates'), list) else []
-    candidate_summaries: list[dict[str, Any]] = []
-    related_variant_entry: dict[str, Any] = {}
-    for candidate in candidates[:8]:
-        if not isinstance(candidate, dict):
-            continue
-        summary = {
-            'product_name': str(candidate.get('product_name') or candidate.get('name') or ''),
-            'price_text': str(candidate.get('price_text') or candidate.get('price_usd') or candidate.get('usd_price') or ''),
-            'relative_center': candidate.get('relative_center') or candidate.get('center') or candidate.get('click_point'),
-            'name_signal': bool(candidate.get('name_signal')),
-            'price_signal': bool(candidate.get('price_signal')),
-            'variant_inspection_signal': bool(candidate.get('variant_inspection_signal')),
-            'purchase_page_marker': candidate.get('purchase_page_marker'),
-            'variant_family_entry_signal': bool(candidate.get('variant_family_entry_signal')),
-            'variant_family': candidate.get('variant_family'),
-            'inferred_target_variant': candidate.get('inferred_target_variant'),
-            'variant_family_reason': candidate.get('variant_family_reason'),
-        }
-        candidate_summaries.append(summary)
-        if summary['variant_family_entry_signal'] and not related_variant_entry:
-            related_variant_entry = summary
-    suggested_agent_decision = ''
-    if related_variant_entry:
-        suggested_agent_decision = 'Lucky-family entry visible: use coordinate_click on the exact visible entry point, then advance_runner for fresh OCR.'
-    elif isinstance(autonomous_state.get('variant_family_scan_handoff'), dict):
-        suggested_agent_decision = 'Lucky scan limit: use coordinate_click only when the Lucky entry point is OCR-confirmed; otherwise advance_runner.'
-    elif isinstance(autonomous_state.get('category_entry_product_handoff'), dict):
-        suggested_agent_decision = 'Category entered: use coordinate_click on a visible target card, otherwise advance_runner.'
-    elif isinstance(autonomous_state.get('limited_bundle_exposure_handoff'), dict):
-        suggested_agent_decision = 'Limited bundle exposure: use coordinate_click on a visible target card, otherwise advance_runner.'
-    elif isinstance(autonomous_state.get('payment_confirmation_handoff'), dict):
-        suggested_agent_decision = 'Steam boundary: advance_runner handles verification/skip-click/logout.'
-    elif isinstance(autonomous_state.get('category_switch_handoff'), dict):
-        suggested_agent_decision = 'Category switch handoff: use OCR-visible category rail points via coordinate_click or continue scanning with advance_runner.'
     return {
         'target_product_name': str(dispatch.get('target_product_name') or ''),
         'max_usd_price': dispatch.get('max_usd_price'),
         'current_category_hint': _dispatch_ingame_category_hint(dispatch),
-        'screen_id': str(observation.get('screen_id') or plan.get('screen_id') or 'unknown'),
-        'screenshot_path': str(observation.get('screenshot_path') or purchase_plan.get('screenshot_path') or ''),
-        'metadata_path': str(observation.get('metadata_path') or purchase_plan.get('metadata_path') or ''),
-        'purchase_plan_path': str(paths['purchase_plan']),
-        'visual_grid': visual_grid if isinstance(visual_grid, dict) else {},
+        'screenshot_path': str(observation.get('screenshot_path') or page_fact.get('image_path') or ''),
+        'metadata_path': str(observation.get('metadata_path') or page_fact.get('metadata_path') or ''),
+        'flow_state_path': str(paths.get('flow_state') or ''),
         'scan_summary': {
             'commands_processed': int(commands_processed),
             'generated_actions': int(autonomous_state.get('generated_actions') or 0),
@@ -3607,22 +4104,11 @@ def _candidate_report(
             'scrolls_by_category': dict(autonomous_state.get('scrolls_by_category') or {}),
             'generated_command_history': list(autonomous_state.get('generated_command_history') or []),
         },
-        'visible_candidates': candidate_summaries,
-        'matched_candidate': matched,
-        'related_variant_entry_found': bool(related_variant_entry),
-        'related_variant_entry': related_variant_entry,
-        'variant_family_scan_handoff': autonomous_state.get('variant_family_scan_handoff') if isinstance(autonomous_state.get('variant_family_scan_handoff'), dict) else {},
-        'category_entry_product_handoff': autonomous_state.get('category_entry_product_handoff') if isinstance(autonomous_state.get('category_entry_product_handoff'), dict) else {},
-        'limited_bundle_exposure_handoff': autonomous_state.get('limited_bundle_exposure_handoff') if isinstance(autonomous_state.get('limited_bundle_exposure_handoff'), dict) else {},
-        'payment_confirmation_handoff': autonomous_state.get('payment_confirmation_handoff') if isinstance(autonomous_state.get('payment_confirmation_handoff'), dict) else {},
-        'category_switch_handoff': autonomous_state.get('category_switch_handoff') if isinstance(autonomous_state.get('category_switch_handoff'), dict) else {},
-        'visual_handoff_rule': 'QQMA must use coordinate_click for all authorization-before-click targets on the current OCR-visible page, then call advance_runner for fresh OCR.',
-        'suggested_agent_decision': suggested_agent_decision,
         'qqma_decision_options': ['advance_runner', 'coordinate_click', 'scroll_store'],
         'qqma_command_mapping': {
-            'advance_runner': 'refresh current page OCR / planner / target-point summary',
-            'coordinate_click': 'click one current OCR-visible target point before Steam authorization boundary',
-            'scroll_store': 'move the current store viewport vertically, then advance_runner',
+            'advance_runner': 'refresh the current raw screenshot and boundary state',
+            'coordinate_click': 'click one point chosen directly from the current screenshot before the Steam boundary',
+            'scroll_store': 'move the current store viewport vertically and then observe again',
         },
     }
 
@@ -3637,26 +4123,25 @@ def _write_intervention_report(
     autonomous_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     observation = _latest_observation(last_result)
-    purchase_plan = _load_purchase_plan(paths)
-    plan = purchase_plan.get('purchase_plan') if isinstance(purchase_plan.get('purchase_plan'), dict) else purchase_plan
+    page_fact = _load_page_fact(paths)
+    flow_state = _load_flow_state(paths)
     control = dispatch.get('qqma_runner_control') if isinstance(dispatch.get('qqma_runner_control'), dict) else {}
     intervention_report_path = paths.get('intervention_report') or paths['event'].with_name(f'{paths["event"].stem.replace("_runner_event", "")}_intervention_report.json')
-    blockers = list(plan.get('blockers') or []) if isinstance(plan, dict) else []
+    blockers = list(flow_state.get('blockers') or []) if isinstance(flow_state, dict) else []
     if not blockers:
         blockers = [reason]
     recommended_actions = _recommended_actions_after_result(last_result or {})
     if not recommended_actions:
         recommended_actions = ['advance_runner']
-    screenshot_path = str(observation.get('screenshot_path') or purchase_plan.get('screenshot_path') or '')
-    visual_grid = _visual_grid_for_screenshot(screenshot_path)
+    screenshot_path = str(observation.get('screenshot_path') or page_fact.get('image_path') or '')
     candidate_report = _candidate_report(
         dispatch,
         paths,
         observation,
-        purchase_plan,
-        plan if isinstance(plan, dict) else {},
+        page_fact,
+        flow_state if isinstance(flow_state, dict) else {},
         autonomous_state,
-        visual_grid,
+        None,
         commands_processed=commands_processed,
     )
     report = {
@@ -3669,11 +4154,15 @@ def _write_intervention_report(
         'product_category': str(dispatch.get('product_category') or ''),
         'expected_usd_price': dispatch.get('expected_usd_price'),
         'max_usd_price': dispatch.get('max_usd_price'),
-        'screen_id': str(observation.get('screen_id') or (plan.get('screen_id') if isinstance(plan, dict) else '') or 'unknown'),
+        'page_type': str(
+            observation.get('page_type')
+            or (flow_state.get('page_type') if isinstance(flow_state, dict) else '')
+            or 'unknown'
+        ),
         'screenshot_path': screenshot_path,
-        'metadata_path': str(observation.get('metadata_path') or purchase_plan.get('metadata_path') or ''),
-        'visual_grid': visual_grid,
-        'purchase_plan_path': str(paths['purchase_plan']),
+        'metadata_path': str(observation.get('metadata_path') or page_fact.get('metadata_path') or ''),
+        'page_fact_path': str(paths.get('page_fact') or ''),
+        'flow_state_path': str(paths.get('flow_state') or ''),
         'event_path': str(paths['event']),
         'commands_processed': int(commands_processed),
         'blockers': blockers,
@@ -3682,10 +4171,10 @@ def _write_intervention_report(
         'autonomous_state': autonomous_state if isinstance(autonomous_state, dict) else {},
         'allowed_commands': list(control.get('allowed_commands') or []),
         'last_command_result': last_result or {},
-        'purchase_plan': plan if isinstance(plan, dict) else {},
+        'flow_state': flow_state if isinstance(flow_state, dict) else {},
         'qqma_intervention': {
             'needed': True,
-            'use_current_screenshot': str(observation.get('screenshot_path') or purchase_plan.get('screenshot_path') or ''),
+            'use_current_screenshot': str(observation.get('screenshot_path') or page_fact.get('image_path') or ''),
             'safe_boundary': 'Steam final authorize, skip-click recording, and logout are runner-owned inside advance_runner',
             'same_session_tool_only': True,
             'command_contract': control.get('command_contract') or {},
@@ -3698,7 +4187,7 @@ def _write_intervention_report(
     event = _event_payload(
         dispatch,
         phase='purchase_navigation',
-        screen_class=str(report.get('screen_id') or 'unknown'),
+        screen_class=str(report.get('page_type') or 'unknown'),
         status='needs_qqma_intervention',
         recommended_actions=recommended_actions,
         risk='medium',
@@ -3728,7 +4217,6 @@ def _write_human_verification_intervention_report(
     control = dispatch.get('qqma_runner_control') if isinstance(dispatch.get('qqma_runner_control'), dict) else {}
     intervention_report_path = paths.get('intervention_report') or paths['event'].with_name(f'{paths["event"].stem.replace("_runner_event", "")}_intervention_report.json')
     suggested_points = _human_verification_default_points(screenshot_path)
-    visual_grid = _visual_grid_for_screenshot(screenshot_path)
     report = {
         'schema_version': 'qqma_intervention_report_v1',
         'status': 'needs_qqma_intervention',
@@ -3739,17 +4227,17 @@ def _write_human_verification_intervention_report(
         'product_category': str(dispatch.get('product_category') or ''),
         'expected_usd_price': dispatch.get('expected_usd_price'),
         'max_usd_price': dispatch.get('max_usd_price'),
-        'screen_id': 'human_verification_page',
+        'page_type': 'human_verification_page',
         'screenshot_path': screenshot_path,
         'metadata_path': str(observation.get('metadata_path') or ''),
-        'visual_grid': visual_grid,
-        'purchase_plan_path': str(paths['purchase_plan']),
+        'page_fact_path': str(paths.get('page_fact') or ''),
+        'flow_state_path': str(paths.get('flow_state') or ''),
         'event_path': str(paths['event']),
         'commands_processed': 0,
         'blockers': ['human_verification_required'],
         'recommended_actions': ['advance_runner'],
         'candidate_report': {
-            'screen_id': 'human_verification_page',
+            'page_type': 'human_verification_page',
             'screenshot_path': screenshot_path,
             'metadata_path': str(observation.get('metadata_path') or ''),
             'suggested_agent_decision': (
@@ -3768,7 +4256,7 @@ def _write_human_verification_intervention_report(
             'action': 'login_submit',
             'post_action_capture': observation,
         },
-        'purchase_plan': {},
+        'flow_state': {},
         'qqma_intervention': {
             'needed': True,
             'use_current_screenshot': screenshot_path,
@@ -3847,15 +4335,26 @@ def run_dispatch(
     task_id = str(dispatch.get('task_id') or '')
     order_id = str(dispatch.get('source_order_id') or '')
     paths = _artifact_paths(task_id)
+    flow_state_path = paths.get('flow_state') or Path('.')
+    store_scans_dir = paths.get('store_scans') or (flow_state_path.parent / 'store_scans')
     paths['dispatch'].parent.mkdir(parents=True, exist_ok=True)
+    store_scans_dir.mkdir(parents=True, exist_ok=True)
     if paths['command'].exists():
         if not _startup_command_is_resumable(dispatch, paths):
             _archive_consumed_command(paths, {'action': 'stale_startup_command'})
-    for stale_key in ('purchase_plan', 'timing', 'intervention_report', 'login_agent_review'):
+    for stale_key in ('page_fact', 'flow_state', 'autonomous_state', 'store_action_result', 'timing', 'intervention_report', 'login_agent_review'):
+        stale_path = paths.get(stale_key)
+        if not isinstance(stale_path, Path):
+            continue
         try:
-            paths[stale_key].unlink()
+            stale_path.unlink()
         except FileNotFoundError:
             pass
+    for stale_dir in (paths.get('command_history'), store_scans_dir):
+        if isinstance(stale_dir, Path) and stale_dir.exists():
+            shutil.rmtree(stale_dir, ignore_errors=True)
+    paths['command_history'].mkdir(parents=True, exist_ok=True)
+    store_scans_dir.mkdir(parents=True, exist_ok=True)
     paths['dispatch'].write_text(json.dumps(dispatch, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     write_runner_event(paths['event'], _event_payload(
         dispatch,
@@ -4032,6 +4531,11 @@ def run_dispatch(
             ))
             write_runner_status(paths['status'], status)
             return status
+        if _dispatch_uses_main_control_flow(dispatch):
+            status['status'] = 'login_runner_ready'
+            status['post_login_observation'] = post_login
+            write_runner_status(paths['status'], status)
+            return status
         if not post_login.get('ready_for_shop_bootstrap'):
             status['status'] = 'post_login_not_ready'
             status['post_login_observation'] = post_login
@@ -4044,7 +4548,7 @@ def run_dispatch(
             write_runner_event(paths['event'], _event_payload(
                 dispatch,
                 phase='purchase_preparation',
-                screen_class=str((post_login.get('first_capture') or {}).get('screen_id') or 'not_observed'),
+                screen_class=_page_type_value(post_login.get('first_capture') if isinstance(post_login.get('first_capture'), dict) else {}, default='not_observed'),
                 status='needs_qqma_intervention',
                 recommended_actions=['advance_runner'],
                 risk='medium',
@@ -4090,9 +4594,6 @@ def run_dispatch(
         status['status'] = 'login_runner_ready'
         status['post_login_observation'] = post_login
         status['post_login_shop_bootstrap'] = shop_bootstrap
-        if _dispatch_uses_main_control_flow(dispatch):
-            write_runner_status(paths['status'], status)
-            return status
         category_bootstrap = _run_post_login_target_category_bootstrap(dispatch, paths, shop_bootstrap)
         post_login['target_category_bootstrap'] = category_bootstrap
         if str(category_bootstrap.get('status') or '').endswith('_failed') or str(category_bootstrap.get('status') or '').endswith('_rejected'):
