@@ -1,14 +1,28 @@
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 from typing import Any
+
+from qq_agent_service.app.qqma_recharge_main_control_rules import (
+    QQMA_MAIN_CONTROL_TOOL_NAMES_LINE,
+    qqma_main_control_dispatch_header,
+    qqma_main_control_dispatch_rulebook_text,
+)
+
+OPENCLAW_QQMA_SESSIONS_PATH = Path('/home/leon/.openclaw/agents/qqmanageragent/sessions/sessions.json')
+RECHARGE_DIRECT_IMAGE_MODEL = 'gpt-5.5'
 
 
 RECHARGE_SESSION_KEY_PREFIX = 'agent:qqmanageragent:recharge'
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS = 8
+RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
+RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
+RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS = 120.0
 AUTONOMOUS_PROMPT_MODE = 'minimal_runner_tool_v1'
-MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_ocr_v1'
+MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_vision_v1'
 RECHARGE_TOOL_COMMAND_TEMPLATE = (
     'cd /home/leon/OpenClawWorkspaces/QQAgent '
     '&& PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent '
@@ -16,22 +30,18 @@ RECHARGE_TOOL_COMMAND_TEMPLATE = (
 )
 
 
-def _main_control_first_advance_runner_contract(*, task_id: str, source_order_id: str, operator_user_id: str) -> str:
-    return (
-        '首条工具契约：第一条工具调用必须是 advance_runner，stdin 必须严格使用 '
-        f'{{"task_id":"{task_id}","source_order_id":"{source_order_id}","operator_user_id":"{operator_user_id}"}}；'
-        '禁止空 {}，禁止省略任何一个字段。'
-    )
-
-
-def _main_control_single_turn_tool_contract() -> str:
-    return (
-        '单步工具契约：QQMA 在流程里禁止自己写 bash/python/shell 代码，禁止 for/while/sleep 批量轮询，'
-        '禁止把多个代充步骤打包进同一条命令；只能调用当前已提供的代充工具。'
-        'advance_runner 必须一次一返：每拿到一次 fresh OCR / purchase_plan / decision_prompt，必须先完成这一次决策，'
-        '再决定是否进行下一次 advance_runner、scroll_store 或 coordinate_click；'
-        '禁止预先连续调用多个 advance_runner，禁止同一步同时提交 advance_runner 和 coordinate_click。'
-    )
+def _image_source_for_path(path: Path, *, source: str, role: str) -> dict[str, Any]:
+    mime_type = 'image/png' if path.suffix.lower() == '.png' else 'image/jpeg'
+    return {
+        'type': 'qq_chat_image_path',
+        'path': str(path),
+        'name': path.name,
+        'mimeType': mime_type,
+        'mime_type': mime_type,
+        'source': source,
+        'image_context': 'current_user_message',
+        'role': role,
+    }
 
 
 def _recharge_session_key_for_order(source_order_id: str) -> str:
@@ -64,22 +74,165 @@ def _submit_to_recharge_session(
     }
     if source_facts:
         payload['source_facts'] = source_facts
-    result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
-    reason = str(result.get('reason') or '')
-    run_id = str(result.get('run_id') or '')
-    submitted = bool(run_id or result.get('reply_suppressed') or reason == 'submitted_to_qqma_session')
-    if reason in {'persistent_unavailable'}:
+    result: dict[str, Any] = {}
+    attempts_remaining = max(0, int(RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT))
+    while True:
+        result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
+        reason = str(result.get('reason') or '')
+        run_id = str(result.get('run_id') or '')
+        submitted = bool(run_id or result.get('reply_suppressed') or reason == 'submitted_to_qqma_session')
+        if reason != 'persistent_unavailable' or submitted or attempts_remaining <= 0:
+            break
+        attempts_remaining -= 1
+        time.sleep(RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS)
+    if str(result.get('reason') or '') in {'persistent_unavailable'}:
         submitted = False
     return {
         'submitted': submitted,
         'session_key': str(result.get('session_key') or session_key),
-        'run_id': run_id,
-        'reason': reason,
+        'run_id': str(result.get('run_id') or ''),
+        'reason': str(result.get('reason') or ''),
     }
+
+
+def _pin_recharge_session_direct_image_model(session_key: str) -> None:
+    key = str(session_key or '').strip()
+    if not key or not OPENCLAW_QQMA_SESSIONS_PATH.exists():
+        return
+    try:
+        payload = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        return
+    if not isinstance(payload, dict):
+        return
+    entry = payload.get(key)
+    if not isinstance(entry, dict):
+        return
+    if str(entry.get('modelOverride') or entry.get('model') or '').strip() == RECHARGE_DIRECT_IMAGE_MODEL:
+        return
+    entry = dict(entry)
+    entry['modelOverride'] = RECHARGE_DIRECT_IMAGE_MODEL
+    payload[key] = entry
+    OPENCLAW_QQMA_SESSIONS_PATH.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+        encoding='utf-8',
+    )
 
 
 def _lines(*items: object) -> str:
     return '\n'.join(str(item).rstrip() for item in items if str(item).strip()) + '\n'
+
+
+def _main_control_capture_ready_for_injection(metadata_path: Path | None) -> bool:
+    if metadata_path is None or not metadata_path.exists() or not metadata_path.is_file():
+        return True
+    try:
+        payload = json.loads(metadata_path.read_text(encoding='utf-8'))
+    except Exception:
+        return True
+    if not isinstance(payload, dict):
+        return True
+    blockers = payload.get('blockers') if isinstance(payload.get('blockers'), list) else []
+    blocker_text = ' '.join(str(item).strip() for item in blockers if str(item).strip())
+    if 'No visible window matched title keyword' in blocker_text:
+        return False
+    capture_mode = str(payload.get('capture_mode') or '').strip().lower()
+    window_title = str(payload.get('window_title') or '').strip()
+    if capture_mode == 'fullscreen' and not window_title:
+        return False
+    return True
+
+
+def _main_control_initial_screenshot_source_fact(dispatch: dict[str, Any]) -> dict[str, Any]:
+    from qq_agent_service.app.qqma_recharge_login_worker import (
+        QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE,
+        _artifact_paths,
+        _local_artifact_path,
+        _main_control_capture_for_qqma,
+        _post_login_observation_capture,
+        _visual_grid_for_screenshot,
+    )
+
+    task_id = str(dispatch.get('task_id') or '').strip()
+    if not task_id:
+        return {}
+    paths = _artifact_paths(task_id)
+    status_path = paths.get('status')
+    if not isinstance(status_path, Path):
+        return {}
+    capture: dict[str, Any] = {}
+    deadline = time.monotonic() + RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if not status_path.exists():
+            time.sleep(1.0)
+            continue
+        try:
+            status_payload = json.loads(status_path.read_text(encoding='utf-8'))
+        except Exception:
+            status_payload = {}
+        post_login = status_payload.get('post_login_observation') if isinstance(status_payload, dict) and isinstance(status_payload.get('post_login_observation'), dict) else {}
+        if not bool(post_login.get('ready_for_first_qqma_decision')):
+            time.sleep(1.0)
+            continue
+        capture = _main_control_capture_for_qqma(_post_login_observation_capture(post_login))
+        screenshot_path = _local_artifact_path(str(capture.get('screenshot_path') or ''))
+        if isinstance(screenshot_path, Path) and screenshot_path.exists() and screenshot_path.is_file():
+            metadata_path = _local_artifact_path(str(capture.get('metadata_path') or ''))
+            if not _main_control_capture_ready_for_injection(metadata_path):
+                time.sleep(1.0)
+                continue
+            fact = _image_source_for_path(
+                screenshot_path,
+                source='qqma_recharge_dispatch_initial_raw_screenshot',
+                role='visual_judgment',
+            )
+            if metadata_path and metadata_path.exists() and metadata_path.is_file():
+                fact['metadata_path'] = str(metadata_path)
+            page_type = str(capture.get('page_type') or '').strip()
+            if page_type:
+                fact['page_type'] = page_type if page_type != 'unknown' else QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE
+            visual_grid = _visual_grid_for_screenshot(str(screenshot_path))
+            if isinstance(visual_grid, dict) and visual_grid:
+                fact['visual_grid'] = {
+                    key: visual_grid.get(key)
+                    for key in ('ok', 'grid_json', 'overlay_image', 'rows', 'cols', 'command_usage', 'blockers')
+                    if visual_grid.get(key) not in ('', None, [], {})
+                }
+            return fact
+        time.sleep(1.0)
+    return {}
+
+
+def _main_control_initial_source_facts(initial_fact: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(initial_fact, dict) or not str(initial_fact.get('path') or '').strip():
+        return []
+    visual_grid = initial_fact.get('visual_grid') if isinstance(initial_fact.get('visual_grid'), dict) else {}
+    overlay_path = Path(str(visual_grid.get('overlay_image') or '')).expanduser()
+    if overlay_path.exists() and overlay_path.is_file():
+        return [_image_source_for_path(
+            overlay_path,
+            source='qqma_recharge_dispatch_initial_screenshot_grid',
+            role='visual_judgment_and_grid_cell_selection',
+        )]
+    return []
+
+
+def _main_control_initial_handoff_text(initial_fact: dict[str, Any]) -> str:
+    if not isinstance(initial_fact, dict) or not str(initial_fact.get('path') or '').strip():
+        return ''
+    visual_grid = initial_fact.get('visual_grid') if isinstance(initial_fact.get('visual_grid'), dict) else {}
+    lines = []
+    if visual_grid:
+        overlay_image = str(visual_grid.get('overlay_image') or '').strip()
+        grid_json = str(visual_grid.get('grid_json') or '').strip()
+        rows = visual_grid.get('rows')
+        cols = visual_grid.get('cols')
+        if overlay_image:
+            lines.append(f'首帧网格图: {overlay_image}（用于视觉判断和选择 grid_cell）')
+        if grid_json:
+            suffix = f'；网格={rows}x{cols}' if rows and cols else ''
+            lines.append(f'coordinate_click 使用 visual_grid.grid_json: {grid_json}{suffix}')
+    return _lines(*lines)
 
 
 def submit_recharge_dispatch(
@@ -103,71 +256,52 @@ def submit_recharge_dispatch(
     main_control = flow_mode == 'qqma_intervention_recharge_flow'
     recharge_prompt_mode = MAIN_CONTROL_PROMPT_MODE if main_control else AUTONOMOUS_PROMPT_MODE
     runner_line = (
-        f'runner：已由订单入口自主启动 pid={runner_pid} mode={runner_mode or "autonomous_login_bootstrap"}；默认由 runner 本地 OCR/视觉跑完整代充链路'
+        (
+            f'runner：已由订单入口自主启动 pid={runner_pid} mode={runner_mode or "autonomous_login_bootstrap"}；当前会话由 QQMA 主控视觉判页与选点，runner 只负责观察、执行与落盘'
+            if main_control
+            else f'runner：已由订单入口自主启动 pid={runner_pid} mode={runner_mode or "autonomous_login_bootstrap"}；默认由 runner 本地 OCR/视觉跑完整代充链路'
+        )
         if runner_started
         else 'runner：订单入口未能启动；只监控 runner_event，不要自行启动登录'
     )
     control = dispatch.get('qqma_runner_control') if isinstance(dispatch.get('qqma_runner_control'), dict) else {}
     tool_script = str(control.get('qqma_recharge_tool') or (QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'))
     tool_names_line = (
-        'tool_names: advance_runner, coordinate_click, scroll_store, retry_server_connect, logout_account, finalize_purchase_success, abort_with_report'
+        QQMA_MAIN_CONTROL_TOOL_NAMES_LINE
         if main_control
-        else 'tool_names: dismiss_popup, retry_server_connect, continue_to_shop, scroll_store, return_to_shop, select_product, select_product_variant, switch_purchase_page, click_product_buy, logout_account, finalize_purchase_success, abort_with_report'
+        else 'tool_names: dismiss_popup, retry_server_connect, coordinate_click, scroll_store, return_to_shop, select_product, select_product_variant, switch_purchase_page, click_product_buy, logout_account, finalize_purchase_success, abort_with_report'
     )
+    initial_screenshot_fact = _main_control_initial_screenshot_source_fact(dispatch) if main_control else {}
+    initial_screenshot_handoff = _main_control_initial_handoff_text(initial_screenshot_fact) if main_control else ''
     message = _lines(
-        '【QQMA recharge main-control task v1】' if main_control else '【QQMA recharge runner-monitor task v2】',
-        (
-            '唯一会话：订单入口已启动 runner；QQMA 在这个单会话里主控代充决策，runner 只负责 OCR 观察、固化工具执行和终态落盘。'
-            if main_control
-            else '唯一会话：订单入口已启动 runner；QQMA 从现在开始监控 runner_event/intervention_report。'
-        ),
-        f'tool_script: {tool_script}',
-        f'调用：{RECHARGE_TOOL_COMMAND_TEMPLATE}，stdin JSON。',
+        *(qqma_main_control_dispatch_header(
+            dispatch,
+            runner_started=runner_started,
+            runner_pid=runner_pid,
+            runner_mode=runner_mode,
+            tool_script=tool_script,
+        ) if main_control else [
+            '【QQMA recharge runner-monitor task v2】',
+            '唯一会话：订单入口已启动 runner；QQMA 从现在开始监控 runner_event/intervention_report。',
+            f'tool_script: {tool_script}',
+            f'调用：{RECHARGE_TOOL_COMMAND_TEMPLATE}，stdin JSON。',
+        ]),
         tool_names_line,
+        (qqma_main_control_dispatch_rulebook_text() if main_control else '默认只监控：runner 本地 OCR/视觉自主推进；不要主动接管。'),
+        initial_screenshot_handoff,
         (
-            '主控规则：先用 advance_runner 获取 runner RapidOCR 页面摘要、OCR 点位目标和 purchase_plan，再由 QQMA 自己判断下一步工具；禁止 QQMA 自身视觉介入。'
-            if main_control
-            else '默认只监控：runner 本地 OCR/视觉自主推进；不要主动接管。'
-        ),
-        (
-            _main_control_first_advance_runner_contract(
-                task_id=task_id,
-                source_order_id=source_order_id,
-                operator_user_id=str(operator_user_id or ''),
-            )
-            if main_control
-            else ''
-        ),
-        _main_control_single_turn_tool_contract() if main_control else '',
-        (
-            'runner 不再替 QQMA 做主流程判断；QQMA 只可基于 advance_runner 返回的 OCR/plan/decision_prompt/点位目标 选工具。'
+            ''
             if main_control
             else '只有 runner_event/intervention_report 明确 status=needs_qqma_intervention 时，才按 recommended_actions/allowed_commands 调工具处理瓶颈。'
         ),
         (
-            '授权前所有点击都优先用 coordinate_click，必须使用现有 safe-action 脚本保护；但如果当前这一步 coordinate_click 明确是在详情页点击购买按钮，或点击精确 xN/USD 规格购买位，runner 必须在同一操作里自动静默 5s、下滑并 OCR Steam 授权页；点击购买后的 Steam 授权、确认、登出仍由 runner 固化工具负责。'
+            ''
             if main_control
             else 'terminal report 出现后停止本单。登录、常规滚动、支付 skip、logout 优先由 runner 自主完成。'
-        ),
-        (
-            '同回包观察规则：coordinate_click、scroll_store、retry_server_connect、logout_account、finalize_purchase_success 在主控模式下执行后，工具回包必须直接附带 fresh OCR / purchase_plan / ocr_click_targets / decision_prompt；QQMA 不要为这些工具结果立即再补打一条单独的 advance_runner。只有当返回明确要求 advance_runner，或回包缺少 fresh 页面真相时，才允许下一条再调 advance_runner。'
-            if main_control
-            else ''
-        ),
-        (
-            '栏目扫描规则：最小扫描前提是当前候选栏目还没有命中目标商品；一旦命中目标商品，优先点击商品进入详情页，不要为了凑扫描量继续滚动。只有当前栏目仍未命中目标商品时，才继续 scroll_store / advance_runner；并且在完成最小扫描前，不允许提前切到 fallback 栏目，也不允许提前 abort_with_report。'
-            if main_control
-            else ''
-        ),
-        (
-            '循环规则：只要工具结果不是 terminal=true，就必须继续下一步；任何宏动作回执都不算结束。宏动作后如果没有新 OCR/summary，就立刻再调 advance_runner；只有 terminal=true 才允许最终输出 NO_REPLY。'
-            if main_control
-            else ''
         ),
         f'task_id: {task_id}',
         f'order_id: {source_order_id}',
         f'target_product_name: {dispatch.get("target_product_name")}',
-        f'product_category: {dispatch.get("product_category")}',
         f'ingame_shop_category_hint: {dispatch.get("ingame_shop_category_hint")}',
         f'shop_category_candidates: {dispatch.get("shop_category_candidates")}',
         f'store_entry_hint: {dispatch.get("store_entry_hint")}',
@@ -176,9 +310,24 @@ def submit_recharge_dispatch(
         f'skip_click_execution: {bool((dispatch.get("final_purchase_execution") or {}).get("skip_click_execution"))}',
         runner_line,
     )
-    return _submit_to_recharge_session(
+    submit_kwargs: dict[str, Any] = {
+        'operator_user_id': str(operator_user_id or ''),
+        'source_order_id': source_order_id,
+        'recharge_prompt_mode': recharge_prompt_mode,
+    }
+    if main_control and initial_screenshot_fact:
+        submit_kwargs['source_facts'] = _main_control_initial_source_facts(initial_screenshot_fact)
+    if main_control and not initial_screenshot_fact:
+        return {
+            'submitted': False,
+            'session_key': _recharge_session_key_for_order(source_order_id),
+            'run_id': '',
+            'reason': 'main_control_first_capture_not_ready',
+        }
+    result = _submit_to_recharge_session(
         message,
-        operator_user_id=str(operator_user_id or ''),
-        source_order_id=source_order_id,
-        recharge_prompt_mode=recharge_prompt_mode,
+        **submit_kwargs,
     )
+    if bool(result.get('submitted')):
+        _pin_recharge_session_direct_image_model(str(result.get('session_key') or ''))
+    return result

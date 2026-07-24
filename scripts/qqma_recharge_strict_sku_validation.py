@@ -49,6 +49,7 @@ TERMINAL_REPORT_STATUSES = {
     "product_not_found",
     "order_cancelled_by_operator",
 }
+RUNNER_ENTRY_COMPLETION_STATUS = "runner_started"
 
 
 def strict_required_step_names() -> tuple[str, ...]:
@@ -274,16 +275,24 @@ class StrictSkuValidator:
             dispatch,
             operator_user_id=self.operator_user_id,
         )
+        runner_start_duration = round(time.monotonic() - runner_started_at, 1)
         steps.append({
             "name": "start_autonomous_login_runner",
-            "duration_seconds": round(time.monotonic() - runner_started_at, 1),
+            "duration_seconds": runner_start_duration,
             "status": "started" if runner_info.get("started") else "start_failed",
+            "entry_complete": bool(runner_info.get("started")),
+            "entry_completion_status": RUNNER_ENTRY_COMPLETION_STATUS if runner_info.get("started") else "",
+            "entry_completion_owner": "runner_start",
             "page_type": "",
             "screenshot": "",
             "runner": runner_info,
         })
         if not runner_info.get("started"):
             return "autonomous_login_runner_start_failed"
+        print(
+            f"RUNNER_ENTRY_STARTED {dispatch.get('source_order_id')} pid={runner_info.get('pid')} duration={runner_start_duration}",
+            flush=True,
+        )
         session_submit_started_at = time.monotonic()
         session_info = qqma_recharge_dispatcher.submit_recharge_dispatch(
             dispatch,
@@ -298,6 +307,8 @@ class StrictSkuValidator:
             "screenshot": "",
             "session": session_info,
         })
+        if not session_info.get("submitted"):
+            return "qqma_main_control_session_submit_failed"
         return self.wait_for_runner_terminal(dispatch, steps)
 
     def wait_for_runner_terminal(self, dispatch: dict[str, Any], steps: list[dict[str, Any]]) -> str:
@@ -311,7 +322,6 @@ class StrictSkuValidator:
                     "status": terminal_status,
                     "page_type": "",
                     "screenshot": "",
-                    "suggested_next_tools": [],
                 })
                 return terminal_status
             time.sleep(5)
@@ -321,7 +331,6 @@ class StrictSkuValidator:
             "status": "timeout_without_terminal_report",
             "page_type": "",
             "screenshot": "",
-            "suggested_next_tools": ["advance_runner"],
         })
         return "runner_terminal_incomplete"
 
@@ -356,6 +365,7 @@ class StrictSkuValidator:
         except Exception as exc:
             status = "runner_exception"
             error = str(exc)
+        entry_step = next((step for step in steps if step.get("entry_complete")), {})
         record = {
             "index": index,
             "sku": product.get("sku"),
@@ -366,6 +376,10 @@ class StrictSkuValidator:
             "category": product.get("category"),
             "tag": self.product_tag(product),
             "strict_start_required": True,
+            "entry_completion_status": entry_step.get("entry_completion_status") or "",
+            "entry_completion_owner": entry_step.get("entry_completion_owner") or "",
+            "entry_duration_seconds": entry_step.get("duration_seconds") if entry_step else None,
+            "entry_completed_before_qqma_submit": bool(entry_step),
             "started_at": started_at,
             "steps": steps,
             "status": status,

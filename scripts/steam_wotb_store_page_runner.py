@@ -29,12 +29,14 @@ try:
     from qq_agent_service.app.qqma_recharge_post_action import (
         POST_ACTION_STABILIZE_SECONDS,
         wait_post_action_stabilize,
+        wait_pre_capture_stabilize,
     )
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from qq_agent_service.app.qqma_recharge_post_action import (
         POST_ACTION_STABILIZE_SECONDS,
         wait_post_action_stabilize,
+        wait_pre_capture_stabilize,
     )
 
 
@@ -43,11 +45,10 @@ PLANNER_PATH = ROOT / "scripts/steam_wotb_purchase_planner.py"
 CAPTURE_PATH = ROOT / "scripts/steam_wotb_capture_sample.py"
 SAFE_ACTION_PATH = ROOT / "scripts/steam_wotb_safe_action_plan.py"
 RECOGNIZER_PATH = ROOT / "scripts/steam_wotb_screen_recognizer.py"
-DEFAULT_SCROLL_WHEEL_DELTA = 2400
-PAYMENT_SCROLL_BLOCKER = "payment page scrolling requires explicit qqma follow-up after the runner-owned initial reveal"
-PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA = -480
-PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTAS = (-480, -720, -960)
-PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA = 480
+DEFAULT_SCROLL_WHEEL_DELTA = 1800
+PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA = -360
+PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTAS = (-360, -720, -960)
+PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA = 360
 VIEW_ADJUST_MAX_WHEEL_DELTA = 2400
 STEAM_CHECKOUT_BACK_POINT_RATIO = (0.155, 0.220)
 STEAM_CANCEL_TRANSACTION_BUTTON_RATIO = (0.437, 0.577)
@@ -57,11 +58,11 @@ STEAM_POST_CANCEL_EXIT_POLL_SECONDS = 0.5
 STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS = 5.0
 LOGOUT_BACK_TRANSITION_TIMEOUT_SECONDS = 3.0
 LOGOUT_BACK_TRANSITION_POLL_SECONDS = 0.35
-POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = 2.0
+POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = 3.0
 POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA = -360
 POST_ACTION_OBSERVE_STABILIZE_SECONDS = POST_ACTION_STABILIZE_SECONDS
 DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS = 1.2
-POST_BUY_PAYMENT_REVEAL_POINT_RATIO = (0.50, 0.50)
+POST_BUY_PAYMENT_REVEAL_POINT_RATIO = (0.56, 0.58)
 SCROLL_CURSOR_SETTLE_SECONDS = 0.08
 SCROLL_WHEEL_STEP_DELAY_SECONDS = 0.02
 SCROLL_WHEEL_STEP_DELTA = 120
@@ -175,6 +176,7 @@ SHOP_CATEGORY_ALIASES = {
 SECONDARY_TITLE_OCR_PROVIDER_ENV = "WOTB_RECHARGE_SECONDARY_TITLE_OCR_PROVIDER"
 _SECONDARY_TITLE_OCR_ENGINE: Any | None = None
 _SECONDARY_TITLE_OCR_UNAVAILABLE: set[str] = set()
+_SECONDARY_TITLE_OCR_FAILURES: dict[str, str] = {}
 LUCKY_VARIANT_RANKS = ("VIII", "VII", "VI", "V")
 UNICODE_ROMAN_MAP = str.maketrans({
     "Ⅴ": "V",
@@ -260,6 +262,10 @@ def load_module(path: Path, name: str):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _load_capture_sample_module():
+    return load_module(CAPTURE_PATH, "steam_wotb_capture_sample_for_store_page_runner")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -401,64 +407,6 @@ def top_left_close_x_point(image_path: str | None) -> list[int] | None:
         return best_point
     except Exception:
         return None
-
-
-def has_green_cart_anchor(image_path: str | None) -> bool:
-    if not image_path:
-        return False
-    metadata = {"image_path": image_path}
-    if top_right_shop_cart_entry_point(metadata):
-        return True
-    return False
-
-
-def top_right_shop_cart_entry_point(metadata: dict[str, Any]) -> list[int] | None:
-    image_path = str(metadata.get("image_path") or "")
-    if not image_path:
-        return None
-    try:
-        from PIL import Image
-
-        image = Image.open(image_path).convert("RGB")
-        width, height = image.size
-        left = round(width * 0.92)
-        right = round(width * 0.99)
-        top = 0
-        bottom = round(height * 0.12)
-        crop = image.crop((left, top, right, bottom))
-        red_badge_pixels: list[tuple[int, int]] = []
-        for y in range(crop.height):
-            for x in range(crop.width):
-                red, green_value, blue = crop.getpixel((x, y))
-                if red > 180 and green_value < 95 and blue < 95:
-                    red_badge_pixels.append((left + x, top + y))
-        if len(red_badge_pixels) < 150:
-            return None
-        avg_x = round(sum(x for x, _ in red_badge_pixels) / len(red_badge_pixels))
-        avg_y = round(sum(y for _, y in red_badge_pixels) / len(red_badge_pixels))
-        return [max(left, avg_x - round(width * 0.02)), min(bottom, avg_y + round(height * 0.012))]
-    except Exception:
-        return None
-
-
-def top_right_shop_cart_entry_region(metadata: dict[str, Any], point: list[int] | None) -> bool:
-    if not point:
-        return False
-    size = image_size(str(metadata.get("image_path") or ""))
-    if not size:
-        return False
-    width, height = size
-    x = int(point[0])
-    y = int(point[1])
-    return 0 <= x <= width and 0 <= y <= height and x >= round(width * 0.92) and y <= round(height * 0.12)
-
-
-def normalize_lobby_shop_entry_point(action: str, metadata: dict[str, Any], relative_point: list[int] | None) -> list[int] | None:
-    if action not in {"continue_to_shop", "open_shop", "open_shop_category"}:
-        return relative_point
-    if _page_type_value(metadata, default="") not in {"lobby_page", "profile_page"}:
-        return relative_point
-    return top_right_shop_cart_entry_point(metadata)
 
 
 def has_left_category_rail(image_path: str | None) -> bool:
@@ -805,6 +753,28 @@ def popup_dismiss_relative_point(metadata: dict[str, Any]) -> list[int] | None:
     if page_type == "news_popup":
         return news_popup_green_cta_point(image_path)
     return None
+
+
+def metadata_has_post_purchase_reward_text(metadata: dict[str, Any]) -> bool:
+    text = " ".join(
+        str(metadata.get(key) or "")
+        for key in ("ocr_text", "text", "screen_text", "note", "product_name", "price_text")
+    )
+    compact = re.sub(r"\s+", "", text)
+    return (
+        ("恭喜" in compact or "已获得" in compact)
+        and ("收藏坦克" in compact or "已获得收藏坦克" in compact)
+        and ("确认" in compact or "确认!" in compact or "确认！" in compact)
+    )
+
+
+def post_purchase_reward_confirm_relative_point(metadata: dict[str, Any]) -> list[int] | None:
+    if not metadata_has_post_purchase_reward_text(metadata):
+        return None
+    point = center_green_confirm_popup_point(str(metadata.get("image_path") or ""))
+    if point is None:
+        return None
+    return point
 
 
 def has_news_popup_pagination_dots(image_path: str | None) -> bool:
@@ -1278,7 +1248,7 @@ def selected_shop_category_from_image(image_path: str) -> dict[str, Any]:
     if best_score < 0.04 or best_score < second_score * 1.25:
         return {
             "ok": False,
-            "reason": "selected_category_not_confident",
+            "reason": "dynamic_category_rail_unavailable",
             "best_score": round(best_score, 4),
             "second_score": round(second_score, 4),
             "detected_slots": len(rail_points),
@@ -1424,9 +1394,28 @@ def default_store_scroll_decision(metadata: dict[str, Any], *, wheel_delta: int 
     return {
         "page_type": _page_type_value(metadata, default="shop_page"),
         "relative_point": point,
+        "precise_scroll": True,
         "wheel_delta": int(wheel_delta),
         "reason": "autonomous weak-vision store scan: target not safely matched on current viewport, scroll product list",
     }
+
+
+def default_payment_page_scroll_decision(
+    metadata: dict[str, Any],
+    *,
+    wheel_delta: int = POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+    precise_scroll: bool = True,
+    reason: str = "",
+) -> dict[str, Any]:
+    decision = default_store_scroll_decision(metadata, wheel_delta=wheel_delta)
+    decision["page_type"] = "payment_page"
+    if precise_scroll:
+        decision["precise_scroll"] = True
+    decision["reason"] = (
+        reason
+        or "runner-owned first Steam reveal and QQMA payment-page follow-up scroll share the same bounded scroll contract"
+    )
+    return decision
 
 
 def candidate_relative_point(candidate: dict[str, Any] | None) -> list[int] | None:
@@ -1471,6 +1460,26 @@ def _secondary_title_ocr_provider_name() -> str:
     return str(os.environ.get(SECONDARY_TITLE_OCR_PROVIDER_ENV) or "rapidocr").strip().lower()
 
 
+def _record_rapidocr_failure(provider: str, stage: str, exc: Exception) -> None:
+    _SECONDARY_TITLE_OCR_FAILURES[provider] = f"rapidocr {stage} failed: {type(exc).__name__}: {exc}"
+
+
+def _rapidocr_failure(provider: str = "rapidocr") -> str | None:
+    message = str(_SECONDARY_TITLE_OCR_FAILURES.get(provider) or "").strip()
+    return message or None
+
+
+def _append_blocker(metadata: dict[str, Any], blocker: str | None) -> None:
+    text = str(blocker or "").strip()
+    if not text:
+        return
+    blockers = metadata.setdefault("blockers", [])
+    if not isinstance(blockers, list):
+        blockers = metadata["blockers"] = [str(blockers)]
+    if text not in blockers:
+        blockers.append(text)
+
+
 def _rapidocr_engine() -> Any | None:
     global _SECONDARY_TITLE_OCR_ENGINE
     provider = "rapidocr"
@@ -1485,7 +1494,9 @@ def _rapidocr_engine() -> Any | None:
             from rapidocr import RapidOCR  # type: ignore
 
         _SECONDARY_TITLE_OCR_ENGINE = RapidOCR()
-    except Exception:
+        _SECONDARY_TITLE_OCR_FAILURES.pop(provider, None)
+    except Exception as exc:
+        _record_rapidocr_failure(provider, "init", exc)
         _SECONDARY_TITLE_OCR_UNAVAILABLE.add(provider)
         return None
     return _SECONDARY_TITLE_OCR_ENGINE
@@ -1514,7 +1525,9 @@ def _rapidocr_words_from_image(image_path: str | None, *, source: str) -> list[d
         return []
     try:
         result = engine(str(image_path))
-    except Exception:
+        _SECONDARY_TITLE_OCR_FAILURES.pop("rapidocr", None)
+    except Exception as exc:
+        _record_rapidocr_failure("rapidocr", "run", exc)
         return []
     words: list[dict[str, Any]] = []
     for row in _rapidocr_rows(result):
@@ -2204,18 +2217,99 @@ def visual_target_detail_buy_candidate(dispatch: dict[str, Any], metadata: dict[
     ]
     if not any(_prices_equal(price, expected_price) for _word, price in price_words):
         return None
+    observed_title = visible_detail_product_title_evidence(
+        dispatch.get("target_product_name"),
+        words,
+        image_size_value=size,
+        buy_point=buy_point,
+    )
+    if not observed_title:
+        return None
     target_quantity = target_variant_quantity(dispatch.get("target_product_name"))
     if target_quantity is not None:
         variant = visual_target_detail_variant_candidate(dispatch, metadata)
         if not variant:
             return None
     return {
-        "product_name": str(dispatch.get("target_product_name") or ""),
-        "variant_label": str(dispatch.get("target_product_name") or ""),
+        "product_name": observed_title,
+        "variant_label": observed_title,
         "price_text": f"${expected_price:.2f}",
+        "title_evidence_text": observed_title,
         "relative_center": buy_point,
-        "source": "visual_ocr_detail_buy_price_green_button",
+        "source": "visual_ocr_detail_buy_title_price_green_button",
     }
+
+
+def visible_detail_product_title_evidence(
+    target_product_name: object,
+    words: list[dict[str, Any]],
+    *,
+    image_size_value: tuple[int, int] | None,
+    buy_point: list[int] | None = None,
+) -> str | None:
+    if not words:
+        return None
+    target_label = normalize_label(target_product_name)
+    if not target_label:
+        return None
+    width = image_size_value[0] if image_size_value else 1200
+    height = image_size_value[1] if image_size_value else 900
+    title_bottom_limit = min(
+        height * 0.76,
+        (buy_point[1] - height * 0.06) if isinstance(buy_point, list) and len(buy_point) == 2 else height * 0.76,
+    )
+    title_words: list[dict[str, Any]] = []
+    for word in words:
+        text = _word_text(word)
+        if not text or PRICE_TOKEN_RE.search(text):
+            continue
+        if str(word.get("source") or "").endswith("_ocr_text"):
+            continue
+        if float(word.get("confidence") or 0) < 5:
+            continue
+        center_x, center_y = _word_center(word)
+        if center_x < width * 0.08 or center_x > width * 0.84:
+            continue
+        if center_y < height * 0.16 or center_y > title_bottom_limit:
+            continue
+        if shop_product_title_rejection_reason(text):
+            continue
+        title_words.append(word)
+    if not title_words:
+        return None
+
+    lines: list[list[dict[str, Any]]] = []
+    for word in sorted(title_words, key=lambda item: (int(item.get("top") or 0), int(item.get("left") or 0))):
+        word_y = _word_center(word)[1]
+        for line in lines:
+            line_y = sum(_word_center(item)[1] for item in line) / len(line)
+            if abs(word_y - line_y) <= max(28.0, height * 0.03):
+                line.append(word)
+                break
+        else:
+            lines.append([word])
+
+    for line in lines:
+        line = sorted(line, key=lambda item: int(item.get("left") or 0))
+        clusters = _split_shop_title_clusters(line, max_gap_px=max(140.0, width * 0.10))
+        for cluster in clusters:
+            title_parts: list[str] = []
+            for word in cluster:
+                text = _word_text(word)
+                if text and text not in title_parts:
+                    title_parts.append(text)
+            if not title_parts:
+                continue
+            observed_title = (
+                _canonical_title_from_target_fill(cluster, target_product_name)
+                or _pick_target_matching_shop_title_part(title_parts, target_product_name)
+                or _join_shop_title_parts(title_parts)
+            )
+            if not observed_title or shop_product_title_rejection_reason(observed_title):
+                continue
+            if labels_match(target_label, normalize_label(observed_title)):
+                return observed_title
+    return None
 
 
 def _word_text(value: dict[str, Any]) -> str:
@@ -2781,6 +2875,8 @@ def enrich_metadata_with_ocr(metadata: dict[str, Any], *, target_product_name: o
                 metadata["shop_category_selection"] = selected_category
         return metadata
     words = ocr_words_from_image(image_path)
+    if not words:
+        _append_blocker(metadata, _rapidocr_failure())
     size = image_size(image_path)
     if size:
         metadata["image_size"] = [size[0], size[1]]
@@ -2808,7 +2904,7 @@ def enrich_metadata_with_ocr(metadata: dict[str, Any], *, target_product_name: o
         metadata["ocr_words"] = words
         metadata["ocr_text"] = " ".join(str(word.get("text") or "") for word in words).strip()
     except Exception as exc:
-        metadata.setdefault("blockers", []).append(f"OCR unavailable: {exc}")
+        _append_blocker(metadata, f"OCR unavailable: {exc}")
     if not metadata.get("shop_column"):
         shop_title_category = _shop_column_from_ocr_words(words, image_size_value=size)
         if shop_title_category.get("ok"):
@@ -2968,32 +3064,16 @@ def infer_page_type(metadata: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 def capture_current_page(output_dir: Path) -> dict[str, Any]:
-    command = [
-        sys.executable,
-        str(CAPTURE_PATH),
-        "--page-type",
-        "unknown",
-        "--output-dir",
-        str(output_dir),
-        "--window-title-keyword",
-        "Blitz",
-        "--note",
-        "qqma_runner_store_page_observation",
-    ]
-    result = subprocess.run(
-        command,
-        cwd=str(ROOT),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=20,
-        check=False,
+    capture_module = _load_capture_sample_module()
+    metadata = capture_module.capture_page_sample(
+        page_type="unknown",
+        output_dir=output_dir,
+        window_title_keyword="Blitz",
+        note="qqma_runner_store_page_observation",
     )
-    if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout or "capture failed")[-500:])
-    return json.loads(result.stdout)
+    if not bool(metadata.get("ok")):
+        raise RuntimeError("capture failed")
+    return metadata
 
 
 def absolute_point(metadata: dict[str, Any], relative_point: list[int] | None) -> list[int] | None:
@@ -3514,6 +3594,7 @@ def capture_output_dir_from_metadata(metadata: dict[str, Any]) -> Path:
 
 
 def capture_current_page_like(metadata: dict[str, Any]) -> dict[str, Any]:
+    wait_pre_capture_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
     return infer_page_type(enrich_metadata_with_ocr(capture_current_page(capture_output_dir_from_metadata(metadata))))
 
 
@@ -3572,41 +3653,106 @@ def perform_post_checkout_reveal(
     payload_key: str,
 ) -> None:
     metadata = _normalize_page_type_owner(metadata)
+    reveal_decision = default_payment_page_scroll_decision(
+        metadata,
+        wheel_delta=POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+        precise_scroll=True,
+        reason="runner-owned first Steam reveal uses the canonical payment-page bounded scroll contract",
+    )
     focus_relative_point = post_buy_payment_reveal_point(image_size(str(metadata.get("image_path") or "")))
     payload[payload_key] = {
-        "wheel_delta": POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+        "wheel_delta": int(reveal_decision.get("wheel_delta") or POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA),
         "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
         "post_action_observe_delay_seconds": POST_ACTION_OBSERVE_STABILIZE_SECONDS,
         "execution_owner": "runner_same_operation",
-        "reason": "after an in-game product-detail purchase action opens Steam checkout, wait 2 seconds, send the historical successful small mouse-wheel reveal step, then recapture the current Steam screenshot for QQMA-native visual verification",
+        "reason": "after an in-game product-detail purchase action opens Steam checkout, wait 3 seconds, do one canonical payment-page bounded scroll contract reveal, then recapture the current Steam screenshot for QQMA-native visual verification",
         "qqma_visual_handoff": "runner stops after the reveal and returns the fresh Steam screenshot so QQMA can verify product name, USD price, and the authorize button directly from the image",
         "input_method": "mouse_wheel",
-        "window_activation": "disabled_for_reveal",
+        "window_activation": "shared_with_scroll_store",
+        "pre_scroll_click": "canonical_payment_page_scroll_origin_single_left_click",
         "focus_relative_point": focus_relative_point,
-        "cursor_recenter_policy": "move pointer to window center only before the first reveal scroll",
+        "cursor_recenter_policy": "move pointer to runner-owned payment reveal origin before the first reveal scroll",
+        "payment_page_followup_scroll": True,
+        "precise_scroll": bool(reveal_decision.get("precise_scroll") is True),
         "attempt_index": 0,
     }
     wait_post_action_stabilize(POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS, sleep_fn=time.sleep)
     if hwnd:
         focus_absolute_point = execution_absolute_point(metadata, focus_relative_point, hwnd=hwnd)
         if focus_absolute_point:
-            move_cursor_only(focus_absolute_point, hwnd=hwnd, activate_window=False)
-            scroll_window(
-                focus_absolute_point,
-                int(payload[payload_key]["wheel_delta"]),
-                hwnd=hwnd,
-                activate_window=False,
-                reposition_cursor=False,
-            )
-        wait_post_action_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
+            click_point_repeated(focus_absolute_point, 1, hwnd=hwnd)
+            scroll_window(focus_absolute_point, int(payload[payload_key]["wheel_delta"]), hwnd=hwnd)
         post_reveal = capture_current_page_like(metadata)
+        payload[payload_key].update(payment_reveal_movement_report(metadata, post_reveal))
         payload[payload_key]["executed"] = True
         payload[payload_key]["page_type"] = _page_type_value(post_reveal)
         payload[payload_key]["screenshot_path"] = str(post_reveal.get("image_path") or "")
+        payload[payload_key]["metadata_path"] = str(post_reveal.get("metadata_path") or "")
     else:
         payload[payload_key]["executed"] = False
+        payload[payload_key].update(payment_reveal_movement_report(metadata, metadata))
         payload[payload_key]["page_type"] = _page_type_value(metadata)
         payload[payload_key]["screenshot_path"] = str(metadata.get("image_path") or "")
+        payload[payload_key]["metadata_path"] = str(metadata.get("metadata_path") or "")
+
+
+def perform_same_operation_post_checkout_reveal(
+    payload: dict[str, Any],
+    metadata: dict[str, Any],
+    relative_point: list[int] | None,
+    hwnd: int | None,
+    *,
+    payload_key: str,
+) -> None:
+    metadata = _normalize_page_type_owner(metadata)
+    reveal_decision = default_payment_page_scroll_decision(
+        metadata,
+        wheel_delta=POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+        precise_scroll=True,
+        reason="runner same-operation Steam reveal uses the canonical payment-page bounded scroll contract without an extra pre-scroll click",
+    )
+    size = image_size(str(metadata.get("image_path") or ""))
+    focus_relative_point = steam_checkout_escape_anchor_point(size) or relative_point
+    payload[payload_key] = {
+        "wheel_delta": int(reveal_decision.get("wheel_delta") or POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA),
+        "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
+        "post_action_observe_delay_seconds": POST_ACTION_OBSERVE_STABILIZE_SECONDS,
+        "execution_owner": "runner_same_operation",
+        "reason": "same-operation Steam reveal waits 3 seconds, performs one bounded payment-page scroll, then recaptures the current Steam screenshot for QQMA-native verification",
+        "qqma_visual_handoff": "runner stops after the reveal and returns the fresh Steam screenshot so QQMA can verify product name, USD price, and the authorize button directly from the image",
+        "input_method": "mouse_wheel",
+        "window_activation": "shared_with_scroll_store",
+        "pre_scroll_click": "none",
+        "focus_relative_point": focus_relative_point,
+        "cursor_recenter_policy": "move pointer to runner-owned payment reveal origin before the first reveal scroll",
+        "payment_page_followup_scroll": True,
+        "precise_scroll": bool(reveal_decision.get("precise_scroll") is True),
+        "attempt_index": 0,
+    }
+    wait_post_action_stabilize(POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS, sleep_fn=time.sleep)
+    if hwnd:
+        focus_absolute_point = execution_absolute_point(metadata, focus_relative_point, hwnd=hwnd)
+        if focus_absolute_point:
+            scroll_window(focus_absolute_point, int(payload[payload_key]["wheel_delta"]), hwnd=hwnd)
+        post_reveal = capture_current_page_like(metadata)
+        payload[payload_key].update(payment_reveal_movement_report(metadata, post_reveal))
+        payload[payload_key]["executed"] = True
+        payload[payload_key]["page_type"] = _page_type_value(post_reveal)
+        payload[payload_key]["screenshot_path"] = str(post_reveal.get("image_path") or "")
+        payload[payload_key]["metadata_path"] = str(post_reveal.get("metadata_path") or "")
+    else:
+        payload[payload_key]["executed"] = False
+        payload[payload_key].update(payment_reveal_movement_report(metadata, metadata))
+        payload[payload_key]["page_type"] = _page_type_value(metadata)
+        payload[payload_key]["screenshot_path"] = str(metadata.get("image_path") or "")
+        payload[payload_key]["metadata_path"] = str(metadata.get("metadata_path") or "")
+
+
+def coordinate_click_triggers_post_buy_payment_reveal(metadata: dict[str, Any], decision: dict[str, Any]) -> bool:
+    return (
+        str(decision.get("page_type") or "").strip() == "product_detail_page"
+        and str(decision.get("target_type") or "").strip().lower() == "buy_button"
+    )
 
 
 def execute_game_logout_sequence(
@@ -3639,6 +3785,22 @@ def dismiss_logout_overlay_if_present(metadata: dict[str, Any], hwnd: int | None
     if dismiss_point is None:
         return metadata
     absolute_point = execution_absolute_point(metadata, dismiss_point, hwnd=hwnd)
+    if not absolute_point:
+        return metadata
+    click_point_repeated(absolute_point, 1, hwnd=hwnd)
+    time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
+    return capture_current_page_like(metadata)
+
+
+def dismiss_post_purchase_reward_popup_if_present(metadata: dict[str, Any], hwnd: int | None = None) -> dict[str, Any]:
+    image_path = str(metadata.get("image_path") or "")
+    if _page_type_value(metadata, default="").strip() != "task_popup" and not looks_like_green_confirm_popup_frame(image_path):
+        return metadata
+    metadata = infer_page_type(enrich_metadata_with_ocr(metadata))
+    confirm_point = post_purchase_reward_confirm_relative_point(metadata)
+    if confirm_point is None:
+        return metadata
+    absolute_point = execution_absolute_point(metadata, confirm_point, hwnd=hwnd)
     if not absolute_point:
         return metadata
     click_point_repeated(absolute_point, 1, hwnd=hwnd)
@@ -3705,10 +3867,7 @@ def normalized_scroll_delta(decision: dict[str, Any], metadata: dict[str, Any]) 
     value = decision.get("wheel_delta")
     if not isinstance(value, int):
         return None
-    if decision.get("precise_scroll") is True:
-        return int(value)
-    sign = -1 if int(value) < 0 else 1
-    return sign * max(abs(int(value)), DEFAULT_SCROLL_WHEEL_DELTA)
+    return int(value)
 
 
 def focus_window(title: str | None) -> int | None:
@@ -3772,20 +3931,6 @@ def normalize_select_product_decision(decision: dict[str, Any]) -> dict[str, Any
         normalized["screen_inference_reason"] = "agent provided product name and price for a guarded select_product command"
         return normalized
     return decision
-
-
-def normalize_confirm_payment_decision(decision: dict[str, Any]) -> dict[str, Any]:
-    normalized = dict(decision)
-    if not str(normalized.get("product_name") or "").strip() and str(normalized.get("matched_product_name") or "").strip():
-        normalized["product_name"] = str(normalized.get("matched_product_name") or "").strip()
-    if not str(normalized.get("price_text") or "").strip():
-        if str(normalized.get("matched_price_usd") or "").strip():
-            normalized["price_text"] = f"${float(normalized['matched_price_usd']):.2f} USD"
-        elif str(normalized.get("price_usd") or "").strip():
-            normalized["price_text"] = f"${float(normalized['price_usd']):.2f} USD"
-    return normalized
-
-
 def decision_relative_point(decision: dict[str, Any], metadata: dict[str, Any] | None = None) -> list[int] | None:
     value = decision.get("relative_point") or decision.get("center") or decision.get("click_point")
     if isinstance(value, list) and len(value) == 2:
@@ -3890,6 +4035,9 @@ def usd_preferred_select_product_blocker(
         image_size_value=size,
         target_product_name=dispatch.get("target_product_name"),
     )
+    if not candidates:
+        products = metadata.get("products") if isinstance(metadata.get("products"), list) else []
+        candidates = [dict(item) for item in products if isinstance(item, dict)]
     preferred = next(
         (
             candidate for candidate in candidates
@@ -4020,31 +4168,6 @@ def agent_select_product_override_allowed(
     )
 
 
-def agent_click_product_buy_override_allowed(
-    dispatch: dict[str, Any],
-    command: dict[str, Any],
-    metadata: dict[str, Any],
-    decision: dict[str, Any],
-    relative_point: list[int] | None,
-) -> bool:
-    if _page_type_value(metadata, default="") == "payment_page":
-        return False
-    if not relative_point:
-        return False
-    dispatch_target = normalize_label(dispatch.get("target_product_name"))
-    command_target = normalize_label(command.get("target_product_name"))
-    decision_product = normalize_label(decision.get("product_name"))
-    decision_variant = normalize_label(decision.get("variant_label"))
-    target_matches = (
-        labels_match(dispatch_target, command_target)
-        or labels_match(dispatch_target, decision_product)
-        or labels_match(dispatch_target, decision_variant)
-    )
-    if not dispatch_target or not target_matches:
-        return False
-    return _prices_equal(decision.get("price_text") or decision.get("price_usd"), _target_expected_price(dispatch))
-
-
 def plan_payload_for_agent_decision(action: str, metadata: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
@@ -4079,25 +4202,6 @@ def dispatch_allows_live_final_execution(dispatch: dict[str, Any]) -> bool:
         and final_execution.get("authorized") is True
         and str(final_execution.get("mode") or "") == "live"
     )
-
-
-def agent_confirm_payment_override_allowed(
-    dispatch: dict[str, Any],
-    metadata: dict[str, Any],
-    decision: dict[str, Any],
-    relative_point: list[int] | None,
-) -> bool:
-    if _page_type_value(metadata, default="") != "payment_page":
-        return False
-    if not relative_point:
-        return False
-    if not dispatch_allows_live_final_execution(dispatch):
-        return False
-    dispatch_target = normalize_label(dispatch.get("target_product_name"))
-    decision_product = normalize_label(decision.get("product_name"))
-    if not labels_match(dispatch_target, decision_product):
-        return False
-    return _prices_equal(decision.get("price_text") or decision.get("price_usd"), _target_expected_price(dispatch))
 
 
 def agent_payment_boundary_facts_verified(
@@ -4163,11 +4267,29 @@ def build_store_page_action(
     payload: dict[str, Any]
 
     if action == "coordinate_click":
-        decision_screen_matches(decision, metadata, blockers)
         relative_point = decision_relative_point(decision, metadata)
+        current_page_type = _page_type_value(metadata)
+        verified_shop_entry = coordinate_click_is_verified_shop_entry(decision, metadata, relative_point)
+        if not verified_shop_entry:
+            decision_screen_matches(decision, metadata, blockers)
+            current_page_type = _page_type_value(metadata)
+        if (
+            str(dispatch.get("recharge_flow_mode") or "").strip() == "qqma_intervention_recharge_flow"
+            and current_page_type == "shop_page"
+            and (
+                str(decision.get("target_category") or "").strip()
+                or str(decision.get("selected_column") or "").strip()
+            )
+        ):
+            blockers.append("coordinate_click category-switch macro is blocked on shop_page; use raw current-page click semantics only")
         if not relative_point:
             blockers.append("agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
+        if verified_shop_entry:
+            payload["shop_entry_click"] = {
+                "owner": "qqma_target_type_and_same_frame_grid_region",
+                "reason": "target_type=shop_entry is valid only for the right-top green cart region; raw page_type may be unknown on lobby tutorial overlays",
+            }
         if current_page_type == "payment_page":
             if not agent_payment_authorize_click_verified(dispatch, metadata, decision, relative_point):
                 blockers.append("payment_page coordinate_click requires QQMA visual verification of target product, USD price, and final authorize button")
@@ -4175,69 +4297,19 @@ def build_store_page_action(
                 payload["authorization_channel"] = "qqma_visual_authorization_click"
                 payload["authorization_button_verified"] = True
                 payload["authorization_owner"] = "qqma_native_visual"
+                if final_authorization_skip_click_requested(dispatch, command):
+                    skip_click_execution = True
+                    payload["skip_click_execution"] = True
+                    payload["authorization_result"] = "skip_click_completed"
+                    payload["authorization_skip_reason"] = "validation/skip-click policy forbids executing the final Steam authorize click"
         payload["current_page_coordinate_click"] = {
             "owner": "runner_store_page_executor",
             "reason": "QQMA supplied a current-page point and runner executes it directly without the legacy safe_action wrapper",
         }
-    elif action in {"continue_to_shop", "open_shop", "open_shop_category"}:
-        decision_screen_matches(decision, metadata, blockers)
-        if current_page_type == "payment_page":
-            blockers.append("payment_page forbids shop navigation actions; rely on runner-owned post-buy reveal, confirm_payment, or logout_account")
-        decision_point = decision_relative_point(decision, metadata)
-        relative_point = decision_point
-        selected_column = str(decision.get("target_category") or decision.get("selected_column") or "").strip() or None
-        page_type_for_action = current_page_type
-        if (
-            str(dispatch.get("recharge_flow_mode") or "").strip() == "qqma_intervention_recharge_flow"
-            and page_type_for_action == "shop_page"
-            and selected_column
-        ):
-            blockers.append("main-control shop category switching via continue_to_shop is removed; use coordinate_click on a current dynamic category rail point")
-        if str(dispatch.get("store_entry_hint") or "") == "garage_right_promo_panel":
-            if not relative_point:
-                blockers.append("agent decision relative_point missing")
-        elif current_page_type in {"lobby_page", "profile_page"}:
-            relative_point = normalize_lobby_shop_entry_point(action, metadata, decision_point)
-            if not relative_point:
-                blockers.append("runner shop cart visual anchor missing")
-        elif current_page_type == "shop_page" and selected_column:
-            category_decision = category_point_from_metadata(metadata, selected_column)
-            relative_point = category_decision.get("relative_point") if category_decision.get("ok") else None
-            if not relative_point:
-                blockers.append("runner shop category visual anchor missing")
-        elif not relative_point:
-            blockers.append("agent decision relative_point missing")
-        if current_page_type == "shop_page" and top_right_shop_cart_entry_region(metadata, relative_point):
-            blockers.append("already on shop_page; top-right cart is not a shop entry here, use scroll_store/select_product or an explicit left category point")
-        payload = plan_payload_for_agent_decision(action, metadata, decision)
-    elif action == "click_product_buy":
-        decision_screen_matches(decision, metadata, blockers)
-        validate_command_target(dispatch, command, decision, blockers)
-        relative_point = decision_relative_point(decision, metadata)
-        if not relative_point:
-            blockers.append("agent decision relative_point missing")
-        visual_buy_point = green_product_buy_button_point(str(metadata.get("image_path") or ""))
-        if visual_buy_point:
-            relative_point = visual_buy_point
-        payload = plan_payload_for_agent_decision(action, metadata, decision)
-        if agent_click_product_buy_override_allowed(dispatch, command, metadata, decision, relative_point):
-            payload["agent_decision_override"] = {
-                "reason": "QQMA verified the target product and USD price; agent decision directly authorizes the in-game buy before the Steam boundary",
-                "product_name": str(decision.get("product_name") or ""),
-                "variant_label": str(decision.get("variant_label") or ""),
-                "price_text": str(decision.get("price_text") or decision.get("price_usd") or ""),
-            }
-        else:
-            blockers.append("agent decision target/price does not verify the in-game buy target")
-        payload["post_buy_payment_reveal"] = {
-            "wheel_delta": POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
-            "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
-            "execution_owner": "runner_same_operation",
-            "reason": "after in-game buy click, wait briefly for Steam checkout and run bounded reveal in the same runner operation",
-        }
     elif action == "select_product":
         decision = normalize_select_product_decision(decision)
         decision_screen_matches(decision, metadata, blockers)
+        current_page_type = _page_type_value(metadata)
         validate_command_target(dispatch, command, decision, blockers)
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
@@ -4259,6 +4331,7 @@ def build_store_page_action(
         requires_post_action_screenshot = False
     elif action == "select_product_variant":
         decision_screen_matches(decision, metadata, blockers)
+        current_page_type = _page_type_value(metadata)
         validate_variant_command_target(dispatch, command, decision, blockers)
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
@@ -4276,6 +4349,7 @@ def build_store_page_action(
         }
     elif action == "switch_purchase_page":
         decision_screen_matches(decision, metadata, blockers)
+        current_page_type = _page_type_value(metadata)
         validate_command_target(dispatch, command, decision, blockers)
         direction = str(decision.get("direction") or "next").strip().lower()
         if direction not in DETAIL_PURCHASE_PAGE_SWITCH_DIRECTIONS:
@@ -4296,32 +4370,9 @@ def build_store_page_action(
             "execution_owner": "runner_same_operation",
             "reason": "some detail-page purchase-mode switches open Steam checkout directly; runner reveals authorization if checkout appears",
         }
-    elif action == "confirm_payment":
-        decision = normalize_confirm_payment_decision(decision)
-        decision_screen_matches(decision, metadata, blockers)
-        validate_command_target(dispatch, command, decision, blockers)
-        relative_point = decision_relative_point(decision, metadata)
-        if not relative_point:
-            blockers.append("agent decision relative_point missing")
-        payload = plan_payload_for_agent_decision(action, metadata, decision)
-        if agent_payment_boundary_facts_verified(dispatch, metadata, decision, relative_point):
-            live_final_execution = dispatch_allows_live_final_execution(dispatch)
-            skip_click_boundary = final_authorization_skip_click_requested(dispatch, command)
-            if not live_final_execution and not skip_click_boundary:
-                blockers.append("agent decision target/price reached payment boundary, but neither live final execution nor skip-click authorization is enabled")
-            else:
-                payload["authorization_channel"] = (
-                    "live_final_purchase_execution"
-                    if live_final_execution
-                    else "agent_verified_payment_boundary"
-                )
-                if live_final_execution or skip_click_boundary:
-                    payload["skip_click_execution"] = True
-                    skip_click_execution = True
-        else:
-            blockers.append("agent decision target/price does not authorize payment execution")
     elif action == "scroll_store":
         decision_screen_matches(decision, metadata, blockers)
+        current_page_type = _page_type_value(metadata)
         relative_point = decision_relative_point(decision, metadata) or candidate_relative_point({"relative_center": decision.get("scroll_origin")})
         if not relative_point:
             size = image_size(str(metadata.get("image_path") or ""))
@@ -4330,17 +4381,20 @@ def build_store_page_action(
         if wheel_delta is None:
             blockers.append("agent decision wheel_delta missing")
         if current_page_type == "payment_page":
-            if decision.get("payment_page_followup_scroll") is not True:
-                blockers.append(PAYMENT_SCROLL_BLOCKER)
-            elif abs(int(wheel_delta)) > PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA:
+            if abs(int(wheel_delta)) > PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA:
                 blockers.append(
                     f"payment page scroll wheel_delta exceeds bounded reveal follow-up limit {PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA}"
                 )
         scroll_method = "mouse_wheel"
         payload = plan_payload_for_agent_decision(action, metadata, decision)
+        if current_page_type == "payment_page":
+            payload["pre_scroll_click"] = "canonical_payment_page_scroll_origin_single_left_click"
+            payload["window_activation"] = "shared_with_post_checkout_reveal"
+            payload["cursor_recenter_policy"] = "move pointer to canonical payment-page scroll origin before follow-up scroll"
     elif action == "return_to_shop":
         decision_screen_matches(decision, metadata, blockers)
-        if not (capabilities.get("can_close_detail") or capabilities.get("can_click_purchase_option")) and not metadata_rejected_visual_detail_without_usd(metadata):
+        current_page_type = _page_type_value(metadata)
+        if current_page_type != "product_detail_page" and not metadata_rejected_visual_detail_without_usd(metadata):
             blockers.append("return_to_shop requires product_detail_page")
         relative_point = decision_relative_point(decision, metadata)
         if not relative_point:
@@ -4445,7 +4499,9 @@ def build_store_page_action(
                     )
             else:
                 staged_metadata = dismiss_logout_overlay_if_present(metadata, hwnd=hwnd)
-                page_type = logout_page_type({}, staged_metadata)
+                staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
+                initial_logout_decision = {"page_type": str(decision.get("page_type") or "").strip()}
+                page_type = logout_page_type(initial_logout_decision, staged_metadata)
                 inference = staged_metadata.get("screen_inference") if isinstance(staged_metadata.get("screen_inference"), dict) else {}
                 force_initial_back = bool(decision.get("force_initial_back")) or str(inference.get("method") or "") == "window_capture_fallback"
                 min_back_clicks = logout_uncertain_screen_min_back_clicks(staged_metadata)
@@ -4456,9 +4512,10 @@ def build_store_page_action(
                     min_back_clicks=min_back_clicks,
                 )
                 for _ in range(staged_back_clicks):
+                    transition_from_page_type = page_type
                     absolute_back = execution_absolute_point(
                         staged_metadata,
-                        logout_sequence_points({}, staged_metadata).get("garage_back_arrow"),
+                        logout_sequence_points({"page_type": transition_from_page_type}, staged_metadata).get("garage_back_arrow"),
                         hwnd=hwnd,
                     )
                     if not absolute_back:
@@ -4467,8 +4524,11 @@ def build_store_page_action(
                     time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
                     staged_metadata = wait_for_logout_back_transition(
                         staged_metadata,
-                        logout_page_type({}, staged_metadata),
+                        transition_from_page_type,
                     )
+                    staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
+                    page_type = logout_page_type({}, staged_metadata)
+                staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
                 staged_page_type = logout_page_type({}, staged_metadata)
                 if logout_return_back_clicks(staged_page_type, staged_metadata) > 0:
                     raise RuntimeError(
@@ -4479,6 +4539,8 @@ def build_store_page_action(
             assert wheel_delta is not None
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
             assert exec_point is not None
+            if current_page_type == "payment_page":
+                click_point_repeated(exec_point, 1, hwnd=hwnd)
             scroll_window(exec_point, wheel_delta, hwnd=hwnd)
         else:
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
@@ -4487,10 +4549,10 @@ def build_store_page_action(
                 click_point_with_hover_delay(exec_point, DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS, hwnd=hwnd)
             else:
                 click_point_repeated(exec_point, 1, hwnd=hwnd)
-            if action == "click_product_buy":
-                perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_buy_payment_reveal")
+            if action == "coordinate_click" and coordinate_click_triggers_post_buy_payment_reveal(metadata, decision):
+                perform_same_operation_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_buy_payment_reveal")
             elif action == "select_product_variant":
-                perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_variant_payment_reveal")
+                perform_same_operation_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_variant_payment_reveal")
             elif action == "switch_purchase_page":
                 perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_switch_payment_reveal")
         executed = True
@@ -4512,6 +4574,30 @@ def build_store_page_action(
         blockers=blockers,
         marker_report={"skip_click_execution": True} if skip_click_execution and not blockers else None,
     )
+
+
+def top_right_shop_cart_entry_region(metadata: dict[str, Any], point: list[int] | None) -> bool:
+    if not isinstance(point, list) or len(point) != 2:
+        return False
+    size = image_size(str(metadata.get("image_path") or ""))
+    if not size:
+        return False
+    width, height = size
+    x = int(point[0])
+    y = int(point[1])
+    return width * 0.82 <= x <= width * 0.99 and 0 <= y <= height * 0.18
+
+
+def coordinate_click_is_verified_shop_entry(
+    decision: dict[str, Any],
+    metadata: dict[str, Any],
+    point: list[int] | None,
+) -> bool:
+    if str(decision.get("target_type") or "").strip() != "shop_entry":
+        return False
+    if _page_type_value(metadata) in {"payment_page", "shop_page", "product_detail_page"}:
+        return False
+    return top_right_shop_cart_entry_region(metadata, point)
 
 
 def parse_args() -> argparse.Namespace:

@@ -12,6 +12,9 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+DEFAULT_GRID_ROWS = 16
+DEFAULT_GRID_COLS = 24
+
 
 @dataclass
 class GridCell:
@@ -85,8 +88,8 @@ def draw_overlay(source: Path, output: Path, rows: int, cols: int) -> tuple[list
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create a grid overlay for a Steam/WOTB screenshot.")
     parser.add_argument("image")
-    parser.add_argument("--rows", type=int, default=8)
-    parser.add_argument("--cols", type=int, default=12)
+    parser.add_argument("--rows", type=int, default=DEFAULT_GRID_ROWS)
+    parser.add_argument("--cols", type=int, default=DEFAULT_GRID_COLS)
     parser.add_argument("--output", help="Overlay image output path.")
     parser.add_argument("--json-output", help="Grid JSON output path.")
     return parser.parse_args()
