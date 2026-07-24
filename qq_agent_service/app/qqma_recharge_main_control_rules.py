@@ -8,6 +8,7 @@ QQMA_MAIN_CONTROL_TOOL_NAMES_LINE = (
 QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA = -1800
 QQMA_MAIN_CONTROL_TARGET_TYPES = (
     'shop_entry',
+    'close_button',
     'shop_category',
     'target_product',
     'buy_button',
@@ -17,6 +18,7 @@ QQMA_MAIN_CONTROL_TARGET_TYPES = (
 QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE = (
     'target_type_enum: '
     'shop_entry=only the right-top green button with the white cart icon; '
+    'close_button=top-left X on activity/carousel/promo popup; '
     'shop_category=visible left-rail shop category; '
     'target_product=exact product card on shop_page; '
     'buy_button=green purchase button on product_detail_page; '

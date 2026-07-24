@@ -11,7 +11,10 @@ from qq_agent_service.app.qqma_recharge_order_flow import (
     build_autonomous_full_recharge_flow,
     build_qqma_intervention_recharge_flow,
 )
-from qq_agent_service.app.qqma_recharge_main_control_rules import QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA
+from qq_agent_service.app.qqma_recharge_main_control_rules import (
+    QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
+    QQMA_MAIN_CONTROL_TARGET_TYPES,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -127,6 +130,7 @@ def _append_agent_decision_contract_blockers(
         str(dispatch.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow'
         and action == 'coordinate_click'
     )
+    main_control = str(dispatch.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow'
     has_grid_geometry = bool(
         (decision.get('grid_json') or decision.get('visual_grid_json'))
         and (decision.get('grid_cell') or decision.get('grid_cell_id') or decision.get('cell_id'))
@@ -144,7 +148,10 @@ def _append_agent_decision_contract_blockers(
         or str(decision.get('variant_label') or '').strip()
     ):
         blockers.append('agent_decision.product_name or variant_label is required for select_product')
-    if action == 'coordinate_click' and str(decision.get('target_type') or '').strip() == 'buy_button':
+    target_type = str(decision.get('target_type') or '').strip()
+    if main_control and target_type and target_type not in QQMA_MAIN_CONTROL_TARGET_TYPES:
+        blockers.append(f'agent_decision.target_type must be one of {", ".join(QQMA_MAIN_CONTROL_TARGET_TYPES)}')
+    if action == 'coordinate_click' and target_type == 'buy_button':
         if _page_type_value(decision, default='') != 'product_detail_page':
             blockers.append('buy_button coordinate_click requires agent_decision.page_type=product_detail_page')
     if action in WHEEL_DELTA_REQUIRED_COMMANDS:

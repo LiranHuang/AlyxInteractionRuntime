@@ -3604,7 +3604,7 @@ def wait_for_non_payment_page_after_steam_close(metadata: dict[str, Any]) -> dic
     while time.monotonic() < deadline:
         refreshed = capture_current_page_like(metadata)
         last_capture = refreshed
-        if logout_page_type({}, refreshed) != "payment_page":
+        if logout_page_type({"page_type": _page_type_value(refreshed)}, refreshed) != "payment_page":
             return refreshed
         time.sleep(STEAM_POST_CANCEL_EXIT_POLL_SECONDS)
     return last_capture
@@ -3616,7 +3616,7 @@ def wait_for_logout_back_transition(metadata: dict[str, Any], from_page_type: st
     while time.monotonic() < deadline:
         refreshed = capture_current_page_like(last_capture)
         last_capture = refreshed
-        if logout_page_type({}, refreshed) != from_page_type:
+        if logout_page_type({"page_type": _page_type_value(refreshed)}, refreshed) != from_page_type:
             return refreshed
         time.sleep(LOGOUT_BACK_TRANSITION_POLL_SECONDS)
     return last_capture
@@ -3672,7 +3672,6 @@ def perform_post_checkout_reveal(
         "pre_scroll_click": "canonical_payment_page_scroll_origin_single_left_click",
         "focus_relative_point": focus_relative_point,
         "cursor_recenter_policy": "move pointer to runner-owned payment reveal origin before the first reveal scroll",
-        "payment_page_followup_scroll": True,
         "precise_scroll": bool(reveal_decision.get("precise_scroll") is True),
         "attempt_index": 0,
     }
@@ -3725,7 +3724,6 @@ def perform_same_operation_post_checkout_reveal(
         "pre_scroll_click": "none",
         "focus_relative_point": focus_relative_point,
         "cursor_recenter_policy": "move pointer to runner-owned payment reveal origin before the first reveal scroll",
-        "payment_page_followup_scroll": True,
         "precise_scroll": bool(reveal_decision.get("precise_scroll") is True),
         "attempt_index": 0,
     }
@@ -3957,12 +3955,8 @@ def decision_screen_matches(decision: dict[str, Any], metadata: dict[str, Any], 
     expected_page_type = _page_type_value(decision, default="").strip()
     current_page_type = _page_type_value(metadata).strip()
     if not expected_page_type or expected_page_type == "unknown":
-        if current_page_type in {"lobby_page", "profile_page", "shop_page", "product_detail_page", "news_popup", "task_popup"}:
-            decision["page_type"] = current_page_type
-            expected_page_type = current_page_type
-        else:
-            blockers.append("agent decision page_type missing")
-            return
+        blockers.append("agent decision page_type missing")
+        return
     inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
     if expected_page_type != current_page_type:
         _set_page_type(metadata, expected_page_type)
@@ -4235,7 +4229,7 @@ def agent_payment_authorize_click_verified(
     relative_point: list[int] | None,
 ) -> bool:
     target_type = str(decision.get("target_type") or "").strip().lower()
-    if target_type not in {"authorize_button", "steam_authorize_button", "confirm_button"}:
+    if target_type != "authorize_button":
         return False
     return agent_payment_boundary_facts_verified(dispatch, metadata, decision, relative_point)
 
@@ -4273,15 +4267,6 @@ def build_store_page_action(
         if not verified_shop_entry:
             decision_screen_matches(decision, metadata, blockers)
             current_page_type = _page_type_value(metadata)
-        if (
-            str(dispatch.get("recharge_flow_mode") or "").strip() == "qqma_intervention_recharge_flow"
-            and current_page_type == "shop_page"
-            and (
-                str(decision.get("target_category") or "").strip()
-                or str(decision.get("selected_column") or "").strip()
-            )
-        ):
-            blockers.append("coordinate_click category-switch macro is blocked on shop_page; use raw current-page click semantics only")
         if not relative_point:
             blockers.append("agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
@@ -4487,7 +4472,7 @@ def build_store_page_action(
                 time.sleep(0.85)
                 if cancel_transaction_clicked:
                     post_cancel_metadata = wait_for_non_payment_page_after_steam_close(metadata)
-                    if logout_page_type({}, post_cancel_metadata) == "payment_page":
+                    if logout_page_type({"page_type": _page_type_value(post_cancel_metadata)}, post_cancel_metadata) == "payment_page":
                         raise RuntimeError("Steam checkout still visible after cancel transaction; refusing to mark logout complete")
                     time.sleep(STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS)
                     execute_game_logout_sequence(
@@ -4527,9 +4512,9 @@ def build_store_page_action(
                         transition_from_page_type,
                     )
                     staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
-                    page_type = logout_page_type({}, staged_metadata)
+                    page_type = logout_page_type({"page_type": _page_type_value(staged_metadata)}, staged_metadata)
                 staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
-                staged_page_type = logout_page_type({}, staged_metadata)
+                staged_page_type = logout_page_type({"page_type": _page_type_value(staged_metadata)}, staged_metadata)
                 if logout_return_back_clicks(staged_page_type, staged_metadata) > 0:
                     raise RuntimeError(
                         f"logout back transition did not reach lobby-ready page; still on {staged_page_type}"

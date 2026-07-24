@@ -63,17 +63,6 @@ def _followup_content_from_bridge(bridge: dict[str, Any]) -> str:
         return ''
     payload = json.loads(json.dumps(text_payload, ensure_ascii=False))
     page = payload.get('page') if isinstance(payload.get('page'), dict) else {}
-    screenshot_source = page.get('current_screenshot_source') if isinstance(page, dict) else {}
-    image_facts = bridge.get('images') if isinstance(bridge.get('images'), list) else []
-    first_image = image_facts[0] if image_facts and isinstance(image_facts[0], dict) else {}
-    if isinstance(page, dict) and not isinstance(screenshot_source, dict) and first_image:
-        page = dict(page)
-        page['current_screenshot_source'] = {
-            key: first_image.get(key)
-            for key in ('type', 'path', 'name', 'mimeType', 'mime_type', 'source', 'image_context')
-            if first_image.get(key) not in ('', None, [], {})
-        }
-        payload['page'] = page
     return (
         '【QQMA recharge action result v1】\n'
         '同一会话继续：先依据本次动作结果决策；本条 source_facts/附件里的 current_grid_source 网格图用于判断并选择同帧 grid_cell。\n'

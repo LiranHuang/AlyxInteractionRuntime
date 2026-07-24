@@ -1247,7 +1247,7 @@ def _main_control_decision_prompt(
     shop_contract_enabled = (
         qqma_page_type == 'shop_page'
         and decision_target_type not in {'target_product', 'buy_button'}
-    ) or decision_target_type in {'shop_entry', 'shop_category', 'shop_category_discount', 'discount_category'}
+    ) or decision_target_type in {'shop_entry', 'shop_category'}
     parts = [
         f'target={str(dispatch.get("target_product_name") or "")}',
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
@@ -1558,16 +1558,6 @@ def _inline_grid_image_path(path: Path) -> Path:
     return path
 
 
-def _raw_screenshot_source_from_capture(capture: dict[str, Any], result: dict[str, Any] | None = None) -> dict[str, Any]:
-    screenshot_path = str(capture.get('screenshot_path') or '')
-    path = _local_artifact_path(screenshot_path)
-    if (not path or not path.exists() or not path.is_file()) and isinstance(result, dict):
-        path = _local_artifact_path(_latest_screenshot_path(result))
-    if not path or not path.exists() or not path.is_file():
-        return {}
-    return _image_source_for_path(path, source='qqma_recharge_tool_current_raw_screenshot', role='visual_judgment')
-
-
 def _overlay_screenshot_source_from_capture(capture: dict[str, Any]) -> dict[str, Any]:
     visual_grid = capture.get('visual_grid') if isinstance(capture.get('visual_grid'), dict) else {}
     if not visual_grid:
@@ -1742,17 +1732,13 @@ def _response_meta(tool: str, dispatch: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _current_screenshot_sources(result: dict[str, Any]) -> dict[str, Any]:
+def _current_grid_source(result: dict[str, Any]) -> dict[str, Any]:
     capture = result.get('post_action_capture') if isinstance(result.get('post_action_capture'), dict) else {}
     capture = _capture_with_visual_grid(capture)
-    raw_source = _raw_screenshot_source_from_capture(capture, result)
     overlay_source = _overlay_screenshot_source_from_capture(capture)
-    sources = [item for item in (raw_source, overlay_source) if item]
     return {
         key: value for key, value in {
-            'current_screenshot_source': raw_source,
             'current_grid_source': overlay_source,
-            'current_screenshot_sources': sources,
         }.items() if value not in ('', None, [], {})
     }
 
@@ -1767,7 +1753,7 @@ def _response_page(result: dict[str, Any]) -> dict[str, Any]:
     compact = _compact_result_for_model(result)
     screenshot_sources: dict[str, Any] = {}
     if not _direct_logout_handoff(result, terminal=False):
-        screenshot_sources = _current_screenshot_sources(result)
+        screenshot_sources = _current_grid_source(result)
     raw_capture = _capture_with_visual_grid(result.get('post_action_capture') if isinstance(result.get('post_action_capture'), dict) else {})
     raw_flow_state = result.get('flow_state') if isinstance(result.get('flow_state'), dict) else {}
     capture = _strip_qqma_visible_page_fields(compact.get('post_action_capture') or {})
@@ -1858,7 +1844,7 @@ def _runtime_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any
             },
             'page': {
                 item_key: page.get(item_key)
-                for item_key in ('capture', 'flow_state', 'current_screenshot_source', 'current_grid_source')
+                for item_key in ('capture', 'flow_state', 'current_grid_source')
                 if page.get(item_key) not in ('', None, [], {})
             },
             'decision': {
@@ -2296,8 +2282,6 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
         _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')),
         payload,
     )
-    if 'runner_post_click_flow' in decision:
-        decision = {key: value for key, value in decision.items() if key != 'runner_post_click_flow'}
     action = tool
     command = {
         'schema_version': 'qqma_runner_command_v1',
