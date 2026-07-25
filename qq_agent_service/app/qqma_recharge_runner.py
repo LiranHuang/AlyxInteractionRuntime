@@ -116,7 +116,7 @@ def _has_agent_geometry(decision: dict[str, Any]) -> bool:
         return True
     return bool(
         (decision.get('grid_json') or decision.get('visual_grid_json'))
-        and (decision.get('grid_cell') or decision.get('grid_cell_id') or decision.get('cell_id'))
+        and decision.get('grid_cell')
     )
 
 
@@ -133,7 +133,7 @@ def _append_agent_decision_contract_blockers(
     main_control = str(dispatch.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow'
     has_grid_geometry = bool(
         (decision.get('grid_json') or decision.get('visual_grid_json'))
-        and (decision.get('grid_cell') or decision.get('grid_cell_id') or decision.get('cell_id'))
+        and decision.get('grid_cell')
     )
     has_relative_point = isinstance(decision.get('relative_point'), list) and len(decision.get('relative_point')) == 2
     if main_control_coordinate_click:

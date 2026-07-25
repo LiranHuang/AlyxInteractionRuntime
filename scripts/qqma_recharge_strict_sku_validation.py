@@ -215,6 +215,7 @@ class StrictSkuValidator:
             "product_category": str(product.get("category") or ""),
             "ingame_shop_category_hint": self.shop_category_candidates(product)[0],
             "shop_category_candidates": self.shop_category_candidates(product),
+            "product_family": arsenal_catalog.product_family_info(product),
             "expected_usd_price": price,
             "max_usd_price": price,
             "payment_confirmation": {

@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Per-task persistent Windows host for WOTB runner actions.
+
+Runs on Windows and stays alive for the lifetime of one recharge task. WSL-side
+controllers talk to it through request/response JSON files under the task
+artifact directory so repeated tool actions do not need to bootstrap a fresh
+PowerShell + Python process each time.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import time
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STORE_PAGE_RUNNER_PATH = ROOT / "scripts" / "steam_wotb_store_page_runner.py"
+CAPTURE_SAMPLE_PATH = ROOT / "scripts" / "steam_wotb_capture_sample.py"
+
+DEFAULT_POLL_INTERVAL_SECONDS = 0.10
+DEFAULT_IDLE_TIMEOUT_SECONDS = 900.0
+HEARTBEAT_INTERVAL_SECONDS = 1.0
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def load_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _load_store_page_runner():
+    spec = importlib.util.spec_from_file_location("steam_wotb_store_page_runner_for_windows_host", STORE_PAGE_RUNNER_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("store page runner script not found")
+    script_dir = str(STORE_PAGE_RUNNER_PATH.parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_capture_sample():
+    spec = importlib.util.spec_from_file_location("steam_wotb_capture_sample_for_windows_host", CAPTURE_SAMPLE_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("capture sample script not found")
+    script_dir = str(CAPTURE_SAMPLE_PATH.parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _completed_payload(*, op: str, returncode: int, stdout: str, stderr: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = {
+        "ok": returncode == 0,
+        "op": op,
+        "returncode": int(returncode),
+        "stdout": stdout,
+        "stderr": stderr,
+        "completed_at": utc_now(),
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    dispatch_path = Path(str(payload.get("dispatch_path") or ""))
+    command_path = Path(str(payload.get("command_path") or ""))
+    output_path = Path(str(payload.get("output_path") or ""))
+    capture_dir = Path(str(payload.get("capture_dir") or ""))
+    metadata_path_text = str(payload.get("metadata_path") or "").strip()
+    execute = bool(payload.get("execute", True))
+    if not dispatch_path.exists():
+        raise FileNotFoundError(f"dispatch path missing: {dispatch_path}")
+    if not command_path.exists():
+        raise FileNotFoundError(f"command path missing: {command_path}")
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    metadata = load_json(Path(metadata_path_text)) if metadata_path_text else runner.capture_current_page(capture_dir)
+    report = runner.build_store_page_action(
+        load_json(dispatch_path),
+        load_json(command_path),
+        metadata,
+        execute=execute,
+    )
+    report_payload = asdict(report)
+    runner.write_json(output_path, report_payload)
+    stdout = json.dumps(report_payload, ensure_ascii=False, indent=2)
+    return _completed_payload(
+        op="store_page_action",
+        returncode=0 if report.ok else 2,
+        stdout=stdout,
+        stderr="",
+        extra={"result_payload": report_payload},
+    )
+
+
+def _handle_capture_current_page(capture_sample: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    output_dir = Path(str(payload.get("output_dir") or ""))
+    if not str(output_dir):
+        raise ValueError("output_dir is required for capture_current_page")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    metadata = capture_sample.capture_page_sample(
+        page_type="unknown",
+        output_dir=output_dir,
+        window_title_keyword="Blitz",
+        note="qqma_runner_post_action_observation",
+    )
+    stdout = json.dumps(metadata, ensure_ascii=False, indent=2)
+    return _completed_payload(
+        op="capture_current_page",
+        returncode=0,
+        stdout=stdout,
+        stderr="",
+        extra={"result_payload": metadata},
+    )
+
+
+def _dispatch_request(runner: Any, capture_sample: Any, request: dict[str, Any]) -> dict[str, Any]:
+    op = str(request.get("op") or "").strip()
+    payload = request.get("payload") if isinstance(request.get("payload"), dict) else {}
+    started = time.perf_counter()
+    try:
+        if op == "store_page_action":
+            result = _handle_store_page_action(runner, payload)
+        elif op == "capture_current_page":
+            result = _handle_capture_current_page(capture_sample, payload)
+        else:
+            raise RuntimeError(f"unsupported host op: {op}")
+    except Exception as exc:
+        result = _completed_payload(
+            op=op or "unknown",
+            returncode=1,
+            stdout="",
+            stderr=f"{exc.__class__.__name__}: {exc}",
+        )
+    result["elapsed_ms"] = round((time.perf_counter() - started) * 1000.0, 1)
+    return result
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Persistent Windows host for Steam WOTB runner actions.")
+    parser.add_argument("--session-root", required=True)
+    parser.add_argument("--poll-interval-seconds", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS)
+    parser.add_argument("--idle-timeout-seconds", type=float, default=DEFAULT_IDLE_TIMEOUT_SECONDS)
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    session_root = Path(args.session_root)
+    session_root.mkdir(parents=True, exist_ok=True)
+    request_path = session_root / "request.json"
+    response_path = session_root / "response.json"
+    status_path = session_root / "status.json"
+    pid = os.getpid()
+    runner = _load_store_page_runner()
+    capture_sample = _load_capture_sample()
+    last_request_id = ""
+    last_activity = time.monotonic()
+    last_heartbeat = 0.0
+
+    while True:
+        now = time.monotonic()
+        if now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+            write_json(status_path, {
+                "state": "ready",
+                "pid": pid,
+                "session_root": str(session_root),
+                "last_request_id": last_request_id,
+                "heartbeat_at": utc_now(),
+                "idle_timeout_seconds": float(args.idle_timeout_seconds),
+            })
+            last_heartbeat = now
+        if args.idle_timeout_seconds > 0 and now - last_activity >= args.idle_timeout_seconds:
+            write_json(status_path, {
+                "state": "stopped_idle_timeout",
+                "pid": pid,
+                "session_root": str(session_root),
+                "last_request_id": last_request_id,
+                "stopped_at": utc_now(),
+            })
+            return 0
+        if not request_path.exists():
+            time.sleep(max(0.01, float(args.poll_interval_seconds)))
+            continue
+        try:
+            request = load_json(request_path)
+        except Exception:
+            time.sleep(max(0.01, float(args.poll_interval_seconds)))
+            continue
+        request_id = str(request.get("request_id") or "").strip()
+        if not request_id or request_id == last_request_id:
+            time.sleep(max(0.01, float(args.poll_interval_seconds)))
+            continue
+        result = _dispatch_request(runner, capture_sample, request)
+        result["request_id"] = request_id
+        result["host_pid"] = pid
+        result["session_root"] = str(session_root)
+        write_json(response_path, result)
+        last_request_id = request_id
+        last_activity = time.monotonic()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

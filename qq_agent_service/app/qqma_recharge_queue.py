@@ -1,27 +1,132 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
-from qq_agent_service.app import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner_launcher
+from qq_agent_service.app import (
+    arsenal_orders,
+    qqma_recharge_dispatcher,
+    qqma_recharge_runner_launcher,
+)
+from qq_agent_service.app.audit_logger import audit
 
 
-def _runtime_notice(dispatch: dict[str, Any], submission: dict[str, Any], runner_info: dict[str, Any]) -> str:
-    submit_text = (
-        f"\nQQMA单会话已提交：{submission.get('session_key')}"
-        if submission.get('submitted')
-        else f"\nQQMA单会话提交失败：{submission.get('reason')}"
-    )
+AUTONOMOUS_FULL_RECHARGE_FLOW = 'autonomous_full_recharge_flow'
+QQMA_INTERVENTION_RECHARGE_FLOW = 'qqma_intervention_recharge_flow'
+DEFAULT_RECHARGE_FLOW = QQMA_INTERVENTION_RECHARGE_FLOW
+
+FLOW_NOTICE_LABELS = {
+    AUTONOMOUS_FULL_RECHARGE_FLOW: '完整自主代充流程',
+    QQMA_INTERVENTION_RECHARGE_FLOW: 'QQMA介入代充流程',
+}
+
+
+def recharge_flow_modes() -> tuple[str, ...]:
+    return tuple(FLOW_NOTICE_LABELS.keys())
+
+
+def normalize_recharge_flow_mode(flow_mode: str) -> str:
+    mode = str(flow_mode or '').strip()
+    if mode not in FLOW_NOTICE_LABELS:
+        raise ValueError(f'unknown recharge flow mode: {flow_mode}')
+    return mode
+
+
+def _flow_notice_label(flow_mode: str) -> str:
+    return FLOW_NOTICE_LABELS[normalize_recharge_flow_mode(flow_mode)]
+
+
+def _runtime_notice(
+    dispatch: dict[str, Any],
+    runner_info: dict[str, Any],
+    *,
+    flow_mode: str,
+    session_info: dict[str, Any] | None = None,
+) -> str:
     runner_text = (
-        f"\nrunner 自主登录/入店已启动：pid={runner_info.get('pid')}"
+        f"\nrunner 自主完整代充链路已启动：pid={runner_info.get('pid')}"
         if runner_info.get('started')
-        else f"\nrunner 自主登录/入店启动失败：{runner_info.get('reason')}"
+        else f"\nrunner 自主完整代充链路启动失败：{runner_info.get('reason')}"
     )
-    return (
-        f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}"
-        "\n订单入口已并行启动 runner 自主完整代充链路和 QQMA 单会话监控；QQMA 只在 runner 明确 intervention 时介入。"
-        f"{runner_text}"
-        f"{submit_text}"
+    flow_label = _flow_notice_label(flow_mode)
+    session_text = ''
+    if flow_mode == QQMA_INTERVENTION_RECHARGE_FLOW:
+        session_info = session_info or {}
+        if session_info.get('submitted'):
+            session_text = f"\nQQMA介入会话已提交：{session_info.get('session_key') or session_info.get('run_id') or 'submitted'}"
+        else:
+            session_text = f"\nQQMA介入会话未提交：{session_info.get('reason') or 'submit_failed'}"
+    entry_text = (
+        "\n订单入口现在只启动 runner 自主完整代充链路；不再自动拉起 QQMA session。"
+        if flow_mode == AUTONOMOUS_FULL_RECHARGE_FLOW
+        else "\n订单入口会并行启动 runner 自主链路，并提交 QQMA runner-monitor 介入会话。"
     )
+    return f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}\n当前流程线：{flow_label}{entry_text}{runner_text}{session_text}"
+
+
+def _dispatch_runner(
+    dispatch: dict[str, Any],
+    *,
+    operator_user_id: str,
+    flow_mode: str,
+    submit_session_async: bool = False,
+) -> dict[str, Any]:
+    runner_info = qqma_recharge_runner_launcher.start_autonomous_login_runner(
+        dispatch,
+        operator_user_id=operator_user_id,
+    )
+    if flow_mode != QQMA_INTERVENTION_RECHARGE_FLOW:
+        return {'runner': runner_info, 'session': {}}
+    if submit_session_async:
+        session_key = f"agent:qqmanageragent:recharge:{str(dispatch.get('source_order_id') or '').strip()}"
+
+        def submit_session() -> None:
+            try:
+                result = qqma_recharge_dispatcher.submit_recharge_dispatch(
+                    dispatch,
+                    operator_user_id=operator_user_id,
+                    runner_info=runner_info,
+                )
+            except Exception as exc:
+                audit(
+                    'qqma_recharge_async_session_submit_failed',
+                    order_id=str(dispatch.get('source_order_id') or ''),
+                    task_id=str(dispatch.get('task_id') or ''),
+                    exception_type=exc.__class__.__name__,
+                    error_preview=str(exc)[:300],
+                )
+                return
+            audit(
+                'qqma_recharge_async_session_submit_finished',
+                order_id=str(dispatch.get('source_order_id') or ''),
+                task_id=str(dispatch.get('task_id') or ''),
+                submitted=bool(result.get('submitted')),
+                reason=str(result.get('reason') or ''),
+                session_key=str(result.get('session_key') or ''),
+                run_id=str(result.get('run_id') or ''),
+            )
+
+        thread = threading.Thread(
+            target=submit_session,
+            name=f"qqma-recharge-session-{str(dispatch.get('source_order_id') or '').strip()}",
+            daemon=True,
+        )
+        thread.start()
+        return {
+            'runner': runner_info,
+            'session': {
+                'submitted': False,
+                'pending': True,
+                'session_key': session_key,
+                'reason': 'main_control_session_submit_async',
+            },
+        }
+    session_info = qqma_recharge_dispatcher.submit_recharge_dispatch(
+        dispatch,
+        operator_user_id=operator_user_id,
+        runner_info=runner_info,
+    )
+    return {'runner': runner_info, 'session': session_info}
 
 
 def dispatch_order(
@@ -31,7 +136,10 @@ def dispatch_order(
     skip_final_authorization_click: bool = False,
     dry_run: bool = False,
     include_runtime_notice: bool = True,
+    flow_mode: str = DEFAULT_RECHARGE_FLOW,
+    submit_session_async: bool = False,
 ) -> dict[str, Any]:
+    flow_mode = normalize_recharge_flow_mode(flow_mode)
     claim = arsenal_orders.claim_qqma_recharge_order(
         order_id,
         operator_user_id,
@@ -52,6 +160,7 @@ def dispatch_order(
         order_id,
         operator_user_id,
         skip_final_authorization_click=skip_final_authorization_click,
+        flow_mode=flow_mode,
     )
     if dry_run:
         return {
@@ -59,28 +168,77 @@ def dispatch_order(
             'queued': False,
             'dispatch': dispatch,
             'notice': (
-                f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}\nQQMA主体执行会话未提交：dry_run"
+                f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}\n当前流程线：{_flow_notice_label(flow_mode)}\nrunner 自主完整代充链路未启动：dry_run"
                 if include_runtime_notice
                 else ''
             ),
         }
-    runner_info = qqma_recharge_runner_launcher.start_autonomous_login_runner(
+    start_result = _dispatch_runner(
         dispatch,
         operator_user_id=operator_user_id,
+        flow_mode=flow_mode,
+        submit_session_async=submit_session_async,
     )
-    submission = qqma_recharge_dispatcher.submit_recharge_dispatch(
-        dispatch,
-        operator_user_id=operator_user_id,
-        runner_info=runner_info,
-    )
+    runner_info = start_result['runner']
+    session_info = start_result['session']
     return {
-        'started': bool(submission.get('submitted')),
+        'started': bool(runner_info.get('started')),
         'queued': False,
         'dispatch': dispatch,
         'runner': runner_info,
-        'submit': submission,
-        'notice': _runtime_notice(dispatch, submission, runner_info) if include_runtime_notice else '',
+        'session': session_info,
+        'flow_mode': flow_mode,
+        'notice': (
+            _runtime_notice(
+                dispatch,
+                runner_info,
+                flow_mode=flow_mode,
+                session_info=session_info,
+            )
+            if include_runtime_notice
+            else ''
+        ),
     }
+
+
+def dispatch_autonomous_full_order(
+    order_id: str,
+    operator_user_id: str,
+    *,
+    skip_final_authorization_click: bool = False,
+    dry_run: bool = False,
+    include_runtime_notice: bool = True,
+    submit_session_async: bool = False,
+) -> dict[str, Any]:
+    return dispatch_order(
+        order_id,
+        operator_user_id,
+        skip_final_authorization_click=skip_final_authorization_click,
+        dry_run=dry_run,
+        include_runtime_notice=include_runtime_notice,
+        flow_mode=AUTONOMOUS_FULL_RECHARGE_FLOW,
+        submit_session_async=submit_session_async,
+    )
+
+
+def dispatch_qqma_intervention_order(
+    order_id: str,
+    operator_user_id: str,
+    *,
+    skip_final_authorization_click: bool = False,
+    dry_run: bool = False,
+    include_runtime_notice: bool = True,
+    submit_session_async: bool = False,
+) -> dict[str, Any]:
+    return dispatch_order(
+        order_id,
+        operator_user_id,
+        skip_final_authorization_click=skip_final_authorization_click,
+        dry_run=dry_run,
+        include_runtime_notice=include_runtime_notice,
+        flow_mode=QQMA_INTERVENTION_RECHARGE_FLOW,
+        submit_session_async=submit_session_async,
+    )
 
 
 def dispatch_next_queued_order(
@@ -88,7 +246,9 @@ def dispatch_next_queued_order(
     operator_user_id: str,
     exclude_order_id: str = '',
     include_runtime_notice: bool = False,
+    flow_mode: str = DEFAULT_RECHARGE_FLOW,
 ) -> dict[str, Any]:
+    flow_mode = normalize_recharge_flow_mode(flow_mode)
     queued = arsenal_orders.queued_qqma_recharge_orders(exclude_order_id=exclude_order_id)
     if not queued:
         return {'started': False, 'queued': False, 'reason': 'no_queued_qqma_recharge_order'}
@@ -97,4 +257,5 @@ def dispatch_next_queued_order(
         str(next_order.get('order_id') or ''),
         operator_user_id,
         include_runtime_notice=include_runtime_notice,
+        flow_mode=flow_mode,
     )
