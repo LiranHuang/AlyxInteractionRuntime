@@ -272,9 +272,42 @@ def load_json(path: Path) -> dict[str, Any]:
     return normalize_metadata_paths(json.loads(path.read_text(encoding="utf-8")))
 
 
-def grid_cell_relative_point(grid_json: object, cell_id: object) -> list[int] | None:
+def _grid_cell_spec_parts(grid_cell: object) -> tuple[str, int | None]:
+    raw = str(grid_cell or "").strip().upper()
+    if not raw:
+        return "", None
+    base, sep, suffix = raw.partition(":")
+    if not sep:
+        return base, None
+    try:
+        quadrant = int(suffix)
+    except ValueError:
+        return base, 0
+    if quadrant not in {1, 2, 3, 4}:
+        return base, 0
+    return base, quadrant
+
+
+def _grid_cell_point(cell: dict[str, Any], quadrant: int | None) -> list[int] | None:
+    if quadrant is None:
+        center = cell.get("center")
+        if isinstance(center, list) and len(center) == 2:
+            return [int(center[0]), int(center[1])]
+        return None
+    if quadrant not in {1, 2, 3, 4}:
+        return None
+    rect = cell.get("rect")
+    if not isinstance(rect, list) or len(rect) != 4:
+        return None
+    left, top, width, height = (float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3]))
+    x_factor = 0.25 if quadrant in {1, 3} else 0.75
+    y_factor = 0.25 if quadrant in {1, 2} else 0.75
+    return [round(left + width * x_factor), round(top + height * y_factor)]
+
+
+def grid_cell_relative_point(grid_json: object, grid_cell: object) -> list[int] | None:
     grid_path = local_artifact_path(str(grid_json or "")) or Path(str(grid_json or "").strip())
-    target_cell = str(cell_id or "").strip().upper()
+    target_cell, quadrant = _grid_cell_spec_parts(grid_cell)
     if not target_cell or not grid_path.exists():
         return None
     try:
@@ -286,9 +319,7 @@ def grid_cell_relative_point(grid_json: object, cell_id: object) -> list[int] | 
             continue
         if str(cell.get("id") or "").strip().upper() != target_cell:
             continue
-        center = cell.get("center")
-        if isinstance(center, list) and len(center) == 2:
-            return [int(center[0]), int(center[1])]
+        return _grid_cell_point(cell, quadrant)
     return None
 
 
@@ -3944,7 +3975,7 @@ def decision_relative_point(decision: dict[str, Any], metadata: dict[str, Any] |
         return [int(x), int(y)]
     grid_point = grid_cell_relative_point(
         decision.get("grid_json") or decision.get("visual_grid_json"),
-        decision.get("grid_cell") or decision.get("grid_cell_id") or decision.get("cell_id"),
+        decision.get("grid_cell"),
     )
     if grid_point:
         return grid_point
@@ -4570,7 +4601,7 @@ def top_right_shop_cart_entry_region(metadata: dict[str, Any], point: list[int] 
     width, height = size
     x = int(point[0])
     y = int(point[1])
-    return width * 0.82 <= x <= width * 0.99 and 0 <= y <= height * 0.18
+    return width * 0.955 <= x <= width * 0.995 and height * 0.065 <= y <= height * 0.13
 
 
 def coordinate_click_is_verified_shop_entry(

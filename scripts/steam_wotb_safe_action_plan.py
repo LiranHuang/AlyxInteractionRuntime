@@ -69,10 +69,51 @@ def enable_dpi_awareness() -> None:
             return
 
 
+def _cell_spec_parts(cell_id: str) -> tuple[str, int | None]:
+    raw = str(cell_id or "").strip().upper()
+    if not raw:
+        return "", None
+    base, sep, suffix = raw.partition(":")
+    if not sep:
+        return base, None
+    try:
+        quadrant = int(suffix)
+    except ValueError:
+        return base, 0
+    if quadrant not in {1, 2, 3, 4}:
+        return base, 0
+    return base, quadrant
+
+
+def _cell_center(cell: dict, quadrant: int | None) -> list[int] | None:
+    if quadrant is None:
+        center = cell.get("center")
+        if isinstance(center, list) and len(center) == 2:
+            return [int(center[0]), int(center[1])]
+        return None
+    if quadrant not in {1, 2, 3, 4}:
+        return None
+    rect = cell.get("rect")
+    if not isinstance(rect, list) or len(rect) != 4:
+        return None
+    left, top, width, height = (float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3]))
+    x_factor = 0.25 if quadrant in {1, 3} else 0.75
+    y_factor = 0.25 if quadrant in {1, 2} else 0.75
+    return [round(left + width * x_factor), round(top + height * y_factor)]
+
+
 def find_cell(grid: dict, cell_id: str) -> dict | None:
+    base_cell_id, quadrant = _cell_spec_parts(cell_id)
+    if not base_cell_id:
+        return None
     for cell in grid.get("cells") or []:
-        if str(cell.get("id")) == cell_id:
-            return cell
+        if str(cell.get("id") or "").strip().upper() != base_cell_id:
+            continue
+        mapped = dict(cell)
+        center = _cell_center(mapped, quadrant)
+        if center:
+            mapped["center"] = center
+        return mapped
     return None
 
 
@@ -239,7 +280,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build a guarded Steam WOTB M2 visual action plan.")
     parser.add_argument("--grid-json", required=True)
     parser.add_argument("--sample-metadata", required=True)
-    parser.add_argument("--cell")
+    parser.add_argument("--cell", help="Grid cell id. Supports quadrant suffix RxxCyy:1..4 where 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.")
     parser.add_argument("--relative-point", help="Window-relative X,Y point for precise non-payment UI controls.")
     parser.add_argument("--action", required=True, help="Human action label, e.g. open_shop_tab.")
     parser.add_argument("--output", default="artifacts/steam_wotb_action_plan_latest.json")

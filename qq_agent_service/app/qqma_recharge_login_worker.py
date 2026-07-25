@@ -3549,7 +3549,7 @@ def _visual_grid_for_screenshot(screenshot_path: str) -> dict[str, Any]:
         'blockers': blockers,
         'command_usage': {
             'agent_decision.grid_json': str(grid_path),
-            'agent_decision.grid_cell': 'RxxCyy from overlay_image; runner maps the cell center to relative_point',
+            'agent_decision.grid_cell': 'RxxCyy or RxxCyy:1..4 from overlay_image; 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right; runner maps the selected center to relative_point',
         },
     }
     grid_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')

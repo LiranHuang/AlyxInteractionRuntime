@@ -65,7 +65,8 @@ def _followup_content_from_bridge(bridge: dict[str, Any]) -> str:
     page = payload.get('page') if isinstance(payload.get('page'), dict) else {}
     return (
         '【QQMA recharge action result v1】\n'
-        '同一会话继续：先依据本次动作结果决策；本条 source_facts/附件里的 current_grid_source 网格图用于判断并选择同帧 grid_cell。\n'
+        '同一会话继续：current_grid_source 网格图是唯一真实界面参考；只按该图判断当前画面并选择同帧 grid_cell，不要把动作回包状态当作页面变化证据。\n'
+        'grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。\n'
         + json.dumps(payload, ensure_ascii=False, indent=2)
         + '\n'
     )

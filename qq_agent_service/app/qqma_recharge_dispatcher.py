@@ -123,6 +123,16 @@ def _lines(*items: object) -> str:
     return '\n'.join(str(item).rstrip() for item in items if str(item).strip()) + '\n'
 
 
+def _product_family_line(dispatch: dict[str, Any]) -> str:
+    family = dispatch.get('product_family') if isinstance(dispatch.get('product_family'), dict) else {}
+    members = family.get('members') if isinstance(family.get('members'), list) else []
+    member_names = [str(item or '').strip() for item in members if str(item or '').strip()]
+    if len(member_names) < 2:
+        return ''
+    label = str(family.get('label') or family.get('key') or '').strip() or 'product_family'
+    return f'product_family: {label} => {", ".join(member_names)}'
+
+
 def _main_control_capture_ready_for_injection(metadata_path: Path | None) -> bool:
     if metadata_path is None or not metadata_path.exists() or not metadata_path.is_file():
         return True
@@ -228,10 +238,11 @@ def _main_control_initial_handoff_text(initial_fact: dict[str, Any]) -> str:
         rows = visual_grid.get('rows')
         cols = visual_grid.get('cols')
         if overlay_image:
-            lines.append(f'首帧网格图: {overlay_image}（用于视觉判断和选择 grid_cell）')
+            lines.append(f'首帧网格图: {overlay_image}（唯一真实界面参考；用于视觉判断和选择 grid_cell）')
         if grid_json:
             suffix = f'；网格={rows}x{cols}' if rows and cols else ''
             lines.append(f'coordinate_click 使用 visual_grid.grid_json: {grid_json}{suffix}')
+            lines.append('grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。')
     return _lines(*lines)
 
 
@@ -304,6 +315,7 @@ def submit_recharge_dispatch(
         f'target_product_name: {dispatch.get("target_product_name")}',
         f'ingame_shop_category_hint: {dispatch.get("ingame_shop_category_hint")}',
         f'shop_category_candidates: {dispatch.get("shop_category_candidates")}',
+        _product_family_line(dispatch),
         f'store_entry_hint: {dispatch.get("store_entry_hint")}',
         f'max_usd_price: {dispatch.get("max_usd_price")}',
         f'target_usd: {dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}',

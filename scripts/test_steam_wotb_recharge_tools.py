@@ -383,6 +383,35 @@ def test_arsenal_catalog_separates_frontend_category_and_manual_retirement() -> 
     assert arsenal_catalog.product_is_available(sierra_extended) is True
 
 
+def test_arsenal_catalog_product_family_uses_series_for_same_container_variants() -> None:
+    from qq_agent_service.app import arsenal_catalog
+
+    gold_party = arsenal_catalog.get_product("wotb_ingame_container_gold_party_x1_usd_20260710")
+    sierra_advanced = arsenal_catalog.get_product("wotb_ingame_discount_sierra_picada_advanced_pass_usd_20260701")
+
+    assert gold_party is not None
+    family = arsenal_catalog.product_family_info(gold_party)
+    assert family["key"] == "series:gold_party_container"
+    assert family["label"] == "黄金派对集装箱系列"
+    assert family["members"] == [
+        "黄金派对集装箱 x1",
+        "黄金派对集装箱 x3",
+        "黄金派对集装箱 x5",
+        "黄金派对集装箱 x7",
+        "黄金派对集装箱 x10",
+    ]
+    assert sierra_advanced is not None
+    pass_family = arsenal_catalog.product_family_info(sierra_advanced)
+    assert pass_family == {
+        "key": "family:sierra_picada_battle_order",
+        "label": "Sierra Picada 战令",
+        "members": [
+            "进阶战令（Sierra Picada）",
+            "扩展战令（Sierra Picada）",
+        ],
+    }
+
+
 def test_arsenal_orders_preserve_recorded_ingame_tag_when_frontend_category_differs() -> None:
     from qq_agent_service.app import arsenal_orders
 
@@ -553,6 +582,33 @@ def test_grid_cell_geometry() -> None:
     assert cells[-1].center == [1150, 750]
     assert grid.DEFAULT_GRID_ROWS == 16
     assert grid.DEFAULT_GRID_COLS == 24
+
+
+def test_store_runner_grid_cell_quadrants_map_to_subcell_centers() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    with tempfile.TemporaryDirectory() as td:
+        grid_path = Path(td) / "grid.json"
+        grid_path.write_text(
+            json.dumps(
+                {
+                    "cells": [
+                        {
+                            "id": "R02C01",
+                            "rect": [0, 80, 100, 80],
+                            "center": [50, 120],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert runner.grid_cell_relative_point(str(grid_path), "R02C01") == [50, 120]
+        assert runner.grid_cell_relative_point(str(grid_path), "R02C01:1") == [25, 100]
+        assert runner.grid_cell_relative_point(str(grid_path), "R02C01:2") == [75, 100]
+        assert runner.grid_cell_relative_point(str(grid_path), "R02C01:3") == [25, 140]
+        assert runner.grid_cell_relative_point(str(grid_path), "R02C01:4") == [75, 140]
+        assert runner.grid_cell_relative_point(str(grid_path), "R02C01:5") is None
 
 
 def test_batch_summary_flags_unknown_samples() -> None:
@@ -2678,7 +2734,7 @@ def test_store_page_runner_allows_shop_entry_from_unknown_lobby_when_grid_point_
                 "action": "coordinate_click",
                 "agent_decision": {
                     "target_type": "shop_entry",
-                    "relative_point": [1944, 150],
+                    "relative_point": [2031, 150],
                 },
             },
             {
@@ -2696,6 +2752,45 @@ def test_store_page_runner_allows_shop_entry_from_unknown_lobby_when_grid_point_
     assert report.ok is True
     assert report.flow_state["shop_entry_click"]["owner"] == "qqma_target_type_and_same_frame_grid_region"
     assert "agent decision page_type missing" not in report.blockers
+
+
+def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_adjacent_to_cart() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_image_size = runner.image_size
+    original_infer_page_type = runner.infer_page_type
+    original_enrich_metadata_with_ocr = runner.enrich_metadata_with_ocr
+    try:
+        runner.image_size = lambda _path: (2074, 1607)
+        runner.infer_page_type = lambda metadata: metadata
+        runner.enrich_metadata_with_ocr = lambda metadata, **_kwargs: metadata
+        report = runner.build_store_page_action(
+            {
+                "target_product_name": "集装箱和金币订阅（7天）",
+                "max_usd_price": "5.99",
+                "recharge_flow_mode": "qqma_intervention_recharge_flow",
+            },
+            {
+                "action": "coordinate_click",
+                "agent_decision": {
+                    "target_type": "shop_entry",
+                    "relative_point": [1944, 150],
+                },
+            },
+            {
+                "page_type": "unknown",
+                "image_path": "dummy.png",
+                "window_rect": [499, 156, 2074, 1607],
+            },
+            execute=False,
+        )
+    finally:
+        runner.image_size = original_image_size
+        runner.infer_page_type = original_infer_page_type
+        runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
+
+    assert report.ok is False
+    assert "agent decision page_type missing" in report.blockers
+    assert "shop_entry_click" not in report.flow_state
 
 
 def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_not_cart() -> None:
@@ -6413,7 +6508,7 @@ def test_qqma_recharge_tool_waiting_accepts_task_id_only_payload() -> None:
     assert captured["dispatch"]["source_order_id"] == "ARMTEST"
     assert captured["dispatch"]["task_id"] == "qqma-recharge-ARMTEST"
     assert captured["payload"]["waiting"] is True
-    assert result["execution"]["tool_execution_status"] == "waiting_delay_complete"
+    assert "tool_execution_status" not in result["execution"]
 
 
 def test_qqma_recharge_tool_resolves_waiting_without_any_ids() -> None:
@@ -6470,7 +6565,7 @@ def test_qqma_recharge_tool_resolves_waiting_without_any_ids() -> None:
     assert captured["dispatch"]["source_order_id"] == "ARMTEST"
     assert captured["dispatch"]["task_id"] == "qqma-recharge-ARMTEST"
     assert captured["payload"]["waiting"] is True
-    assert result["execution"]["tool_execution_status"] == "waiting_delay_complete"
+    assert "tool_execution_status" not in result["execution"]
 
 
 def test_qqma_recharge_tool_normalizes_legacy_select_product_variant_decision() -> None:
@@ -9037,7 +9132,7 @@ def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow()
     assert "QQMA 在这个单会话里主控代充决策" in captured[0]["content"]
     assert "【QQMA 主控代充最小入口 v5】" in captured[0]["content"]
     assert "current_screenshot_source 原图" not in captured[0]["content"]
-    assert "current_grid_source 网格图判断并选择同帧 grid_cell" in captured[0]["content"]
+    assert "current_grid_source 网格图是唯一真实界面参考" in captured[0]["content"]
     assert "tool_names: qqma_recharge_action" in captured[0]["content"]
     assert "不要调用 image 工具读取本地路径" not in captured[0]["content"]
     assert "主控只允许 qqma_recharge_action" in captured[0]["content"]
@@ -11866,11 +11961,12 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "shop_entry=only the right-top green button with the white cart icon" in prompt
     assert "close_button=top-left X on activity/carousel/promo popup" in prompt
     assert "shop_category=visible left-rail shop category" in prompt
-    assert "target_product=exact product card on shop_page" in prompt
+    assert "target_product=exact target product card or same product_family member card on shop_page" in prompt
     assert "buy_button=green purchase button on product_detail_page" in prompt
     assert "authorize_button=final green Steam authorize button on payment_page" in prompt
     assert "shop_search_categories=优惠, 集装箱" in prompt
     assert "pre_shop_entry_contract=" in prompt
+    assert "verified cart-button-inside cell R02C24" in prompt
     assert "activity/carousel/promo popups must be closed first with the top-left X" in prompt
     assert "never label popup CTA buttons as shop_entry" in prompt
     assert "shop_search_contract=" in prompt
@@ -11899,6 +11995,36 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "agent_decision.relative_point=[0.937,0.066]" not in prompt
     assert "page_type=payment_page" not in prompt
     assert "wheel_delta=-360" not in prompt
+
+
+def test_qqma_recharge_tool_shop_contract_uses_dispatch_product_family() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    dispatch = {
+        "target_product_name": "进阶战令（Sierra Picada）",
+        "expected_usd_price": "9.99",
+        "shop_category_candidates": ["discount"],
+        "product_family": {
+            "key": "family:sierra_picada_battle_order",
+            "label": "Sierra Picada 战令",
+            "members": ["扩展战令（Sierra Picada）", "进阶战令（Sierra Picada）"],
+        },
+    }
+    metadata = {"page_type": "shop_page", "screenshot_path": "/tmp/current.png"}
+    plan = {"page_type": "shop_page", "blockers": []}
+
+    prompt = tool._main_control_decision_prompt(
+        dispatch,
+        metadata,
+        plan,
+        {"payment_authorization_marker": Path("/tmp/missing"), "logout_marker": Path("/tmp/missing")},
+        decision_context={"page_type": "shop_page", "target_type": "shop_category"},
+    )
+
+    assert "target product belongs to family Sierra Picada 战令" in prompt
+    assert "扩展战令（Sierra Picada）, 进阶战令（Sierra Picada）" in prompt
+    assert "same-family member" in prompt
+    assert "verify the exact target variant and expected USD before buy_button" in prompt
+    assert "Sierra Picada 战令" not in tool.QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE
 
 
 def test_qqma_recharge_tool_shop_contract_uses_qqma_page_type_not_raw_unknown() -> None:
@@ -11972,6 +12098,7 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     assert "coordinate_click 页面语义规则" not in content
     assert "与 ATAC 商品卡点击共用同一套 raw coordinate_click 能力" not in content
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in content
+    assert "R02C24" in content
     assert "活动/轮播/促销 popup 必须优先用左上角 X 关闭" in content
     assert "左侧竖栏箱子图标" in content
 
@@ -12034,7 +12161,7 @@ def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact
     assert captured[0]["source_facts"][0]["path"] == "/tmp/recharge-first-grid.png"
     assert captured[0]["source_facts"][0]["role"] == "visual_judgment_and_grid_cell_selection"
     assert "首帧原图: /tmp/recharge-first.png（用于视觉判断）" not in captured[0]["content"]
-    assert "首帧网格图: /tmp/recharge-first-grid.png（用于视觉判断和选择 grid_cell）" in captured[0]["content"]
+    assert "首帧网格图: /tmp/recharge-first-grid.png（唯一真实界面参考；用于视觉判断和选择 grid_cell）" in captured[0]["content"]
     assert "coordinate_click 使用 visual_grid.grid_json: /tmp/recharge-first-grid.json；网格=8x12" in captured[0]["content"]
     assert '"current_screenshot_source"' not in captured[0]["content"]
     assert '"current_grid_source"' not in captured[0]["content"]
@@ -12904,12 +13031,12 @@ def test_qqma_recharge_tool_main_control_autofollows_coordinate_click_with_fresh
 
     assert merged["status"] == "qqma_main_control_observed"
     assert merged["action"] == "coordinate_click"
-    assert merged["tool_execution_status"] == "store_page_action_executed"
-    assert "same-tool fresh screenshot/page turn returned" in merged["reason"]
+    assert "tool_execution_status" not in merged
+    assert "fresh grid screenshot" in merged["reason"]
     assert merged["tool_guidance"] == "fresh prompt"
-    assert annotated["execution"]["status"] == "qqma_main_control_observed"
+    assert "status" not in annotated["execution"]
     assert annotated["execution"]["action"] == "coordinate_click"
-    assert annotated["execution"]["tool_execution_status"] == "store_page_action_executed"
+    assert "tool_execution_status" not in annotated["execution"]
     assert annotated["page"]["flow_state"]["ok"] is True
     assert annotated["decision"]["tool_guidance"] == "fresh prompt"
     assert "targets" not in annotated["page"]
@@ -13222,7 +13349,7 @@ def test_qqma_recharge_tool_main_control_replaces_advance_runner_with_waiting() 
 
     assert result["status"] == "qqma_main_control_observed"
     assert result["meta"]["tool"] == "waiting"
-    assert result["execution"]["tool_execution_status"] == "waiting_delay_complete"
+    assert "tool_execution_status" not in result["execution"]
 
 
 def test_qqma_recharge_tool_waiting_autofollows_in_main_control() -> None:
@@ -13253,8 +13380,8 @@ def test_qqma_recharge_tool_waiting_autofollows_in_main_control() -> None:
 
     assert blocked["status"] == "qqma_main_control_observed"
     assert blocked["action"] == "waiting"
-    assert blocked["tool_execution_status"] == "waiting_delay_complete"
-    assert blocked["tool_execution_reason"] == "waiting completed"
+    assert "tool_execution_status" not in blocked
+    assert "tool_execution_reason" not in blocked
 
 
 def test_qqma_recharge_tool_waiting_accepts_without_any_page_type_when_local_state_is_unknown() -> None:
@@ -14337,6 +14464,40 @@ def test_qqma_recharge_tool_main_control_coordinate_click_requires_grid_cell_not
     assert blockers == []
 
 
+def test_qqma_recharge_tool_main_control_rejects_grid_cell_aliases() -> None:
+    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    dispatch = {
+        "task_id": "qqma-recharge-ARMTEST",
+        "source_order_id": "ARMTEST",
+        "target_product_name": "强化器战令",
+        "recharge_flow_mode": "qqma_intervention_recharge_flow",
+    }
+    base = {
+        "schema_version": "qqma_runner_command_v1",
+        "task_id": "qqma-recharge-ARMTEST",
+        "source_order_id": "ARMTEST",
+        "action": "coordinate_click",
+        "agent_decision": {
+            "page_type": "shop_page",
+            "grid_json": "/tmp/grid.json",
+        },
+    }
+
+    for alias in ("grid_cell_id", "cell_id"):
+        ok, blockers, _ = runner.validate_runner_command(
+            {
+                **base,
+                "agent_decision": {
+                    **base["agent_decision"],
+                    alias: "R05C07",
+                },
+            },
+            dispatch,
+        )
+        assert ok is False
+        assert "main-control coordinate_click requires agent_decision.grid_json + agent_decision.grid_cell" in blockers
+
+
 def test_qqma_recharge_tool_allows_default_logout_without_agent_decision() -> None:
     runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
     dispatch = {
@@ -14398,12 +14559,12 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
     assert '不要输出 action JSON' in text
     assert '{"action":"waiting"}' not in text
     assert 'current_screenshot_source 原图' not in text
-    assert 'current_grid_source 网格图判断并选择同帧 grid_cell' in text
+    assert 'current_grid_source 网格图是唯一真实界面参考' in text
     assert 'target_type_enum:' in text
     assert 'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta=-1800' in text
     assert 'shop_entry=only the right-top green button with the white cart icon' in text
     assert 'shop_category=visible left-rail shop category' in text
-    assert 'target_product=exact product card on shop_page' in text
+    assert 'target_product=exact target product card or same product_family member card on shop_page' in text
     assert 'buy_button=green purchase button on product_detail_page' in text
     assert 'authorize_button=final green Steam authorize button on payment_page' in text
     assert 'verified_steam_authorization_skip_logout=verification marker before logout_account' in text
@@ -14535,7 +14696,7 @@ def test_handle_recharge_action_output_submits_followup_without_ids() -> None:
     assert captured["operator_user_id"] == "5689208206"
     assert captured["source_facts"] == [{"type": "qq_chat_image_path", "path": "/tmp/a.png"}]
     assert '"current_screenshot_source"' not in captured["content"]
-    assert 'current_grid_source 网格图用于判断并选择同帧 grid_cell' in captured["content"]
+    assert 'current_grid_source 网格图是唯一真实界面参考' in captured["content"]
 
 
 def test_runtime_tool_result_text_payload_keeps_only_current_grid_source() -> None:
@@ -14556,9 +14717,25 @@ def test_runtime_tool_result_text_payload_keeps_only_current_grid_source() -> No
 
     payload = tool._runtime_tool_result_text_payload(response)
 
+    assert "status" not in payload
     assert "current_screenshot_source" not in payload["page"]
     assert payload["page"]["current_grid_source"]["path"] == "/tmp/overlay.png"
     assert "current_screenshot_sources" not in payload["page"]
+    assert "execution" not in payload
+
+
+def test_recharge_tool_qqma_visible_page_fields_map_unknown_to_waiting_for_judgment() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    visible = tool._strip_qqma_visible_page_fields({
+        "page_type": "unknown",
+        "last_page_type": "unknown",
+        "raw_page_type": "unknown",
+    })
+
+    assert visible["page_type"] == "waiting_for_judgment"
+    assert visible["last_page_type"] == "waiting_for_judgment"
+    assert "raw_page_type" not in visible
 
 
 def test_internal_recharge_action_endpoint_accepts_flattened_tool_args() -> None:
@@ -14597,6 +14774,28 @@ def test_internal_recharge_action_endpoint_accepts_input_enveloped_flattened_too
     }
 
     assert helper.recharge_action_payload_from_request_body(body) == expected
+
+
+def test_internal_recharge_action_endpoint_normalizes_grid_cell_aliases() -> None:
+    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
+
+    assert helper.recharge_action_payload_from_request_body({
+        "action": "coordinate_click",
+        "grid_json": "/tmp/grid.json",
+        "grid_cell_id": "R02C24",
+    }) == {
+        "grid_json": "/tmp/grid.json",
+        "grid_cell": "R02C24",
+    }
+    assert helper.recharge_action_decision_from_payload({
+        "agent_decision": {
+            "grid_json": "/tmp/grid.json",
+            "cell_id": "R03C04",
+        },
+    }) == {
+        "grid_json": "/tmp/grid.json",
+        "grid_cell": "R03C04",
+    }
 
 
 def test_internal_recharge_action_endpoint_merges_payload_and_input_without_losing_flat_fields() -> None:

@@ -1252,7 +1252,8 @@ def _main_control_decision_prompt(
         f'target={str(dispatch.get("target_product_name") or "")}',
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
-        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; activity/carousel/promo popups must be closed first with the top-left X using coordinate_click and same-frame grid_cell; never label popup CTA buttons as shop_entry',
+        'grid_cell_quadrants=Use RxxCyy for the full cell center, or RxxCyy:1..4 for a quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.',
+        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid prefer the verified cart-button-inside cell R02C24; activity/carousel/promo popups must be closed first with the top-left X using coordinate_click and same-frame grid_cell; never label popup CTA buttons as shop_entry',
     ]
     if qqma_page_type:
         parts.append(f'qqma_page_type={qqma_page_type}')
@@ -1271,14 +1272,28 @@ def _main_control_decision_prompt(
         ]
         if category_labels:
             parts.append('shop_search_categories=' + ', '.join(category_labels))
+        family = dispatch.get('product_family') if isinstance(dispatch.get('product_family'), dict) else {}
+        family_members = [
+            str(item or '').strip()
+            for item in (family.get('members') if isinstance(family.get('members'), list) else [])
+            if str(item or '').strip()
+        ]
+        family_line = ''
+        if len(family_members) >= 2:
+            family_label = str(family.get('label') or family.get('key') or '').strip() or 'product_family'
+            family_line = (
+                f'target product belongs to family {family_label}; members: {", ".join(family_members)}; '
+                'if a visible shop card is any same-family member, click the card body to inspect details, then verify the exact target variant and expected USD before buy_button; '
+            )
         parts.append(
             'shop_search_contract=on shop_page use only coordinate_click and scroll_store: '
-            'read the raw screenshot and order search categories; '
+            'read the current grid image and order search categories; '
             'before scrolling or clicking products, identify the orange-highlighted current category on the left rail; '
             f'{SHOP_CATEGORY_RAIL_GUIDE}; '
             'click a visible left-rail category with coordinate_click using the grid overlay same-frame grid_cell; '
-            f'scan visible cards for exact product name, quantity/variant, and expected USD; if not visible, use scroll_store with wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA} and inspect the returned fresh screenshot; '
-            'when the exact product/card is visible, click it with coordinate_click; product-card clicks must choose a grid_cell inside the card body, not on the price text'
+            f'{family_line}'
+            f'scan visible cards for exact product name, same-family member when product_family is present, quantity/variant, and expected USD; if not visible, use scroll_store with wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA} and inspect the returned fresh screenshot; '
+            'when the exact product/card or allowed same-family card is visible, click it with coordinate_click; product-card clicks must choose a grid_cell inside the card body, not on the price text'
         )
         parts.append(QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE)
     if _payment_authorization_click_skipped(paths) and not _logout_completed(paths):
@@ -1634,6 +1649,7 @@ def _strip_qqma_visible_page_fields(value: Any) -> Any:
             normalized[key] = _strip_qqma_visible_page_fields(item)
         page_type = _page_type_value(normalized, default='').strip()
         if page_type:
+            page_type = _qqma_visible_page_type(page_type)
             normalized['page_type'] = page_type
             for alias in ('last_page_type', 'qqma_visual_page_type', 'screen_class', 'screen_type'):
                 if alias in normalized:
@@ -1676,8 +1692,6 @@ def _compact_result_for_model(result: dict[str, Any]) -> dict[str, Any]:
             'authorization_channel',
             'skip_click_execution',
             'visual_handoff_command',
-            'tool_execution_status',
-            'tool_execution_reason',
             'tool_guidance',
         )
         if key in result and result.get(key) not in ('', None, [], {})
@@ -1800,13 +1814,9 @@ def _response_decision(result: dict[str, Any], dispatch: dict[str, Any], paths: 
 
 def _response_execution(result: dict[str, Any], terminal: bool) -> dict[str, Any]:
     compact = _compact_result_for_model(result)
-    return {
+    payload = {
         key: value for key, value in {
-            'status': str(result.get('status') or ''),
             'action': compact.get('action'),
-            'reason': compact.get('reason'),
-            'tool_execution_status': compact.get('tool_execution_status'),
-            'tool_execution_reason': compact.get('tool_execution_reason'),
             'terminal': terminal,
             'terminal_reason': str(result.get('status') or '') if terminal else '',
             'manual_handoff_required': compact.get('manual_handoff_required'),
@@ -1817,6 +1827,11 @@ def _response_execution(result: dict[str, Any], terminal: bool) -> dict[str, Any
             'auto_terminal_result': compact.get('auto_terminal_result') or {},
         }.items() if value not in ('', None, [], {})
     }
+    if terminal:
+        payload['status'] = str(result.get('status') or '')
+        if compact.get('reason') not in ('', None):
+            payload['reason'] = compact.get('reason')
+    return payload
 
 
 def _runtime_tool_result_bridge(page: dict[str, Any]) -> dict[str, Any]:
@@ -1836,7 +1851,6 @@ def _runtime_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any
     meta = response.get('meta') if isinstance(response.get('meta'), dict) else {}
     return {
         key: value for key, value in {
-            'status': response.get('status'),
             'meta': {
                 item_key: meta.get(item_key)
                 for item_key in ('tool',)
@@ -1854,7 +1868,7 @@ def _runtime_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any
             },
             'execution': {
                 item_key: execution.get(item_key)
-                for item_key in ('action', 'status', 'tool_execution_status', 'tool_execution_reason', 'terminal', 'terminal_reason', 'authorization_channel', 'manual_handoff_required')
+                for item_key in ('action', 'terminal', 'terminal_reason', 'authorization_channel', 'manual_handoff_required')
                 if execution.get(item_key) not in ('', None, [], {})
             },
             'terminal': response.get('terminal'),
@@ -1926,9 +1940,6 @@ def _autofollow_main_control_observation(
     merged = dict(result)
     merged['status'] = 'qqma_main_control_observed'
     merged['action'] = tool
-    merged['tool_execution_status'] = str(result.get('status') or '')
-    if result.get('reason') not in ('', None):
-        merged['tool_execution_reason'] = str(result.get('reason') or '')
     store_action = result.get('store_action') if isinstance(result.get('store_action'), dict) else {}
     if store_action:
         merged['store_action'] = store_action
@@ -1958,14 +1969,14 @@ def _autofollow_main_control_observation(
     merged.pop('preferred_tool', None)
     merged.pop('decision_prompt', None)
     if str(merged.get('status') or '') == 'qqma_main_control_observed':
-        merged['reason'] = f'{tool} executed; same-tool fresh screenshot/page turn returned directly for QQMA visual decision without planner followup'
+        merged['reason'] = f'{tool} returned a fresh grid screenshot for QQMA visual judgment; do not infer page change from the action result'
     merged_capture = merged.get('post_action_capture') if isinstance(merged.get('post_action_capture'), dict) else {}
     _append_advance_runner_timing_event(paths, {
         'event': 'main_control_tool_followup_observed',
         'tool': tool,
         'task_id': str(dispatch.get('task_id') or ''),
         'source_order_id': str(dispatch.get('source_order_id') or ''),
-        'tool_execution_status': str(result.get('status') or ''),
+        'runner_command_status': str(result.get('status') or ''),
         'followup_status': str(merged.get('status') or ''),
         'page_type': _page_type_value(merged_capture, default=_page_type_value(merged, default='')),
         'metadata_path': str(merged_capture.get('metadata_path') or ''),
@@ -2306,7 +2317,7 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
                 'metadata_json': _path_value(decision.get('metadata_json') or decision.get('sample_metadata') or payload.get('metadata_json')),
                 'action': str(decision.get('safe_action_label') or ('coordinate_click' if action == 'coordinate_click' else action)),
                 'relative_point': relative_point,
-                'cell': str(decision.get('grid_cell') or decision.get('grid_cell_id') or decision.get('cell_id') or ''),
+                'cell': str(decision.get('grid_cell') or ''),
             }
         command['safe_action'] = {key: value for key, value in safe_action.items() if value}
     for key in ('target_product_name', 'purchase_success_evidence', 'report', 'terminal_status'):
