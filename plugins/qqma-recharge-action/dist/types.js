@@ -1,5 +1,6 @@
 export const RECHARGE_ACTIONS = [
     "waiting",
+    "close_page",
     "coordinate_click",
     "scroll_store",
     "logout_account",

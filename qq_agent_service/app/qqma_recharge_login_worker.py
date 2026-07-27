@@ -2840,7 +2840,7 @@ def _recommended_actions_after_result(result: dict[str, Any]) -> list[str]:
     if status == 'logout_required_before_terminal':
         return ['logout_account']
     if status == 'post_login_not_ready':
-        return ['waiting'] if page_type == 'loading_page' else ['coordinate_click', 'abort_with_report']
+        return ['waiting'] if page_type == 'loading_page' else ['close_page', 'coordinate_click', 'abort_with_report']
     if status == 'aborted_by_qqma':
         return []
     if status.endswith('_failed') or status in {'command_ignored'}:
@@ -2850,14 +2850,14 @@ def _recommended_actions_after_result(result: dict[str, Any]) -> list[str]:
     if action in RUNNER_OBSERVED_STORE_COMMANDS:
         if page_type == 'loading_page':
             return ['waiting']
-        return ['select_product', 'select_product_variant', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+        return ['select_product', 'select_product_variant', 'close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
     if action in SAFE_ACTION_REQUIRED_COMMANDS:
         if page_type == 'loading_page':
             return ['waiting']
-        return ['coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+        return ['close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
     if page_type == 'loading_page':
         return ['waiting']
-    return ['coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+    return ['close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
 
 
 def _is_terminal_command_result(result: dict[str, Any]) -> bool:
@@ -4586,9 +4586,10 @@ def _candidate_report(
             'scrolls_by_category': dict(autonomous_state.get('scrolls_by_category') or {}),
             'generated_command_history': list(autonomous_state.get('generated_command_history') or []),
         },
-        'qqma_decision_options': ['waiting', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report'],
+        'qqma_decision_options': ['waiting', 'close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report'],
         'qqma_command_mapping': {
             'waiting': 'use only on loading_page; wait 5 seconds and return a fresh screenshot',
+            'close_page': 'close activity/carousel/promo pages with the fixed top-left X coordinate through the recharge tool',
             'coordinate_click': 'click one point chosen directly from the current screenshot before the Steam boundary',
             'scroll_store': 'move the current store viewport vertically and then observe again',
             'logout_account': 'finish verified logout when the boundary/result already requires logout',
@@ -5053,7 +5054,7 @@ def run_dispatch(
                 phase='purchase_preparation',
                 screen_class=_page_type_value(post_login.get('first_capture') if isinstance(post_login.get('first_capture'), dict) else {}, default='not_observed'),
                 status='needs_qqma_intervention',
-                recommended_actions=['coordinate_click', 'abort_with_report'],
+                recommended_actions=['close_page', 'coordinate_click', 'abort_with_report'],
                 risk='medium',
                 extra={
                     'post_login_observation': post_login,

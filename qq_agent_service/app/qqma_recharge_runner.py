@@ -24,6 +24,7 @@ RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts/qqma_recharge_runs'
 QQMA_VISIBLE_COMMANDS = (
     'dismiss_popup',
     'retry_server_connect',
+    'close_page',
     'coordinate_click',
     'scroll_store',
     'return_to_shop',
@@ -49,6 +50,7 @@ SAFE_ACTION_REQUIRED_COMMANDS = {
     'retry_server_connect',
 }
 RUNNER_OBSERVED_STORE_COMMANDS = {
+    'close_page',
     'coordinate_click',
     'continue_to_shop',
     'scroll_store',

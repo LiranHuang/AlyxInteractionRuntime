@@ -12671,6 +12671,31 @@ def test_store_page_runner_allows_verified_payment_page_authorize_coordinate_cli
     assert plan.flow_state["authorization_button_verified"] is True
 
 
+def test_store_page_runner_close_page_reuses_current_page_click_executor() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+
+    command = {
+        "action": "close_page",
+        "agent_decision": {
+            "target_type": "close_button",
+            "relative_point": [48, 77],
+        },
+    }
+    metadata = {
+        "page_type": "unknown",
+        "image_path": "/tmp/promo.png",
+        "window_rect": [631, 216, 1298, 1007],
+    }
+
+    plan = runner.build_store_page_action({}, command, metadata, execute=False)
+
+    assert plan.ok is True
+    assert plan.action == "close_page"
+    assert plan.relative_point == [48, 77]
+    assert plan.absolute_point == [679, 293]
+    assert plan.flow_state["current_page_coordinate_click"]["owner"] == "runner_store_page_executor"
+
+
 def test_store_page_runner_skip_click_blocks_verified_payment_page_authorize_execution() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
@@ -13684,6 +13709,45 @@ def test_coordinate_click_normalizes_legacy_relative_point_shapes() -> None:
     assert "page_type" not in top_level_form["agent_decision"]
 
 
+def test_qqma_recharge_tool_close_page_uses_fixed_close_point_without_grid_cell() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        dispatch_path = root / "dispatch.json"
+        dispatch = {
+            "task_id": "qqma-recharge-ARMTEST",
+            "source_order_id": "ARMTEST",
+            "recharge_flow_mode": "qqma_intervention_recharge_flow",
+        }
+        dispatch_path.write_text(json.dumps(dispatch), encoding="utf-8")
+        original_artifact_paths = tool._artifact_paths
+        tool._artifact_paths = lambda _task_id: {
+            "dispatch": dispatch_path,
+            "flow_state": root / "flow_state.json",
+            "page_fact": root / "page_fact.json",
+            "command_history": root / "history",
+        }
+        try:
+            command = tool._command_for(
+                "close_page",
+                {
+                    "task_id": "qqma-recharge-ARMTEST",
+                    "source_order_id": "ARMTEST",
+                    "recharge_flow_mode": "qqma_intervention_recharge_flow",
+                    "reason": "close promo",
+                },
+                dispatch,
+            )
+        finally:
+            tool._artifact_paths = original_artifact_paths
+
+    assert command["action"] == "close_page"
+    assert command["agent_decision"]["target_type"] == "close_button"
+    assert command["agent_decision"]["relative_point"] == [48, 77]
+    assert "grid_cell" not in command["agent_decision"]
+
+
 def test_coordinate_click_preserves_normalized_relative_point_precision() -> None:
     tool = load_script("qqma_recharge_tool.py")
 
@@ -14462,6 +14526,32 @@ def test_qqma_recharge_tool_main_control_coordinate_click_requires_grid_cell_not
     )
     assert ok is True
     assert blockers == []
+
+
+def test_qqma_recharge_runner_allows_main_control_close_page_without_grid_cell() -> None:
+    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    dispatch = {
+        "task_id": "qqma-recharge-ARMTEST",
+        "source_order_id": "ARMTEST",
+        "recharge_flow_mode": "qqma_intervention_recharge_flow",
+    }
+    command = {
+        "schema_version": "qqma_runner_command_v1",
+        "task_id": "qqma-recharge-ARMTEST",
+        "source_order_id": "ARMTEST",
+        "action": "close_page",
+        "reason": "close promo page",
+        "agent_decision": {
+            "target_type": "close_button",
+            "relative_point": [48, 77],
+        },
+    }
+
+    ok, blockers, normalized = runner.validate_runner_command(command, dispatch)
+
+    assert ok is True
+    assert blockers == []
+    assert normalized["action"] == "close_page"
 
 
 def test_qqma_recharge_tool_main_control_rejects_grid_cell_aliases() -> None:

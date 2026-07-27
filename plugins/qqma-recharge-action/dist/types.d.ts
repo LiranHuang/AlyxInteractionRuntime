@@ -1,4 +1,4 @@
-export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "finalize_purchase_success", "abort_with_report"];
+export declare const RECHARGE_ACTIONS: readonly ["waiting", "close_page", "coordinate_click", "scroll_store", "logout_account", "finalize_purchase_success", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
 export type RechargeToolParams = {
     action: RechargeAction;

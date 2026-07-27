@@ -35,10 +35,11 @@ def qqma_main_control_rulebook_lines() -> list[str]:
         '【QQMA 主控代充最小入口 v5】',
         '主控只允许 qqma_recharge_action；不要输出 action JSON，不要手写 agent_decision 包装对象。',
         'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。',
+        '关闭活动/轮播/促销页时使用 action=close_page；close_page 会由工具点击固定左上 X 坐标，不需要 grid_cell。',
         'main-control coordinate_click 必须使用同帧 visual_grid.grid_json + agent_decision.grid_cell；grid_cell 可写 RxxCyy 或 RxxCyy:1..4，1=左上、2=右上、3=左下、4=右下；禁止 relative_point。',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
-        '大厅/车库进入商店时，shop_entry 只能是右上角绿色底白色购物车按钮；16x24 网格优先选已验证的购物车按钮内部 cell R02C24；活动/轮播/促销 popup 必须优先用左上角 X 关闭；不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。',
+        '大厅/车库进入商店时，shop_entry 只能是右上角绿色底白色购物车按钮；16x24 网格优先选已验证的购物车按钮内部 cell R02C24；活动/轮播/促销 popup 必须优先用 close_page 关闭；不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。',
         '商品详情页点击绿色购买按钮时使用 page_type=product_detail_page、target_type=buy_button；验证单或 skip_click_execution=true 时，授权按钮可见后只核对不点击，直接走 logout_account。',
         'terminal report => output exactly NO_REPLY.',
     ]

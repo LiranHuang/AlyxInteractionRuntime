@@ -35,12 +35,14 @@ export const ACTION_PARAMETERS = Type.Object({
     action: Type.String({
         enum: [
             "waiting",
+            "close_page",
             "coordinate_click",
             "scroll_store",
             "logout_account",
             "finalize_purchase_success",
             "abort_with_report",
         ],
+        description: "Action to execute. Use close_page for activity/carousel/promo page close X; use coordinate_click only for same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
     }),
     page_type: Type.Optional(Type.String()),
     relative_point: Type.Optional(Type.Array(Type.Number(), { minItems: 2, maxItems: 2 })),

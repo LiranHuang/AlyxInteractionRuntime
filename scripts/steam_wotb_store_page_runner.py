@@ -4322,6 +4322,15 @@ def build_store_page_action(
             "owner": "runner_store_page_executor",
             "reason": "QQMA supplied a current-page point and runner executes it directly without the legacy safe_action wrapper",
         }
+    elif action == "close_page":
+        relative_point = decision_relative_point(decision, metadata)
+        if not relative_point:
+            blockers.append("close_page requires tool-supplied fixed close relative_point")
+        payload = plan_payload_for_agent_decision(action, metadata, decision)
+        payload["current_page_coordinate_click"] = {
+            "owner": "runner_store_page_executor",
+            "reason": "close_page reuses the existing current-page coordinate click executor with the fixed top-left X point",
+        }
     elif action == "select_product":
         decision = normalize_select_product_decision(decision)
         decision_screen_matches(decision, metadata, blockers)

@@ -243,6 +243,7 @@ def _main_control_initial_handoff_text(initial_fact: dict[str, Any]) -> str:
             suffix = f'；网格={rows}x{cols}' if rows and cols else ''
             lines.append(f'coordinate_click 使用 visual_grid.grid_json: {grid_json}{suffix}')
             lines.append('grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。')
+            lines.append('关闭活动/轮播/促销页优先调用 close_page；不要用 coordinate_click 猜左上小 X。')
     return _lines(*lines)
 
 

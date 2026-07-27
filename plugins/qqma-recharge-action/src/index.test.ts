@@ -33,6 +33,12 @@ describe("qqma recharge plugin metadata", () => {
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("relative_point");
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("grid_cell");
     expect(Object.keys(ACTION_PARAMETERS.properties)).not.toContain("grid_cell_id");
+    const action = ACTION_PARAMETERS.properties.action as unknown as {
+      enum?: string[];
+      description?: string;
+    };
+    expect(action.enum).toContain("close_page");
+    expect(action.description).toContain("Use close_page");
     expect(TARGET_TYPE_VALUES).toEqual([
       "shop_entry",
       "close_button",
