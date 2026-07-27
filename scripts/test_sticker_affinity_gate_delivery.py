@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from qq_agent_service.app import outbound_service as outbound
+from qq_agent_service.app import sticker_service
 
 TOKEN = '[[sticker:alyx_bestfriend_osakaka_shy_bedroom]]'
 
@@ -48,7 +49,16 @@ def test_neutral_private_sticker_gate_drops_image() -> None:
     _with_affinity('neutral', run)
 
 
+def test_legacy_chinese_sticker_alias_resolves_to_image_segment() -> None:
+    assert sticker_service.has_sticker_token('收到喵 [sticker:认真点头]')
+    parts = sticker_service.split_text_and_stickers('收到喵 [sticker:认真点头]', affinity_level='neutral')
+    stickers = [part for part in parts if part.get('type') == 'sticker']
+    assert len(stickers) == 1
+    assert Path(stickers[0]['path']).name == 'cat_meme_thanks.jpg'
+
+
 if __name__ == '__main__':
     test_best_friend_private_sticker_resolves_to_image_segment()
     test_neutral_private_sticker_gate_drops_image()
+    test_legacy_chinese_sticker_alias_resolves_to_image_segment()
     print('OK: sticker affinity gate delivery verified')

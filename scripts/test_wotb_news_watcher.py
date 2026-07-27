@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import json
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from qq_agent_service.app import wotb_news_watcher as watcher
@@ -38,6 +40,27 @@ COMMUNITY_HTML = '''<main>
 </div>
 </main>'''
 
+FOOTBALL_COMMUNITY_HTML = '''<main>
+<div class="tgme_widget_message_wrap js-widget_message_wrap">
+  <div class="tgme_widget_message" data-post="Channel_GSN/3576">
+    <div class="tgme_widget_message_text js-message_text">
+      ❗ С 4 по 20 июля участвуй в событии «Футбольный фестиваль» в WoT Blitz ⚽<br>
+      Талисман твоей команды — медоед Рико — уже выше.<br>
+      #wot_blitz
+    </div>
+    <a class="tgme_widget_message_date" href="/Channel_GSN/3576"><time datetime="2026-07-03T14:34:00+00:00"></time></a>
+  </div>
+</div>
+</main>'''
+
+YOUTUBE_POST_HTML = r'''<script>
+var ytInitialData = {"microformat":{"microformatDataRenderer":{"urlCanonical":"https://www.youtube.com/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq","pageOwnerDetails":{"name":"WoTBlitzGoose"},"publishDate":"2026-06-30T07:29:55.954009-07:00","postDetails":{"externalPostId":"Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq","discussionForumPosting":{"type":"https://schema.org/DiscussionForumPosting","url":"https://www.youtube.com/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq","datePublished":"2026-06-30T07:29:55.954009-07:00","headline":"Post by WoTBlitzGoose","text":"12 Year Reward crate:\r\n30 Days of prem\r\n1,200 Gold\r\n120,000 Free XP\r\nAvatar \r\nProfile Background (Unreleased) \r\n\r\nA selection of rewards similar to 11 year rewards featuring a choice between:\r\nXM-66F\r\nObj 777 II\r\nAlpha Predator Certificate","author":{"type":"https://schema.org/Person","name":"WoTBlitzGoose","url":"https://www.youtube.com/@WotBlitzGoose"}}}}}};
+</script>'''
+
+YOUTUBE_POSTS_HTML = '''<script>
+var ytInitialData = {"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"backstagePostThreadRenderer": {"post": {"backstagePostRenderer": {"postId": "Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq", "authorText": {"runs": [{"text": "WoTBlitzGoose"}]}, "contentText": {"runs": [{"text": "12 Year Reward crate:\\r\\n30 Days of prem\\r\\n1,200 Gold\\r\\n120,000 Free XP\\r\\nAvatar \\r\\nProfile Background (Unreleased) \\r\\n\\r\\nA selection of rewards similar to 11 year rewards featuring a choice between:\\r\\nXM-66F\\r\\nObj 777 II\\r\\nAlpha Predator Certificate"}]}, "publishedTimeText": {"runs": [{"text": "5 hours ago", "navigationEndpoint": {"commandMetadata": {"webCommandMetadata": {"url": "/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq"}}}}]}}}}}, {"backstagePostThreadRenderer": {"post": {"backstagePostRenderer": {"postId": "Ugkx75sQr4VUps3r7yiRsZ2BGlMS3cshrm54", "authorText": {"runs": [{"text": "WoTBlitzGoose"}]}, "contentText": {"runs": [{"text": "-- News of the week --\\n- New tanks added to blitzkit\\n- 12 year seniority reward includes a profile background\\nContent that was planned for Reforged will be released into current blitz."}]}, "publishedTimeText": {"runs": [{"text": "9 hours ago", "navigationEndpoint": {"commandMetadata": {"webCommandMetadata": {"url": "/post/Ugkx75sQr4VUps3r7yiRsZ2BGlMS3cshrm54"}}}}]}}}}}]}}]}}}}]}}};
+</script>'''
+
 
 def test_extract_feed_items_from_official_context() -> None:
     items = watcher._extract_feed_items(FEED_HTML, base_url='https://wotblitz.com')
@@ -73,6 +96,48 @@ def test_extract_community_items_from_telegram_public_page() -> None:
     assert item['published_at'].startswith('2026-06-02T')
 
 
+def test_extract_youtube_post_item_from_post_microformat() -> None:
+    items = watcher._extract_source_community_items(
+        YOUTUBE_POST_HTML,
+        {
+            'id': 'wotblitzgoose_youtube',
+            'url': 'https://www.youtube.com/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq',
+            'label': 'WoTBlitzGoose YouTube 社区动态',
+        },
+    )
+    assert len(items) == 1
+    item = items[0]
+    assert item['id'] == 'community:wotblitzgoose_youtube:Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq'
+    assert item['source'] == 'community_bulletin'
+    assert item['source_label'] == 'WoTBlitzGoose YouTube 社区动态'
+    assert item['url'] == 'https://www.youtube.com/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq'
+    assert item['dedupe_key'] == 'url:https://www.youtube.com/post/ugkxpeg4nzrtrwe9cmv_mt1cyhdqlqm0vqpq'
+    assert item['published_at'].startswith('2026-06-30T')
+    assert 'Alpha Predator Certificate' in item['body']
+
+
+def test_extract_youtube_posts_page_items_from_backstage_renderers() -> None:
+    original_now = watcher._now_dt
+    try:
+        watcher._now_dt = lambda: datetime.fromisoformat('2026-06-30T19:00:00+00:00')
+        items = watcher._extract_source_community_items(
+            YOUTUBE_POSTS_HTML,
+            {
+                'id': 'wotblitzgoose_youtube',
+                'url': 'https://www.youtube.com/@WotBlitzGoose/posts',
+                'label': 'WoTBlitzGoose YouTube 社区动态',
+            },
+        )
+    finally:
+        watcher._now_dt = original_now
+    assert len(items) == 2
+    assert items[0]['id'] == 'community:wotblitzgoose_youtube:Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq'
+    assert items[0]['url'] == 'https://www.youtube.com/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq'
+    assert items[0]['published_at'].startswith('2026-06-30T14:00:00')
+    assert items[1]['id'] == 'community:wotblitzgoose_youtube:Ugkx75sQr4VUps3r7yiRsZ2BGlMS3cshrm54'
+    assert items[1]['dedupe_key'] == 'url:https://www.youtube.com/post/ugkx75sqr4vups3r7yirsz2bglms3cshrm54'
+
+
 def test_dedupe_items_collapses_same_title_before_send_path() -> None:
     official = {
         'id': 'common:reforged-update',
@@ -89,6 +154,96 @@ def test_dedupe_items_collapses_same_title_before_send_path() -> None:
     deduped = watcher._dedupe_items([official, community])
     assert len(deduped) == 1
     assert deduped[0]['id'] == 'common:reforged-update'
+
+
+def test_dedupe_items_collapses_cross_source_football_festival_event() -> None:
+    official = {
+        'id': 'event:football-festival',
+        'source': 'wotblitz_news',
+        'title': 'Football Festival Event',
+        'description': 'Score HESH Goals and earn Ball Containers.',
+        'url': 'https://wotblitz.com/en/news/event/football-festival/',
+    }
+    community = watcher._extract_community_items(
+        FOOTBALL_COMMUNITY_HTML,
+        {'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'},
+    )[0]
+    deduped = watcher._dedupe_items([official, community])
+    assert len(deduped) == 1
+    assert deduped[0]['id'] == 'event:football-festival'
+    assert deduped[0]['dedupe_key'] == 'event:football-festival'
+
+
+def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
+    sent: list[tuple[str, str, dict]] = []
+    evaluated: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'state.json'
+        state_path.write_text(
+            json.dumps(
+                {
+                    'seen_ids': ['event:football-festival'],
+                    'sent_ids': ['event:football-festival'],
+                    'items': {
+                        'event:football-festival': {
+                            'item': {
+                                'id': 'event:football-festival',
+                                'source': 'wotblitz_news',
+                                'title': 'Football Festival Event',
+                                'description': 'Score HESH Goals and earn Ball Containers.',
+                                'url': 'https://wotblitz.com/en/news/event/football-festival/',
+                            }
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding='utf-8',
+        )
+        original_cfg = watcher._cfg
+        original_fetch = watcher._fetch_url
+        original_eval = watcher._evaluate_with_qqma
+        original_send = watcher.send_group_text
+        original_client = watcher.get_napcat_client
+        original_today = watcher._today_date_key
+        try:
+            watcher._today_date_key = lambda: '2026-07-03'
+            watcher._cfg = lambda: {
+                'enabled': True,
+                'feed_url': 'https://wotblitz.com/en/news/',
+                'base_url': 'https://wotblitz.com',
+                'community_enabled': True,
+                'community_sources': [{'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'}],
+                'target_group_ids': ['1072756612'],
+                'worker_endpoint': 'http://127.0.0.1:18916/generate',
+                'min_confidence': 0.75,
+                'max_new_items_per_run': 1,
+                'only_publish_date_today': True,
+                'state_path': state_path,
+            }
+            watcher._fetch_url = lambda url, timeout=20: FOOTBALL_COMMUNITY_HTML if 't.me' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
+            watcher._evaluate_with_qqma = lambda article, cfg: evaluated.append(str(article.get('id'))) or {
+                'should_forward': True,
+                'confidence': 0.95,
+                'reason': 'would forward',
+                'message_zh': 'would send',
+            }
+            watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9401'}
+            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            result = watcher.check_once()
+            state_after = watcher._read_json(state_path, {})
+        finally:
+            watcher._cfg = original_cfg
+            watcher._fetch_url = original_fetch
+            watcher._evaluate_with_qqma = original_eval
+            watcher.send_group_text = original_send
+            watcher.get_napcat_client = original_client
+            watcher._today_date_key = original_today
+    assert result['new_items'] == 0
+    assert result['sent'] == 0
+    assert evaluated == []
+    assert sent == []
+    assert 'event:football-festival' in state_after['seen_keys']
 
 
 def test_qqma_prompt_has_single_source_semantic_owner() -> None:
@@ -276,6 +431,73 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
     assert delivered[0]['essence']['reason'] == 'non_official_source'
 
 
+def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -> None:
+    sent: list[tuple[str, str, dict]] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'state.json'
+        original_cfg = watcher._cfg
+        original_fetch = watcher._fetch_url
+        original_eval = watcher._evaluate_with_qqma
+        original_send = watcher.send_group_text
+        original_client = watcher.get_napcat_client
+        original_today = watcher._today_date_key
+        original_now = watcher._now_dt
+        try:
+            watcher._today_date_key = lambda: '2026-06-30'
+            watcher._now_dt = lambda: datetime.fromisoformat('2026-06-30T19:00:00+00:00')
+            watcher._cfg = lambda: {
+                'enabled': True,
+                'feed_url': 'https://wotblitz.com/en/news/',
+                'base_url': 'https://wotblitz.com',
+                'community_enabled': True,
+                'community_sources': [
+                    {
+                        'id': 'wotblitzgoose_youtube',
+                        'url': 'https://www.youtube.com/@WotBlitzGoose/posts',
+                        'label': 'WoTBlitzGoose YouTube 社区动态',
+                    }
+                ],
+                'target_group_ids': ['111840729'],
+                'worker_endpoint': 'http://127.0.0.1:18916/generate',
+                'min_confidence': 0.75,
+                'max_new_items_per_run': 1,
+                'only_publish_date_today': True,
+                'state_path': state_path,
+            }
+            watcher._fetch_url = lambda url, timeout=20: YOUTUBE_POSTS_HTML if 'youtube.com/@WotBlitzGoose/posts' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
+            watcher._evaluate_with_qqma = lambda article, cfg: {
+                'should_forward': True,
+                'confidence': 0.95,
+                'reason': 'YouTube 社区爆料',
+                'message_zh': f"要点：12周年奖励箱包含高级账号、金币、全局经验和证书选择。\n原文链接：{article['url']}",
+            }
+            watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9301'}
+            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            result = watcher.check_once()
+            second = watcher.check_once()
+            third = watcher.check_once()
+            state_after = watcher._read_json(state_path, {})
+        finally:
+            watcher._cfg = original_cfg
+            watcher._fetch_url = original_fetch
+            watcher._evaluate_with_qqma = original_eval
+            watcher.send_group_text = original_send
+            watcher.get_napcat_client = original_client
+            watcher._today_date_key = original_today
+            watcher._now_dt = original_now
+    assert result['sent'] == 1
+    assert second['sent'] == 1
+    assert third['sent'] == 0
+    assert len(sent) == 2
+    assert sent[0][0] == '111840729'
+    assert sent[0][1].startswith('【WoT Blitz 社区爆料】12 Year Reward crate:')
+    assert '12周年奖励箱' in sent[0][1]
+    assert state_after['seen_keys'] == [
+        'url:https://www.youtube.com/post/ugkx75sqr4vups3r7yirsz2bglms3cshrm54',
+        'url:https://www.youtube.com/post/ugkxpeg4nzrtrwe9cmv_mt1cyhdqlqm0vqpq',
+    ]
+
+
 def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
     sent: list[tuple[str, str, dict]] = []
     evaluated: list[str] = []
@@ -333,11 +555,16 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
 def run() -> dict:
     test_extract_feed_items_from_official_context()
     test_extract_community_items_from_telegram_public_page()
+    test_extract_youtube_post_item_from_post_microformat()
+    test_extract_youtube_posts_page_items_from_backstage_renderers()
     test_dedupe_items_collapses_same_title_before_send_path()
+    test_dedupe_items_collapses_cross_source_football_festival_event()
+    test_check_once_rebuilds_event_seen_keys_from_legacy_state_items()
     test_qqma_prompt_has_single_source_semantic_owner()
     test_build_forward_message_uses_watcher_owned_source_title()
     test_check_once_routes_new_item_through_qqma_before_group_send()
     test_check_once_routes_community_item_through_same_qqma_and_send_path()
+    test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once()
     test_check_once_skips_non_today_items_before_qqma_and_send()
     return {'passed': True}
 

@@ -120,6 +120,7 @@ WOTB_COMPARE_EXPLICIT_PREFIXES = ('对比战绩', '战绩对比', '比较战绩'
 WOTB_STATS_SIGNAL_WORDS = ('战绩', '数据', '胜率', '场均', 'wn8', 'winrate8', 'blitzstars', '玩家', '账号', 'wotb', '坦闪战绩')
 TANK_COMPARE_HINTS = ('坦克', '几级车', '车', 't62a', 'obj140', 'obj.140', 'is7', 'e100', 'progetto', 'batchat', 'grille15', 'dbv152')
 TANK_COMPARE_PATTERN = re.compile(r'\b(?:t\d{2,3}[a-z]?|obj\.?\d{2,4}|is\d|e\d{2,3}|progetto\d*|batchat|grille\d+|dbv\d+|140|62a)\b', re.I)
+SELF_COMPARE_OPERANDS = {'我', '自己', '本人', '我的账号', '我的战绩'}
 QQ_CFG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
 CARD_ID_CANDIDATE_PATTERN = re.compile(r'[A-Za-z0-9_.\-/]{3,40}')
 CARD_NOTE_STRIP_PATTERN = re.compile(r'[\(（\[【].*?[\)）\]】]')
@@ -2891,6 +2892,28 @@ def _extract_compare_args(text: str) -> tuple[str | None, str | None] | None:
     return None
 
 
+def _compare_operand_has_mention(raw_operand: str, context: dict[str, Any]) -> bool:
+    if not context:
+        return False
+    mentions, rest = _extract_operand_mentions(raw_operand, context)
+    if len(mentions) != 1:
+        return False
+    return not str(rest or '').strip()
+
+
+def _compare_operand_is_explicit_player(raw_operand: str, context: dict[str, Any] | None = None) -> bool:
+    operand = str(raw_operand or '').strip()
+    if not operand:
+        return False
+    compact = re.sub(r'\s+', '', operand)
+    if compact in SELF_COMPARE_OPERANDS:
+        return True
+    if context and _compare_operand_has_mention(operand, context):
+        return True
+    _server, nickname = _parse_server_and_name(operand)
+    return _is_strict_queryable_game_nickname(nickname)
+
+
 def _looks_like_compare_command(text: str, context: dict[str, Any] | None = None) -> bool:
     raw = str(text or '').strip()
     if not raw or not any(keyword in raw for keyword in COMPARE_KEYWORDS):
@@ -2908,10 +2931,10 @@ def _looks_like_compare_command(text: str, context: dict[str, Any] | None = None
     has_mention = bool(mentioned_users) or '@' in raw
     has_server = any(token in lower or token in raw for token in SERVER_TOKENS)
     has_stats_keyword = any(token in lower or token in raw for token in WOTB_STATS_SIGNAL_WORDS)
-    has_me = ('我' in raw) or ('我的' in raw)
+    explicit_player_operands = _compare_operand_is_explicit_player(left, context) and _compare_operand_is_explicit_player(right, context)
     has_explicit_prefix = any(compact.startswith(prefix) for prefix in WOTB_COMPARE_EXPLICIT_PREFIXES)
 
-    player_signal = has_stats_keyword or has_mention or has_me or has_server or has_explicit_prefix
+    player_signal = explicit_player_operands
 
     operand_tank_like = lambda s: bool(TANK_COMPARE_PATTERN.search(str(s or '').lower()) or any(h in str(s or '').lower() for h in TANK_COMPARE_HINTS))
     tank_guard = (operand_tank_like(left) and operand_tank_like(right)) or bool(TANK_COMPARE_PATTERN.search(lower))
@@ -2919,6 +2942,7 @@ def _looks_like_compare_command(text: str, context: dict[str, Any] | None = None
     payload = {
         'content_preview': raw[:160],
         'player_signal': bool(player_signal),
+        'explicit_player_operands': bool(explicit_player_operands),
         'tank_compare_guard': bool(tank_guard),
         'decision': 'return_none',
     }

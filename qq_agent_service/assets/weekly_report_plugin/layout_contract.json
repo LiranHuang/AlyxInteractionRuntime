@@ -1,0 +1,36 @@
+{
+  "strategy": "plugin_reference_template_slot_renderer",
+  "content_schema": "weekly_report_content_schema.json",
+  "pipeline": [
+    "QQAgent receives weekly report request",
+    "QQAgent starts one QQManagerAgent weekly-report session",
+    "QQMA collects group memory topics, user portraits, high-energy quotes, structured progress facts, and Alyx commentary",
+    "QQMA returns strict JSON matching content_schema",
+    "QQAgent selects the image2 notebook reference template style slots and reusable visual assets",
+    "QQAgent fills only dynamic text, avatars, charts, and progress values into those slots",
+    "QQAgent sends the assembled long image to the main group"
+  ],
+  "dynamic_rules": {
+    "topics": "render 3-8 cards; card height grows by wrapped text; section omitted if empty",
+    "portraits": "render N portrait cards in 2-column grid; add rows as needed",
+    "quotes": "render 2-6 bubbles; alternate left/right; bubble height grows by text",
+    "charts": "draw data with code inside the plugin blank chart slot; never rely on generated chart text",
+    "alyx": "generate a fresh Alyx illustration per weekly report, then place as an illustration asset; do not reuse a fixed Alyx figure"
+  },
+  "layout_engine": {
+    "canvas_width": 1080,
+    "height_policy": "plugin_slot_sequence_then_dynamic_growth",
+    "section_spacing": 28,
+    "outer_margin": 44,
+    "measure_first": true,
+    "text_wrap_owner": "QQAgent renderer inside plugin slots",
+    "overflow_policy": "grow_section_then_canvas",
+    "forbidden": [
+      "fixed slot limit for member portraits",
+      "fixed slot limit for topics",
+      "image2-rendered final numbers",
+      "image2-rendered final chart bars",
+      "parallel renderer branch outside weekly_report_plugin_template"
+    ]
+  }
+}

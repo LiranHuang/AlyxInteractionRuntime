@@ -136,6 +136,123 @@ function messageHasToolCall(msg) {
   return content.some(contentItemLooksToolCall);
 }
 
+function parseMaybeJsonObject(value) {
+  if (!value || typeof value !== 'string') return null;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function toolCallName(item) {
+  if (!item || typeof item !== 'object') return '';
+  const direct = String(item.name || item.toolName || item.tool_name || '').trim();
+  if (direct) return direct;
+  const fn = item.function && typeof item.function === 'object' ? item.function : null;
+  return String(fn?.name || '').trim();
+}
+
+function isImageGenerationToolName(value) {
+  return /^(image_generate|imagegen|image_generation|image_gen|mcp__image_generate|image_generate\.generate)$/i.test(String(value || '').trim());
+}
+
+function toolCallArguments(item) {
+  if (!item || typeof item !== 'object') return {};
+  const direct = item.arguments ?? item.args ?? item.input;
+  if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+  const parsedDirect = parseMaybeJsonObject(String(direct || ''));
+  if (parsedDirect) return parsedDirect;
+  const fn = item.function && typeof item.function === 'object' ? item.function : null;
+  if (fn) {
+    if (fn.arguments && typeof fn.arguments === 'object' && !Array.isArray(fn.arguments)) return fn.arguments;
+    const parsed = parseMaybeJsonObject(String(fn.arguments || ''));
+    if (parsed) return parsed;
+  }
+  return {};
+}
+
+function collectToolCallItems(msg) {
+  const items = [];
+  if (!msg || typeof msg !== 'object') return items;
+  if (contentItemLooksToolCall(msg)) items.push(msg);
+  if (Array.isArray(msg.tool_calls)) items.push(...msg.tool_calls.filter((item) => item && typeof item === 'object'));
+  if (Array.isArray(msg.toolCalls)) items.push(...msg.toolCalls.filter((item) => item && typeof item === 'object'));
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  items.push(...content.filter(contentItemLooksToolCall));
+  return items;
+}
+
+function extractMessageToolReplyText(msg) {
+  const replies = [];
+  for (const item of collectToolCallItems(msg)) {
+    if (toolCallName(item) !== 'message') continue;
+    const args = toolCallArguments(item);
+    const action = String(args.action || '').trim();
+    if (action && action !== 'send' && action !== 'reply') continue;
+    const text = String(args.message || args.text || args.content || '').trim();
+    if (text) replies.push(text);
+  }
+  return replies.join('\n\n').trim();
+}
+
+function toolResultName(msg) {
+  if (!msg || typeof msg !== 'object') return '';
+  return String(msg.toolName || msg.tool_name || msg.name || msg.tool || '').trim();
+}
+
+function extractSourceReplyText(value) {
+  if (!value || typeof value !== 'object') return '';
+  const sourceReply = value.sourceReply || value.source_reply;
+  if (sourceReply && typeof sourceReply === 'object') {
+    const nested = String(sourceReply.message || sourceReply.text || sourceReply.content || '').trim();
+    if (nested) return nested;
+  }
+  const deliveryMode = String(value.sourceReplyDeliveryMode || value.source_reply_delivery_mode || '').trim();
+  if (deliveryMode === 'message_tool_only') {
+    const direct = String(value.message || value.text || value.content || '').trim();
+    if (direct) return direct;
+  }
+  const payload = value.payload;
+  if (payload && typeof payload === 'object') {
+    const nested = extractSourceReplyText(payload);
+    if (nested) return nested;
+  }
+  return '';
+}
+
+function extractMessageToolResultReplyText(msg) {
+  if (!messageLooksToolResult(msg) || toolResultName(msg) !== 'message') return '';
+  const fromDetails = extractSourceReplyText(msg.details);
+  if (fromDetails) return fromDetails;
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  for (const item of content) {
+    const fromItem = extractSourceReplyText(item);
+    if (fromItem) return fromItem;
+  }
+  return '';
+}
+
+function collectToolResultAttachedMediaDirectives(msg, out = []) {
+  if (!msg || typeof msg !== 'object') return out;
+  const content = Array.isArray(msg.content) ? msg.content : [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    const type = String(item.type || '').toLowerCase();
+    if (!['image', 'media', 'attachment'].includes(type)) continue;
+    for (const key of ['path', 'filePath', 'filepath', 'file_path', 'localPath', 'local_path', 'url']) {
+      const p = mediaPathFromValue(item[key]);
+      if (p) out.push(p);
+    }
+  }
+  for (const key of ['path', 'filePath', 'filepath', 'file_path', 'localPath', 'local_path', 'url']) {
+    const p = mediaPathFromValue(msg[key]);
+    if (p) out.push(p);
+  }
+  return out;
+}
+
 function extractAssistantMessageText(msg) {
   if (!msg || typeof msg !== 'object' || messageHasToolCall(msg)) return '';
   return extractAssistantVisibleText(msg);
@@ -178,15 +295,16 @@ function stripMediaDirectives(text) {
 function appendMediaDirectives(text, mediaPaths) {
   const unique = [];
   const seen = new Set();
+  const base = String(text || '').trim();
   for (const p of mediaPaths || []) {
     const value = String(p || '').trim();
     if (!value || seen.has(value)) continue;
+    if (base.includes(`MEDIA:${value}`)) continue;
     seen.add(value);
     unique.push(value);
   }
-  if (!unique.length) return String(text || '').trim();
+  if (!unique.length) return base;
   const mediaText = unique.map((p) => `MEDIA:${p}`).join('\n');
-  const base = String(text || '').trim();
   const parsed = parseJson(base);
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.reply === 'string') {
     const next = { ...parsed, reply: `${String(parsed.reply || '').trim()}${String(parsed.reply || '').trim() ? '\n' : ''}${mediaText}` };
@@ -394,19 +512,32 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   const messages = Array.isArray(sess?.messages) ? sess.messages : [];
   const fallbackRunIds = Array.isArray(opts?.activeRunIds) ? opts.activeRunIds : [];
   const turnRunIds = buildTurnRunIdMap(messages, opts?.activeRunContexts);
+  const deliveredMessageToolReplies = new Set(
+    messages
+      .map((msg) => stripMediaDirectives(extractMessageToolResultReplyText(msg)))
+      .filter(Boolean)
+  );
   const out = [];
+  let pendingGeneratedMediaPaths = [];
+  let pendingImageGenerationToolCall = false;
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     const timestampMs = normalizeOutputTimestamp(msg?.timestamp || msg?.createdAt || msg?.created_at || msg?.time || msg?.date);
     if (messageLooksToolResult(msg)) {
+      const resultToolName = toolResultName(msg);
+      if (isImageGenerationToolName(resultToolName) || pendingImageGenerationToolCall) {
+        pendingGeneratedMediaPaths.push(...collectToolResultAttachedMediaDirectives(msg, []));
+      }
+      pendingImageGenerationToolCall = false;
       if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
+        const sourceReplyText = stripMediaDirectives(extractMessageToolResultReplyText(msg));
         out.push({
-          id: stableOutputId(msg, '__tool_activity__', timestampMs, i),
-          text: 'NO_REPLY',
+          id: stableOutputId(msg, sourceReplyText || '__tool_activity__', timestampMs, i),
+          text: sourceReplyText || 'NO_REPLY',
           timestamp_ms: timestampMs,
           run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
-          output_type: 'tool_activity',
+          output_type: sourceReplyText ? 'assistant_interim' : 'tool_activity',
         });
       }
       continue;
@@ -414,20 +545,24 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
     const authorOk = roleLooksAssistant(msg?.role) || roleLooksAssistant(msg?.author) || roleLooksAssistant(msg?.sender) || typeLooksAssistant(msg?.type);
     if (!authorOk) continue;
     if (messageHasToolCall(msg)) {
-      const rawInterimText = stripMediaDirectives(extractAssistantRawText(msg));
+      pendingImageGenerationToolCall = collectToolCallItems(msg).some((item) => isImageGenerationToolName(toolCallName(item)));
+      const rawInterimText = stripMediaDirectives(extractAssistantRawText(msg) || extractMessageToolReplyText(msg));
+      const toolCallAlreadyDelivered = rawInterimText && deliveredMessageToolReplies.has(rawInterimText);
       if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
         out.push({
           id: stableOutputId(msg, rawInterimText || '__assistant_tool_activity__', timestampMs, i),
-          text: rawInterimText || 'NO_REPLY',
+          text: toolCallAlreadyDelivered ? 'NO_REPLY' : (rawInterimText || 'NO_REPLY'),
           timestamp_ms: timestampMs,
           run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
-          output_type: rawInterimText ? 'assistant_interim' : 'tool_activity',
+          output_type: rawInterimText && !toolCallAlreadyDelivered ? 'assistant_interim' : 'tool_activity',
         });
       }
       continue;
     }
-    const rawText = extractAssistantRawText(msg).trim();
+    const rawText = appendMediaDirectives(extractAssistantRawText(msg), pendingGeneratedMediaPaths).trim();
+    pendingGeneratedMediaPaths = [];
+    pendingImageGenerationToolCall = false;
     const text = rawText.trim();
     if (!text) continue;
     if (messageLooksGatewayInjectedRuntimeError(msg, text)) continue;
@@ -845,6 +980,12 @@ export async function runFlow(caller, req) {
   }
   const finalMessage = String(req.message || 'ping');
   const agentParams = { sessionKey, message: finalMessage, deliver: false, idempotencyKey: `qqagent-${Date.now()}` };
+  if (String(req.agent_id || '').trim()) {
+    agentParams.agentId = String(req.agent_id || '').trim();
+  }
+  if (String(req.source_reply_delivery_mode || '') === 'message_tool_only') {
+    agentParams.sourceReplyDeliveryMode = 'message_tool_only';
+  }
   try {
     const msg = String(req.message || '');
     process.stderr.write(`${JSON.stringify({ event_type: 'qqma_transcript_user_turn_preview', payload: {

@@ -196,7 +196,7 @@ def test_weekly_salary_grant_records_economy_flow():
             economy.WOTB_BINDINGS_PATH = old_bindings
 
 
-def test_weekly_contribution_rewards_require_more_than_thirty_score():
+def test_weekly_contribution_rewards_require_at_least_one_hundred_score():
     with tempfile.TemporaryDirectory() as td:
         old_economy, old_lock, old_bindings = _patch_paths(td)
         old_grant = economy.grant_merit
@@ -220,9 +220,9 @@ def test_weekly_contribution_rewards_require_more_than_thirty_score():
                     'image_validation': {
                         'completed_rewards': 10,
                         'ranking_members': [
-                            {'rank': 1, 'name': 'Ace', 'score': '31'},
-                            {'rank': 2, 'name': 'Bravo', 'score': '30'},
-                            {'rank': 3, 'name': 'Charlie', 'score': '48'},
+                            {'rank': 1, 'name': 'Ace', 'score': '100'},
+                            {'rank': 2, 'name': 'Bravo', 'score': '99'},
+                            {'rank': 3, 'name': 'Charlie', 'score': '148'},
                         ],
                     },
                 }],
@@ -231,18 +231,18 @@ def test_weekly_contribution_rewards_require_more_than_thirty_score():
             )
             rows = result.get('contribution_reward_rows') or []
             skipped = result.get('contribution_reward_skipped_rows') or []
-            assert [(row.get('user_id'), row.get('amount')) for row in rows] == [('u1', 5), ('u3', 1)]
+            assert [(row.get('user_id'), row.get('amount')) for row in rows] == [('u1', 3), ('u3', 1)]
             assert any(row.get('name') == 'Bravo' and row.get('reason') == 'score_below_or_equal_threshold' for row in skipped)
             assert all((row.get('score') or 0) > economy.CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE for row in rows)
             assert [(uid, amount, tx_type) for uid, amount, _reason, _operator, tx_type in grants] == [
-                ('u1', 5, 'weekly_contribution_reward'),
+                ('u1', 3, 'weekly_contribution_reward'),
                 ('u3', 1, 'weekly_contribution_reward'),
             ]
             with economy.EconomyLock():
                 data = economy.load_economy_unlocked()
             reward_txs = [row for row in data.get('transactions') or [] if row.get('type') == 'subgroup_contribution_reward_deduct']
             assert len(reward_txs) == 2
-            assert data['subgroups']['HHC-A']['balance'] == 34
+            assert data['subgroups']['HHC-A']['balance'] == 36
         finally:
             economy.grant_merit = old_grant
             economy.ECONOMY_PATH = old_economy
@@ -267,14 +267,14 @@ def test_salary_is_same_subgroup_all_or_nothing():
             result = economy.settle_weekly_economy(
                 '2026-W23',
                 [
-                    {'subgroup': 'HHC-A', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 2}},
+                    {'subgroup': 'HHC-A', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 1}},
                     {'subgroup': 'HHC', 'received_at': '2026-06-01T00:00:00+00:00', 'image_validation': {'completed_rewards': 10}},
                 ],
                 ['a_leader', 'hq_leader'],
                 ['a_deputy', 'hq_deputy'],
             )
-            # HHC-A net balance is 10 (production 10, tax 0), below 10+5, so no partial salary.
-            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC': 15}
+            # HHC-A net balance is 4 (production 5, tax 1), below 5+3, so no partial salary.
+            assert {row.get('subgroup'): row.get('amount') for row in result.get('salary_deduct_rows') or []} == {'HHC': 8}
             assert {row.get('user_id') for row in result.get('salary_rows') or []} == {'hq_leader', 'hq_deputy'}
             assert set(grants) == {'hq_leader', 'hq_deputy'}
             skipped = result.get('salary_skipped_rows') or []
@@ -301,7 +301,7 @@ if __name__ == '__main__':
     test_legacy_weekly_settlement_flow_repair_removes_fund_payout()
     test_settled_week_with_missing_salary_completes_salary_only()
     test_weekly_salary_grant_records_economy_flow()
-    test_weekly_contribution_rewards_require_more_than_thirty_score()
+    test_weekly_contribution_rewards_require_at_least_one_hundred_score()
     test_salary_is_same_subgroup_all_or_nothing()
     test_salary_subgroup_uses_weekly_hq_canonical_account()
     print('ok')

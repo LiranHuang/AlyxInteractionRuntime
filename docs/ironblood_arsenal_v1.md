@@ -39,7 +39,7 @@ V1 不做自动上号购买，不做自动淘宝采购，不做自动到账识�
 9. 军团功勋系统
 ————————
 回复数字使用服务
-回复#返回当前主菜单
+回复0或#返回当前主菜单
 回复88关闭聊天模式
 ```
 
@@ -296,7 +296,7 @@ V1 不自动采购礼品卡，不自动付款，不向用户暴露未经确认�
 
 ### 8.1 目标
 
-获取 WOTB 商店内当前可购买道具，用于辅助更新铁血军火库商品目录。
+获取 WOTB 商店内当前可购买道具，用于辅助更新铁血军火库商品前台。
 
 ### 8.2 数据字段
 
@@ -447,7 +447,7 @@ master 完成代充后：
 ## 12. 数据文件建议
 
 ```text
-qq_agent_service/state/arsenal/catalog.json
+qq_agent_service/state/arsenal/shop_front.json
 qq_agent_service/state/arsenal/orders.json
 qq_agent_service/state/arsenal/payment_qr.json
 qq_agent_service/state/arsenal/giftcard_market.json

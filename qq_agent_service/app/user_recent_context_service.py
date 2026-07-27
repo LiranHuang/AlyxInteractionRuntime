@@ -74,7 +74,7 @@ def _write_entries(path: Path, user_id: str, entries: list[dict[str, Any]]) -> N
     path.write_text('\n'.join(lines).rstrip() + '\n', encoding='utf-8')
 
 
-def record_user_recent_context(user_id: str | None, *, group_id: str | None, scene: str | None, role: str, text: str | None) -> None:
+def record_user_recent_context(user_id: str | None, *, group_id: str | None, scene: str | None, role: str, text: str | None, message_id: str | None = '') -> None:
     uid = _safe_user_id(user_id)
     if not uid:
         return
@@ -94,6 +94,9 @@ def record_user_recent_context(user_id: str | None, *, group_id: str | None, sce
         'role': role_value,
         'text': trimmed,
     }
+    mid = str(message_id or '').strip()
+    if mid:
+        item['message_id'] = mid
     if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('user_id', 'scope', 'group_id', 'role', 'text')):
         return
     entries.append(item)

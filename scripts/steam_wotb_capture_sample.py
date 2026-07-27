@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +24,8 @@ PAGE_TYPES = (
     "lobby_page",
     "profile_page",
     "shop_page",
+    "push_product_page",
+    "product_popup",
     "product_detail_page",
     "news_popup",
     "task_popup",
@@ -69,6 +72,11 @@ class CaptureReport:
     blockers: list[str]
     captured_at: str
     os_name: str
+    focus_window_elapsed_ms: float | None
+    image_grab_elapsed_ms: float | None
+    image_save_elapsed_ms: float | None
+    metadata_write_elapsed_ms: float | None
+    total_elapsed_ms: float | None
 
 
 def _window_rect_from_hwnd(hwnd: int) -> list[int] | None:
@@ -173,35 +181,50 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def main() -> int:
+def capture_page_sample(
+    *,
+    page_type: str,
+    output_dir: Path,
+    window_title_keyword: str | None = None,
+    note: str = "",
+) -> dict[str, object]:
+    total_started = time.perf_counter()
     enable_dpi_awareness()
-    args = parse_args()
-    output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     blockers: list[str] = []
     window_title = None
     window_rect = None
     capture_mode = "fullscreen"
+    focus_window_elapsed_ms: float | None = None
+    image_grab_elapsed_ms: float | None = None
+    image_save_elapsed_ms: float | None = None
+    metadata_write_elapsed_ms: float | None = None
 
-    if args.window_title_keyword:
-        match = find_window(args.window_title_keyword)
+    if window_title_keyword:
+        match = find_window(window_title_keyword)
         if match:
             _hwnd, window_title = match
             capture_mode = "window"
-            focused_hwnd = focus_window(args.window_title_keyword)
+            focus_started = time.perf_counter()
+            focused_hwnd = focus_window(window_title_keyword)
+            focus_window_elapsed_ms = round((time.perf_counter() - focus_started) * 1000.0, 1)
             window_rect = _window_rect_from_hwnd(focused_hwnd or _hwnd)
         else:
-            blockers.append(f"No visible window matched title keyword: {args.window_title_keyword}")
+            blockers.append(f"No visible window matched title keyword: {window_title_keyword}")
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    prefix = artifact_prefix(args.page_type)
+    prefix = artifact_prefix(page_type)
     image_path = output_dir / f"{prefix}_{timestamp}.png"
     metadata_path = output_dir / f"{prefix}_{timestamp}.json"
 
     try:
+        image_grab_started = time.perf_counter()
         image = capture_image(window_rect)
+        image_grab_elapsed_ms = round((time.perf_counter() - image_grab_started) * 1000.0, 1)
+        image_save_started = time.perf_counter()
         image.save(image_path)
+        image_save_elapsed_ms = round((time.perf_counter() - image_save_started) * 1000.0, 1)
         ok = True
     except Exception as exc:
         blockers.append(str(exc))
@@ -209,7 +232,7 @@ def main() -> int:
 
     report = CaptureReport(
         ok=ok,
-        page_type=args.page_type,
+        page_type=page_type,
         image_path=str(image_path) if ok else None,
         metadata_path=str(metadata_path),
         capture_mode=capture_mode,
@@ -218,14 +241,35 @@ def main() -> int:
         blockers=blockers,
         captured_at=datetime.now(timezone.utc).isoformat(),
         os_name=platform.system(),
+        focus_window_elapsed_ms=focus_window_elapsed_ms,
+        image_grab_elapsed_ms=image_grab_elapsed_ms,
+        image_save_elapsed_ms=image_save_elapsed_ms,
+        metadata_write_elapsed_ms=None,
+        total_elapsed_ms=None,
     )
 
     metadata = asdict(report)
-    metadata["note"] = args.note
+    metadata["note"] = note
     metadata["artifact_prefix"] = prefix
+    metadata_write_started = time.perf_counter()
     metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    metadata_write_elapsed_ms = round((time.perf_counter() - metadata_write_started) * 1000.0, 1)
+    metadata["metadata_write_elapsed_ms"] = metadata_write_elapsed_ms
+    metadata["total_elapsed_ms"] = round((time.perf_counter() - total_started) * 1000.0, 1)
+    metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return metadata
+
+
+def main() -> int:
+    args = parse_args()
+    metadata = capture_page_sample(
+        page_type=args.page_type,
+        output_dir=Path(args.output_dir),
+        window_title_keyword=args.window_title_keyword,
+        note=args.note,
+    )
     print(json.dumps(metadata, ensure_ascii=False, indent=2))
-    return 0 if ok else 2
+    return 0 if bool(metadata.get("ok")) else 2
 
 
 if __name__ == "__main__":

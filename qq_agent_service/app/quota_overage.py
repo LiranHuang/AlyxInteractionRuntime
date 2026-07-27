@@ -15,10 +15,13 @@ from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
-QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 10
+QQMA_IMAGE_RECOGNITION_EXTRA_COST = 1
+QQMA_IMAGE_GENERATION_EXTRA_COST = 1
+QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 5
 QQMA_PRIVATE_DAILY_FREE_ACCESSES = 10
 STATE_PATH = MERIT_STATE_DIR / 'qqma_daily_access.json'
 LOCK_PATH = MERIT_STATE_DIR / 'qqma_daily_access.lock'
+ACCESS_BLOCKLIST_PATH = MERIT_STATE_DIR / 'qqma_access_blocklist.json'
 
 
 class OverageLock:
@@ -65,6 +68,27 @@ def _empty_state() -> dict[str, Any]:
     return {'version': 2, 'charges': []}
 
 
+def _empty_access_blocklist() -> dict[str, Any]:
+    return {'version': 1, 'blocked_user_ids': []}
+
+
+def blocked_qqma_access_user_ids() -> set[str]:
+    data = _load_json(ACCESS_BLOCKLIST_PATH, _empty_access_blocklist())
+    values = data.get('blocked_user_ids') if isinstance(data, dict) else []
+    if not isinstance(values, list):
+        return set()
+    return {str(value).strip() for value in values if str(value).strip()}
+
+
+def is_qqma_access_blocked(user_id: str | None) -> bool:
+    uid = str(user_id or '').strip()
+    return bool(uid and uid in blocked_qqma_access_user_ids())
+
+
+def qqma_access_blocked_reply() -> str:
+    return '__NO_REPLY__'
+
+
 def _day_key(day: str | None = None) -> str:
     return str(day or current_quota_day()).strip()
 
@@ -77,6 +101,26 @@ def _charges(data: dict[str, Any]) -> list[dict[str, Any]]:
     return raw
 
 
+def _extra_charges(data: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = data.setdefault('extra_charges', [])
+    if not isinstance(raw, list):
+        data['extra_charges'] = []
+        return data['extra_charges']
+    return raw
+
+
+def _extra_charge_key(charge_type: str, message_id: str) -> str:
+    return f'{str(charge_type or "").strip()}:{str(message_id or "").strip()}'
+
+
+def _extra_charge_label(charge_type: str) -> str:
+    if str(charge_type or '').strip() == 'image_recognition':
+        return '图片识别'
+    if str(charge_type or '').strip() == 'image_generation':
+        return '图片生成'
+    return 'QQMA 额外功能'
+
+
 def _daily_user_accesses(charges: list[dict[str, Any]], user_id: str, day: str) -> list[dict[str, Any]]:
     uid = str(user_id or '').strip()
     return [
@@ -85,6 +129,58 @@ def _daily_user_accesses(charges: list[dict[str, Any]], user_id: str, day: str) 
         and str(item.get('user_id') or '').strip() == uid
         and str(item.get('date') or '').strip() == day
     ]
+
+
+def charge_qqma_extra_usage(user_id: str, group_id: str | None, charge_type: str, message_id: str, *, amount: int = 1, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    uid = str(user_id or '').strip()
+    gid = str(group_id or '').strip()
+    kind = str(charge_type or '').strip()
+    mid = str(message_id or '').strip()
+    cost = max(0, int(amount or 0))
+    if not uid:
+        return {'ok': False, 'error': 'missing_user_id', 'amount': cost}
+    if not kind:
+        return {'ok': False, 'error': 'missing_charge_type', 'amount': cost}
+    if not mid:
+        return {'ok': False, 'error': 'missing_message_id', 'amount': cost}
+    if cost <= 0:
+        return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': '', 'already_unlocked': True}
+    day = _day_key()
+    key = _extra_charge_key(kind, mid)
+    label = _extra_charge_label(kind)
+    try:
+        with OverageLock():
+            data = _load_json(STATE_PATH, _empty_state())
+            extras = _extra_charges(data)
+            for item in extras:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get('event_key') or '') == key and str(item.get('user_id') or '').strip() == uid:
+                    return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': str(item.get('tx_id') or ''), 'already_unlocked': True, 'event_key': key}
+            context_before = get_daily_qqma_access_context(uid, gid, quota_info={'date': day})
+            wallet, tx = fund_receive_user(uid, cost, f'{day} Alyx {label}额外消耗', 'qqma_daily_access', tx_type=f'qqma_{kind}_extra')
+            row = {
+                'created_at': beijing_iso(),
+                'user_id': uid,
+                'group_id': gid,
+                'date': day,
+                'charge_type': kind,
+                'amount': cost,
+                'message_id': mid,
+                'event_key': key,
+                'tx_id': str(tx.get('tx_id') or ''),
+                'meta': meta or {},
+            }
+            extras.append(row)
+            if len(extras) > 5000:
+                del extras[:-5000]
+            data['version'] = max(3, int(data.get('version', 2) or 2))
+            _save_json(STATE_PATH, data)
+    except EconomyError as exc:
+        return {'ok': False, 'error': str(exc), 'amount': cost, 'access_context': get_daily_qqma_access_context(uid, gid, quota_info={'date': day}), 'event_key': key}
+    wallet_available = int((wallet or {}).get('available', 0) or 0)
+    append_audit('qqma_extra_usage_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'charge_type': kind, 'amount': cost, 'message_id': mid, 'tx_id': tx.get('tx_id')})
+    return {'ok': True, 'amount': cost, 'wallet_available': wallet_available, 'tx_id': str(tx.get('tx_id') or ''), 'event_key': key, 'access_context': {**context_before, 'charged_amount': cost, 'wallet_available_after': wallet_available}}
 
 
 def _charge_due_for_access(access_index: int, *, free_accesses: int = 0) -> bool:
@@ -194,7 +290,7 @@ def qqma_access_reason_facts(access_context: dict[str, Any] | None) -> str:
 
 
 def qqma_access_rule_facts() -> str:
-    return '私聊 Alyx/QQMA 每天前 10 次免费，之后第 11、21… 次各自动扣除 1 功勋；群聊额度外仍按第 1、11、21… 次扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
+    return '私聊 Alyx/QQMA 每天前 10 次免费，之后第 11、16、21… 次各自动扣除 1 功勋；群聊额度外仍按第 1、6、11… 次扣除 1 功勋；鹿管签到每天基础获得 1 功勋。'
 
 
 def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, *, quota_info: dict[str, Any] | None = None, free_accesses: int = 0) -> dict[str, Any]:
@@ -254,5 +350,14 @@ def daily_access_insufficient_text(access_context: dict[str, Any] | None = None,
     balance = ctx.get('wallet_available')
     balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
     return_text = '\n回复#返回主菜单' if include_private_menu_return else ''
-    text = append_merit_balance_hint(f'功勋余额不足喵，解锁本轮 10 次对话需要1功勋，或私聊免费对话，{balance_text}发送“签到/鹿/🦌”可获得今日功勋。')
+    text = append_merit_balance_hint(f'功勋余额不足喵，解锁本轮 5 次对话需要1功勋，或私聊免费对话，{balance_text}发送“签到/鹿/🦌”可获得今日功勋。')
+    return f'{text}{return_text}'
+
+
+def qqma_extra_usage_insufficient_text(label: str, amount: int, access_context: dict[str, Any] | None = None, *, include_private_menu_return: bool = False) -> str:
+    ctx = access_context if isinstance(access_context, dict) else {}
+    balance = ctx.get('wallet_available')
+    balance_text = f'当前可用功勋 {int(balance)}。' if isinstance(balance, int) else ''
+    return_text = '\n回复#返回主菜单' if include_private_menu_return else ''
+    text = append_merit_balance_hint(f'功勋余额不足喵，{str(label or "QQMA额外功能")}需要 {int(amount)} 功勋。{balance_text}发送“签到/鹿/🦌”可获得今日功勋。')
     return f'{text}{return_text}'

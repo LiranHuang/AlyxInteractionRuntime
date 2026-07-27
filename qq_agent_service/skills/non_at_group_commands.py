@@ -34,11 +34,14 @@ def _safe_weekly_control_try_handle(content: str, context: dict[str, Any] | None
     images = weekly_legion_report._extract_images(ctx.get('media'), ctx.get('message_segments') or [])
     if text in weekly_controls:
         return weekly_legion_report.try_handle(text, context)
-    if not weekly_legion_report._has_explicit_weekly_mention(ctx):
+    pending_image = weekly_legion_report.has_pending_weekly_upload_image(ctx)
+    image_only = bool(images and not text)
+    if not weekly_legion_report._has_explicit_weekly_mention(ctx) and not pending_image and not image_only:
         return None
     if (
         not weekly_legion_report.is_direct_weekly_subgroup_upload_command(str(ctx.get('raw_text', '') or text), text, ctx.get('message_segments') or [])
         and not (images and weekly_legion_report.has_pending_weekly_upload_intent(ctx))
+        and not image_only
     ):
         return None
     return weekly_legion_report.try_handle(text, context)

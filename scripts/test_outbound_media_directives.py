@@ -90,7 +90,7 @@ class SendMsgTimeoutNapcat(FakeNapcat):
         }
 
 
-def test_private_file_upload_uses_napcat_file_uri_resource():
+def test_private_file_upload_uses_base64_payload_resource():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         fake = FakeNapcat()
@@ -106,7 +106,9 @@ def test_private_file_upload_uses_napcat_file_uri_resource():
         uid, file_ref, name = fake.private_calls[0]
         assert uid == '534612161'
         assert name == doc.name
-        assert file_ref == doc.resolve().as_uri()
+        assert file_ref.startswith('base64://')
+        assert _decode_base64_media(file_ref) == b'content'
+        assert not file_ref.startswith('file://')
 
 
 def test_napcat_media_segments_use_longer_transport_timeout():
@@ -172,6 +174,38 @@ def test_group_media_directives_are_sent_as_image_segments():
         assert len(images) == 1
         file_value = str(images[0]['data']['file'])
         assert _decode_base64_media(file_value) == b'fake-jpg'
+
+
+def test_group_media_directive_caption_at_digits_becomes_at_segment():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        fake = FakeNapcat()
+        image = Path(td) / 'cat.jpg'
+        image.write_bytes(b'fake-jpg')
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            result = outbound.send_group_reply(
+                '123456',
+                f'@534612161 图来了喵\nMEDIA:{image}',
+                source='test_media_directive_at_digits',
+                context={'display_name': 'Leon'},
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+        assert result['success'] is True
+        assert len(fake.group_calls) == 1
+        _gid, segments = fake.group_calls[0]
+        assert any(seg.get('type') == 'at' and seg.get('data', {}).get('qq') == '534612161' for seg in segments)
+        text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
+        assert '@534612161' not in text
+        assert '图来了喵' in text
+        assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
 
 
 def test_group_quote_reply_uses_napcat_reply_segment_without_at_segment():
@@ -787,15 +821,36 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
     assert len(second.group_calls) == 0
 
 
+def test_group_reply_suppress_quote_keeps_target_at_without_reply_segment():
+    fake = FakeNapcat()
+    old_client = outbound.get_napcat_client
+    try:
+        outbound.get_napcat_client = lambda: fake
+        result = outbound.send_group_reply(
+            '111840729',
+            '【牛牛锻炼】 @343282863 锻炼完成',
+            source='router_reply',
+            context={'inbound_message_id': '1365972718', 'suppress_quote': True},
+        )
+    finally:
+        outbound.get_napcat_client = old_client
+    assert result['success'] is True
+    assert len(fake.group_calls) == 1
+    segments = fake.group_calls[0][1]
+    assert not any(seg.get('type') == 'reply' for seg in segments), segments
+    assert any(seg.get('type') == 'at' and (seg.get('data') or {}).get('qq') == '343282863' for seg in segments), segments
+
+
 if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
+    test_group_media_directive_caption_at_digits_becomes_at_segment()
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
     test_inline_media_wording_is_sent_as_plain_text()
     test_group_media_directives_keep_caption_when_sender_name_matches_context()
     test_private_media_directives_are_sent_as_image_segments()
     test_local_images_are_sent_as_original_file_without_jpeg_conversion()
     test_local_image_original_file_uses_base64_media_payload()
-    test_private_file_upload_uses_napcat_file_uri_resource()
+    test_private_file_upload_uses_base64_payload_resource()
     test_private_forward_text_sends_chunked_nodes()
     test_private_media_directives_use_original_local_file_payload()
     test_group_and_private_media_use_same_original_segment_path()
@@ -811,4 +866,5 @@ if __name__ == '__main__':
     test_unknown_group_media_send_preserves_claim_and_suppresses_retry()
     test_direct_group_segments_sendmsg_timeout_reports_unknown_success()
     test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry()
+    test_group_reply_suppress_quote_keeps_target_at_without_reply_segment()
     print('OK: outbound MEDIA directives verified')

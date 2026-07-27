@@ -61,7 +61,27 @@ def test_group_recent_context_skips_messages_over_300_chars() -> None:
         assert '短' * 300 in content
 
 
+def test_group_recent_context_trims_long_assistant_replies_for_next_tick_context() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        old_memory_root = group_recent_context_service.get_qqmanager_memory_root
+        try:
+            group_recent_context_service.get_qqmanager_memory_root = lambda: root
+            group_recent_context_service.record_group_recent_context('100', '2267236706', role='assistant', text='回' * 364, message_id='bot-long-msg')
+            ctx = group_recent_context_service.get_group_recent_context('100', limit=5)
+        finally:
+            group_recent_context_service.get_qqmanager_memory_root = old_memory_root
+
+        assert len(ctx['entries']) == 1
+        item = ctx['entries'][0]
+        assert item['role'] == 'assistant'
+        assert item['message_id'] == 'bot-long-msg'
+        assert len(item['text']) == 300
+        assert item['text'].endswith('…')
+
+
 if __name__ == '__main__':
     test_group_memory_skips_messages_over_300_chars()
     test_group_recent_context_skips_messages_over_300_chars()
+    test_group_recent_context_trims_long_assistant_replies_for_next_tick_context()
     print('OK: group context length gate verified')

@@ -44,7 +44,7 @@ def test_bridge_media_reply_keeps_text_with_image_segments() -> None:
             context={'group_id': '1072756612', 'user_id': '534612161'},
         )
 
-    assert payload['reply'] == '@LeonYellow 资产图来了'
+    assert payload['reply'] == '@534612161 资产图来了'
     segments = payload['segments']
     assert [seg['type'] for seg in segments] == ['at', 'text', 'image']
     assert str(segments[-1]['data']['file']).startswith(('base64://', 'file://', 'http://', 'https://'))

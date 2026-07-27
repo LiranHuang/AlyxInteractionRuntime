@@ -41,8 +41,8 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
     assert calls['send'][0][1] == '收到啦'
     assert calls['send'][0][2]['context']['speaker_user_id'] == '10001'
     assert calls['send'][0][2]['context']['qqma_reply'] is True
-    assert calls['send'][0][2]['mention_user_ids'] == ['10001']
-    assert calls['send'][0][2]['mention_sender'] is True
+    assert calls['send'][0][2]['mention_user_ids'] == []
+    assert calls['send'][0][2]['mention_sender'] is False
     assert calls['cursor'] == [('group:123', 'out1', 100)]
 
 
@@ -64,7 +64,7 @@ def test_mirror_appends_billing_note_from_turn_context_before_delivery():
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 9。'}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'}
         mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -77,7 +77,258 @@ def test_mirror_appends_billing_note_from_turn_context_before_delivery():
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
-    assert calls['send'][0][1] == '可以下载 Epic 启动器喵\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 9。）'
+    assert calls['send'][0][1] == '可以下载 Epic 启动器喵\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。）'
+
+
+def test_mirror_delivers_assistant_interim_without_completing_run_or_billing_note():
+    calls = {'send': [], 'cursor': [], 'complete': [], 'requests': []}
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess1',
+        'scene': 'group',
+        'group_id': '123',
+        'active_run_ids': ['run-stream'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+    }
+    outputs_by_call = [[
+        {
+            'id': 'out-interim',
+            'run_id': 'run-stream',
+            'timestamp_ms': 100,
+            'output_type': 'assistant_interim',
+            'text': '收到，我先查一下喵',
+        },
+    ], [
+        {
+            'id': 'out-final',
+            'run_id': 'run-stream',
+            'timestamp_ms': 200,
+            'text': '{"user_id":"10001","reply":"查好了喵","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}',
+        },
+    ]]
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_apply = mirror.apply_affinity_delta
+    old_impression = mirror.apply_user_impression_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_complete = mirror.complete_route_runs
+    old_claim_interim = mirror.claim_route_interim_delivery
+    try:
+        mirror.active_routes = lambda: [route]
+        def fake_post(_url, payload, **_kwargs):
+            calls['requests'].append(payload)
+            return {'outputs': outputs_by_call.pop(0) if outputs_by_call else []}
+        mirror._post_json = fake_post
+        mirror.turn_for_run = lambda run_id: {
+            'run_id': run_id,
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+            'billing_note': '已自动扣除 1 功勋与Alyx对话。',
+            'reply_delivery': {
+                'mention_user_ids': ['10001'],
+                'mention_sender': True,
+            },
+        }
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        mirror.apply_user_impression_delta = lambda **kwargs: {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
+        mirror.claim_route_interim_delivery = lambda *args, **kwargs: True
+        delivered = mirror.scan_once(worker_url='http://worker')
+        delivered += mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.apply_affinity_delta = old_apply
+        mirror.apply_user_impression_delta = old_impression
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.complete_route_runs = old_complete
+        mirror.claim_route_interim_delivery = old_claim_interim
+    assert delivered == 2
+    assert [call[1] for call in calls['send']] == [
+        '收到，我先查一下喵',
+        '查好了喵\n（已自动扣除 1 功勋与Alyx对话。）',
+    ]
+    assert calls['send'][0][2]['mention_user_ids'] == []
+    assert calls['send'][0][2]['mention_user_ids'] == []
+    assert calls['cursor'] == [('group:123', 'out-interim', 100), ('group:123', 'out-final', 200)]
+    assert calls['complete'] == [('group:123', ('run-stream',))]
+    assert calls['requests'][0]['active_run_ids'] == ['run-stream']
+    assert calls['requests'][0]['active_run_contexts'][0]['run_id'] == 'run-stream'
+
+
+def test_mirror_suppresses_stale_interims_when_final_arrives_in_same_poll():
+    calls = {'send': [], 'cursor': [], 'complete': [], 'affinity': [], 'impression': []}
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess1',
+        'scene': 'group',
+        'group_id': '123',
+        'active_run_ids': ['run-stream'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+    }
+    outputs = [
+        {
+            'id': 'out-short-1',
+            'run_id': 'run-stream',
+            'timestamp_ms': 100,
+            'text': '短回复确认：我开始查喵',
+        },
+        {
+            'id': 'out-short-2',
+            'timestamp_ms': 150,
+            'text': '短回复汇报：第一步工具结束，继续下一步喵',
+        },
+        {
+            'id': 'out-final',
+            'run_id': 'run-stream',
+            'timestamp_ms': 200,
+            'text': '{"user_id":"10001","reply":"最终 JSON 正常结束喵","safety":"ok","reason":"","affinity":{"delta":1,"confidence":0.9,"reason_tag":"helpful_fix","reason":"完成链路修复"},"impression":{"profile_ops":[],"confidence":0.5,"reason":""},"item_changes":[]}',
+        },
+    ]
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_latest = mirror.latest_turn_for_session_before
+    old_apply = mirror.apply_affinity_delta
+    old_impression = mirror.apply_user_impression_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_complete = mirror.complete_route_runs
+    old_claim_interim = mirror.claim_route_interim_delivery
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.turn_for_run = lambda run_id: {
+            'run_id': run_id,
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+            'billing_note': '已自动扣除 1 功勋与Alyx对话。',
+            'reply_delivery': {
+                'mention_user_ids': ['10001'],
+                'mention_sender': True,
+            },
+        }
+        mirror.latest_turn_for_session_before = lambda session_id, timestamp_ms: {
+            'run_id': 'run-stream',
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+            'billing_note': '已自动扣除 1 功勋与Alyx对话。',
+            'reply_delivery': {
+                'mention_user_ids': ['10001'],
+                'mention_sender': True,
+            },
+        }
+        mirror.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True, 'new_score': 53}
+        mirror.apply_user_impression_delta = lambda **kwargs: calls['impression'].append(kwargs) or {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
+        mirror.claim_route_interim_delivery = lambda *args, **kwargs: True
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.latest_turn_for_session_before = old_latest
+        mirror.apply_affinity_delta = old_apply
+        mirror.apply_user_impression_delta = old_impression
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.complete_route_runs = old_complete
+        mirror.claim_route_interim_delivery = old_claim_interim
+    assert delivered == 1
+    assert [call[1] for call in calls['send']] == [
+        '最终 JSON 正常结束喵\n（已自动扣除 1 功勋与Alyx对话。）',
+    ]
+    assert len(calls['affinity']) == 1
+    assert calls['affinity'][0]['user_id'] == '10001'
+    assert calls['affinity'][0]['delta'] == 1
+    assert calls['cursor'] == [
+        ('group:123', 'out-short-1', 100),
+        ('group:123', 'out-short-2', 150),
+        ('group:123', 'out-final', 200),
+    ]
+    assert calls['complete'] == [('group:123', ('run-stream',))]
+
+
+def test_mirror_keeps_interim_when_same_batch_terminal_is_silent():
+    calls = {'send': [], 'cursor': [], 'complete': [], 'affinity': [], 'impression': []}
+    route = {
+        'route_key': 'private:10001',
+        'session_id': 'sess1',
+        'scene': 'private',
+        'user_id': '10001',
+        'active_run_ids': ['run-stream'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+    }
+    outputs = [
+        {
+            'id': 'out-short',
+            'run_id': 'run-stream',
+            'timestamp_ms': 100,
+            'text': '工具没挂上，我继续查原因喵',
+        },
+        {
+            'id': 'out-final',
+            'run_id': 'run-stream',
+            'timestamp_ms': 200,
+            'text': '{"user_id":"10001","reply":"NO_REPLY","safety":"ok","reason":"silent terminal","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[],"confidence":0.5,"reason":""},"item_changes":[]}',
+        },
+    ]
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_latest = mirror.latest_turn_for_session_before
+    old_apply = mirror.apply_affinity_delta
+    old_impression = mirror.apply_user_impression_delta
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_complete = mirror.complete_route_runs
+    old_claim_interim = mirror.claim_route_interim_delivery
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.turn_for_run = lambda run_id: {
+            'run_id': run_id,
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+        }
+        mirror.latest_turn_for_session_before = lambda session_id, timestamp_ms: {
+            'run_id': 'run-stream',
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+        }
+        mirror.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': False}
+        mirror.apply_user_impression_delta = lambda **kwargs: calls['impression'].append(kwargs) or {'updated': False}
+        mirror.send_private_reply = lambda user_id, text, **kwargs: calls['send'].append((user_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
+        mirror.claim_route_interim_delivery = lambda *args, **kwargs: True
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.latest_turn_for_session_before = old_latest
+        mirror.apply_affinity_delta = old_apply
+        mirror.apply_user_impression_delta = old_impression
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.complete_route_runs = old_complete
+        mirror.claim_route_interim_delivery = old_claim_interim
+    assert delivered == 1
+    assert [call[1] for call in calls['send']] == ['工具没挂上，我继续查原因喵']
+    assert calls['cursor'] == [
+        ('private:10001', 'out-short', 100),
+        ('private:10001', 'out-final', 200),
+    ]
+    assert calls['complete'] == [('private:10001', ('run-stream',))]
 
 
 def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_user():
@@ -98,7 +349,7 @@ def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_use
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数10，可用功勋 0。'}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 0。'}
         mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -113,7 +364,7 @@ def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_use
     assert delivered == 1
     assert calls['send'][0][1] == '入账了喵'
     assert calls['send'][0][2]['context']['speaker_user_id'] == '534612161'
-    assert calls['send'][0][2]['mention_user_ids'] == ['534612161']
+    assert calls['send'][0][2]['mention_user_ids'] == []
 
 
 def test_mirror_mentions_original_speaker_for_direct_bot_mention_even_without_json_user_id():
@@ -158,8 +409,8 @@ def test_mirror_mentions_original_speaker_for_direct_bot_mention_even_without_js
     assert delivered == 1
     assert calls['send'][0][1] == '收到，马上看喵'
     assert calls['send'][0][2]['context']['speaker_user_id'] == '534612161'
-    assert calls['send'][0][2]['mention_user_ids'] == ['534612161']
-    assert calls['send'][0][2]['mention_sender'] is True
+    assert calls['send'][0][2]['mention_user_ids'] == []
+    assert calls['send'][0][2]['mention_sender'] is False
 
 
 def test_mirror_prefers_json_user_id_when_runless_output_matches_newer_turn():
@@ -205,8 +456,8 @@ def test_mirror_prefers_json_user_id_when_runless_output_matches_newer_turn():
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
     assert calls['send'][0][2]['context']['speaker_user_id'] == '2316835012'
-    assert calls['send'][0][2]['mention_user_ids'] == ['2316835012']
-    assert calls['send'][0][2]['mention_sender'] is True
+    assert calls['send'][0][2]['mention_user_ids'] == []
+    assert calls['send'][0][2]['mention_sender'] is False
 
 
 def test_mirror_does_not_merge_delivery_and_json_user_mentions():
@@ -223,7 +474,7 @@ def test_mirror_does_not_merge_delivery_and_json_user_mentions():
             },
         },
     )
-    assert mention_ids == ['395664505']
+    assert mention_ids == []
 
 
 
@@ -359,14 +610,14 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
     assert calls['send'][0][2]['mention_sender'] is False
 
 
-def test_mirror_proactive_topic_quotes_metadata_user_latest_message_without_at():
+def test_mirror_proactive_topic_quotes_metadata_message_id_without_at():
     calls = {'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
     output = {
         'id': 'out-topic',
         'run_id': 'run-topic',
         'timestamp_ms': 210,
-        'text': '{"user_id":"10001","reply":"这个接得上喵","safety":"ok","reason":"topic","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}',
+        'text': '{"user_id":"10001","message_id":"555002","reply":"这个接得上喵","safety":"ok","reason":"topic","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}',
     }
     old_active = mirror.active_routes
     old_post = mirror._post_json
@@ -385,16 +636,10 @@ def test_mirror_proactive_topic_quotes_metadata_user_latest_message_without_at()
                 'proactive_group_topic': True,
                 'mention_sender': False,
                 'mention_user_ids': [],
-                'mention_from_metadata_user_id': True,
+                'quote_from_metadata_message_id': True,
             },
         }
-        mirror.get_group_recent_context = lambda group_id, limit=120: {
-            'entries': [
-                {'role': 'user', 'user_id': '10001', 'text': '前一句', 'message_id': '555001'},
-                {'role': 'user', 'user_id': '10002', 'text': '别人的话', 'message_id': '555002'},
-                {'role': 'user', 'user_id': '10001', 'text': '最新一句', 'message_id': '555003'},
-            ],
-        }
+        mirror.get_group_recent_context = lambda group_id, limit=120: (_ for _ in ()).throw(AssertionError('quote routing must not look up latest message by user_id'))
         mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -409,10 +654,162 @@ def test_mirror_proactive_topic_quotes_metadata_user_latest_message_without_at()
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
     kwargs = calls['send'][0][2]
-    assert kwargs['context']['quote_message_id'] == '555003'
+    assert kwargs['context']['quote_message_id'] == '555002'
     assert kwargs['context']['observed_reply_delivery'] == 'napcat_quote_no_at'
     assert kwargs['mention_user_ids'] == []
     assert kwargs['mention_sender'] is False
+
+
+def test_mirror_normal_group_final_quotes_metadata_message_id_without_latest_lookup():
+    calls = {'send': []}
+    route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
+    output = {
+        'id': 'out-normal-quote',
+        'run_id': 'run-normal-quote',
+        'timestamp_ms': 220,
+        'text': '{"user_id":"10001","message_id":"555777","reply":"引用这条，不要追最后一条喵","safety":"ok","reason":"direct","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}',
+    }
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_recent = mirror.get_group_recent_context
+    old_apply = mirror.apply_affinity_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': [output]}
+        mirror.turn_for_run = lambda run_id: {
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+            'inbound_message_id': '999999',
+            'reply_delivery': {},
+        }
+        mirror.get_group_recent_context = lambda group_id, limit=120: (_ for _ in ()).throw(AssertionError('quote routing must not look up latest message by user_id'))
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: None
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.get_group_recent_context = old_recent
+        mirror.apply_affinity_delta = old_apply
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert delivered == 1
+    kwargs = calls['send'][0][2]
+    assert kwargs['context']['quote_message_id'] == '555777'
+    assert kwargs['context']['observed_reply_delivery'] == 'napcat_quote_no_at'
+    assert kwargs['context']['inbound_message_id'] == '999999'
+    assert kwargs['mention_user_ids'] == []
+    assert kwargs['mention_sender'] is False
+
+
+def test_mirror_suppresses_proactive_topic_interim_outputs():
+    calls = {'send': [], 'cursor': [], 'claims': []}
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess1',
+        'scene': 'group',
+        'group_id': '123',
+        'active_run_ids': ['run-topic'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+    }
+    outputs = [
+        {'id': 'out-topic-short', 'run_id': 'run-topic', 'timestamp_ms': 100, 'output_type': 'assistant_interim', 'text': 'tick 不该发这条短回复'},
+        {'id': 'out-topic-final', 'run_id': 'run-topic', 'timestamp_ms': 200, 'text': '{"user_id":"10001","reply":"NO_REPLY","safety":"ok","reason":"tick silent","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}'},
+    ]
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_apply = mirror.apply_affinity_delta
+    old_impression = mirror.apply_user_impression_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_claim_interim = mirror.claim_route_interim_delivery
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.turn_for_run = lambda run_id: {
+            'run_id': run_id,
+            'task_type': 'group_proactive_topic',
+            'speaker_user_id': '',
+            'reply_delivery': {'proactive_group_topic': True},
+        }
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        mirror.apply_user_impression_delta = lambda **kwargs: {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        mirror.claim_route_interim_delivery = lambda *args, **kwargs: calls['claims'].append(args) or True
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.apply_affinity_delta = old_apply
+        mirror.apply_user_impression_delta = old_impression
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.claim_route_interim_delivery = old_claim_interim
+    assert delivered == 0
+    assert calls['send'] == []
+    assert ('group:123', 'out-topic-short', 100) in calls['cursor']
+    assert ('group:123', 'out-topic-final', 200) in calls['cursor']
+    assert calls['claims'] == []
+
+
+def test_mirror_suppresses_final_only_image_interim_outputs():
+    calls = {'send': [], 'cursor': [], 'claims': []}
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess1',
+        'scene': 'group',
+        'group_id': '123',
+        'active_run_ids': ['run-image'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+    }
+    outputs = [
+        {'id': 'out-image-short', 'run_id': 'run-image', 'timestamp_ms': 100, 'output_type': 'assistant_interim', 'text': '我先看图喵'},
+        {'id': 'out-image-final', 'run_id': 'run-image', 'timestamp_ms': 200, 'text': '{"user_id":"10001","reply":"最终看图回复","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}'},
+    ]
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_apply = mirror.apply_affinity_delta
+    old_impression = mirror.apply_user_impression_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_claim_interim = mirror.claim_route_interim_delivery
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.turn_for_run = lambda run_id: {
+            'run_id': run_id,
+            'task_type': 'chat',
+            'speaker_user_id': '10001',
+            'reply_delivery': {'final_reply_only': True},
+        }
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        mirror.apply_user_impression_delta = lambda **kwargs: {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        mirror.claim_route_interim_delivery = lambda *args, **kwargs: calls['claims'].append(args) or True
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.apply_affinity_delta = old_apply
+        mirror.apply_user_impression_delta = old_impression
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.claim_route_interim_delivery = old_claim_interim
+    assert delivered == 1
+    assert [call[1] for call in calls['send']] == ['最终看图回复']
+    assert ('group:123', 'out-image-short', 100) in calls['cursor']
+    assert calls['claims'] == []
 
 
 def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
@@ -561,7 +958,7 @@ def test_mirror_does_not_guess_mention_when_json_user_id_missing():
     assert calls['send'][0][2]['mention_sender'] is False
 
 
-def test_mirror_does_not_filter_outputs_by_active_run_window():
+def test_mirror_passes_active_run_contexts_without_filtering_worker_outputs():
     calls = {'send': [], 'cursor': [], 'payloads': []}
     route = {
         'route_key': 'group:123',
@@ -596,8 +993,8 @@ def test_mirror_does_not_filter_outputs_by_active_run_window():
     assert delivered == 1
     assert len(calls['send']) == 1
     assert calls['cursor'] == [('group:123', 'out-old', 480)]
-    assert 'active_run_ids' not in calls['payloads'][0]
-    assert 'active_run_contexts' not in calls['payloads'][0]
+    assert calls['payloads'][0]['active_run_ids'] == ['run-new']
+    assert calls['payloads'][0]['active_run_contexts'][0]['run_id'] == 'run-new'
 
 
 def test_mirror_logs_delivery_mismatch_when_send_result_context_missing():
@@ -658,23 +1055,93 @@ def test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missin
     assert calls['apply'][0]['user_id'] == '10001'
     assert calls['apply'][0]['message_id'] == 'out2b'
     assert calls['send'][0][2]['context']['speaker_user_id'] == '10001'
-    assert calls['send'][0][2]['mention_user_ids'] == ['10001']
-    assert calls['send'][0][2]['mention_sender'] is True
+    assert calls['send'][0][2]['mention_user_ids'] == []
+    assert calls['send'][0][2]['mention_sender'] is False
+
+
+def test_mirror_suppresses_interim_outputs_after_two_per_run():
+    calls = {'send': [], 'cursor': [], 'claims': []}
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess1',
+        'scene': 'group',
+        'group_id': '123',
+        'active_run_ids': ['run-stream'],
+        'qqma_poll_until_ms': 9_999_999_999_999,
+    }
+    outputs = [
+        {'id': 'out-short-1', 'run_id': 'run-stream', 'timestamp_ms': 100, 'output_type': 'assistant_interim', 'text': '第一条短回复'},
+        {'id': 'out-short-2', 'run_id': 'run-stream', 'timestamp_ms': 150, 'output_type': 'assistant_interim', 'text': '第二条短回复'},
+        {'id': 'out-short-3', 'run_id': 'run-stream', 'timestamp_ms': 180, 'output_type': 'assistant_interim', 'text': '第三条不该发'},
+    ]
+    claim_counts = {}
+    old_active = mirror.active_routes
+    old_post = mirror._post_json
+    old_turn = mirror.turn_for_run
+    old_apply = mirror.apply_affinity_delta
+    old_impression = mirror.apply_user_impression_delta
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_complete = mirror.complete_route_runs
+    old_claim_interim = mirror.claim_route_interim_delivery
+    try:
+        mirror.active_routes = lambda: [route]
+        mirror._post_json = lambda *a, **k: {'outputs': outputs}
+        mirror.turn_for_run = lambda run_id: {'run_id': run_id, 'task_type': 'chat', 'speaker_user_id': '10001'}
+        mirror.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        mirror.apply_user_impression_delta = lambda **kwargs: {'updated': False}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
+        mirror.complete_route_runs = lambda route_key, run_ids: None
+
+        def fake_claim(route_key, run_id, output_id, **kwargs):
+            calls['claims'].append((route_key, run_id, output_id))
+            claim_counts[run_id] = claim_counts.get(run_id, 0) + 1
+            return claim_counts[run_id] <= 2
+
+        mirror.claim_route_interim_delivery = fake_claim
+        delivered = mirror.scan_once(worker_url='http://worker')
+    finally:
+        mirror.active_routes = old_active
+        mirror._post_json = old_post
+        mirror.turn_for_run = old_turn
+        mirror.apply_affinity_delta = old_apply
+        mirror.apply_user_impression_delta = old_impression
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.complete_route_runs = old_complete
+        mirror.claim_route_interim_delivery = old_claim_interim
+    assert delivered == 2
+    assert [call[1] for call in calls['send']] == ['第一条短回复', '第二条短回复']
+    assert ('group:123', 'out-short-3', 180) in calls['cursor']
+    assert calls['claims'] == [
+        ('group:123', 'run-stream', 'out-short-1'),
+        ('group:123', 'run-stream', 'out-short-2'),
+        ('group:123', 'run-stream', 'out-short-3'),
+    ]
 
 
 if __name__ == '__main__':
     test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery()
     test_mirror_appends_billing_note_from_turn_context_before_delivery()
+    test_mirror_delivers_assistant_interim_without_completing_run_or_billing_note()
+    test_mirror_suppresses_stale_interims_when_final_arrives_in_same_poll()
+    test_mirror_keeps_interim_when_same_batch_terminal_is_silent()
     test_mirror_mentions_original_speaker_for_direct_bot_mention_even_without_json_user_id()
     test_mirror_prefers_json_user_id_when_runless_output_matches_newer_turn()
     test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker()
     test_mirror_no_reply_still_applies_profile_metadata_without_delivery()
     test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fallback()
+    test_mirror_proactive_topic_quotes_metadata_message_id_without_at()
+    test_mirror_normal_group_final_quotes_metadata_message_id_without_latest_lookup()
+    test_mirror_suppresses_proactive_topic_interim_outputs()
+    test_mirror_suppresses_final_only_image_interim_outputs()
     test_mirror_sends_clean_reply_when_media_precedes_json_shell()
     test_group_media_send_failure_releases_delivery_signature()
     test_mirror_suppresses_internal_delivery_status_after_tool_reply()
     test_mirror_does_not_guess_mention_when_json_user_id_missing()
-    test_mirror_does_not_filter_outputs_by_active_run_window()
+    test_mirror_passes_active_run_contexts_without_filtering_worker_outputs()
     test_mirror_logs_delivery_mismatch_when_send_result_context_missing()
     test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missing()
+    test_mirror_suppresses_interim_outputs_after_two_per_run()
     print('OK: QQMA mirror affinity/user_id routing verified')

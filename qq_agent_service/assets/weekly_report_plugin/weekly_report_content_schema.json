@@ -1,0 +1,123 @@
+{
+  "schema_version": "weekly_report_content_v1",
+  "required_top_level_fields": [
+    "schema_version",
+    "week_id",
+    "title",
+    "summary",
+    "stats",
+    "subgroups",
+    "topics",
+    "member_portraits",
+    "high_energy_quotes",
+    "alyx_commentary",
+    "alyx_illustration",
+    "confidence",
+    "reason"
+  ],
+  "contract": {
+    "schema_version": "weekly_report_content_v1",
+    "week_id": "YYYY-Www",
+    "title": "2026年30周军团周报",
+    "summary": "一到两句本周总评",
+    "stats": [
+      {
+        "label": "消息数",
+        "value": "1234",
+        "tone": "blue|green|orange|yellow|purple",
+        "icon": "progress|topic|quote|portrait|fire"
+      },
+      {
+        "label": "活跃成员",
+        "value": "56",
+        "tone": "green",
+        "icon": "portrait"
+      },
+      {
+        "label": "关键词",
+        "value": "12",
+        "tone": "orange",
+        "icon": "topic"
+      },
+      {
+        "label": "名场面",
+        "value": "6",
+        "tone": "yellow",
+        "icon": "quote"
+      }
+    ],
+    "subgroups": [
+      {
+        "name": "HHC-A",
+        "progress": "7/10",
+        "completed_rewards": 7,
+        "total_rewards": 10,
+        "top_contributors": [
+          {
+            "rank": 1,
+            "name": "player",
+            "score": 123,
+            "reward": 3
+          }
+        ],
+        "note": "可选短评"
+      }
+    ],
+    "topics": [
+      {
+        "title": "热点标题",
+        "summary": "一句话总结",
+        "tags": [
+          "军团",
+          "版本"
+        ],
+        "heat": 0.0,
+        "evidence_dates": [
+          "YYYY-MM-DD"
+        ]
+      }
+    ],
+    "member_portraits": [
+      {
+        "user_id": "QQ号或空",
+        "name": "群友名",
+        "tags": [
+          "高活跃",
+          "整活"
+        ],
+        "summary": "自然的总结性画像文案；概括互动风格、群内位置、性格气质或本周状态。不要复读标签，不要写上周发言X条/主要参与X/Y，不摘录具体原话，不列聊天记录证据"
+      }
+    ],
+    "high_energy_quotes": [
+      {
+        "user_id": "QQ号或空",
+        "speaker": "群友名",
+        "text": "高能发言原文短摘",
+        "context": "可选上下文",
+        "date": "YYYY-MM-DD",
+        "tone": "left|right|alyx"
+      }
+    ],
+    "alyx_commentary": {
+      "title": "Alyx点评",
+      "text": "Alyx 的周报点评正文",
+      "mood": "playful|warm|sharp|serious"
+    },
+    "alyx_illustration": {
+      "required": true,
+      "fresh_each_report": true,
+      "prompt": "当期 Alyx 插图提示词，不包含真实群友隐私",
+      "placement": "hero|side|footer"
+    },
+    "confidence": 0.0,
+    "reason": "证据覆盖情况和缺口"
+  },
+  "renderer_rules": {
+    "arrays_are_dynamic": true,
+    "omit_empty_sections": true,
+    "text_must_be_wrapped_by_code": true,
+    "charts_must_be_drawn_by_code": true,
+    "final_canvas_height": "sum(measured_sections) + margins",
+    "image2_final_text_rendering": "forbidden"
+  }
+}

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 
-CANONICAL_ORDER_FLOW_DOC = "docs/qqma_recharge_order_flow_canonical.md"
-ORDER_FLOW_SOURCE_NAME = "QQMA 代充订单链路 Canonical"
+CANONICAL_ORDER_FLOW_DOC_RELATIVE = "docs/qqma_recharge_order_flow_canonical.md"
+CANONICAL_ORDER_FLOW_DOC = str(Path(__file__).resolve().parents[2] / "docs" / "qqma_recharge_order_flow_canonical.md")
+AUTONOMOUS_RECHARGE_FLOW_NAME = "完整自主代充流程"
+QQMA_INTERVENTION_RECHARGE_FLOW_NAME = "QQMA介入代充流程"
+AUTONOMOUS_RECHARGE_FLOW_SOURCE_NAME = "完整自主代充链路 Canonical"
+QQMA_INTERVENTION_RECHARGE_FLOW_SOURCE_NAME = "QQMA介入代充链路 Canonical"
 
 SHOP_CATEGORY_LABELS = (
     "当红爆款",
@@ -19,12 +24,12 @@ SHOP_CATEGORY_LABELS = (
 )
 
 SESSION_LAUNCH_POLICY = {
-    "entry": "After order confirmation or strict validation dispatch creation, QQA starts the autonomous login runner and submits exactly one QQMA runner-monitor session immediately.",
-    "first_tool": "QQMA monitors runner state from order start and must not use tools until runner_event/intervention_report explicitly reports needs_qqma_intervention.",
+    "entry": "After order confirmation or strict validation dispatch creation, QQA starts the autonomous login runner immediately and does not auto-submit a QQMA session.",
+    "first_tool": "QQMA session is not auto-created at order start; only explicit later intervention tooling may attach when runner evidence requires it.",
     "runner_role": "The autonomous runner starts the game, logs in, handles post-login popups, enters the shop, searches products with local OCR/vision, handles payment boundary, skip-click, logout, and terminal reports.",
     "obsolete_paths": [
+        "order-start QQMA runner-monitor session submitted in parallel with runner bootstrap",
         "runner pre-runs launch/login/shop bootstrap before handing off to QQMA",
-        "runner writes an intervention report and submits a second QQMA prompt",
         "one QQMA product-selection prompt per screenshot",
     ],
 }
@@ -35,28 +40,28 @@ SHOP_CATEGORY_CANDIDATE_POLICY = {
     "search_categories_field": "shop_category_candidates",
     "search_categories_legacy_inputs": ["ingame_shop_category_hint", "category"],
     "allowed_categories": list(SHOP_CATEGORY_LABELS),
-    "search_order": "Use two passes in pass-major order: pass 1 scans every shop_category_candidates entry in order with at most two downward scrolls each; pass 2 then returns to the first candidate and repeats the same ordered scan.",
-    "second_pass_reset": "Before each candidate category starts a new pass, click that left category rail item again to return to that category start.",
-    "exhausted": "Only after every candidate category is exhausted may runner report live_store_not_found or request QQMA/manual intervention.",
+    "search_order": "Use the ordered shop_category_candidates list. Once a category is entered, keep scrolling downward inside that same category until the current page shows another category title; only then may runner treat the current category visit as exhausted and move to the next ordered category.",
+    "category_exit_rule": "While the current page still shows the same category title and no other category title has appeared, keep scrolling downward and do not switch early to a fallback category or abort.",
+    "exhausted": "Only after every candidate category is exhausted under the same-category-until-other-category-title rule may runner report live_store_not_found or request QQMA/manual intervention.",
 }
 
 PRODUCT_SELECTION_POLICY = {
-    "owner": "runner local OCR/vision first; QQMA only for explicit intervention bottlenecks",
-    "applies_to": ["shop_page", "product_page", "push_product", "product_detail_page_variant_button"],
+    "owner": "runner local OCR/vision first; QQMA only for explicit manual intervention bottlenecks",
+    "applies_to": ["shop_page", "push_product", "product_detail_page_variant_button"],
     "runner_role": "derive and execute strong local OCR/visual candidates first; when blocked, capture current screenshot and execute validated QQMA supplied commands",
-    "required_agent_decision": ["screen_id", "product_name_or_variant_label", "relative_point"],
+    "required_agent_decision": ["page_type", "product_name_or_variant_label", "relative_point"],
     "same_title_priority": "When multiple visible cards share the same target title/keywords, select the card with the matching USD price; tool guards reject selecting a no-USD/non-USD same-title card while a same-title USD card is visible.",
-    "single_session_contract": "QQMA stays inside one runner-monitor session from order start, but runner owns the normal purchase flow. QQMA uses the full intervention tool contract only when runner explicitly reports needs_qqma_intervention.",
+    "single_session_contract": "Runner owns the normal purchase flow from order start. QQMA is not auto-attached; any later QQMA intervention must use the same runner artifact contract only after explicit evidence review.",
     "post_click_verification": "runner/QQMA must re-observe detail or Steam page and verify target product plus USD before any purchase action",
     "obsolete_path": "per-screenshot QQMA product selection as the default purchase driver, and product selection split into repeated QQMA prompt submissions",
 }
 
 RUNNER_LOCAL_FIRST_MACRO_POLICY = {
     "owner": "runner local screen recognition and visual anchors",
-    "applies_to": ["login_page", "news_popup", "task_popup", "lobby_page", "profile_page", "payment_page", "logout_return"],
+    "applies_to": "login_page, news_popup, task_popup, lobby_page, profile_page, payment_page, logout_return",
     "lobby_profile_continue_to_shop": "runner must ignore QQMA free coordinates and use the top-right green shop cart visual anchor",
     "shop_category_navigation": "runner uses the left category rail anchor for target_category; QQMA may provide target_category intent, not arbitrary coordinates",
-    "qqma_role": "QQMA monitors from order start and only uses tools when the runner reports a bottleneck/intervention",
+    "qqma_role": "QQMA is outside the default order-start path and only uses tools when an explicit later intervention is requested against runner artifacts",
 }
 
 STEP_SCREEN_CANDIDATE_POLICY = {
@@ -65,18 +70,35 @@ STEP_SCREEN_CANDIDATE_POLICY = {
     "loading_not_shop_candidate": "loading_page is a transition step, not a candidate for the shop_page decision.",
     "steps": {
         "post_login_loading_check": ["loading_page"],
-        "post_login_popup_check": ["news_popup", "task_popup", "product_popup"],
-        "post_login_garage_check": ["lobby_page", "profile_page"],
+        "post_login_popup_check": ["news_popup", "task_popup"],
+        "post_login_garage_check": ["lobby_page", "profile_page", "product_popup"],
         "open_shop_loading_check": ["loading_page"],
         "open_shop_result_check": ["shop_page"],
         "shop_category_check": ["shop_page"],
-        "shop_product_selection_check": ["shop_page"],
+        "shop_product_selection_check": ["shop_page", "push_product_page", "product_detail_page"],
         "payment_page_check": ["payment_page"],
-        "logout_return_check": ["product_detail_page", "shop_page", "profile_page", "lobby_page", "login_page"],
+        "logout_return_check": ["product_detail_page", "push_product_page", "shop_page", "profile_page", "lobby_page", "login_page"],
     },
 }
 
 SCREEN_MACROS: dict[str, list[str]] = {
+    "login_page": ["coordinate_click"],
+    "loading_page": ["waiting"],
+    "news_popup": ["close_page", "coordinate_click"],
+    "task_popup": ["close_page", "coordinate_click"],
+    "product_popup": ["close_page", "coordinate_click"],
+    "lobby_page": ["coordinate_click"],
+    "profile_page": ["coordinate_click"],
+    "shop_page": ["select_product"],
+    "push_product_page": ["coordinate_click"],
+    "product_detail_page": ["select_product_variant"],
+    "payment_page": ["coordinate_click", "logout_account"],
+    "human_verification_page": ["abort_with_report"],
+}
+
+UNKNOWN_SCREEN_TOOLS = ["abort_with_report"]
+
+AUTONOMOUS_SCREEN_MACROS: dict[str, list[str]] = {
     "login_page": ["advance_runner"],
     "loading_page": ["advance_runner"],
     "news_popup": ["advance_runner"],
@@ -85,13 +107,11 @@ SCREEN_MACROS: dict[str, list[str]] = {
     "lobby_page": ["advance_runner"],
     "profile_page": ["advance_runner"],
     "shop_page": ["select_product", "advance_runner"],
-    "product_page": ["select_product", "advance_runner"],
+    "push_product_page": ["advance_runner"],
     "product_detail_page": ["select_product_variant", "advance_runner"],
     "payment_page": ["advance_runner"],
     "human_verification_page": ["advance_runner"],
 }
-
-UNKNOWN_SCREEN_TOOLS = ["advance_runner"]
 
 SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
     "login_page": {
@@ -119,9 +139,9 @@ SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
         "safe_tools": SCREEN_MACROS["task_popup"],
     },
     "product_popup": {
-        "primary": ["offer popup card", "product title", "buy/open action button"],
-        "ocr": ["限时优惠", "特惠", "礼包详情", "立即购买"],
-        "exclude": ["Steam checkout toolbar"],
+        "primary": ["promo/detail modal over garage", "product hero card", "close button but no next switch button"],
+        "ocr": ["礼包", "优惠", "商品", "立即购买", "限时"],
+        "exclude": ["left shop category rail", "Steam checkout toolbar", "next switch button/pager dots"],
         "safe_tools": SCREEN_MACROS["product_popup"],
     },
     "lobby_page": {
@@ -142,15 +162,15 @@ SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
         "exclude": ["Steam checkout toolbar", "login credential fields"],
         "safe_tools": SCREEN_MACROS["shop_page"],
     },
-    "product_page": {
-        "primary": ["shop product listing", "product card title", "USD price action area"],
-        "ocr": ["购买", "商品", "价格", "USD", "US$", "$"],
-        "exclude": ["gold-only purchase page without USD", "Steam checkout toolbar"],
-        "safe_tools": SCREEN_MACROS["product_page"],
+    "push_product_page": {
+        "primary": ["push promo detail page", "next switch button or pager dots", "green buy button or xN price/spec buttons"],
+        "ocr": ["下一个", "礼包", "商品", "购买", "USD", "US$", "$"],
+        "exclude": ["left shop category rail", "Steam checkout toolbar", "plain garage-only battle layout"],
+        "safe_tools": SCREEN_MACROS["push_product_page"],
     },
     "product_detail_page": {
-        "primary": ["dark product detail panel", "target title/quantity", "green buy button or xN price/spec buttons"],
-        "ocr": ["可能包含", "保底奖励", "每个", "集装箱", "x1", "x5", "x10", "x20"],
+        "primary": ["dark product detail panel", "target title/quantity", "green buy button or xN price/spec buttons", "USD price action area"],
+        "ocr": ["可能包含", "保底奖励", "每个", "集装箱", "x1", "x5", "x10", "x20", "购买", "商品", "价格", "USD", "US$", "$"],
         "exclude": ["Steam checkout toolbar", "login credential fields"],
         "safe_tools": SCREEN_MACROS["product_detail_page"],
     },
@@ -170,7 +190,7 @@ SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
         "primary": ["training-room frame", "green training-room action button", "top-left back button"],
         "ocr": ["训练房", "训练室", "training room", "队伍 A", "队伍 B", "随机地图", "战斗类型", "邀请至房间"],
         "exclude": ["shop category rail", "Steam checkout toolbar"],
-        "safe_tools": ["advance_runner"],
+        "safe_tools": ["abort_with_report"],
     },
 }
 
@@ -191,11 +211,23 @@ PAYMENT_PAGE_POLICY = {
     "verification_order_rule": "skip_click_execution records verified boundary and never clicks final Steam authorize/purchase",
 }
 
+QQMA_MAIN_CONTROL_PAYMENT_PAGE_POLICY = {
+    "runner_reveal_owner": "runner performs only the bounded post-buy 2s plus small downward reveal and returns the fresh Steam screenshot",
+    "required_visual_signals": [
+        "target_product_name_matches_order",
+        "usd_price_matches_order",
+        "final_authorize_button_visible",
+    ],
+    "before_authorize_button_visible": ["advance_runner"],
+    "after_authorize_button_visible": ["coordinate_click", "logout_account"],
+    "verification_order_rule": "QQMA reads the returned Steam screenshot directly, verifies product name plus USD price plus authorize button, then issues coordinate_click with target_type=authorize_button",
+}
+
 QQMA_TOOL_STATE_MACHINE_POLICY = {
     "owner": "qqma_recharge_tool hard gate",
     "visible_tools": "QQMA-visible tools are the full bottleneck intervention contract; QQMA may use them only after runner reports needs_qqma_intervention.",
     "state_aware_suggestions": "Normal shop/category/scroll/detail/payment/logout actions are generated by the local runner; QQMA follows recommended_actions only inside intervention reports.",
-    "scroll_limit": "Within one candidate category visit, runner local scan performs at most two scroll_store actions before switching category or terminating product_not_found.",
+    "scroll_limit": "Within one candidate category visit, runner/QQMA continue scroll_store with no fixed count limit; the visit ends only after the current page shows another category title.",
     "duplicate_select_product": "Duplicate manual select_product remains rejected by the tool layer when QQMA intervenes.",
     "duplicate_select_product_variant": "Duplicate manual select_product_variant remains rejected by the tool layer when QQMA intervenes.",
     "skip_click_exit": "After skip_click_execution confirm_payment is recorded, runner-owned logout continues until verified logout.",
@@ -220,15 +252,15 @@ ORDER_FLOW_STEPS: tuple[dict[str, Any], ...] = (
     {
         "id": "push_product",
         "owner": "QQMA image recognition + runner execution",
-        "entry": "QQMA identifies the target pushed product from the screenshot; runner executes the supplied point",
-        "miss": "click next pushed item and re-check target",
+        "entry": "Before the first confirmed shop_page, QQMA must distinguish product_popup vs push_product_page. product_popup is a promo/detail popup without a next switch; push_product_page appears only after entering the push area and must show the next switch/pager feature.",
+        "miss": "product_popup without target: exit/branch away from the popup context; push_product_page without target: click next pushed item and re-check target",
     },
     {
         "id": "normal_shop",
         "owner": "runner category navigation + QQMA image product selection",
         "entry": "open shop, search ordered shop_category_candidates, then QQMA selects the visible target product card from the screenshot",
         "policy": SHOP_CATEGORY_CANDIDATE_POLICY,
-        "miss": "after every candidate category completes two passes with at most two downward scrolls per pass, abort with report for manual intervention",
+        "miss": "after every candidate category is exhausted only when another category title becomes visible and still no target match is found, abort with report for manual intervention",
     },
     {
         "id": "detail_or_confirm",
@@ -256,13 +288,9 @@ ORDER_FLOW_STEPS: tuple[dict[str, Any], ...] = (
 )
 
 
-def build_runner_local_first_flow() -> dict[str, Any]:
+def _base_recharge_flow() -> dict[str, Any]:
     return {
-        "source": ORDER_FLOW_SOURCE_NAME,
-        "canonical_doc": CANONICAL_ORDER_FLOW_DOC,
-        "session_launch_policy": deepcopy(SESSION_LAUNCH_POLICY),
-        "owner": "runner local OCR/vision purchase flow + QQMA bottleneck intervention",
-        "qqma_boundary": "One QQMA session monitors the order from start. Runner owns normal OCR/vision purchase flow and terminal reporting; QQMA uses the full intervention tool contract only when runner reports needs_qqma_intervention.",
+        "canonical_doc": CANONICAL_ORDER_FLOW_DOC_RELATIVE,
         "product_selection_policy": deepcopy(PRODUCT_SELECTION_POLICY),
         "runner_local_first_macro_policy": deepcopy(RUNNER_LOCAL_FIRST_MACRO_POLICY),
         "step_screen_candidate_policy": deepcopy(STEP_SCREEN_CANDIDATE_POLICY),
@@ -271,9 +299,65 @@ def build_runner_local_first_flow() -> dict[str, Any]:
         "screen_macros": deepcopy(SCREEN_MACROS),
         "screen_visual_anchors": deepcopy(SCREEN_VISUAL_ANCHORS),
         "unknown_screen_tools": list(UNKNOWN_SCREEN_TOOLS),
-        "post_action_rule": "After a screen macro/action, reuse post_action_capture/current_screen_summary when present; call advance_runner when no fresh capture is returned or the screenshot is stale.",
+        "post_action_rule": "After a screen macro/action, reuse post_action_capture/current_screen_summary when present; use waiting only on loading_page when a bounded 5-second wait is actually needed.",
         "detail_next_previous_policy": deepcopy(DETAIL_NEXT_PREVIOUS_POLICY),
-    "payment_page_policy": deepcopy(PAYMENT_PAGE_POLICY),
-    "qqma_tool_state_machine_policy": deepcopy(QQMA_TOOL_STATE_MACHINE_POLICY),
-    "order_flow_steps": deepcopy(ORDER_FLOW_STEPS),
+        "payment_page_policy": deepcopy(PAYMENT_PAGE_POLICY),
+        "qqma_tool_state_machine_policy": deepcopy(QQMA_TOOL_STATE_MACHINE_POLICY),
+        "order_flow_steps": deepcopy(ORDER_FLOW_STEPS),
     }
+
+
+def build_autonomous_full_recharge_flow() -> dict[str, Any]:
+    flow = _base_recharge_flow()
+    flow.update(
+        {
+            "flow_name": AUTONOMOUS_RECHARGE_FLOW_NAME,
+            "source": AUTONOMOUS_RECHARGE_FLOW_SOURCE_NAME,
+            "session_launch_policy": deepcopy(SESSION_LAUNCH_POLICY),
+            "owner": "runner local OCR/vision full recharge flow",
+            "qqma_boundary": "QQMA is not auto-attached at order start. Runner owns the normal purchase chain end-to-end and only later explicit intervention may attach to runner artifacts.",
+            "screen_macros": deepcopy(AUTONOMOUS_SCREEN_MACROS),
+            "unknown_screen_tools": ["advance_runner"],
+        }
+    )
+    return flow
+
+
+def build_qqma_intervention_recharge_flow() -> dict[str, Any]:
+    flow = _base_recharge_flow()
+    session_launch_policy = deepcopy(SESSION_LAUNCH_POLICY)
+    qqma_tool_policy = deepcopy(QQMA_TOOL_STATE_MACHINE_POLICY)
+    order_flow_steps = deepcopy(ORDER_FLOW_STEPS)
+    for step in order_flow_steps:
+        if str(step.get("id") or "") == "steam_authorization":
+            step["owner"] = "runner_reveal_then_qqma_visual_authorization"
+            step["entry"] = "runner performs the bounded post-buy reveal, then QQMA reads the returned Steam screenshot and decides the final authorize-button coordinate click"
+            step["policy"] = QQMA_MAIN_CONTROL_PAYMENT_PAGE_POLICY
+    session_launch_policy.update(
+        {
+            "entry": "After order confirmation or strict validation dispatch creation, QQA starts the runner and also submits one QQMA single-session main-control task for the same order.",
+            "first_tool": "QQMA receives the initial current screenshot from the dispatch entry and must read that screenshot with the image tool before choosing the next recharge tool.",
+            "runner_role": "Runner is the raw-screenshot observer, guarded tool executor, and terminal recorder; QQMA is the main controller that directly reads the current screenshot and chooses the next tool inside the same session.",
+        }
+    )
+    qqma_tool_policy.update(
+        {
+            "owner": "QQMA main-control tool loop with runner raw screenshot observation",
+            "visible_tools": "QQMA uses the same guarded recharge tools inside one session and must choose actions from the fresh screenshot/current page returned by each bounded tool result.",
+            "state_aware_suggestions": "waiting is only legal on loading_page; all other page decisions must come from the current screenshot and use explicit bounded tools.",
+        }
+    )
+    flow.update(
+        {
+            "flow_name": QQMA_INTERVENTION_RECHARGE_FLOW_NAME,
+            "source": QQMA_INTERVENTION_RECHARGE_FLOW_SOURCE_NAME,
+            "session_launch_policy": session_launch_policy,
+            "payment_page_policy": deepcopy(QQMA_MAIN_CONTROL_PAYMENT_PAGE_POLICY),
+            "qqma_tool_state_machine_policy": qqma_tool_policy,
+            "order_flow_steps": order_flow_steps,
+            "owner": "QQMA main-control flow with runner fresh screenshot observation and guarded tool execution",
+            "qqma_boundary": "One QQMA session is attached from order start and remains the main controller. QQMA directly reads the current screenshot returned by the latest tool result and chooses the next bounded tool, while runner executes the bounded actions and terminal bookkeeping.",
+            "unknown_screen_tools": ["advance_runner"],
+        }
+    )
+    return flow

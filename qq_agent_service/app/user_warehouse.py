@@ -56,7 +56,7 @@ FARM_ITEM_DESCRIPTIONS: dict[str, str] = {
 ITEM_CATALOG: dict[str, dict[str, str]] = {
     'niuniu:viagra': {'name': '伟哥', 'category': '牛牛决斗', 'desc': '下次决斗临场长度提升'},
     'niuniu:guard': {'name': '护裆', 'category': '牛牛决斗'},
-    'niuniu:reflect': {'name': '反弹卡', 'category': '牛牛决斗'},
+    'niuniu:reflect': {'name': '反转卡', 'category': '牛牛决斗'},
     'niuniu:lock': {'name': '锁长卡', 'category': '牛牛决斗'},
     'niuniu:steal': {'name': '偷牛卡', 'category': '牛牛决斗'},
     'arsenal:title_card_7d': {'name': '定制头衔卡(7天)', 'category': '铁血军火库'},

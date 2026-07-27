@@ -244,6 +244,11 @@ def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | s
         if remaining == active_ids:
             return
         route['active_run_ids'] = remaining
+        interim_by_run = route.get('qqma_interim_delivery_by_run') if isinstance(route.get('qqma_interim_delivery_by_run'), dict) else {}
+        if interim_by_run:
+            for rid in done:
+                interim_by_run.pop(rid, None)
+            route['qqma_interim_delivery_by_run'] = interim_by_run
         if not remaining:
             route['qqma_typing_until_ms'] = 0
             route['qqma_poll_state'] = 'observing' if int(route.get('qqma_poll_until_ms') or 0) > int(time.time() * 1000) else 'idle'
@@ -251,6 +256,38 @@ def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | s
         route['updated_at'] = now_iso()
         data[key] = route
         _write_json(ROUTES_PATH, data)
+
+
+def claim_route_interim_delivery(route_key: str, run_id: str, output_id: str, *, max_count: int = 2) -> bool:
+    key = str(route_key or '').strip()
+    rid = str(run_id or '').strip()
+    oid = str(output_id or '').strip()
+    if not key or not rid or not oid:
+        return False
+    limit = max(0, int(max_count or 0))
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return False
+        by_run = route.get('qqma_interim_delivery_by_run') if isinstance(route.get('qqma_interim_delivery_by_run'), dict) else {}
+        entry = by_run.get(rid) if isinstance(by_run.get(rid), dict) else {}
+        output_ids = [str(x).strip() for x in (entry.get('output_ids') if isinstance(entry.get('output_ids'), list) else []) if str(x).strip()]
+        if oid in output_ids:
+            return True
+        if len(output_ids) >= limit:
+            return False
+        output_ids.append(oid)
+        by_run[rid] = {
+            'count': len(output_ids),
+            'output_ids': output_ids[-limit:] if limit else [],
+            'updated_at': now_iso(),
+        }
+        route['qqma_interim_delivery_by_run'] = by_run
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+        return True
 
 
 def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS) -> dict[str, Any]:

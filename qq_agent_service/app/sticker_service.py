@@ -13,7 +13,8 @@ from qq_agent_service.app.audit_logger import audit, preview_text
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STICKER_ROOT = (SERVICE_ROOT / 'assets' / 'stickers').resolve()
 MANIFEST_PATH = STICKER_ROOT / 'manifest.json'
-TOKEN_RE = re.compile(r'(\[\[\s*sticker\s*:\s*([A-Za-z0-9_-]{1,64})\s*\]\]|\[\s*STICKER\s*:\s*([A-Za-z0-9_-]{1,64})\s*\])', re.I)
+STICKER_TOKEN_ID_PATTERN = r'[A-Za-z0-9_\-\u4e00-\u9fff]{1,64}'
+TOKEN_RE = re.compile(rf'(\[\[\s*sticker\s*:\s*({STICKER_TOKEN_ID_PATTERN})\s*\]\]|\[\s*STICKER\s*:\s*({STICKER_TOKEN_ID_PATTERN})\s*\])', re.I)
 ALLOWED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}
 RECENT_STICKER_TTL_SECONDS = 20 * 60
 RECENT_STICKER_MAX = 8
@@ -34,6 +35,7 @@ LEGACY_STICKER_ALIASES = {
     'cat_turn_warning': 'cat_turn_transform_ominous',
     'group_meme_blue_catgirl_shy_thinking': 'cat_meme_blue_catgirl_shy_thinking',
     'group_meme_catgirl_pink_punch': 'cat_meme_catgirl_pink_punch',
+    '认真点头': 'cat_meme_thanks',
 }
 AFFINITY_LEVEL_ORDER = {
     'hostile': 0,

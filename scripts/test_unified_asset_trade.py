@@ -64,10 +64,10 @@ def main() -> None:
             lock_alias_reply = str(lock_alias.get('reply') or '')
             assert '购买成功：锁长卡×1' in lock_alias_reply
             assert '【牛牛决斗】' in lock_alias_reply
-            no_icon = non_at_group_commands.route('购买 反弹卡', ctx)
+            no_icon = non_at_group_commands.route('购买 反转卡', ctx)
             assert isinstance(no_icon, dict) and no_icon.get('handled')
             no_icon_reply = str(no_icon.get('reply') or '')
-            assert '购买成功：反弹卡×1' in no_icon_reply
+            assert '购买成功：反转卡×1' in no_icon_reply
             assert 'MEDIA:' not in no_icon_reply
 
             viagra = non_at_group_commands.route('购买 伟哥', ctx)

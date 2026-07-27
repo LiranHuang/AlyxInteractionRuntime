@@ -33,7 +33,7 @@ MAX_DISCOUNT_MERIT = int(MAX_DISCOUNT_CNY * MERIT_PER_CNY)
 MIN_PAYABLE_CNY = 0.01
 MERIT_RECHARGE_PER_CNY = 10
 DEFAULT_RECHARGE_SERVER = 'asia'
-RECHARGE_MINUTES_PER_ORDER = 15
+RECHARGE_MINUTES_PER_ORDER = 10
 FIRST_ORDER_DISCOUNT_STRATEGY = 'first_order_10_percent'
 MERIT_DISCOUNT_STRATEGY = 'merit_discount'
 FIRST_ORDER_DISCOUNT_RATE = 0.9
@@ -41,6 +41,23 @@ FIRST_ORDER_DISCOUNT_MAX_USD = 20.0
 FIRST_ORDER_DISCOUNT_CAMPAIGN_START = '2026-06-28T00:00:00+08:00'
 FIRST_ORDER_DISCOUNT_CAMPAIGN_END = '2026-07-06T00:00:00+08:00'
 USER_SCOPED_PURCHASE_LIMITS_ENABLED = False
+MENU_SESSION_TTL_HOURS = 12
+MENU_SESSION_EXPIRING_STEPS = {
+    'arsenal_menu',
+    'product',
+    'shop_front',
+    'shop_front_series',
+    'discount',
+    'custom_discount',
+    'merit_recharge',
+    'custom_merit_recharge',
+    'payment',
+    'collect_server',
+    'collect_credentials',
+    'legion_gift_code',
+    'creed_menu',
+    'merit_qa_menu',
+}
 
 OPEN_STATUSES = {
     'pending_pay',
@@ -54,6 +71,10 @@ OPEN_STATUSES = {
 }
 QQMA_RECHARGE_ACTIVE_STATUS = 'processing'
 QQMA_RECHARGE_QUEUE_STATUS = 'paid_confirmed'
+QQMA_RECHARGE_WAITING_STATUSES = {
+    QQMA_RECHARGE_QUEUE_STATUS,
+    QQMA_RECHARGE_ACTIVE_STATUS,
+}
 
 INGAME_SHOP_RAIL_CATEGORIES = {
     'hot',
@@ -292,12 +313,7 @@ def _user_has_completed_product_order_in_first_order_campaign_unlocked(data: dic
 
 
 def first_order_discount_available(user_id: str) -> bool:
-    uid = str(user_id or '').strip()
-    if not uid:
-        return False
-    with ArsenalLock():
-        data = _read_json(ORDERS_PATH, _empty_orders())
-        return not _user_has_completed_product_order_in_first_order_campaign_unlocked(data, uid)
+    return False
 
 
 def _product_purchase_limit(product: dict[str, Any]) -> int | None:
@@ -365,7 +381,18 @@ def load_orders() -> dict[str, Any]:
 def load_sessions() -> dict[str, Any]:
     with ArsenalLock():
         data = _read_json(SESSIONS_PATH, _empty_sessions())
-        data.setdefault('sessions', {})
+        sessions = data.setdefault('sessions', {})
+        now = datetime.now(timezone.utc)
+        expired = [
+            str(uid)
+            for uid, row in sessions.items()
+            if isinstance(row, dict) and session_is_expired(row, now=now)
+        ]
+        for uid in expired:
+            sessions.pop(uid, None)
+        if expired:
+            data['last_expired_cleanup_at'] = beijing_iso()
+            data['last_expired_cleanup_count'] = len(expired)
         _write_json(SESSIONS_PATH, data)
         return json.loads(json.dumps(data, ensure_ascii=False))
 
@@ -512,29 +539,21 @@ def recharge_queue_estimate(order: dict[str, Any] | str | None = None) -> dict[s
     current_id = str(current_order.get('order_id') or '').strip()
     current_created = _parse_order_time(current_order.get('created_at'))
 
-    queued_users: set[str] = set()
-    current_user_id = str(current_order.get('user_id') or '').strip() or current_id
-    if current_user_id:
-        queued_users.add(current_user_id)
-    queued_order_count = 0
+    ahead_order_count = 0
     for row in rows:
         if str(row.get('order_id') or '') == current_id:
             continue
-        if str(row.get('status') or '') not in OPEN_STATUSES:
+        if str(row.get('status') or '') not in QQMA_RECHARGE_WAITING_STATUSES:
             continue
         row_created = _parse_order_time(row.get('created_at'))
         if current_created and row_created and row_created > current_created:
             continue
-        queued_order_count += 1
-        uid = str(row.get('user_id') or '').strip() or str(row.get('order_id') or '').strip()
-        if uid:
-            queued_users.add(uid)
+        ahead_order_count += 1
 
-    queue_user_count = len(queued_users)
-    estimated_order_count = queue_user_count
+    estimated_order_count = ahead_order_count + 1
     return {
-        'queue_user_count': queue_user_count,
-        'queue_order_count': queued_order_count,
+        'queue_user_count': ahead_order_count,
+        'queue_order_count': ahead_order_count,
         'minutes_per_order': RECHARGE_MINUTES_PER_ORDER,
         'estimated_order_count': estimated_order_count,
         'estimated_minutes': estimated_order_count * RECHARGE_MINUTES_PER_ORDER,
@@ -549,7 +568,7 @@ def set_session(user_id: str, session: dict[str, Any] | None) -> None:
         data = _read_json(SESSIONS_PATH, _empty_sessions())
         sessions = data.setdefault('sessions', {})
         if session:
-            sessions[uid] = dict(session)
+            sessions[uid] = _prepare_session_for_write(session)
         else:
             sessions.pop(uid, None)
         _write_json(SESSIONS_PATH, data)
@@ -557,8 +576,49 @@ def set_session(user_id: str, session: dict[str, Any] | None) -> None:
 
 def get_session(user_id: str) -> dict[str, Any] | None:
     uid = str(user_id or '').strip()
-    row = (load_sessions().get('sessions') or {}).get(uid)
+    data = load_sessions()
+    row = (data.get('sessions') or {}).get(uid)
     return dict(row) if isinstance(row, dict) else None
+
+
+def _parse_session_time(value: Any) -> datetime | None:
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def session_is_expired(session: dict[str, Any] | None, *, now: datetime | None = None) -> bool:
+    if not isinstance(session, dict):
+        return False
+    step = str(session.get('step') or '').strip()
+    if step not in MENU_SESSION_EXPIRING_STEPS:
+        return False
+    expires_at = _parse_session_time(session.get('expires_at'))
+    if not expires_at:
+        return False
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return expires_at <= current.astimezone(timezone.utc)
+
+
+def _prepare_session_for_write(session: dict[str, Any]) -> dict[str, Any]:
+    payload = dict(session)
+    step = str(payload.get('step') or '').strip()
+    now = datetime.now(timezone.utc)
+    payload['updated_at'] = beijing_iso()
+    if step in MENU_SESSION_EXPIRING_STEPS:
+        payload['expires_at'] = (now + timedelta(hours=MENU_SESSION_TTL_HOURS)).isoformat(timespec='seconds')
+    else:
+        payload.pop('expires_at', None)
+    return payload
 
 
 def create_order(
@@ -578,12 +638,7 @@ def create_order(
     wallet = get_wallet(uid)
     strategy = str(pricing_strategy or MERIT_DISCOUNT_STRATEGY).strip()
     if strategy == FIRST_ORDER_DISCOUNT_STRATEGY:
-        if int(merit_used or 0) != 0:
-            raise ArsenalOrderError('first order discount cannot combine with merit')
-        if not product_first_order_discount_eligible(product):
-            raise ArsenalOrderError('first order discount only supports products under 20 USD')
-        pricing = calculate_first_order_discount(float(product.get('base_price_cny') or 0))
-        priced_merit = 0
+        raise ArsenalOrderError('first order discount campaign cancelled')
     elif strategy == MERIT_DISCOUNT_STRATEGY:
         pricing = calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0), int(merit_used or 0))
         priced_merit = int(pricing['merit_used'])
@@ -827,11 +882,32 @@ def _ingame_shop_category_hint(product: dict[str, Any]) -> str:
     return ''
 
 
+def _recorded_ingame_category(product: dict[str, Any]) -> str:
+    explicit = _ingame_shop_category_hint(product)
+    if explicit:
+        return explicit
+    return str(product.get('category') or '').strip()
+
+
+def qqma_recharge_product_dispatch_blocker(order: dict[str, Any]) -> str:
+    if str(order.get('order_type') or '') == 'merit_recharge':
+        return 'merit recharge orders do not dispatch to QQMA recharge'
+    product = arsenal_catalog.get_product(str(order.get('sku') or '')) or {}
+    if not product or not arsenal_catalog.product_is_available(product):
+        return 'product unavailable'
+    try:
+        _fmt_usd(product.get('usd_price'))
+    except ArsenalOrderError as exc:
+        return str(exc)
+    return ''
+
+
 def build_qqma_recharge_dispatch(
     order: dict[str, Any],
     operator_user_id: str,
     *,
     skip_final_authorization_click: bool = False,
+    flow_mode: str = 'autonomous_full_recharge_flow',
 ) -> dict[str, Any]:
     if str(order.get('order_type') or '') == 'merit_recharge':
         raise ArsenalOrderError('merit recharge orders do not dispatch to QQMA recharge')
@@ -851,8 +927,9 @@ def build_qqma_recharge_dispatch(
     if not product or not arsenal_catalog.product_is_available(product):
         raise ArsenalOrderError('product unavailable')
     usd_price = _fmt_usd(product.get('usd_price'))
-    product_category = str(product.get('category') or '').strip()
     ingame_shop_category_hint = _ingame_shop_category_hint(product)
+    product_category = _recorded_ingame_category(product)
+    product_family = arsenal_catalog.product_family_info(product)
     store_entry_hint = 'gold_balance_plus' if product_category == 'gold' else 'top_right_shop_cart'
     if ingame_shop_category_hint == 'push':
         store_entry_hint = 'garage_right_promo_panel'
@@ -878,6 +955,7 @@ def build_qqma_recharge_dispatch(
         'target_product_name': str(order.get('item_name') or ''),
         'product_category': product_category,
         'ingame_shop_category_hint': ingame_shop_category_hint,
+        'product_family': product_family,
         'store_entry_hint': store_entry_hint,
         'expected_usd_price': usd_price,
         'max_usd_price': usd_price,
@@ -904,8 +982,11 @@ def build_qqma_recharge_dispatch(
         'recharge_controller': {
             'owner': 'QQMA recharge skill',
             'runner_role': 'tool_host',
-            'flow': 'QQA confirms order and submits task; QQMA chooses each recharge tool command; runner executes only validated qqma_runner_command_v1 actions.',
+            'default_flow_line': '完整自主代充流程',
+            'parallel_flow_lines': ['完整自主代充流程', 'QQMA介入代充流程'],
+            'flow': 'QQA confirms order and creates one dispatch contract that can launch either the default autonomous full recharge flow or the parallel QQMA intervention recharge flow.',
         },
+        'recharge_flow_mode': str(flow_mode or 'autonomous_full_recharge_flow'),
         'qqma_runner_control': qqma_recharge_runner.build_runner_control_contract(task_id, source_order_id),
     }
 
@@ -915,22 +996,42 @@ def _dispatch_skip_click_enabled(dispatch: dict[str, Any]) -> bool:
     return bool(final_execution.get('skip_click_execution') or dispatch.get('skip_click_execution'))
 
 
+def _is_validation_recharge_order(order: dict[str, Any]) -> bool:
+    order_id = str(order.get('order_id') or '').strip().upper()
+    if order_id.startswith('ARMVAL'):
+        return True
+    credential_resolution = order.get('credential_resolution') if isinstance(order.get('credential_resolution'), dict) else {}
+    if str(credential_resolution.get('owner') or '').strip() == 'validation_runtime_encrypted':
+        return True
+    wotb_account = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
+    if str(wotb_account.get('credential_owner') or '').strip() == 'validation_runtime_encrypted':
+        return True
+    return False
+
+
 def create_qqma_recharge_dispatch(
     order_id: str,
     operator_user_id: str,
     *,
     skip_final_authorization_click: bool = False,
+    flow_mode: str = 'autonomous_full_recharge_flow',
 ) -> dict[str, Any]:
     order = get_order(order_id)
     if not order:
         raise ArsenalOrderError('order not found')
+    effective_skip_final_authorization_click = _is_validation_recharge_order(order)
     existing = _existing_qqma_recharge_dispatch(str(order_id or ''))
-    if existing and _dispatch_skip_click_enabled(existing) == bool(skip_final_authorization_click):
+    if (
+        existing
+        and _dispatch_skip_click_enabled(existing) == bool(effective_skip_final_authorization_click)
+        and str(existing.get('recharge_flow_mode') or 'autonomous_full_recharge_flow') == str(flow_mode or 'autonomous_full_recharge_flow')
+    ):
         return existing
     dispatch = build_qqma_recharge_dispatch(
         order,
         operator_user_id,
-        skip_final_authorization_click=skip_final_authorization_click,
+        skip_final_authorization_click=effective_skip_final_authorization_click,
+        flow_mode=flow_mode,
     )
     envelope = {
         'event_type': 'qqma_recharge_dispatch_ready',
@@ -973,6 +1074,36 @@ def clear_credentials(order_id: str, operator_user_id: str | None = None) -> dic
     return update_order(order, 'credentials_cleared', {'operator_user_id': str(operator_user_id or '')})
 
 
+def return_order_to_credential_collection(
+    order_id: str,
+    operator_user_id: str | None = None,
+    *,
+    note: str = '',
+) -> dict[str, Any]:
+    order = get_order(order_id)
+    if not order:
+        raise ArsenalOrderError('order not found')
+    acct = dict(order.get('wotb_account') or {})
+    pw = dict(acct.get('account_passwords') or {})
+    if pw:
+        pw['login_account'] = ''
+        pw['password_ciphertext'] = ''
+        pw['cleared_at'] = beijing_iso()
+        acct['account_passwords'] = pw
+    acct['login_account'] = ''
+    order['wotb_account'] = acct
+    order['status'] = 'collecting_login_account'
+    order['processing_started_at'] = None
+    order['credentials_cleared_at'] = beijing_iso()
+    if note:
+        order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
+    return update_order(
+        order,
+        'qqma_recharge_returned_to_credential_collection',
+        {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)},
+    )
+
+
 def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
     order = get_order(order_id)
     if not order:
@@ -1001,6 +1132,18 @@ def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict
     if note:
         order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
     saved = update_order(order, 'order_completed', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
+    try:
+        from qq_agent_service.app import arsenal_steam_balance
+
+        balance_result = arsenal_steam_balance.record_completed_order_debit(saved, operator_user_id)
+    except Exception as exc:
+        balance_result = {'deducted': False, 'reason': f'{exc.__class__.__name__}: {exc}'}
+    if isinstance(balance_result, dict):
+        saved['steam_balance'] = balance_result
+        if balance_result.get('deducted'):
+            saved['steam_balance_debited_usd'] = float(balance_result.get('amount_usd') or 0)
+            saved['steam_balance_after_usd'] = float(balance_result.get('balance_after_usd') or 0)
+            saved = update_order(saved, 'steam_balance_debited', {'operator_user_id': str(operator_user_id or ''), 'amount_usd': saved['steam_balance_debited_usd'], 'balance_after_usd': saved['steam_balance_after_usd']})
     return clear_credentials(str(saved.get('order_id') or ''), operator_user_id)
 
 

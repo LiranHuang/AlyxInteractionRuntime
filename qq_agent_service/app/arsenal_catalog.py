@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -10,14 +12,17 @@ from qq_agent_service.app.merit_ledger import STATE_DIR
 from qq_agent_service.app.time_service import beijing_iso
 
 ARSENAL_DIR = STATE_DIR / 'arsenal'
-CATALOG_PATH = ARSENAL_DIR / 'catalog.json'
 PAYMENT_QR_PATH = ARSENAL_DIR / 'payment_qr.json'
 SHOP_FRONT_PATH = ARSENAL_DIR / 'shop_front.json'
+OBSOLETE_CATALOG_PATH = ARSENAL_DIR / 'catalog.json'
+# Compatibility alias for tests and older tooling; no separate catalog file exists anymore.
+CATALOG_PATH = SHOP_FRONT_PATH
 
-CATEGORY_ORDER = ('hot', 'discount', 'resource', 'tank', 'gold', 'premium', 'container', 'limited_bundle')
+CATEGORY_ORDER = ('hot', 'discount', 'push', 'resource', 'tank', 'gold', 'premium', 'container', 'limited_bundle')
 CATEGORY_LABELS = {
     'hot': '当红爆款',
     'discount': '优惠',
+    'push': '推送',
     'resource': '资源',
     'tank': '坦克',
     'gold': '金币/金券',
@@ -25,6 +30,12 @@ CATEGORY_LABELS = {
     'container': '集装箱',
     'limited_bundle': '限时礼包',
 }
+LAUNCH_NOTICE_TITLE = '【铁血军火库｜新品上架】'
+LAUNCH_NOTICE_DISCOUNT_LINES = (
+    '优惠规则：',
+    '- 功勋可抵扣：每 10 功勋抵 1 元，单笔最高抵 5 元',
+)
+LAUNCH_NOTICE_ORDER_TEXT = '下单方式：需要的车长私聊 Alyx 发“军火库”。登录邮箱、验证码、付款信息不要发群里喵。'
 GOLD_PRODUCT_GROUP_ORDER = {
     'gold': 0,
     'gold_ticket': 1,
@@ -33,6 +44,103 @@ GOLD_PRODUCT_GROUP_LABELS = {
     'gold': '金币',
     'gold_ticket': '金票',
 }
+SERIES_TITLE_OVERRIDES = {
+    'gold_box_push': '金币盒推送',
+}
+PRODUCT_ROUTING_OVERRIDES: tuple[dict[str, Any], ...] = (
+    {
+        'match': {
+            'series_key': 'gold_party_container',
+        },
+        'category': 'discount',
+        'ingame_shop_category_hint': 'discount',
+        'shop_category_candidates': ['discount'],
+    },
+    {
+        'match': {
+            'sku': 'wotb_ingame_discount_violent_attack_bundle_usd_20260710',
+        },
+        'category': 'tank',
+        'ingame_shop_category_hint': 'tank',
+        'shop_category_candidates': ['tank'],
+    },
+)
+PRODUCT_MANUAL_OVERRIDES: tuple[dict[str, Any], ...] = (
+    {
+        'match': {
+            'derived_series_key': '超赞_集装箱',
+        },
+        'status': 'expired',
+        'expires_at': '2026-07-10T00:00:00+08:00',
+        'expired_at': '2026-07-10T00:00:00+08:00',
+    },
+    {
+        'match': {
+            'sku': 'wotb_anniversary_task_pass_usd',
+        },
+        'status': 'expired',
+        'expires_at': '2026-07-11T00:00:00+08:00',
+        'expired_at': '2026-07-11T00:00:00+08:00',
+    },
+    {
+        'match': {
+            'sku': 'wotb_anniversary_booster_pass_usd',
+        },
+        'status': 'expired',
+        'expires_at': '2026-07-11T00:00:00+08:00',
+        'expired_at': '2026-07-11T00:00:00+08:00',
+    },
+    {
+        'match': {
+            'sku': 'wotb_ingame_bundle_custom_elements_gold_usd',
+        },
+        'status': 'expired',
+        'expires_at': '2026-07-11T00:00:00+08:00',
+        'expired_at': '2026-07-11T00:00:00+08:00',
+    },
+    {
+        'match': {
+            'sku': 'wotb_ingame_resources_champion_choice_usd',
+        },
+        'status': 'expired',
+        'expires_at': '2026-07-11T00:00:00+08:00',
+        'expired_at': '2026-07-11T00:00:00+08:00',
+    },
+)
+RETIRED_PRODUCT_TOMBSTONES: dict[str, dict[str, Any]] = {
+    'wotb_ingame_discount_awesome_container_x1_usd_20260701': {
+        'sku': 'wotb_ingame_discount_awesome_container_x1_usd_20260701',
+        'name': '“超赞！”集装箱 x1',
+        'category': 'discount',
+        'frontend_category': 'container',
+        'status': 'expired',
+        'expires_at': '2026-07-10T00:00:00+08:00',
+        'expired_at': '2026-07-10T00:00:00+08:00',
+        'source': 'manual_retired_tombstone',
+    },
+    'wotb_anniversary_task_pass_usd': {
+        'sku': 'wotb_anniversary_task_pass_usd',
+        'name': '周年庆任务战令',
+        'category': 'discount',
+        'frontend_category': 'discount',
+        'status': 'expired',
+        'expires_at': '2026-07-11T00:00:00+08:00',
+        'expired_at': '2026-07-11T00:00:00+08:00',
+        'source': 'manual_retired_tombstone',
+    },
+    'wotb_anniversary_booster_pass_usd': {
+        'sku': 'wotb_anniversary_booster_pass_usd',
+        'name': '周年庆加速战令',
+        'category': 'discount',
+        'frontend_category': 'discount',
+        'status': 'expired',
+        'expires_at': '2026-07-11T00:00:00+08:00',
+        'expired_at': '2026-07-11T00:00:00+08:00',
+        'source': 'manual_retired_tombstone',
+    },
+}
+TRAILING_QUANTITY_RE = re.compile(r'(?:\s*(?:x|X|×|乘|[*])\s*\d{1,3})\s*$')
+SERIES_QUANTITY_RE = re.compile(r'(?:x|X|×|乘|[*])\s*\d{1,3}\b')
 
 ACCOUNT_SCOPED_STOCK_FIELDS = (
     'observed_remaining',
@@ -45,17 +153,15 @@ ACCOUNT_SCOPED_STOCK_FIELDS = (
 )
 ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 
-LOW_PRICE_USD_COST_CNY_PER_100_USD = 498.0
-LOW_PRICE_USD_COST_CNY_PER_USD = LOW_PRICE_USD_COST_CNY_PER_100_USD / 100.0
-LOW_PRICE_RECHARGE_LINEAR_USD_CEILING = 4.99
-LOW_PRICE_RECHARGE_CNY_PER_0_99_USD = 6.0
-LOW_PRICE_RECHARGE_LINEAR_CNY_PER_USD = LOW_PRICE_RECHARGE_CNY_PER_0_99_USD / 0.99
-LOW_PRICE_RECHARGE_MARKUP_BY_USD_TIER: tuple[tuple[float | None, float], ...] = (
-    (7.99, 1.12),
-    (9.99, 1.10),
-    (19.99, 1.08),
-    (None, 1.08),
-)
+FIXED_USD_RATE_FORMULA_CEILING = 19.99
+FIXED_USD_RATE_K = -41.0
+FIXED_USD_RATE_D = 225.0
+FIXED_USD_RATE_ABOVE_CEILING = 5.0
+EUR_TO_USD_PRICE_DIVISOR = 1.20
+FIXED_USD_RATE_PRICING_ANCHOR = 'fixed_usd_rate_formula_v3'
+AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
+_AUTO_SWEEP_LOCK = threading.RLock()
+_LAST_AUTO_SWEEP_TS = 0.0
 STANDARD_CNY_TO_USD_PRICE_TABLE: tuple[tuple[float, float], ...] = (
     (6.0, 0.99),
     (12.0, 1.99),
@@ -104,41 +210,45 @@ def usd_price_from_standard_cny(standard_price_cny: float | int | str | None) ->
     return min(STANDARD_CNY_TO_USD_PRICE_TABLE, key=lambda row: abs(row[0] - standard))[1]
 
 
-def low_price_cost_cny_from_usd(usd_price: float | int | str | None) -> float | None:
+def fixed_usd_rate_from_usd(usd_price: float | int | str | None) -> float | None:
     try:
         amount = float(usd_price or 0)
     except (TypeError, ValueError):
         return None
     if amount <= 0:
         return None
-    return round(amount * LOW_PRICE_USD_COST_CNY_PER_USD, 2)
+    if amount <= FIXED_USD_RATE_FORMULA_CEILING:
+        return (FIXED_USD_RATE_D + FIXED_USD_RATE_K / abs(FIXED_USD_RATE_K) * amount) / abs(FIXED_USD_RATE_K)
+    return FIXED_USD_RATE_ABOVE_CEILING
 
 
-def recharge_price_cny_from_standard_and_cost(
-    standard_price_cny: float | int | str | None,
-    cost_price_cny: float | int | str | None,
-    usd_price: float | int | str | None = None,
-) -> int | None:
+def fixed_recharge_price_cny_from_usd(usd_price: float | int | str | None) -> int | None:
     try:
-        standard = float(standard_price_cny or 0)
-        cost = float(cost_price_cny or 0)
         usd = float(usd_price or 0)
     except (TypeError, ValueError):
         return None
-    if standard <= 0 or cost <= 0:
+    rate = fixed_usd_rate_from_usd(usd)
+    if rate is None:
         return None
-    if usd <= 0:
-        if cost >= standard:
-            return int(round(standard))
+    return int(round(usd * rate))
+
+
+def usd_price_from_eur(eur_price: float | int | str | None) -> float | None:
+    try:
+        eur = float(eur_price or 0)
+    except (TypeError, ValueError):
         return None
-    if usd <= LOW_PRICE_RECHARGE_LINEAR_USD_CEILING:
-        return int(round(usd * LOW_PRICE_RECHARGE_LINEAR_CNY_PER_USD))
-    if cost >= standard:
-        return int(round(standard))
-    for max_usd, multiplier in LOW_PRICE_RECHARGE_MARKUP_BY_USD_TIER:
-        if max_usd is None or usd <= max_usd:
-            return int(round(cost * multiplier))
-    return None
+    if eur <= 0:
+        return None
+    raw_usd = eur / EUR_TO_USD_PRICE_DIVISOR
+    whole_usd = int(raw_usd)
+    if raw_usd - whole_usd > 0.5:
+        return round(whole_usd + 0.99, 2)
+    return round(raw_usd, 2)
+
+
+def fixed_recharge_price_cny_from_eur(eur_price: float | int | str | None) -> int | None:
+    return fixed_recharge_price_cny_from_usd(usd_price_from_eur(eur_price))
 
 
 DEFAULT_PRODUCTS: tuple[dict[str, Any], ...] = (
@@ -212,6 +322,8 @@ DEFAULT_PAYMENT_QR = {
 DEFAULT_SHOP_FRONT = {
     'version': 1,
     'updated_at': '',
+    'products': [],
+    'product_families': [],
     'collection_standard': '军火库优先录入金币:人民币比率≥50的礼包；含限时外观/集装箱/坦克等核心道具的可购买礼包可单独收录。',
     'entries': [
         {'slot': 1, 'type': 'product', 'sku': 'wotb_ingame_pass_advanced_usd'},
@@ -289,15 +401,160 @@ def is_account_scoped_stock_marker(value: Any) -> bool:
     return bool(ACCOUNT_SCOPED_REMAINING_RE.search(str(value or '').strip()))
 
 
-def catalog_product_view(product: dict[str, Any]) -> dict[str, Any]:
+def _apply_product_routing_overrides(product: dict[str, Any]) -> dict[str, Any]:
     row = dict(product)
+    sku = str(row.get('sku') or '').strip()
+    series_key = str(row.get('series_key') or '').strip()
+    for override in PRODUCT_ROUTING_OVERRIDES:
+        match = override.get('match') if isinstance(override.get('match'), dict) else {}
+        if match.get('sku') and sku != str(match.get('sku') or '').strip():
+            continue
+        if match.get('series_key') and series_key != str(match.get('series_key') or '').strip():
+            continue
+        row['category'] = str(override.get('category') or row.get('category') or '').strip()
+        row['ingame_shop_category_hint'] = str(
+            override.get('ingame_shop_category_hint') or row.get('ingame_shop_category_hint') or row['category']
+        ).strip()
+        candidates = override.get('shop_category_candidates')
+        if isinstance(candidates, list):
+            row['shop_category_candidates'] = [str(item or '').strip() for item in candidates if str(item or '').strip()]
+        break
+    return row
+
+
+def _apply_product_manual_overrides(product: dict[str, Any]) -> dict[str, Any]:
+    row = dict(product)
+    sku = str(row.get('sku') or '').strip()
+    derived_series_key = str(row.get('series_key') or '').strip() or _series_key_for_name(str(row.get('name') or ''))
+    for override in PRODUCT_MANUAL_OVERRIDES:
+        match = override.get('match') if isinstance(override.get('match'), dict) else {}
+        if match.get('sku') and sku != str(match.get('sku') or '').strip():
+            continue
+        if match.get('derived_series_key') and derived_series_key != str(match.get('derived_series_key') or '').strip():
+            continue
+        for key in ('status', 'expires_at', 'expired_at', 'frontend_category'):
+            if key in override:
+                row[key] = override[key]
+        break
+    return row
+
+
+def _content_items(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    text = str(value or '').strip()
+    return [text] if text else []
+
+
+def frontend_category(product: dict[str, Any]) -> str:
+    explicit = str(product.get('frontend_category') or '').strip()
+    if explicit:
+        return explicit
+    category = str(product.get('category') or '').strip()
+    if category in {'gold', 'tank', 'container'}:
+        return category
+    semantic_text = f"{str(product.get('name') or '').strip()} {' '.join(_content_items(product.get('contents')))}"
+    if '坦克' in semantic_text:
+        return 'tank'
+    if '集装箱' in semantic_text or 'container' in semantic_text.casefold():
+        return 'container'
+    return category
+
+
+def catalog_product_view(product: dict[str, Any]) -> dict[str, Any]:
+    row = _apply_product_routing_overrides(product)
+    row = _apply_product_manual_overrides(row)
     if is_account_scoped_stock_marker(row.get('observed_remaining')):
         row.pop('observed_remaining', None)
     for field in ACCOUNT_SCOPED_STOCK_FIELDS:
         if field == 'observed_remaining':
             continue
         row.pop(field, None)
+    row['frontend_category'] = frontend_category(row)
     return row
+
+
+def _normalized_live_products(
+    rows: list[dict[str, Any]],
+    *,
+    include_unavailable: bool = False,
+) -> list[dict[str, Any]]:
+    products: list[dict[str, Any]] = []
+    now: datetime | None = None
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        row['category'] = str(row.get('category') or '').strip()
+        row['sku'] = str(row.get('sku') or '').strip()
+        if not row['sku'] or not row['category']:
+            continue
+        product_view = catalog_product_view(row)
+        expires = _parse_expires_at(product_view.get('expires_at'))
+        product_now = now
+        if expires and (product_now is None or product_now.tzinfo != expires.tzinfo):
+            product_now = datetime.now(expires.tzinfo)
+            now = product_now
+        if not include_unavailable and not product_is_available(product_view, product_now):
+            continue
+        if product_view['category'] == 'gold':
+            product_view['product_group'] = gold_product_group(product_view)
+        products.append(product_view)
+    products.sort(key=_product_sort_key)
+    return products
+
+
+def cleanup_obsolete_catalog_file() -> None:
+    if OBSOLETE_CATALOG_PATH == SHOP_FRONT_PATH:
+        return
+    try:
+        if OBSOLETE_CATALOG_PATH.exists():
+            OBSOLETE_CATALOG_PATH.unlink()
+    except OSError:
+        pass
+
+
+def _shop_front_payload() -> dict[str, Any]:
+    ensure_defaults()
+    raw = _read_json(SHOP_FRONT_PATH, DEFAULT_SHOP_FRONT)
+    payload = dict(DEFAULT_SHOP_FRONT)
+    if isinstance(raw, dict):
+        payload.update(raw)
+    raw_products = raw.get('products') if isinstance(raw, dict) else None
+    if isinstance(raw_products, list):
+        normalized_products = _normalized_live_products(
+            [dict(row) for row in raw_products if isinstance(row, dict)],
+            include_unavailable=True,
+        )
+        if len(normalized_products) != len(raw_products):
+            payload['products'] = normalized_products
+            payload['updated_at'] = beijing_iso()
+            _write_json(SHOP_FRONT_PATH, payload)
+        else:
+            payload['products'] = normalized_products
+        return payload
+    normalized_products = _normalized_live_products(
+        [dict(row) for row in DEFAULT_PRODUCTS],
+        include_unavailable=True,
+    )
+    payload['products'] = normalized_products
+    payload['updated_at'] = beijing_iso()
+    _write_json(SHOP_FRONT_PATH, payload)
+    return payload
+
+
+def _write_shop_front_payload(payload: dict[str, Any]) -> None:
+    data = dict(DEFAULT_SHOP_FRONT)
+    if isinstance(payload, dict):
+        data.update(payload)
+    raw_products = data.get('products') if isinstance(data.get('products'), list) else []
+    normalized_products = _normalized_live_products(
+        [dict(row) for row in raw_products if isinstance(row, dict)],
+        include_unavailable=False,
+    )
+    data['products'] = normalized_products
+    data['updated_at'] = beijing_iso()
+    _write_json(SHOP_FRONT_PATH, data)
 
 
 def product_is_available(product: dict[str, Any], now: datetime | None = None) -> bool:
@@ -330,53 +587,266 @@ def _product_sort_key(product: dict[str, Any]) -> tuple[int, int, float, str]:
     return (category_idx, group_idx, float(product.get('base_price_cny') or 0), str(product.get('sku') or ''))
 
 
+def _shop_front_entry_has_live_products(entry: dict[str, Any], products_by_sku: dict[str, dict[str, Any]]) -> bool:
+    entry_type = str(entry.get('type') or '').strip()
+    if entry_type == 'merit_recharge':
+        return True
+    if entry_type == 'product':
+        product = products_by_sku.get(str(entry.get('sku') or '').strip())
+        return bool(product and product_is_available(product))
+    if entry_type == 'category_series':
+        category = str(entry.get('category') or '').strip()
+        return any(
+            product_is_available(product) and str(product.get('category') or '').strip() == category
+            for product in products_by_sku.values()
+        )
+    if entry_type == 'series':
+        skus = entry.get('skus') if isinstance(entry.get('skus'), list) else []
+        return any(
+            product_is_available(products_by_sku.get(str(sku or '').strip()) or {})
+            for sku in skus
+        )
+    return False
+
+
+def _shop_front_section_key(entry: dict[str, Any], products_by_sku: dict[str, dict[str, Any]]) -> str:
+    entry_type = str(entry.get('type') or '').strip()
+    if entry_type == 'product':
+        product = products_by_sku.get(str(entry.get('sku') or '').strip()) or {}
+        category = frontend_category(product)
+        sku = str(product.get('sku') or '').strip()
+        if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
+            return 'tank_container'
+        if category == 'gold':
+            return 'gold_other'
+        return 'pass_bundle'
+    if entry_type == 'series':
+        category = str(entry.get('frontend_category') or entry.get('category') or '').strip()
+        if category == 'tank' or category == 'container':
+            return 'tank_container'
+        if category == 'gold':
+            return 'gold_other'
+        return 'pass_bundle'
+    return 'gold_other'
+
+
+def _fallback_shop_front_product_section(product: dict[str, Any]) -> str:
+    category = frontend_category(product)
+    sku = str(product.get('sku') or '').strip()
+    if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
+        return 'tank_container'
+    if category == 'gold':
+        return 'gold_other'
+    return 'pass_bundle'
+
+
+def _should_include_in_fallback_shop_front(product: dict[str, Any]) -> bool:
+    explicit = product.get('show_in_shop_front')
+    if explicit is False:
+        return False
+    if explicit is True:
+        return True
+    if not product_is_available(product):
+        return False
+    category = frontend_category(product)
+    shop_hint = str(product.get('ingame_shop_category_hint') or '').strip()
+    series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
+    if series_key:
+        return True
+    if category in {'discount', 'tank', 'container'}:
+        return True
+    if shop_hint in {'discount', 'tank'}:
+        return True
+    remaining = product.get('purchase_limit_remaining')
+    if remaining not in (None, '') and category in {'hot', 'limited_bundle', 'container'}:
+        return True
+    return False
+
+
+def _prune_catalog_products_to_shop_front(
+    entries: list[dict[str, Any]],
+    products: list[dict[str, Any]],
+) -> dict[str, Any]:
+    keep_skus: set[str] = set()
+    keep_categories: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        entry_type = str(entry.get('type') or '').strip()
+        if entry_type == 'product':
+            sku = str(entry.get('sku') or '').strip()
+            if sku:
+                keep_skus.add(sku)
+            continue
+        if entry_type == 'series':
+            for raw in entry.get('skus') if isinstance(entry.get('skus'), list) else []:
+                sku = str(raw or '').strip()
+                if sku:
+                    keep_skus.add(sku)
+            continue
+        if entry_type == 'category_series':
+            category = str(entry.get('category') or '').strip()
+            if category:
+                keep_categories.add(category)
+    kept_products: list[dict[str, Any]] = []
+    removed_skus: list[str] = []
+    for item in products:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        sku = str(row.get('sku') or '').strip()
+        category = str(row.get('category') or '').strip()
+        if sku and (sku in keep_skus or category in keep_categories):
+            kept_products.append(row)
+            continue
+        if sku:
+            removed_skus.append(sku)
+    return {
+        'products': kept_products,
+        'removed_skus': removed_skus,
+    }
+
+
+def prune_catalog_to_shop_front(*, entries: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    payload = _shop_front_payload()
+    products = payload.get('products') if isinstance(payload.get('products'), list) else []
+    front_rows = entries if entries is not None else shop_front_config().get('entries')
+    normalized_entries = [dict(row) for row in front_rows if isinstance(row, dict)] if isinstance(front_rows, list) else []
+    pruned = _prune_catalog_products_to_shop_front(
+        normalized_entries,
+        [dict(row) for row in products if isinstance(row, dict)] if isinstance(products, list) else [],
+    )
+    removed_skus = list(pruned.get('removed_skus') or [])
+    if not removed_skus:
+        return {'changed': False, 'removed_skus': [], 'product_count': len(products if isinstance(products, list) else [])}
+    payload['products'] = list(pruned.get('products') or [])
+    _write_shop_front_payload(payload)
+    return {
+        'changed': True,
+        'removed_skus': removed_skus,
+        'product_count': len(payload['products']),
+    }
+
+
+def sweep_expired_products(*, force: bool = False) -> dict[str, Any]:
+    global _LAST_AUTO_SWEEP_TS
+    now_ts = time.time()
+    with _AUTO_SWEEP_LOCK:
+        if not force and _LAST_AUTO_SWEEP_TS and (now_ts - _LAST_AUTO_SWEEP_TS) < AUTO_SWEEP_MIN_INTERVAL_SECONDS:
+            return {
+                'changed': False,
+                'skipped': True,
+                'reason': 'rate_limited',
+                'expired_skus': [],
+                'removed_front_product_skus': [],
+                'removed_front_series_keys': [],
+                'removed_product_skus': [],
+            }
+        now_iso = beijing_iso()
+        ensure_defaults()
+        shop_front_payload = _shop_front_payload()
+        products = shop_front_payload.get('products') if isinstance(shop_front_payload.get('products'), list) else []
+        changed = False
+        expired_skus: list[str] = []
+        normalized_products: list[dict[str, Any]] = []
+        for item in products if isinstance(products, list) else []:
+            if not isinstance(item, dict):
+                continue
+            row = dict(item)
+            if str(row.get('status') or 'available') == 'available' and _is_expired(row):
+                row['status'] = 'expired'
+                row['expired_at'] = str(row.get('expires_at') or row.get('expired_at') or now_iso)
+                row['updated_at'] = now_iso
+                changed = True
+                sku = str(row.get('sku') or '').strip()
+                if sku:
+                    expired_skus.append(sku)
+            normalized_products.append(row)
+        products_by_sku = {
+            str(row.get('sku') or '').strip(): row
+            for row in normalized_products
+            if str(row.get('sku') or '').strip()
+        }
+        original_entries = shop_front_payload.get('entries') if isinstance(shop_front_payload.get('entries'), list) else []
+        removed_front_product_skus: list[str] = []
+        removed_front_series_keys: list[str] = []
+        new_entries: list[tuple[int, dict[str, Any]]] = []
+        for original_index, item in enumerate(original_entries if isinstance(original_entries, list) else []):
+            if not isinstance(item, dict):
+                continue
+            row = dict(item)
+            if _shop_front_entry_has_live_products(row, products_by_sku):
+                new_entries.append((original_index, row))
+                continue
+            entry_type = str(row.get('type') or '').strip()
+            if entry_type == 'product':
+                sku = str(row.get('sku') or '').strip()
+                if sku:
+                    removed_front_product_skus.append(sku)
+            elif entry_type in {'series', 'category_series'}:
+                series_key = str(row.get('series_key') or '').strip()
+                if series_key:
+                    removed_front_series_keys.append(series_key)
+            changed = True
+        new_entries.sort(key=lambda item: (
+            {'pass_bundle': 0, 'tank_container': 1, 'gold_other': 2}.get(_shop_front_section_key(item[1], products_by_sku), 9),
+            item[0],
+        ))
+        normalized_entries = [row for _, row in new_entries]
+        for idx, row in enumerate(normalized_entries, start=1):
+            if int(row.get('slot') or 0) != idx:
+                changed = True
+            row['slot'] = idx
+        prune_result = _prune_catalog_products_to_shop_front(normalized_entries, normalized_products)
+        removed_product_skus = list(prune_result.get('removed_skus') or [])
+        if removed_product_skus:
+            changed = True
+            normalized_products = list(prune_result.get('products') or normalized_products)
+        if changed:
+            shop_front_payload['entries'] = normalized_entries
+            shop_front_payload['products'] = normalized_products
+            shop_front_payload['updated_at'] = now_iso
+            _write_shop_front_payload(shop_front_payload)
+        _LAST_AUTO_SWEEP_TS = now_ts
+        return {
+            'changed': changed,
+            'skipped': False,
+            'expired_skus': expired_skus,
+            'removed_front_product_skus': removed_front_product_skus,
+            'removed_front_series_keys': removed_front_series_keys,
+            'removed_product_skus': removed_product_skus,
+            'shop_front_entry_count': len(normalized_entries),
+        }
+
+
 def ensure_defaults() -> None:
     now = beijing_iso()
-    if not CATALOG_PATH.exists():
-        rows = []
-        for product in DEFAULT_PRODUCTS:
-            row = dict(product)
-            row.setdefault('updated_at', now)
-            rows.append(row)
-        _write_json(CATALOG_PATH, {'version': 1, 'products': rows, 'updated_at': now})
+    cleanup_obsolete_catalog_file()
     if not PAYMENT_QR_PATH.exists():
         data = json.loads(json.dumps(DEFAULT_PAYMENT_QR, ensure_ascii=False))
         data['default']['updated_at'] = now
         _write_json(PAYMENT_QR_PATH, {'version': 1, 'payment_qr': data, 'updated_at': now})
     if not SHOP_FRONT_PATH.exists():
         data = json.loads(json.dumps(DEFAULT_SHOP_FRONT, ensure_ascii=False))
+        seed_products = []
+        for product in DEFAULT_PRODUCTS:
+            row = dict(product)
+            row.setdefault('updated_at', now)
+            seed_products.append(row)
+        data['products'] = seed_products
         data['updated_at'] = now
         _write_json(SHOP_FRONT_PATH, data)
 
 
 def list_products(category: str | None = None, *, include_unavailable: bool = False) -> list[dict[str, Any]]:
-    ensure_defaults()
-    raw = _read_json(CATALOG_PATH, {'products': []})
-    rows = raw.get('products') if isinstance(raw, dict) else []
-    products: list[dict[str, Any]] = []
-    now: datetime | None = None
-    for item in rows if isinstance(rows, list) else []:
-        if not isinstance(item, dict):
-            continue
-        row = dict(item)
-        row['category'] = str(row.get('category') or '').strip()
-        row['sku'] = str(row.get('sku') or '').strip()
-        if not row['sku'] or not row['category']:
-            continue
-        if category and row['category'] != str(category):
-            continue
-        row = catalog_product_view(row)
-        expires = _parse_expires_at(row.get('expires_at'))
-        product_now = now
-        if expires and (product_now is None or product_now.tzinfo != expires.tzinfo):
-            product_now = datetime.now(expires.tzinfo)
-            now = product_now
-        if not include_unavailable and not product_is_available(row, product_now):
-            continue
-        if row['category'] == 'gold':
-            row['product_group'] = gold_product_group(row)
-        products.append(row)
-    products.sort(key=_product_sort_key)
+    payload = _shop_front_payload()
+    rows = payload.get('products') if isinstance(payload.get('products'), list) else []
+    products = _normalized_live_products(
+        [dict(row) for row in rows if isinstance(row, dict)],
+        include_unavailable=include_unavailable,
+    )
+    if category:
+        return [row for row in products if row.get('category') == str(category)]
     return products
 
 
@@ -387,6 +857,9 @@ def get_product(sku: str) -> dict[str, Any] | None:
     for product in list_products(include_unavailable=True):
         if str(product.get('sku') or '') == key:
             return product
+    tombstone = RETIRED_PRODUCT_TOMBSTONES.get(key)
+    if isinstance(tombstone, dict):
+        return catalog_product_view(tombstone)
     return None
 
 
@@ -402,13 +875,350 @@ def category_label(category: str) -> str:
     return CATEGORY_LABELS.get(str(category or '').strip(), str(category or '').strip() or '其他')
 
 
+def _format_cny(value: Any) -> str:
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        return str(value or '').strip()
+    if amount.is_integer():
+        return str(int(amount))
+    return f'{amount:.2f}'.rstrip('0').rstrip('.')
+
+
+def _slugify(value: str) -> str:
+    text = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", str(value or "").strip(), flags=re.UNICODE)
+    return re.sub(r"_+", "_", text).strip("_").lower() or "item"
+
+
+def _normalize_series_title(name: str) -> str:
+    text = str(name or "").strip()
+    text = TRAILING_QUANTITY_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip("（）() ").strip()
+
+
+def _series_key_for_name(name: str) -> str:
+    base = _normalize_series_title(name)
+    if not SERIES_QUANTITY_RE.search(str(name or "")):
+        return ""
+    return _slugify(base)
+
+
+def _series_title(series_key: str, product_name: str) -> str:
+    explicit = SERIES_TITLE_OVERRIDES.get(str(series_key or '').strip())
+    if explicit:
+        return explicit
+    return f"{_normalize_series_title(product_name)}系列"
+
+
+def _product_family_identity(product: dict[str, Any]) -> tuple[str, str]:
+    family_key = str(product.get('family_key') or '').strip()
+    if family_key:
+        return ('family', family_key)
+    series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
+    if series_key:
+        return ('series', series_key)
+    return ('', '')
+
+
+def _configured_product_family_info(product: dict[str, Any]) -> dict[str, Any]:
+    sku = str(product.get('sku') or '').strip()
+    name = str(product.get('name') or '').strip()
+    payload = _shop_front_payload()
+    groups = payload.get('product_families') if isinstance(payload.get('product_families'), list) else []
+    for item in groups:
+        if not isinstance(item, dict):
+            continue
+        skus = [str(raw or '').strip() for raw in item.get('skus') if str(raw or '').strip()] if isinstance(item.get('skus'), list) else []
+        members = [str(raw or '').strip() for raw in item.get('members') if str(raw or '').strip()] if isinstance(item.get('members'), list) else []
+        if (sku and sku in skus) or (name and name in members):
+            label = str(item.get('label') or item.get('name') or item.get('key') or '').strip()
+            key = str(item.get('key') or item.get('family_key') or '').strip() or _slugify(label or name)
+            key = key if ':' in key else f'family:{key}'
+            member_names: list[str] = []
+            seen_names: set[str] = set()
+            for member_sku in skus:
+                member = get_product(member_sku) or {}
+                member_name = str(member.get('name') or '').strip()
+                if member_name and member_name not in seen_names:
+                    seen_names.add(member_name)
+                    member_names.append(member_name)
+            for member_name in members:
+                if member_name and member_name not in seen_names:
+                    seen_names.add(member_name)
+                    member_names.append(member_name)
+            if len(member_names) < 2:
+                return {}
+            return {
+                'key': key,
+                'label': label or key,
+                'members': member_names,
+            }
+    return {}
+
+
+def product_family_info(product: dict[str, Any]) -> dict[str, Any]:
+    configured_family = _configured_product_family_info(product)
+    if configured_family:
+        return configured_family
+    family_type, family_key = _product_family_identity(product)
+    if not family_key:
+        return {}
+    members: list[dict[str, Any]] = []
+    for candidate in list_products():
+        if _product_family_identity(candidate) == (family_type, family_key):
+            members.append(candidate)
+    seen_names: set[str] = set()
+    member_names: list[str] = []
+    for member in members:
+        name = str(member.get('name') or '').strip()
+        if not name or name in seen_names:
+            continue
+        seen_names.add(name)
+        member_names.append(name)
+    if len(member_names) < 2:
+        return {}
+    explicit_label = next(
+        (
+            str(member.get('family_label') or member.get('family_name') or '').strip()
+            for member in members
+            if str(member.get('family_label') or member.get('family_name') or '').strip()
+        ),
+        '',
+    )
+    label = explicit_label or (
+        _series_title(family_key, str(product.get('name') or ''))
+        if family_type == 'series'
+        else family_key
+    )
+    return {
+        'key': f'{family_type}:{family_key}',
+        'label': label,
+        'members': member_names,
+    }
+
+
+def _unique_image_paths(products: list[dict[str, Any]]) -> list[str]:
+    paths: list[str] = []
+    seen: set[str] = set()
+    for product in products:
+        for raw in product.get('image_paths') if isinstance(product.get('image_paths'), list) else []:
+            path = str(raw or '').strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            paths.append(path)
+    return paths
+
+
+def _sentence(text: str) -> str:
+    value = str(text or '').strip()
+    if not value:
+        return ''
+    return value if value.endswith(('。', '！', '？', '.', '!', '?')) else f'{value}。'
+
+
+def _launch_notice_products(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    skus = spec.get('skus') if isinstance(spec.get('skus'), list) else []
+    if not skus and spec.get('sku'):
+        skus = [spec.get('sku')]
+    products: list[dict[str, Any]] = []
+    for sku in skus:
+        product = get_product(str(sku or ''))
+        if product:
+            products.append(product)
+    return products
+
+
+def format_launch_notice(groups: list[dict[str, Any]], *, include_media: bool = True) -> str:
+    """Render the canonical public announcement format for arsenal new arrivals."""
+    lines: list[str] = [LAUNCH_NOTICE_TITLE]
+    all_products: list[dict[str, Any]] = []
+    for spec in groups:
+        if not isinstance(spec, dict):
+            continue
+        products = _launch_notice_products(spec)
+        if not products:
+            continue
+        all_products.extend(products)
+        title = str(spec.get('title') or '').strip()
+        if not title:
+            title = str(products[0].get('name') or '').strip()
+        if not title:
+            continue
+        if len(products) == 1:
+            product = products[0]
+            label = str(spec.get('label') or title).strip()
+            lines.append('')
+            lines.append(f'{label}：¥{_format_cny(product.get("base_price_cny"))}')
+        else:
+            lines.extend(['', title])
+            for product in products:
+                name = str(product.get('name') or '').strip()
+                lines.append(f'- {name}：¥{_format_cny(product.get("base_price_cny"))}')
+        content = str(spec.get('content') or '').strip()
+        if not content and len(products) == 1:
+            product = products[0]
+            raw_contents = product.get('contents') if isinstance(product.get('contents'), list) else []
+            contents = [str(item or '').strip() for item in raw_contents]
+            content = '、'.join(item for item in contents if item)
+            remaining = product.get('purchase_limit_remaining')
+            if remaining not in (None, ''):
+                content = f'{content}；限购剩余 {remaining}' if content else f'限购剩余 {remaining}'
+        if content:
+            lines.append(f'内容：{_sentence(content)}')
+    lines.extend(['', *LAUNCH_NOTICE_DISCOUNT_LINES, '', LAUNCH_NOTICE_ORDER_TEXT])
+    if include_media:
+        for path in _unique_image_paths(all_products):
+            lines.append(f'MEDIA:{path}')
+    return '\n'.join(lines).strip()
+
+
 def shop_front_config() -> dict[str, Any]:
-    ensure_defaults()
-    data = _read_json(SHOP_FRONT_PATH, DEFAULT_SHOP_FRONT)
-    return data if isinstance(data, dict) else dict(DEFAULT_SHOP_FRONT)
+    return _shop_front_payload()
+
+
+def _fallback_shop_front_entries_from_live_catalog() -> list[dict[str, Any]]:
+    live_products = [
+        product for product in list_products()
+        if str(product.get('category') or '').strip() != 'gold' and _should_include_in_fallback_shop_front(product)
+    ]
+    live_products.sort(key=lambda product: (
+        {'pass_bundle': 0, 'tank_container': 1, 'gold_other': 2}.get(_fallback_shop_front_product_section(product), 9),
+        _product_sort_key(product),
+    ))
+    grouped_entries: list[dict[str, Any]] = []
+    used_series: set[str] = set()
+    for product in live_products:
+        sku = str(product.get('sku') or '').strip()
+        if not sku:
+            continue
+        series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
+        if series_key:
+            if series_key in used_series:
+                continue
+            series_rows = [
+                row for row in live_products
+                if (
+                    str(row.get('series_key') or '').strip() or _series_key_for_name(str(row.get('name') or ''))
+                ) == series_key
+            ]
+            series_skus = [str(row.get('sku') or '').strip() for row in series_rows if str(row.get('sku') or '').strip()]
+            if len(series_skus) >= 2:
+                grouped_entries.append({
+                    'type': 'series',
+                    'series_key': series_key,
+                    'title': _series_title(series_key, str(product.get('name') or '')),
+                    'skus': series_skus,
+                    'category': str(product.get('category') or '').strip(),
+                    'frontend_category': frontend_category(product),
+                })
+                used_series.add(series_key)
+                continue
+        product_entry = {'type': 'product', 'sku': sku}
+        contents = product.get('contents')
+        has_contents = (
+            isinstance(contents, list) and any(str(item or '').strip() for item in contents)
+        ) or bool(str(contents or '').strip())
+        if has_contents:
+            product_entry['show_contents'] = True
+        grouped_entries.append(product_entry)
+    entries: list[dict[str, Any]] = grouped_entries
+    entries.append({'type': 'category_series', 'series_key': 'gold', 'title': '金币/金券', 'category': 'gold'})
+    entries.append({'type': 'merit_recharge', 'title': '军团功勋充值'})
+    normalized: list[dict[str, Any]] = []
+    for idx, entry in enumerate(entries, start=1):
+        row = dict(entry)
+        row['slot'] = idx
+        normalized.append(row)
+    return normalized
+
+
+def _shop_front_needs_live_catalog_rebuild(rows: list[dict[str, Any]]) -> bool:
+    live_non_gold = [
+        product for product in list_products()
+        if str(product.get('category') or '').strip() != 'gold'
+    ]
+    if not live_non_gold:
+        return False
+    dynamic_entries = [
+        row for row in rows
+        if str(row.get('type') or '').strip() in {'product', 'series'}
+    ]
+    if not dynamic_entries:
+        return True
+    expected_dynamic_keys = {
+        _shop_front_slot_key
+        for _shop_front_slot_key in (
+            f"series:{entry.get('series_key')}" if str(entry.get('series_key') or '') else f"product:{entry.get('sku')}"
+            for entry in _fallback_shop_front_entries_from_live_catalog()
+            if str(entry.get('type') or '').strip() in {'product', 'series'}
+        )
+    }
+    current_dynamic_keys = {
+        f"series:{row.get('series_key')}" if str(row.get('series_key') or '') else f"product:{row.get('sku')}"
+        for row in dynamic_entries
+    }
+    if current_dynamic_keys != expected_dynamic_keys:
+        return True
+    section_order = {'pass_bundle': 0, 'tank_container': 1, 'gold_other': 2}
+    products_by_sku = {
+        str(product.get('sku') or '').strip(): product
+        for product in list_products(include_unavailable=True)
+        if str(product.get('sku') or '').strip()
+    }
+    seen_order: list[int] = [
+        section_order.get(_shop_front_section_key(row, products_by_sku), 9)
+        for row in rows
+        if str(row.get('type') or '').strip() in {'product', 'series', 'category_series', 'merit_recharge'}
+    ]
+    if seen_order != sorted(seen_order):
+        return True
+    for row in dynamic_entries:
+        if not _shop_front_entry_has_live_products(row, products_by_sku):
+            return True
+    split_series_counts: dict[str, int] = {}
+    for row in dynamic_entries:
+        if str(row.get('type') or '').strip() != 'product':
+            continue
+        sku = str(row.get('sku') or '').strip()
+        if not sku:
+            continue
+        product = products_by_sku.get(sku)
+        if not isinstance(product, dict):
+            continue
+        if not _should_include_in_fallback_shop_front(product):
+            return True
+        contents = product.get('contents')
+        has_contents = (
+            isinstance(contents, list) and any(str(item or '').strip() for item in contents)
+        ) or bool(str(contents or '').strip())
+        if has_contents and not bool(row.get('show_contents')):
+            return True
+        series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
+        if not series_key:
+            continue
+        split_series_counts[series_key] = split_series_counts.get(series_key, 0) + 1
+        if split_series_counts[series_key] >= 2:
+            return True
+    return False
+
+
+def _self_heal_shop_front_from_live_catalog() -> None:
+    config = shop_front_config()
+    rows = config.get('entries') if isinstance(config.get('entries'), list) else []
+    normalized_rows = [dict(row) for row in rows if isinstance(row, dict)]
+    if not _shop_front_needs_live_catalog_rebuild(normalized_rows):
+        return
+    rebuilt_entries = _fallback_shop_front_entries_from_live_catalog()
+    config['entries'] = rebuilt_entries
+    config['updated_at'] = beijing_iso()
+    _write_json(SHOP_FRONT_PATH, config)
+    prune_catalog_to_shop_front(entries=rebuilt_entries)
 
 
 def shop_front_entries() -> list[dict[str, Any]]:
+    _self_heal_shop_front_from_live_catalog()
     config = shop_front_config()
     rows = config.get('entries') if isinstance(config.get('entries'), list) else []
     entries: list[dict[str, Any]] = []
@@ -422,6 +1232,21 @@ def shop_front_entries() -> list[dict[str, Any]]:
             row['slot'] = 0
         if row['slot'] <= 0:
             continue
+        entry_type = str(row.get('type') or '').strip()
+        if entry_type == 'product':
+            product = get_product(str(row.get('sku') or '').strip())
+            if product:
+                row['frontend_category'] = frontend_category(product)
+        elif entry_type == 'series':
+            series_products: list[dict[str, Any]] = []
+            for sku in row.get('skus') if isinstance(row.get('skus'), list) else []:
+                product = get_product(str(sku or '').strip())
+                if product and product_is_available(product):
+                    series_products.append(product)
+            if series_products:
+                row['frontend_category'] = frontend_category(series_products[0])
+        elif entry_type == 'category_series':
+            row['frontend_category'] = str(row.get('category') or '').strip()
         entries.append(row)
     entries.sort(key=lambda item: int(item.get('slot') or 0))
     return entries

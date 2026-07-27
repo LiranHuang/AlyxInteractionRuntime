@@ -39,6 +39,33 @@ def test_detail_stats_route_still_accepts_explicit_detail_commands() -> None:
     assert wotb_stats._parse_detail_command('详细战绩 Ark_Lappland_2021') == (True, 'Ark_Lappland_2021')  # noqa: SLF001
 
 
+def test_plain_quality_compare_does_not_enter_wotb_compare_route() -> None:
+    ctx = {'scene': 'group', 'group_id': '1072756612', 'user_id': '534612161'}
+    text = '而且你自己比较你生成的长图和我发给你的这个参考图，完全是两个质量'
+    assert wotb_stats._looks_like_compare_command(text, ctx) is False  # noqa: SLF001
+    assert wotb_stats._looks_like_wotb_command(text, ctx) is False  # noqa: SLF001
+    assert wotb_stats.try_handle(text, ctx) is None
+
+
+def test_compare_route_accepts_explicit_player_nicknames() -> None:
+    ctx = {'scene': 'group', 'group_id': '111840729', 'user_id': 'u1'}
+    assert wotb_stats._looks_like_compare_command('对比 LeonYellow 和 youvery6', ctx) is True  # noqa: SLF001
+    assert wotb_stats._looks_like_wotb_command('对比 LeonYellow 和 youvery6', ctx) is True  # noqa: SLF001
+
+
+def test_compare_route_accepts_mentioned_users() -> None:
+    ctx = {
+        'scene': 'group',
+        'group_id': '111840729',
+        'user_id': 'u1',
+        'message_segments': [
+            {'type': 'at', 'data': {'qq': '1001', 'name': 'Alice'}},
+            {'type': 'at', 'data': {'qq': '1002', 'name': 'Bob'}},
+        ],
+    }
+    assert wotb_stats._looks_like_compare_command('比较 @Alice 和 @Bob', ctx) is True  # noqa: SLF001
+
+
 def test_query_by_name_does_not_hydrate_candidate_bundles() -> None:
     seen_kwargs: dict[str, object] = {}
     old_resolve = wotb_stats.resolve_wotb_account_candidates
@@ -103,6 +130,9 @@ if __name__ == '__main__':
     test_prefix_parse_requires_single_queryable_nickname()
     test_detail_narrative_request_does_not_enter_wotb_route()
     test_detail_stats_route_still_accepts_explicit_detail_commands()
+    test_plain_quality_compare_does_not_enter_wotb_compare_route()
+    test_compare_route_accepts_explicit_player_nicknames()
+    test_compare_route_accepts_mentioned_users()
     test_query_by_name_does_not_hydrate_candidate_bundles()
     test_strict_leading_underscore_query_uses_single_raw_candidate_search()
     print('OK: WOTB strict query gate verified')

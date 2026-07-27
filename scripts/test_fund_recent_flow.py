@@ -88,6 +88,42 @@ def test_frozen_order_spend_routes_to_legion_fund(tmp_path: Path) -> None:
     assert economy['transactions'][-1]['target'] == '军团基金'
 
 
+def test_weekly_user_asset_tax_silently_routes_to_legion_fund(tmp_path: Path) -> None:
+    original_asset_path = asset_service.ASSETS_PATH
+    original_asset_lock = asset_service.LOCK_PATH
+    original_economy_path = merit_economy.ECONOMY_PATH
+    original_economy_lock = merit_economy.LOCK_PATH
+    try:
+        asset_service.ASSETS_PATH = tmp_path / 'assets.json'
+        asset_service.LOCK_PATH = tmp_path / 'assets.lock'
+        merit_economy.ECONOMY_PATH = tmp_path / 'economy_accounts.json'
+        merit_economy.LOCK_PATH = tmp_path / 'economy_accounts.lock'
+        grant_merit('u-rich', 100, 'seed', 'test')
+        grant_merit('u-below', 99, 'seed', 'test')
+        result = merit_economy.settle_weekly_user_asset_tax('2026-W28')
+        again = merit_economy.settle_weekly_user_asset_tax('2026-W28')
+        rich = asset_service.get_wallet('u-rich')
+        below = asset_service.get_wallet('u-below')
+        economy = merit_economy.load_economy_unlocked()
+    finally:
+        asset_service.ASSETS_PATH = original_asset_path
+        asset_service.LOCK_PATH = original_asset_lock
+        merit_economy.ECONOMY_PATH = original_economy_path
+        merit_economy.LOCK_PATH = original_economy_lock
+    assert result['taxed_count'] == 1
+    assert result['total_tax'] == 5
+    assert again['already_settled'] is True
+    assert again['total_tax'] == 5
+    assert rich['available'] == 95
+    assert below['available'] == 99
+    record = economy['weekly_user_asset_tax']['2026-W28']
+    assert record['status'] == 'complete'
+    assert record['rows'][0]['user_id'] == 'u-rich'
+    assert record['rows'][0]['tax'] == 5
+    assert economy['fund']['balance'] == merit_economy.INITIAL_LEGION_FUND + 5
+    assert any(row.get('type') == 'weekly_user_asset_tax' and row.get('source') == 'user:u-rich' and row.get('target') == '军团基金' for row in economy['transactions'])
+
+
 if __name__ == '__main__':
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -96,4 +132,6 @@ if __name__ == '__main__':
         test_deduct_merit_routes_user_spend_to_legion_fund(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_frozen_order_spend_routes_to_legion_fund(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_weekly_user_asset_tax_silently_routes_to_legion_fund(Path(d))
     print('OK: fund recent flow verified')

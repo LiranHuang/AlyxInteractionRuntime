@@ -105,6 +105,8 @@ def main() -> None:
                 'user_profile_context': {
                     'enabled': True,
                     'user_id': user_id,
+                    'profile_items': ups.select_profile_items_for_prompt(profile, current_text='下一轮测试', task_type='knowledge_native'),
+                    'profile_consolidation_model': ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL,
                     'profile_summary': ups.summarize_user_profile(profile, include_private=True),
                     'affinity': ups.get_affinity_context(profile),
                 },
@@ -123,6 +125,7 @@ def main() -> None:
             assert '正面印象: 喜欢稳定陪伴' in prompt
             assert '负面印象: 不喜欢patch-on-patch和fallback兜底' in prompt
             assert '关键记忆: 用户通过稳定陪伴让Alyx记住了一次可靠的照顾' in prompt
+            assert ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL == 'gpt5.4mini'
             assert '记得第一次好感提升' not in prompt
             assert '最近更亲近了一点' not in prompt
             assert 'affinity_level: neutral' in prompt

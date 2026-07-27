@@ -21,6 +21,14 @@ def run() -> dict:
             out['tests_failed'] += 1
             out['failed_tests'].append({'name': name, 'error': str(exc)})
 
+    class FakeMemberListNapcat:
+        def __init__(self, members):
+            self.members = members
+
+        def get_group_member_list(self, group_id):
+            assert group_id == '123456789'
+            return {'ok': True, 'body': {'retcode': 0, 'data': list(self.members)}}
+
     def t_injection_amount_scales_with_niuniu_length():
         small = n._injection_amount_ml(20, roll=0.5)
         large = n._injection_amount_ml(180, roll=0.5)
@@ -32,20 +40,25 @@ def run() -> dict:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
+            old_client = n.get_napcat_client
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
+                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                    {'user_id': 10001, 'card': '甲'},
+                    {'user_id': 10002, 'card': '乙'},
+                ])
                 with n._StateLock():
                     data = n._load_unlocked()
-                    group = n._group(data, 'g1')
-                    actor = n._user(group, 'g1', '10001', '甲')
+                    group = n._group(data, '123456789')
+                    actor = n._user(group, '123456789', '10001', '甲')
                     actor['power'] = 100
-                    n._user(group, 'g1', '10002', '乙')
+                    n._user(group, '123456789', '10002', '乙')
                     n._save_unlocked(data)
                 ctx = {
                     'scene': 'group',
-                    'group_id': 'g1',
+                    'group_id': '123456789',
                     'user_id': '10001',
                     'display_name': '甲',
                     'message_segments': [],
@@ -73,7 +86,7 @@ def run() -> dict:
                 local = non_at_group_route('注入', ctx)
                 assert local and local.get('handled') is True
                 assert local.get('source') == 'niuniu_duel_non_at'
-                rank = n._inject_rank_reply('g1')
+                rank = n._inject_rank_reply('123456789')
                 assert '今日注入排行榜' in rank
                 assert '【输出榜】' in rank and '【吃货榜】' in rank
                 assert '甲' in rank and '乙' in rank and 'mL' in rank
@@ -82,28 +95,34 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
+                n.get_napcat_client = old_client
 
     def t_targeted_injection_costs_one_merit_after_validation():
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
-            old_deduct = n.deduct_merit
+            old_fund_receive = n.fund_receive_user
+            old_client = n.get_napcat_client
             calls = []
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.deduct_merit = lambda user_id, amount, reason, operator_user_id, tx_type='deduct': (calls.append((user_id, amount, reason, operator_user_id, tx_type)) or ({'available': 7}, {'tx_id': 'tx1'}))
+                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                    {'user_id': 10001, 'card': '甲'},
+                    {'user_id': 10002, 'card': '乙'},
+                ])
+                n.fund_receive_user = lambda user_id, amount, reason, operator_user_id, tx_type='deduct': (calls.append((user_id, amount, reason, operator_user_id, tx_type)) or ({'available': 7}, {'tx_id': 'tx1'}))
                 with n._StateLock():
                     data = n._load_unlocked()
-                    group = n._group(data, 'g1')
-                    actor = n._user(group, 'g1', '10001', '甲')
+                    group = n._group(data, '123456789')
+                    actor = n._user(group, '123456789', '10001', '甲')
                     actor['power'] = 100
-                    n._user(group, 'g1', '10002', '乙')
+                    n._user(group, '123456789', '10002', '乙')
                     n._save_unlocked(data)
                 ret = n.try_handle('注入', {
-                    'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'display_name': '甲',
+                    'scene': 'group', 'group_id': '123456789', 'user_id': '10001', 'display_name': '甲',
                     'message_segments': [{'type': 'at', 'data': {'qq': '10002', 'name': '乙'}}],
                 })
                 assert ret and ret.get('handled') is True
@@ -118,30 +137,36 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
-                n.deduct_merit = old_deduct
+                n.fund_receive_user = old_fund_receive
+                n.get_napcat_client = old_client
 
     def t_targeted_injection_insufficient_merit_does_not_mutate_niuniu_state():
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
-            old_deduct = n.deduct_merit
+            old_fund_receive = n.fund_receive_user
             old_get_wallet = n.get_wallet
+            old_client = n.get_napcat_client
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.deduct_merit = lambda *_args, **_kwargs: (_ for _ in ()).throw(n.MeritError('insufficient available merit'))
+                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                    {'user_id': 10001, 'card': '甲'},
+                    {'user_id': 10002, 'card': '乙'},
+                ])
+                n.fund_receive_user = lambda *_args, **_kwargs: (_ for _ in ()).throw(n.EconomyError('insufficient available merit'))
                 n.get_wallet = lambda user_id: {'available': 0}
                 with n._StateLock():
                     data = n._load_unlocked()
-                    group = n._group(data, 'g1')
-                    actor = n._user(group, 'g1', '10001', '甲')
+                    group = n._group(data, '123456789')
+                    actor = n._user(group, '123456789', '10001', '甲')
                     actor['power'] = 100
-                    n._user(group, 'g1', '10002', '乙')
+                    n._user(group, '123456789', '10002', '乙')
                     n._save_unlocked(data)
                 ret = n.try_handle('注入', {
-                    'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'display_name': '甲',
+                    'scene': 'group', 'group_id': '123456789', 'user_id': '10001', 'display_name': '甲',
                     'message_segments': [{'type': 'at', 'data': {'qq': '10002', 'name': '乙'}}],
                 })
                 reply = (ret or {}).get('reply') or ''
@@ -158,8 +183,95 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
-                n.deduct_merit = old_deduct
+                n.fund_receive_user = old_fund_receive
                 n.get_wallet = old_get_wallet
+                n.get_napcat_client = old_client
+
+    def t_random_injection_skips_users_no_longer_in_group():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
+            old_enabled = n.is_feature_enabled
+            old_client = n.get_napcat_client
+
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                n.is_feature_enabled = lambda group_id, feature: True
+                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                    {'user_id': 10001, 'card': '甲'},
+                    {'user_id': 10003, 'card': '仍在群丙'},
+                ])
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, '123456789')
+                    actor = n._user(group, '123456789', '10001', '甲')
+                    actor['power'] = 100
+                    n._user(group, '123456789', '10002', '已退群乙')
+                    n._user(group, '123456789', '10003', '仍在群丙')
+                    n._save_unlocked(data)
+                ret = n.try_handle('注入', {
+                    'scene': 'group', 'group_id': '123456789', 'user_id': '10001', 'display_name': '甲',
+                    'message_segments': [],
+                })
+                reply = (ret or {}).get('reply') or ''
+                assert '目标：仍在群丙' in reply, reply
+                assert '已退群乙' not in reply, reply
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    users = data['groups'][n.GLOBAL_GROUP_ID]['users']
+                    assert users['10002'].get('daily_injections', {}) == {}
+                    assert users['10003']['daily_injections'][n._date_key()] > 0
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+                n.is_feature_enabled = old_enabled
+                n.get_napcat_client = old_client
+
+    def t_targeted_injection_rejects_user_no_longer_in_group_before_merit_cost():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
+            old_enabled = n.is_feature_enabled
+            old_client = n.get_napcat_client
+            old_fund_receive = n.fund_receive_user
+            calls = []
+
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                n.is_feature_enabled = lambda group_id, feature: True
+                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                    {'user_id': 10001, 'card': '甲'},
+                ])
+                n.fund_receive_user = lambda *args, **kwargs: calls.append((args, kwargs)) or ({'available': 7}, {'tx_id': 'tx1'})
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, '123456789')
+                    actor = n._user(group, '123456789', '10001', '甲')
+                    actor['power'] = 100
+                    n._user(group, '123456789', '10002', '已退群乙')
+                    n._save_unlocked(data)
+                ret = n.try_handle('注入', {
+                    'scene': 'group', 'group_id': '123456789', 'user_id': '10001', 'display_name': '甲',
+                    'message_segments': [{'type': 'at', 'data': {'qq': '10002', 'name': '已退群乙'}}],
+                })
+                reply = (ret or {}).get('reply') or ''
+                assert '现在不在本群' in reply, reply
+                assert calls == []
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    actor = data['groups'][n.GLOBAL_GROUP_ID]['users']['10001']
+                    target = data['groups'][n.GLOBAL_GROUP_ID]['users']['10002']
+                    assert actor['fatigue']['value'] == 20
+                    assert actor.get('daily_injections_done', {}) == {}
+                    assert target.get('daily_injections', {}) == {}
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+                n.is_feature_enabled = old_enabled
+                n.get_napcat_client = old_client
+                n.fund_receive_user = old_fund_receive
 
     def t_injection_is_blocked_when_actor_fatigue_empty():
         with tempfile.TemporaryDirectory() as td:
@@ -287,6 +399,8 @@ def run() -> dict:
     test_case('inject_reply_records_total_and_avatar_media', t_inject_reply_records_total_and_avatar_media)
     test_case('targeted_injection_costs_one_merit_after_validation', t_targeted_injection_costs_one_merit_after_validation)
     test_case('targeted_injection_insufficient_merit_does_not_mutate_niuniu_state', t_targeted_injection_insufficient_merit_does_not_mutate_niuniu_state)
+    test_case('random_injection_skips_users_no_longer_in_group', t_random_injection_skips_users_no_longer_in_group)
+    test_case('targeted_injection_rejects_user_no_longer_in_group_before_merit_cost', t_targeted_injection_rejects_user_no_longer_in_group_before_merit_cost)
     test_case('injection_is_blocked_when_actor_fatigue_empty', t_injection_is_blocked_when_actor_fatigue_empty)
     test_case('inject_rank_uses_event_ledger_for_actor_and_target_top_five', t_inject_rank_uses_event_ledger_for_actor_and_target_top_five)
     test_case('non_at_injection_reply_context_has_no_media_caption_switch', t_non_at_injection_reply_context_has_no_media_caption_switch)

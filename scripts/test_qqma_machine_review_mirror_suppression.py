@@ -97,7 +97,7 @@ def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_
 def test_mirror_suppresses_qqma_recharge_dispatch_machine_output():
     output = {
         'id': 'recharge-output-1',
-        'text': 'qqma_task_accepted_runner_owned：runner event_path=/tmp/e; allowed_commands=continue_to_shop',
+        'text': 'qqma_task_accepted_runner_owned：runner event_path=/tmp/e; allowed_commands=advance_runner',
         'timestamp_ms': 1_779_980_512_345,
         'run_id': 'recharge-run',
     }
@@ -130,10 +130,14 @@ def test_mirror_suppresses_qqma_recharge_dispatch_machine_output():
 
     assert delivered == 0
     assert cursor_updates == [{'route_key': 'private:534612161', 'output_id': 'recharge-output-1', 'timestamp_ms': 1_779_980_512_345}]
-    assert completed_runs == [['recharge-run']]
+    assert completed_runs == []
     suppressed = [payload for event, payload in audits if event == 'qqma_mirror_machine_review_output_suppressed']
     assert suppressed and suppressed[-1]['task_type'] == 'qqma_recharge_dispatch'
     assert suppressed[-1]['suppress_reason'] == 'turn_task_type'
+    recharge_trace_events = [event for event, _payload in audits if event.startswith('qqma_recharge_session_outputs_') or event == 'qqma_recharge_session_output_observed']
+    assert 'qqma_recharge_session_outputs_poll_started' in recharge_trace_events
+    assert 'qqma_recharge_session_outputs_polled' in recharge_trace_events
+    assert 'qqma_recharge_session_output_observed' in recharge_trace_events
 
 
 if __name__ == '__main__':

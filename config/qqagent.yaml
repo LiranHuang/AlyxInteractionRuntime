@@ -41,6 +41,7 @@ acl:
   - '894271601'
   - '111840729'
   - '1051881741'
+  - '572532390'
   private_allowed_users:
   - '534612161'
   - '999001'
@@ -60,7 +61,6 @@ acl:
   - '1541506549'
   - '1621673973'
   - '1656669426'
-  - '1736651719'
   - '1769993005'
   - '1828971346'
   - '184329826'
@@ -122,7 +122,7 @@ groups:
         team_match: true
         all_members_counter: true
         group_level: true
-        weekly_report: true
+        weekly_report: false
         join_request_auto_approve: true
         local_docs: false
         knowledge: true
@@ -261,6 +261,32 @@ groups:
         join_request_review: true
         join_card_rename: true
         join_welcome: true
+        ironblood_farm: false
+        zombie_base: false
+        deer_checkin: true
+        niuniu_duel: true
+    '572532390':
+      name: 允许聊天群
+      type: unknown
+      enabled: true
+      features:
+        chat: true
+        wotb: true
+        wotb_compare: true
+        wotb_clan_search: true
+        chat_gate: false
+        group_card_audit: false
+        team_match: true
+        all_members_counter: false
+        group_level: true
+        weekly_report: false
+        join_request_auto_approve: false
+        local_docs: false
+        knowledge: true
+        startup_wake_notice: false
+        join_request_review: false
+        join_card_rename: false
+        join_welcome: false
         ironblood_farm: false
         zombie_base: false
         deer_checkin: true
@@ -478,9 +504,9 @@ wotb_identity:
     军团:
     - HHC
 startup_wake_notice:
-  enabled: true
+  enabled: false
   timezone: Asia/Shanghai
-  message: 猫猫睡醒了喵，需要帮忙可以发送 help / 帮助 喵。
+  message: ''
   send_after_startup_seconds: 10
   groups: []
 wotb:

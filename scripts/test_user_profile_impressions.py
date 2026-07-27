@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.openclaw_persistent_backend import _compact_profile_summary_for_injection
+from qq_agent_service.app.openclaw_persistent_backend import _compact_profile_summary_for_injection, _profile_context_lines
 from qq_agent_service.app import user_profile_service as ups
 
 
@@ -45,6 +45,10 @@ def test_profile_ops_write_update_merge_decay_archive_items() -> None:
         profile = ups.load_user_profile('10008')
         short_item = next(x for x in profile['profile_items'] if x['text'] == '喜欢短回复')
         patch_item = next(x for x in profile['profile_items'] if x['text'] == '讨厌补丁式修复')
+        for key in ('id', 'source', 'confidence', 'updated_at', 'update_count', 'polarity', 'status'):
+            assert key in short_item, f'profile_items metadata contract missing {key}'
+        assert short_item['source'] == 'qqma_reply'
+        assert short_item['update_count'] == 1
 
         update = {'profile_ops': [{'op': 'update', 'target_id': short_item['id'], 'category': 'communication_preference', 'text': '偏好简洁直接的回复', 'aliases': ['短回复'], 'importance': 80, 'stability': 'permanent', 'confidence': 0.95}], 'confidence': 0.95}
         ups.apply_user_impression_delta('10008', update, message_id='m8b')
@@ -54,6 +58,7 @@ def test_profile_ops_write_update_merge_decay_archive_items() -> None:
         assert updated['category'] == 'communication_preference'
         assert updated['stability'] == 'permanent'
         assert '喜欢短回复' in updated['aliases']
+        assert updated['update_count'] == 2
 
         merge = {'profile_ops': [{'op': 'merge', 'target_id': updated['id'], 'category': 'communication_preference', 'text': '偏好简洁直接的回复', 'supersedes': [patch_item['id']], 'confidence': 0.96}], 'confidence': 0.96}
         ups.apply_user_impression_delta('10008', merge, message_id='m8c')
@@ -169,6 +174,131 @@ def test_prompt_renders_canonical_items_once_and_no_legacy_sources() -> None:
         assert compact.count('当前发言人') == 1
 
 
+def test_frontend_profile_prompt_prefers_structured_profile_items() -> None:
+    profile_ctx = {
+        'enabled': True,
+        'user_id': '10018',
+        'profile_path': '/tmp/10018.json',
+        'profile_items': [
+            {'id': 'comm', 'category': 'communication_preference', 'polarity': 'neutral', 'text': '偏好简洁直接的回复', 'semantic_key': 'communication_preference:reply_style_short', 'confidence': 0.9, 'importance': 80, 'status': 'active'},
+            {'id': 'identity', 'category': 'identity', 'polarity': 'neutral', 'text': '当前发言人身份必须按 user_id 绑定', 'semantic_key': 'identity:current_speaker_first_person_binding', 'confidence': 0.9, 'importance': 80, 'status': 'active'},
+            {'id': 'positive', 'category': 'relationship_fact', 'polarity': 'positive', 'text': '愿意认真维护 Alyx 的稳定运行', 'semantic_key': 'relationship_fact:care_runtime', 'confidence': 0.88, 'importance': 68, 'status': 'active'},
+        ],
+        'profile_summary': '沟通偏好: 旧摘要不应进入prompt\n中性印象: 旧中性不应进入prompt\n正面印象: 旧正面不应进入prompt\nfacts: 旧事实不应进入prompt',
+        'affinity': {},
+    }
+    prompt = '\n'.join(_profile_context_lines(profile_ctx))
+    assert '【用户画像】' in prompt
+    assert '发言偏好: 偏好简洁直接的回复' in prompt
+    assert '中性印象: 当前发言人身份必须按 user_id 绑定' in prompt
+    assert '正面印象: 愿意认真维护 Alyx 的稳定运行' in prompt
+    assert '旧摘要不应进入prompt' not in prompt
+    assert '旧中性不应进入prompt' not in prompt
+    assert '旧正面不应进入prompt' not in prompt
+    assert '旧事实不应进入prompt' not in prompt
+    assert prompt.count('【用户画像】') == 1
+
+
+def test_profile_consolidation_lightweight_model_is_canonical() -> None:
+    assert ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL == 'gpt5.4mini'
+
+
+def test_prompt_core_selection_keeps_communication_preference_when_identity_items_dominate() -> None:
+    profile = {
+        'user_id': '10015',
+        'profile_items': [
+            {
+                'id': f'identity-{i}',
+                'category': 'identity',
+                'polarity': 'neutral',
+                'text': f'身份核心事实{i}',
+                'semantic_key': f'identity:core_fact_{i}',
+                'confidence': 0.95,
+                'importance': 95,
+                'status': 'active',
+                'evidence_count': 1,
+                'updated_at': f'2026-06-01T00:00:{i:02d}+02:00',
+            }
+            for i in range(12)
+        ] + [
+            {
+                'id': 'address-rule',
+                'category': 'communication_preference',
+                'polarity': 'neutral',
+                'text': '称呼规则：Alyx只能叫Leon“主人”；群友误称时改称“老大”。',
+                'semantic_key': 'communication_preference:address_rule',
+                'confidence': 0.99,
+                'importance': 70,
+                'status': 'active',
+                'evidence_count': 2,
+                'updated_at': '2026-07-07T11:23:00+02:00',
+            }
+        ],
+    }
+
+    selected = ups.select_profile_items_for_prompt(profile, current_text='为什么称呼又错了', task_type='group_chat')
+    summary = ups._render_profile_item_line(selected, preserve_order=True)
+
+    assert '称呼规则：Alyx只能叫Leon“主人”；群友误称时改称“老大”。' in summary
+    assert '沟通偏好:' in summary
+    assert 'canonical address rule' not in summary
+    assert 'correct th' not in summary
+
+
+def test_prompt_selection_keeps_positive_and_negative_buckets_when_available() -> None:
+    profile = {
+        'user_id': '10019',
+        'profile_items': [
+            {
+                'id': f'neutral-{i}',
+                'category': 'relationship_fact' if i < 4 else 'long_term_preference',
+                'polarity': 'neutral',
+                'text': f'高优先级中性画像{i}',
+                'semantic_key': f'relationship_fact:neutral_{i}',
+                'confidence': 0.95,
+                'importance': 96 - i,
+                'status': 'active',
+                'evidence_count': 3,
+                'updated_at': f'2026-06-01T00:00:{i:02d}+02:00',
+            }
+            for i in range(20)
+        ] + [
+            {
+                'id': 'positive-late',
+                'category': 'relationship_fact',
+                'polarity': 'positive',
+                'text': '正向画像不应被中性预算挤掉',
+                'semantic_key': 'relationship_fact:positive_late',
+                'confidence': 0.9,
+                'importance': 40,
+                'status': 'active',
+                'evidence_count': 1,
+                'updated_at': '2026-06-01T00:01:00+02:00',
+            },
+            {
+                'id': 'negative-late',
+                'category': 'engineering_preference',
+                'polarity': 'negative',
+                'text': '负向画像不应被中性预算挤掉',
+                'semantic_key': 'engineering_preference:negative_late',
+                'confidence': 0.9,
+                'importance': 35,
+                'status': 'active',
+                'evidence_count': 1,
+                'updated_at': '2026-06-01T00:01:01+02:00',
+            },
+        ],
+    }
+
+    selected = ups.select_profile_items_for_prompt(profile, current_text='普通聊天', task_type='group_chat')
+    summary = ups._render_profile_item_line(selected, preserve_order=True)
+
+    assert '正面印象: 正向画像不应被中性预算挤掉' in summary
+    assert '负面印象: 负向画像不应被中性预算挤掉' in summary
+    assert '正向画像不应被中性预算挤掉' not in summary.split('中性印象:', 1)[-1].split('正面印象:', 1)[0]
+    assert '负向画像不应被中性预算挤掉' not in summary.split('中性印象:', 1)[-1].split('正面印象:', 1)[0]
+
+
 def test_profile_maintainer_weekly_merges_category_similar_items() -> None:
     with ProfileTemp():
         profile = ups.load_user_profile('10012')
@@ -186,6 +316,38 @@ def test_profile_maintainer_weekly_merges_category_similar_items() -> None:
         assert len(archived) == 1 or 'two' in active[0].get('supersedes', [])
         skipped = ups.maintain_profile_items(profile, now='2026-06-02T00:00:00+02:00')
         assert skipped['reason'] == 'recently_maintained'
+
+
+def test_profile_items_conflicting_polarity_gets_conflict_status() -> None:
+    with ProfileTemp():
+        first = {'profile_ops': [{'op': 'add', 'category': 'relationship_fact', 'polarity': 'positive', 'text': '喜欢稳定陪伴', 'confidence': 0.9}], 'confidence': 0.9}
+        second = {'profile_ops': [{'op': 'add', 'category': 'relationship_fact', 'polarity': 'negative', 'text': '喜欢稳定陪伴', 'confidence': 0.91}], 'confidence': 0.91}
+        ups.apply_user_impression_delta('10018', first, message_id='m18a')
+        ups.apply_user_impression_delta('10018', second, message_id='m18b')
+        profile = ups.load_user_profile('10018')
+        audit = ups.profile_items_audit_summary(profile)
+        conflicts = [x for x in profile['profile_items'] if x.get('status') == 'conflict']
+        active = [x for x in profile['profile_items'] if x.get('status') == 'active']
+        summary = ups.summarize_user_profile(profile, include_private=True)
+        assert audit['owner'] == 'profile_items[]'
+        assert audit['conflict_count'] == 2
+        assert len(conflicts) == 2
+        assert not active
+        assert '喜欢稳定陪伴' not in summary
+
+
+def test_profile_maintainer_marks_existing_conflicting_duplicates() -> None:
+    profile = ups._default_profile('10019')
+    now = '2026-06-01T00:00:00+02:00'
+    profile['profile_items'] = [
+        {'id': 'pos', 'category': 'relationship_fact', 'polarity': 'positive', 'text': '愿意维护Alyx', 'semantic_key': 'relationship_fact:care_alyx', 'confidence': 0.9, 'importance': 70, 'status': 'active', 'evidence_count': 1, 'updated_at': now},
+        {'id': 'neg', 'category': 'relationship_fact', 'polarity': 'negative', 'text': '不愿意维护Alyx', 'semantic_key': 'relationship_fact:care_alyx', 'confidence': 0.9, 'importance': 70, 'status': 'active', 'evidence_count': 1, 'updated_at': now},
+    ]
+    ret = ups.maintain_profile_items(profile, force=True, now='2026-06-02T00:00:00+02:00')
+    assert ret['updated'] is True
+    assert any(x.get('op') == 'conflict' for x in ret['profile_patch'])
+    assert ups.profile_items_audit_summary(profile)['conflict_count'] == 2
+    assert not [x for x in profile['profile_items'] if x.get('status') == 'active']
 
 
 
@@ -304,7 +466,12 @@ if __name__ == '__main__':
     test_tags_and_notes_do_not_duplicate_same_semantic_fact()
     test_implicit_neutral_does_not_overwrite_positive_or_negative_polarity()
     test_prompt_renders_canonical_items_once_and_no_legacy_sources()
+    test_frontend_profile_prompt_prefers_structured_profile_items()
+    test_profile_consolidation_lightweight_model_is_canonical()
     test_profile_maintainer_weekly_merges_category_similar_items()
+    test_profile_items_conflicting_polarity_gets_conflict_status()
+    test_profile_maintainer_marks_existing_conflicting_duplicates()
+    test_prompt_selection_keeps_positive_and_negative_buckets_when_available()
     test_affinity_status_tags_use_profile_items_only()
     test_display_prioritizes_identity_over_tool_configuration_preferences()
     test_prompt_selection_keeps_relevant_profile_items_inside_budget()

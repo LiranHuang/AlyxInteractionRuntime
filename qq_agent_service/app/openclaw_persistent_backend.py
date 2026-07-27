@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import mimetypes
 import re
@@ -15,8 +16,9 @@ from typing import Any
 import yaml
 
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
-from qq_agent_service.app.user_profile_service import summarize_user_profile
+from qq_agent_service.app.user_profile_service import profile_item_prompt_lines
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, activate_route_polling, record_turn, session_key_for_route, upsert_route
+from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -25,15 +27,28 @@ WORKER_SERVER_PATH = BASE / 'node_helpers/openclaw_gateway_worker_server.js'
 SESSION_MAP_PATH = BASE / 'state/openclaw_sessions.json'
 CONVERSATIONS_PATH = BASE / 'state/conversations.json'
 OPENCLAW_QQMA_SESSIONS_PATH = Path('/home/leon/.openclaw/agents/qqmanageragent/sessions/sessions.json')
+QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID = 'qqmanageragent'
 _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
+_DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
 _CONSECUTIVE_WORKER_FAILURES = 0
 CATGIRL_SPEECH_REMINDER_BLOCK = (
     '【猫娘发言提醒】\n'
     '作为可爱的猫娘，你必须用猫娘的方式思考和猫娘的语气回复，多使用不重复的emoji、kaomoji以及sticker让回复更加可爱，不要连续使用相同表情；回复前评估当前发言可信度；不得附和编造任何架空、影射性内容。'
 )
+QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
+    '【QQMA群管上下文】\n'
+    '群聊旁听时，Alyx 必须判断发言是否与自己、HHC、群友或群秩序有关，并按 qqma-ironblood-group-moderation 审查；有图片消息则读取地址检查是否敏感，非必要不回复。\n'
+    '主动协作 tick 中，若近期群上下文或目标用户最后一条发言包含对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，且还没有回复过，则必须回复，不得选择 NO_REPLY 或 POKE；回复按比例使用 sharp-tongue 嘴炮语气。\n'
+    '当且仅当判定需要真实群管 API 动作时，在最终 JSON 增加顶层 `moderation_actions` 数组；无需动作时省略或写空数组。\n'
+    '允许项：{"action":"recall","evidence_message_id":"群消息id","reason":"证据与原因"}；'
+    '{"action":"mute","target_user_id":"QQ号","duration_seconds":600,"evidence_message_id":"群消息id","reason":"证据与原因"}；'
+    '{"action":"kick","target_user_id":"QQ号","evidence_message_id":"群消息id","reason":"证据与原因"}。\n'
+    '只基于明确证据输出；不要把口头建议写成已执行。执行层会校验 group_id/target/message_id/权限/NapCat 返回。'
+)
 QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
     'QQMA dual-output contract for natural-language turns that use tools: '
     'before the first non-message tool call, send a short visible plain-text progress reply by calling message(action="send"). '
+    'If the current user explicitly asks to test or use segmented replies, short replies, progress replies, or interim replies, call message(action="send") for the requested short replies even when no other tool is needed. '
     'During one user turn, send at most two interim replies total: one key confirmation before work starts and, only when useful, one key progress/result report before a later major phase. '
     'Do not send an interim reply before every tool call or every small check. '
     'These interim replies must be generated for the current request, not fixed canned phrases, and must not be JSON. '
@@ -45,7 +60,85 @@ QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
     QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT.encode('utf-8')
 ).hexdigest()[:12]
 
+MEMORY_PROMPT_RESERVED_LABELS = ('【记忆包】', '【单用户先前对话记录】')
 
+
+
+
+def _memory_packet_context_lines(payload: dict[str, Any]) -> list[str]:
+    packet = payload.get('memory_packet') if isinstance(payload.get('memory_packet'), dict) else {}
+    summary = payload.get('memory_injection_summary') if isinstance(payload.get('memory_injection_summary'), dict) else {}
+    if not packet and not summary:
+        return []
+    session = packet.get('session') if isinstance(packet.get('session'), dict) else {}
+    degraded = [str(x).strip() for x in list(summary.get('degraded_sources') or []) if str(x).strip()]
+    lines = [
+        '【记忆包】',
+        f"session_scope: {str(session.get('scope') or '')}",
+        f"session_key: {str(session.get('key') or '')}",
+    ]
+    reconstruction = packet.get('memory_reconstruction') if isinstance(packet.get('memory_reconstruction'), dict) else {}
+    if reconstruction:
+        short_term = reconstruction.get('short_term') if isinstance(reconstruction.get('short_term'), dict) else {}
+        mid_term = reconstruction.get('mid_term') if isinstance(reconstruction.get('mid_term'), dict) else {}
+        long_term = reconstruction.get('long_term') if isinstance(reconstruction.get('long_term'), dict) else {}
+        lines.append('三层记忆: short_term=近期对话；mid_term=候选证据；long_term=稳定画像')
+        lines.append(
+            'short_term: '
+            f"user_recent={len(short_term.get('user_recent') or [])}"
+            + (f"; group_recent={len(short_term.get('group_recent') or [])}" if short_term.get('group_recent') else '')
+        )
+        user_recent_entries = short_term.get('user_recent') if isinstance(short_term.get('user_recent'), list) else []
+        filtered_user_recent = _filtered_recent_entries(payload, user_recent_entries, include_user_id=False)
+        if filtered_user_recent:
+            lines.append('short_term_user_recent_turns:')
+            for item in filtered_user_recent[-8:]:
+                if not isinstance(item, dict):
+                    continue
+                line = _recent_context_entry_line(item, include_scope=True)
+                if line:
+                    lines.append(line)
+        mid_counts = [f"semantic_candidates={len(mid_term.get('semantic_candidates') or [])}"]
+        if mid_term.get('l3_graph_candidates'):
+            mid_counts.append(f"graph_candidates={len(mid_term.get('l3_graph_candidates') or [])}")
+        group_memory_status = str(mid_term.get('group_memory_status') or '')
+        if group_memory_status and group_memory_status not in {'absent_for_private_turn', 'disabled'}:
+            mid_counts.append(f"group_memory_status={group_memory_status}")
+        lines.append('mid_term: ' + '; '.join(mid_counts))
+        semantic_candidates = mid_term.get('semantic_candidates') if isinstance(mid_term.get('semantic_candidates'), list) else []
+        l3_candidates = mid_term.get('l3_graph_candidates') if isinstance(mid_term.get('l3_graph_candidates'), list) else []
+        rendered_l3: list[str] = []
+        for item in l3_candidates[:4]:
+            if not isinstance(item, dict):
+                continue
+            evidence = re.sub(r'\s+', ' ', str(item.get('evidence_text') or '').strip())[:70]
+            if not evidence:
+                continue
+            rendered_l3.append(
+                f"{str(item.get('left_entity') or '')[:24]}"
+                f"-{str(item.get('relation') or '')[:28]}-"
+                f"{str(item.get('right_entity') or '')[:24]}"
+                f": {evidence}"
+            )
+        if rendered_l3:
+            lines.append('mid_term_l3_graph_candidates: ' + ' | '.join(rendered_l3))
+        rendered_candidates: list[str] = []
+        for item in semantic_candidates[:4]:
+            if not isinstance(item, dict):
+                continue
+            text = re.sub(r'\s+', ' ', str(item.get('text') or '').strip())[:80]
+            if not text:
+                continue
+            rendered_candidates.append(
+                f"L2候选/score={float(item.get('score', 0) or 0):.3f}: {text}"
+            )
+        if rendered_candidates:
+            lines.append('mid_term_semantic_candidates: ' + ' | '.join(rendered_candidates))
+        lines.append(f"long_term: selected_profile_items={len(long_term.get('selected_profile_items') or [])}")
+    if degraded:
+        lines.append('degraded_sources: ' + '、'.join(degraded[:6]))
+        lines.append('记忆降级边界: 上述来源本轮不可用或不匹配；不要把缺失记忆当成 NO_REPLY 理由，需要在最终 JSON 的 confidence/reason 中如实说明。')
+    return lines
 
 
 def _group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
@@ -69,7 +162,6 @@ def _group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
         lines.append(f'group_memory_address: {memory_path}')
     if recent_path:
         lines.append(f'group_recent_context_path: {recent_path}')
-    lines.append('旁听规则: Alyx旁听时，对于非直接对话Alyx的发言，必须判断发言是否与自己有关，并按qqma-ironblood-group-moderation审查并管理发言，若有图片消息则读取地址检查图片是否为敏感内容，非必要不回复。')
     if entries:
         lines.append('group_recent_turns:')
         for item in entries[-12:]:
@@ -82,6 +174,21 @@ def _group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
         lines.append('group_recent_turns: none')
     lines.append('身份边界: 群聊上下文包含多个用户的发言；必须用每条记录的 user_id 区分不同用户，只能把 current_speaker.user_id 对应的发言当作当前用户本人。')
     return lines
+
+
+def _group_moderation_context_lines(payload: dict[str, Any]) -> list[str]:
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    memory_ctx = payload.get('group_memory_context') if isinstance(payload.get('group_memory_context'), dict) else {}
+    recent_ctx = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
+    group_id = str(
+        speaker.get('group_id')
+        or group_obj.get('group_id')
+        or recent_ctx.get('group_id')
+        or memory_ctx.get('group_id')
+        or ''
+    ).strip()
+    return [QQMA_GROUP_MODERATION_CONTEXT_BLOCK] if group_id else []
 
 
 def _clip_complete_text(text: str, limit: int) -> str:
@@ -252,8 +359,12 @@ def _cat_store_inventory_summary(ctx: dict[str, Any] | None) -> str:
 
 def _profile_context_lines(profile_ctx: dict[str, Any], *, cat_feeding_inventory: dict[str, Any] | None = None) -> list[str]:
     affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
-    profile_summary = _compact_profile_summary_for_injection(str(profile_ctx.get('profile_summary') or '').strip())
-    buckets = _profile_prompt_buckets(profile_summary)
+    prompt_items = profile_ctx.get('profile_items') if isinstance(profile_ctx.get('profile_items'), list) else []
+    if prompt_items:
+        buckets = _profile_prompt_buckets('\n'.join(profile_item_prompt_lines(prompt_items, preserve_order=True)))
+    else:
+        profile_summary = _compact_profile_summary_for_injection(str(profile_ctx.get('profile_summary') or '').strip())
+        buckets = _profile_prompt_buckets(profile_summary)
     profile_lines = ['【用户画像】']
     profile_path = str(profile_ctx.get('profile_path') or '').strip()
     if profile_path:
@@ -338,7 +449,7 @@ def _recent_context_entry_line(item: dict[str, Any], *, include_scope: bool = Fa
     gid = str(item.get('group_id') or '')[:40]
     uid = str(item.get('user_id') or '')[:40]
     mid = str(item.get('message_id') or item.get('inbound_message_id') or '')[:80]
-    text = re.sub(r'\s+', ' ', str(item.get('text') or '').strip())[:260]
+    text = _sanitize_prompt_reserved_labels(re.sub(r'\s+', ' ', str(item.get('text') or '').strip()))[:260]
     if not text:
         return ''
     bits = [f'role={role}']
@@ -347,6 +458,13 @@ def _recent_context_entry_line(item: dict[str, Any], *, include_scope: bool = Fa
     else:
         bits.extend([f'user_id={uid}', f'message_id={mid}'])
     return f"- {'; '.join(bits)}; text={text}"
+
+
+def _sanitize_prompt_reserved_labels(text: str) -> str:
+    value = str(text or '')
+    for label in MEMORY_PROMPT_RESERVED_LABELS:
+        value = value.replace(label, label.strip('【】'))
+    return value
 
 
 def _context_text_norm(value: Any) -> str:
@@ -380,7 +498,7 @@ def _filtered_recent_entries(payload: dict[str, Any], entries: list[Any], *, inc
         uid = str(item.get('user_id') or '').strip()
         role = str(item.get('role') or '').strip().lower()
         text = str(item.get('text') or '').strip()
-        if role == 'user' and uid and current_uid and uid == current_uid and _same_context_text(text, current_text):
+        if role == 'user' and _same_context_text(text, current_text) and ((uid and current_uid and uid == current_uid) or not include_user_id):
             continue
         key = (
             role,
@@ -820,22 +938,7 @@ QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT = (
 )
 
 QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT = (
-    'Recharge tool-loop only: no chat JSON, no command_path. '
-    'QQMA is the main controller for this recharge flow inside one session. '
-    'QQMA must not write or invent bash/python/shell code, and must not create for/while/sleep polling loops; it may only call the provided recharge tools. '
-    'Do not use QQMA visual judgement or image interpretation. '
-    'Use advance_runner first and whenever state is stale; treat its runner RapidOCR summary, purchase_plan, matched_candidate, and decision prompt as the only page truth. '
-    'advance_runner is a single-return tool: one advance_runner call may fetch only one fresh OCR/page-truth turn, and QQMA must decide on that returned turn before issuing any next tool. '
-    'Do not batch or pre-schedule multiple advance_runner calls inside one shell command, and do not submit advance_runner together with coordinate_click as the same step. '
-    'Runner may execute fixed tools and produce OCR/plans, but runner does not choose the mainline action for you in this flow. '
-    'Prefer the first suggested_next_tools item when it matches the OCR plan; if uncertain, call advance_runner again or abort_with_report. '
-    'All pre-payment clicks must use coordinate_click on current OCR-visible targets; scroll_store is the only movement helper. When a coordinate_click explicitly targets a detail-page buy button or an exact detail-page xN/USD purchase option, runner must treat that same click as a purchase-boundary macro and immediately perform the built-in 5s wait, downward reveal scroll, and authorization OCR before returning control. '
-    'coordinate_click, scroll_store, retry_server_connect, logout_account, and finalize_purchase_success must auto-return a fresh OCR/page-truth follow-up in the same tool response; do not immediately call a separate advance_runner after those tools unless the response explicitly lacks fresh page truth or explicitly requires advance_runner next. '
-    'After any other non-terminal action, immediately continue the same tool loop; if no fresh OCR/current_screen_summary is returned, call advance_runner again before making the next decision. '
-    'A macro execution acknowledgement is never a completion signal. '
-    'Only finish with NO_REPLY after a tool result explicitly says terminal=true; terminal=false always means keep going in the same run. '
-    'Clicking purchase is still a pre-payment click, but the Steam authorization / confirm / logout boundary after that remains runner-owned and must not be replaced with free coordinate guessing. '
-    'When a terminal report exists, output exactly NO_REPLY.'
+    qqma_main_control_system_prompt()
 )
 
 def _session_uses_direct_image_model(session_key: str) -> bool:
@@ -869,6 +972,12 @@ def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return facts
 
 
+def _should_force_direct_image_read(payload: dict[str, Any]) -> bool:
+    if str(payload.get('task_type') or '').strip() != 'qqma_recharge_dispatch':
+        return False
+    return bool(payload.get('source_facts'))
+
+
 def _requires_final_reply_only(payload: dict[str, Any]) -> bool:
     task_type = str((payload or {}).get('task_type') or '').strip()
     if task_type == 'group_proactive_topic':
@@ -885,18 +994,44 @@ def _attachments_for_model_direct(image_facts: list[dict[str, Any]]) -> list[dic
     attachments: list[dict[str, Any]] = []
     for item in image_facts[:4]:
         path = Path(str(item.get('path') or '').strip())
+        mime_type = str(item.get('mimeType') or item.get('mime_type') or _mime_for_image_path(path.name))
         try:
-            content = base64.b64encode(path.read_bytes()).decode('ascii')
+            image_bytes, attachment_mime, file_name = _model_direct_image_bytes(path, mime_type)
+            content = base64.b64encode(image_bytes).decode('ascii')
         except Exception as exc:
             _log('image_direct_attachment_read_failed', {'path_name': path.name[:120], 'error_type': exc.__class__.__name__})
             continue
         attachments.append({
             'type': 'image',
-            'mimeType': str(item.get('mimeType') or item.get('mime_type') or _mime_for_image_path(path.name)),
-            'fileName': path.name,
+            'mimeType': attachment_mime,
+            'fileName': file_name,
             'content': content,
         })
     return attachments
+
+
+def _model_direct_image_bytes(path: Path, mime_type: str) -> tuple[bytes, str, str]:
+    raw = path.read_bytes()
+    if len(raw) <= _DIRECT_IMAGE_INLINE_MAX_BYTES:
+        return raw, mime_type, path.name
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(raw)) as image:
+            rgb = image.convert('RGB')
+            best: bytes | None = None
+            for quality in (85, 80, 75, 70):
+                buffer = io.BytesIO()
+                rgb.save(buffer, format='JPEG', quality=quality, optimize=True)
+                candidate = buffer.getvalue()
+                if best is None or len(candidate) < len(best):
+                    best = candidate
+                if len(candidate) <= _DIRECT_IMAGE_INLINE_MAX_BYTES:
+                    return candidate, 'image/jpeg', f'{path.stem}.inline.jpg'
+            if best:
+                return best, 'image/jpeg', f'{path.stem}.inline.jpg'
+    except Exception as exc:
+        _log('image_direct_attachment_compress_failed', {'path_name': path.name[:120], 'error_type': exc.__class__.__name__})
+    return raw, mime_type, path.name
 
 
 def _extra_system_prompt_for_payload(payload: dict) -> str:
@@ -909,7 +1044,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         )
     if task_type == 'qqma_recharge_dispatch':
         mode = str(payload.get('recharge_prompt_mode') or '').strip()
-        if mode == 'qqma_main_control_runner_ocr_v1':
+        if mode == 'qqma_main_control_runner_vision_v1':
             return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
     if _requires_final_reply_only(payload):
@@ -932,6 +1067,25 @@ def _join_request_review_context_lines(payload: dict) -> list[str]:
     return [
         '【入群审核上下文】',
         json.dumps(review_payload, ensure_ascii=False, indent=2, sort_keys=True)[:5000],
+    ]
+
+
+def _arsenal_qqa_tool_context_lines(payload: dict) -> list[str]:
+    tool_ctx = payload.get('arsenal_qqa_tool') if isinstance(payload.get('arsenal_qqa_tool'), dict) else {}
+    if not bool(tool_ctx.get('enabled', False)):
+        return []
+    return [
+        '【铁血军火库工具上下文】',
+        'tool_intent: clear_arsenal_recharge_or_purchase_intent',
+        f"tool_script: {str(tool_ctx.get('tool_script') or '/home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_qqa_tool.py')}",
+        f"recommended_command: {str(tool_ctx.get('recommended_command') or '军火库商品')}",
+        f"scene: {str(tool_ctx.get('scene') or '')}",
+        f"user_id: {str(tool_ctx.get('user_id') or '')}",
+        f"group_id: {str(tool_ctx.get('group_id') or '')}",
+        f"message_id: {str(tool_ctx.get('message_id') or '')}",
+        '规则: 只有当前用户消息本身表现出明确铁血军火库交易意图（如代充、充值、氪金、查看商品、购买礼包/金币/坦克/战令/箱子、下单）时，QQMA 才调用上述本地 QQA 工具获取真实商品列表；不要只口头说“发军火库/查看商品”。裸 WOTB 提及、“WOTB事”、游戏讨论、截图、玩笑或承接旧上下文的模糊追问不算交易意图，先短问澄清或按非交易话题回答，不能直接展示商品。',
+        '调用方式: 用工具执行该脚本，stdin JSON 至少包含 content=recommended_command、scene、user_id、group_id、message_id；脚本 handled=true 且 reply 非空时，把脚本 reply 作为最终回复主体。',
+        '边界: 商品展示可在群里进行；付款、登录邮箱、密码、下单细节只引导私聊，不在群里收集。',
     ]
 
 
@@ -959,7 +1113,9 @@ def _message_text_for_payload(payload: dict) -> str:
             '【当前任务消息】',
             base,
         ])
+        ctx_lines.extend(_memory_packet_context_lines(payload))
         ctx_lines.extend(_group_chat_context_lines(payload))
+        ctx_lines.extend(_group_moderation_context_lines(payload))
         ctx_lines.append(CATGIRL_SPEECH_REMINDER_BLOCK)
         base = '\n'.join(ctx_lines)
     elif isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
@@ -971,8 +1127,11 @@ def _message_text_for_payload(payload: dict) -> str:
         if bind and str(bind.get('nickname') or '').strip():
             bind_text = f"{str(bind.get('nickname') or '')} / {str(bind.get('server') or '').upper()} / {str(bind.get('clan_tag') or '')}"
         ctx_lines = []
+        ctx_lines.extend(_memory_packet_context_lines(payload))
         ctx_lines.extend(_group_chat_context_lines(payload))
-        ctx_lines.extend(_user_recent_context_lines(payload))
+        ctx_lines.extend(_group_moderation_context_lines(payload))
+        if not isinstance(payload.get('memory_packet'), dict):
+            ctx_lines.extend(_user_recent_context_lines(payload))
         ctx_lines.extend(_observed_group_chat_context_lines(payload))
         if quoted_present:
             ctx_lines.extend(['【被引用内容】'])
@@ -1003,6 +1162,7 @@ def _message_text_for_payload(payload: dict) -> str:
             inventory_ctx = payload.get('cat_feeding_inventory') if (not observed_lightweight and isinstance(payload.get('cat_feeding_inventory'), dict)) else None
             ctx_lines.extend(_profile_context_lines(profile_ctx, cat_feeding_inventory=inventory_ctx))
         ctx_lines.extend(_join_request_review_context_lines(payload))
+        ctx_lines.extend(_arsenal_qqa_tool_context_lines(payload))
         ctx_lines.extend([
             '【当前用户消息】',
             base,
@@ -1026,9 +1186,21 @@ def _direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _agent_id_for_payload(payload: dict[str, Any]) -> str:
+    if str(payload.get('task_type', '') or '') != 'qqma_recharge_dispatch':
+        return ''
+    if str(payload.get('recharge_prompt_mode', '') or '') != 'qqma_main_control_runner_vision_v1':
+        return ''
+    return QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID
+
+
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
     image_facts = _image_facts_for_payload(payload)
-    direct_image_read = bool(image_facts) and _session_uses_direct_image_model(session_key)
+    direct_image_read = bool(image_facts) and (
+        str(payload.get('task_type', '') or '') == 'qqma_recharge_dispatch'
+        or _session_uses_direct_image_model(session_key)
+        or _should_force_direct_image_read(payload)
+    )
     prompt_payload = _direct_image_payload(payload) if direct_image_read else payload
     if str(prompt_payload.get('task_type', '') or '') == 'qqma_recharge_dispatch':
         message_text = str(prompt_payload.get('current_user_message') or prompt_payload.get('content') or '')
@@ -1054,7 +1226,12 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     extra_system_prompt = _extra_system_prompt_for_payload(prompt_payload)
     if extra_system_prompt:
         req['extra_system_prompt'] = extra_system_prompt
+    agent_id = _agent_id_for_payload(payload)
+    if agent_id:
+        req['agent_id'] = agent_id
     req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    req['memory_packet'] = payload.get('memory_packet') if isinstance(payload.get('memory_packet'), dict) else {}
+    req['memory_injection_summary'] = payload.get('memory_injection_summary') if isinstance(payload.get('memory_injection_summary'), dict) else {}
     req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     req['user_recent_context'] = payload.get('user_recent_context') if isinstance(payload.get('user_recent_context'), dict) else {}
     req['group_recent_context'] = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
@@ -1363,7 +1540,17 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     manager_tools = _sanitize_manager_tool_observation(profile.get('manager_tools') if isinstance(profile.get('manager_tools'), dict) else {})
     result = {
         'reply': reply,
-        'metadata': {k: v for k, v in {'affinity': affinity_meta if isinstance(affinity_meta, dict) else None, 'user_id': reply_user_id or None}.items() if v is not None},
+        'metadata': {
+            k: v for k, v in {
+                'user_id': reply_user_id or None,
+                'message_id': str(metadata.get('message_id') or '').strip() or None,
+                'message_confidence': metadata.get('message_confidence') if isinstance(metadata.get('message_confidence'), dict) else None,
+                'affinity': affinity_meta if isinstance(affinity_meta, dict) else None,
+                'impression': metadata.get('impression') if isinstance(metadata.get('impression'), dict) else None,
+                'item_changes': metadata.get('item_changes') if isinstance(metadata.get('item_changes'), list) else None,
+                'moderation_actions': metadata.get('moderation_actions') if isinstance(metadata.get('moderation_actions'), list) else None,
+            }.items() if v is not None
+        },
         'safety': str(parsed.get('safety', 'ok') or 'ok'),
         'reason': str(parsed.get('reason', '') or ''),
         'backend_used': str(parsed.get('backend_used', 'persistent_node_worker') or 'persistent_node_worker'),

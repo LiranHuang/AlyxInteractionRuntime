@@ -8,7 +8,7 @@ WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service
 ExecStart=/home/leon/OpenClawWorkspaces/QQAgent/.venv/bin/python -m uvicorn app.server:app --host 127.0.0.1 --port 18913
 Restart=always
 RestartSec=3
-Environment=PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service
+Environment=PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent
 
 [Install]
 WantedBy=default.target

@@ -83,7 +83,7 @@ def test_private_chat_routes_local_game_help_commands() -> None:
     assert '8. 铁血农场\n9. 牛牛决斗\n10. 末日生存' in menu, menu
     assert '鹿管签到：发送 鹿管 / 签到' not in menu, menu
     assert '你好呀！我是Alyx，你的军团助手 (≧ω≦)/~' in menu, menu
-    assert '回复#返回当前主菜单\n回复88关闭聊天模式\n即将进入Alyx聊天模式❤️' in menu, menu
+    assert '回复0或#返回当前主菜单\n回复88关闭聊天模式\n即将进入Alyx聊天模式❤️' in menu, menu
 
     arsenal = _reply(router.route('6', _private_ctx()))
     assert '【铁血军火库】' in arsenal, arsenal
@@ -118,6 +118,60 @@ def test_qqma_qqa_tool_routes_private_menu_and_commands() -> None:
     ironblood_arsenal._clear_session('123458')
 
 
+def test_qqma_qqa_tool_routes_private_natural_arsenal_purchase_intent() -> None:
+    user_id = '123459'
+    ironblood_arsenal._clear_session(user_id)
+    ironblood_arsenal.activate_private_main_menu_chat(user_id)
+
+    reply = _qqma_qqa_tool('我要买 VIII Caernarvon Action X', user_id=user_id)
+
+    assert reply.get('handled') is True, reply
+    assert reply.get('action') == 'arsenal_natural_product_intent', reply
+    text = str(reply.get('reply') or '')
+    assert 'Alyx 已选中：VIII Caernarvon Action X' in text, text
+    assert '请选择下单方式' in text, text
+    ironblood_arsenal._clear_session(user_id)
+
+
+def test_qqma_qqa_tool_routes_natural_purchase_without_tier_prefix() -> None:
+    user_id = '123460'
+    ironblood_arsenal._clear_session(user_id)
+    ironblood_arsenal.activate_private_main_menu_chat(user_id)
+
+    reply = _qqma_qqa_tool('我要买 Caernarvon Action X 礼包', user_id=user_id)
+
+    assert reply.get('handled') is True, reply
+    assert reply.get('action') == 'arsenal_natural_product_intent', reply
+    text = str(reply.get('reply') or '')
+    assert 'Alyx 已选中：VIII Caernarvon Action X' in text, text
+    assert '请选择下单方式' in text, text
+    ironblood_arsenal._clear_session(user_id)
+
+
+def test_qqma_qqa_tool_does_not_guess_pronoun_only_purchase_intent() -> None:
+    user_id = '123461'
+    ironblood_arsenal._clear_session(user_id)
+    ironblood_arsenal.activate_private_main_menu_chat(user_id)
+
+    reply = _qqma_qqa_tool('买那个礼包', user_id=user_id)
+
+    assert reply.get('handled') is False, reply
+    ironblood_arsenal._clear_session(user_id)
+
+
+def test_qqma_qqa_tool_routes_private_open_order_query_to_arsenal_master_list() -> None:
+    user_id = '534612161'
+    ironblood_arsenal._clear_session(user_id)
+    ironblood_arsenal.activate_private_main_menu_chat(user_id)
+
+    reply = _qqma_qqa_tool('目前未完成订单有哪些', user_id=user_id)
+
+    assert reply.get('handled') is True, reply
+    assert reply.get('action') == 'arsenal_master_orders', reply
+    assert str(reply.get('reply') or '').strip(), reply
+    ironblood_arsenal._clear_session(user_id)
+
+
 def test_qqma_qqa_tool_routes_group_commands_through_group_gates() -> None:
     arsenal = _qqma_qqa_tool('军火库', scene='group', user_id='223457')
     assert arsenal.get('handled') is True, arsenal
@@ -138,7 +192,7 @@ def test_private_chat_routes_deer_checkin_and_niuniu_profile() -> None:
         stack.enter_context(Patch(deer_checkin, 'LOCK_PATH', root / 'deer_checkin.lock'))
         stack.enter_context(Patch(deer_checkin, 'IMAGE_DIR', root / 'deer_checkin_images'))
         stack.enter_context(Patch(deer_checkin, '_load_wotb_binding', lambda user_id: {'nickname': 'Tester'}))
-        stack.enter_context(Patch(deer_checkin, '_grant_deer_merit', lambda user_id, streak: (1, 0, 999)))
+        stack.enter_context(Patch(deer_checkin, '_grant_deer_merit', lambda user_id, streak, monthly_full_attendance=False: (1, 0, 999)))
         stack.enter_context(Patch(deer_checkin, '_asset_has_deer_merit_grant', lambda user_id, date_key: False))
         stack.enter_context(Patch(deer_checkin, '_mark_deer_merit_granted', lambda *args, **kwargs: None))
         stack.enter_context(Patch(deer_checkin, '_download_avatar', lambda user_id: None))
@@ -223,6 +277,10 @@ def test_non_at_group_arsenal_routes_to_private_safety() -> None:
 if __name__ == '__main__':
     test_private_chat_routes_local_game_help_commands()
     test_qqma_qqa_tool_routes_private_menu_and_commands()
+    test_qqma_qqa_tool_routes_private_natural_arsenal_purchase_intent()
+    test_qqma_qqa_tool_routes_natural_purchase_without_tier_prefix()
+    test_qqma_qqa_tool_does_not_guess_pronoun_only_purchase_intent()
+    test_qqma_qqa_tool_routes_private_open_order_query_to_arsenal_master_list()
     test_qqma_qqa_tool_routes_group_commands_through_group_gates()
     test_private_chat_routes_deer_checkin_and_niuniu_profile()
     test_farm_newbie_help_keeps_beginner_commands_only()

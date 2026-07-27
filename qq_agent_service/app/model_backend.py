@@ -95,7 +95,7 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
             return ret
         if isinstance(reply.get('reply'), str):
             normalized = _normalize_reply(str(reply.get('reply') or ''), str(reply.get('safety', 'ok') or 'ok'), str(reply.get('reason', '') or ''))
-            for key in ['backend_used', 'fallback_used', 'tool_search_called', 'tool_fetch_called', 'urls_found', 'evidence_summary', 'profile', 'reply_raw', 'session_key', 'latest_assistant_timestamp', 'run_id']:
+            for key in ['backend_used', 'fallback_used', 'tool_search_called', 'tool_fetch_called', 'urls_found', 'evidence_summary', 'profile', 'reply_raw', 'metadata', 'session_key', 'latest_assistant_timestamp', 'run_id']:
                 if key in reply:
                     normalized[key] = reply.get(key)
             normalized.setdefault('backend_used', 'persistent_session')

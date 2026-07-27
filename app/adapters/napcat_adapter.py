@@ -6,6 +6,7 @@ import os
 import re
 import httpx
 from httpx import TimeoutException
+from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 
 ALLOWED_OUTBOUND_IMAGE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/state/weekly_reports').resolve()
 OUTBOUND_IMAGE_BASE_URL = os.environ.get('QQAGENT_OUTBOUND_IMAGE_BASE_URL', 'http://host.docker.internal:18910/static/weekly_reports')
@@ -95,44 +96,26 @@ class NapCatAdapter:
 
     def _group_text_segments(self, envelope: dict[str, Any], text: str, quoted_message_id: str = '') -> str | list[dict[str, Any]]:
         content = str(text or '')
-        user_ref = envelope.get('user_ref', {}) if isinstance(envelope.get('user_ref'), dict) else {}
-        metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
-        explicit_mentions = [str(x).strip() for x in (metadata.get('mention_user_ids', []) or []) if str(x).strip()]
-        if explicit_mentions:
-            msg: list[dict[str, Any]] = []
-            for idx, mention_user_id in enumerate(explicit_mentions):
-                msg.append({'type': 'at', 'data': {'qq': mention_user_id}})
-                if idx < len(explicit_mentions) - 1:
-                    msg.append({'type': 'text', 'data': {'text': ' '}})
-            if content:
-                msg.append({'type': 'text', 'data': {'text': f' {content}'}})
-            return msg
-        mention_user_id = str(user_ref.get('id') or '').strip()
-        mention_names = [
-            str(user_ref.get('display_name') or '').strip(),
-            str(metadata.get('sender_card') or '').strip(),
-            str(metadata.get('sender_nickname') or '').strip(),
-            mention_user_id,
-        ]
-        mention_names = [name for name in mention_names if name]
-        rest = content
-        matched = False
-        for name in mention_names:
-            prefix = f'@{name} '
-            if rest.startswith(prefix):
-                rest = rest[len(prefix):]
-                matched = True
-                break
-        if not matched:
+        matches = list(QQ_AT_RE.finditer(content))
+        if not matches:
             if quoted_message_id:
                 return [{'type': 'reply', 'data': {'id': quoted_message_id}}, {'type': 'text', 'data': {'text': content}}]
             return content
         msg: list[dict[str, Any]] = []
         if quoted_message_id:
             msg.append({'type': 'reply', 'data': {'id': quoted_message_id}})
-        msg.append({'type': 'at', 'data': {'qq': mention_user_id}})
-        if rest:
-            msg.append({'type': 'text', 'data': {'text': f' {rest}'}})
+        pos = 0
+        seen_mentions: set[str] = set()
+        for match in matches:
+            if match.start() > pos:
+                msg.append({'type': 'text', 'data': {'text': content[pos:match.start()]}})
+            mention_user_id = str(match.group(1) or '').strip()
+            if mention_user_id and mention_user_id not in seen_mentions:
+                msg.append({'type': 'at', 'data': {'qq': mention_user_id}})
+                seen_mentions.add(mention_user_id)
+            pos = match.end()
+        if pos < len(content):
+            msg.append({'type': 'text', 'data': {'text': content[pos:]}})
         return msg
 
     def to_napcat_payload(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:

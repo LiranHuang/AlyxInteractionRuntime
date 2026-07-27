@@ -9,18 +9,26 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, asset_service, qqma_recharge_dispatcher, qqma_recharge_runner, wotb_binding
+from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, asset_service, qqma_recharge_queue, wotb_binding
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
-from qq_agent_service.app.time_service import beijing_iso, beijing_now
+from qq_agent_service.app.time_service import beijing_iso, berlin_now
 from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
 from qq_agent_service.skills import help_command, merit_system
 
 MERIT_RECHARGE_CNY_OPTIONS = (5, 10, 20, 50, 100)
 GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', *GIFTCARD_COMMANDS)
-AUTO_PAYMENT_CONFIRM_START_HOUR = 6
-AUTO_PAYMENT_CONFIRM_END_HOUR = 14
+QQA_FRONTEND_RECHARGE_FLOW_MODE = qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
+
+
+def _frontend_recharge_flow_mode() -> str:
+    return qqma_recharge_queue.normalize_recharge_flow_mode(QQA_FRONTEND_RECHARGE_FLOW_MODE)
+
+
+def _frontend_recharge_flow_label() -> str:
+    return qqma_recharge_queue.FLOW_NOTICE_LABELS[_frontend_recharge_flow_mode()]
 AUTO_PAYMENT_CONFIRM_OPERATOR = 'auto_payment_window'
+AUTO_PAYMENT_CONFIRM_WINDOW_LABEL = '24小时自动确认收款'
 QQMA_KNOWLEDGE_BASE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base')
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
 CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
@@ -46,6 +54,19 @@ CREED_ORDER = {
 }
 PRIVATE_MAIN_MENU_DIGITS = {str(i) for i in range(1, 14)}
 PRIVATE_QQMA_CHAT_CLOSE_COMMAND = '88'
+RETURN_SESSION_DIGIT_STEPS = {
+    'arsenal_menu',
+    'product',
+    'shop_front',
+    'shop_front_series',
+    'discount',
+    'custom_discount',
+    'merit_recharge',
+    'custom_merit_recharge',
+    'payment',
+    'collect_server',
+}
+PRIVATE_ARSENAL_ENTRY_COMMANDS = {'铁血军火库', '军火库', '军火库代充', '代充', '充值'}
 
 
 def private_main_menu_reply() -> str:
@@ -69,7 +90,7 @@ def private_main_menu_reply() -> str:
         '12. 军团编年史\n'
         '13. 军团功勋系统\n\n'
         '回复数字使用服务\n'
-        '回复#返回当前主菜单\n'
+        '回复0或#返回当前主菜单\n'
         '回复88关闭聊天模式\n'
         '即将进入Alyx聊天模式❤️'
     )
@@ -88,7 +109,7 @@ def arsenal_menu_reply() -> str:
 
 
 def _group_safety_reply() -> str:
-    return '铁血军火库涉及付款和账号信息，为保护安全，只支持私聊 Alyx 办理喵。\n请私聊发送任意消息打开军团助手主菜单。'
+    return '铁血军火库涉及付款和登录邮箱信息，为保护安全，只支持私聊 Alyx 办理喵。\n请私聊发送任意消息打开军团助手主菜单。'
 
 
 def _is_group_safety_command(text: str) -> bool:
@@ -104,8 +125,8 @@ def _help_reply() -> str:
         '【铁血军火库帮助】\n'
         '1. 私聊发送“军火库”，Alyx 会打开商品货架喵。\n'
         '2. 按数字选择商品和功勋抵扣方式。\n'
-        '3. 付款后回复“我已付款”，再按提示提交登录账号和登录密码；服务器默认 ASIA，需要时可切换。\n'
-        '4. 付款会等待 master 核验；订单完成/取消后会清除账号凭据。'
+        '3. 付款后回复“我已付款”，再按提示提交登录邮箱和登录密码；服务器默认 ASIA，需要时可切换。\n'
+        '4. 付款会等待 master 核验；订单完成/取消后会清除邮箱凭据。'
     )
 
 
@@ -189,6 +210,15 @@ def _normalize_product_text(value: Any) -> str:
     return text
 
 
+def _product_match_text_variants(value: Any) -> list[str]:
+    raw = str(value or '').strip()
+    variants = [raw]
+    without_tier = re.sub(r'^(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s+', '', raw, flags=re.IGNORECASE).strip()
+    if without_tier and without_tier != raw:
+        variants.append(without_tier)
+    return variants
+
+
 def _content_already_in_title(name: str, item: str) -> bool:
     title = _normalize_product_text(name)
     content = _normalize_product_text(item)
@@ -198,6 +228,39 @@ def _content_already_in_title(name: str, item: str) -> bool:
 def _product_title(product: dict[str, Any]) -> str:
     name = str(product.get('name') or '').strip()
     details = [item for item in _content_items(product.get('contents')) if not _content_already_in_title(name, item)]
+    if not details:
+        return name
+    return f"{name}（{_format_contents(details)}）"
+
+
+def _series_common_details(rows: list[dict[str, Any]]) -> list[str]:
+    if len(rows) < 2:
+        return []
+    per_row: list[list[str]] = []
+    for product in rows:
+        name = str(product.get('name') or '').strip()
+        details = [
+            item
+            for item in _content_items(product.get('contents'))
+            if not _content_already_in_title(name, item)
+        ]
+        per_row.append(details)
+    if not per_row:
+        return []
+    common = set(per_row[0])
+    for details in per_row[1:]:
+        common &= set(details)
+    return [item for item in per_row[0] if item in common]
+
+
+def _series_product_title(product: dict[str, Any], common_details: list[str]) -> str:
+    name = str(product.get('name') or '').strip()
+    common = set(common_details)
+    details = [
+        item
+        for item in _content_items(product.get('contents'))
+        if item not in common and not _content_already_in_title(name, item)
+    ]
     if not details:
         return name
     return f"{name}（{_format_contents(details)}）"
@@ -241,7 +304,7 @@ def _product_price_label(product: dict[str, Any]) -> str:
 
 
 def _shop_front_product_section(product: dict[str, Any]) -> str:
-    category = str(product.get('category') or '').strip()
+    category = arsenal_catalog.frontend_category(product)
     sku = str(product.get('sku') or '').strip()
     if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
         return 'tank_container'
@@ -255,30 +318,13 @@ def _shop_front_entry_section(entry: dict[str, Any], product: dict[str, Any] | N
     if entry_type == 'product' and product:
         return _shop_front_product_section(product)
     if entry_type == 'series':
+        category = str(entry.get('frontend_category') or entry.get('category') or '').strip()
+        if category:
+            return _shop_front_product_section({'frontend_category': category, 'category': category})
         if str(entry.get('series_key') or '').strip() == 'fortune_machine':
             return 'pass_bundle'
         return 'tank_container'
     return 'gold_other'
-
-
-def _shop_front_price_sort(product: dict[str, Any] | None) -> float:
-    if not product or product.get('display_price_pending'):
-        return float('inf')
-    try:
-        return float(product.get('base_price_cny') or 0)
-    except Exception:
-        return float('inf')
-
-
-def _shop_front_family_sort(entry: dict[str, Any], product: dict[str, Any] | None) -> tuple[int, float, int]:
-    slot = int(entry.get('slot') or 0)
-    entry_type = str(entry.get('type') or '').strip()
-    if entry_type != 'product':
-        return (2, float(slot), slot)
-    sku = str(entry.get('sku') or product.get('sku') if product else '').strip()
-    if 'pass_' in sku:
-        return (0, 0.0, slot)
-    return (1, float(slot), slot)
 
 
 def _shop_front_menu(user_id: str = '') -> str:
@@ -306,7 +352,6 @@ def _shop_front_menu(user_id: str = '') -> str:
         rows = grouped[section_key]
         if not rows:
             continue
-        rows.sort(key=lambda item: _shop_front_family_sort(item[0], item[1]))
         if lines[-1] != '':
             lines.append('')
         lines.append(section_title)
@@ -346,8 +391,12 @@ def _shop_series_menu(series_key: str, user_id: str = '') -> str:
     if not rows:
         return f'【{title}】\n当前没有可售商品。\n0. 返回'
     lines = [f'【{title}】']
+    common_details = _series_common_details(rows)
+    if common_details:
+        lines.append(f'内容：{_format_contents(common_details)}')
+        lines.append('')
     for idx, product in enumerate(rows, start=1):
-        lines.append(f'{idx}. {_product_title(product)}｜{_product_price_label(product)}')
+        lines.append(f'{idx}. {_series_product_title(product, common_details)}｜{_product_price_label(product)}')
         meta = _format_offer_meta(product)
         if meta:
             lines.append(meta)
@@ -591,7 +640,7 @@ def _close_qqma_chat(user_id: str) -> dict[str, Any]:
     _clear_session(user_id)
     return {
         'handled': True,
-        'reply': '已关闭 Alyx 对话模式。\n发送 1 可重新进入，发送 # 可返回主菜单。',
+        'reply': '已关闭 Alyx 对话模式。\n发送 1 可重新进入，发送 0 或 # 可返回主菜单。',
         'action': 'main_menu_qqma_closed',
     }
 
@@ -735,7 +784,7 @@ def _enter_qqma_chat(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
             'action': 'main_menu_qqma_merit_required',
         }
     _set_session(user_id, 'qqma_chat')
-    return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n可发送 我的好感度 查看关系进度。\n【回复 # 返回主菜单｜回复 88 关闭聊天模式】', 'action': 'main_menu_qqma'}
+    return {'handled': True, 'reply': '已进入 Alyx 对话模式。\n可发送 我的好感度 查看关系进度。\n【回复 0 或 # 返回主菜单｜回复 88 关闭聊天模式】', 'action': 'main_menu_qqma'}
 
 
 def _cat_store_reply(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
@@ -779,34 +828,129 @@ def _handle_private_main_menu_digit(text: str, ctx: dict[str, Any], user_id: str
     return None
 
 
-def _is_private_local_command(text: str) -> bool:
-    if text == PRIVATE_QQMA_CHAT_CLOSE_COMMAND:
+def _private_arsenal_entry_reply(text: str, user_id: str) -> dict[str, Any] | None:
+    if text not in PRIVATE_ARSENAL_ENTRY_COMMANDS:
+        return None
+    _set_session(user_id, 'arsenal_menu')
+    return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
+
+
+def _is_open_order_query(text: str) -> bool:
+    normalized = str(text or '').strip()
+    if not normalized:
+        return False
+    if normalized in {'未完成订单', '待处理订单', '查看未完成订单', '查看待处理订单', '军火库未完成订单', '军火库待处理订单'}:
         return True
-    if text in {
-        '功勋充值',
-        '充值功勋',
-        '限时礼包',
-        '当红爆款',
-        '查看商品',
-        '军火库商品',
-        '我的订单',
-        '查看我的订单',
-        '订单帮助',
-        '军火库帮助',
-        '铁血军火库',
-        '军火库',
-        '代充',
-        '充值',
-        '基础指令',
-        '指令',
-        '功能',
-        '帮助',
-        'help',
-        '末日',
-        '末日生存',
-    }:
-        return True
-    return text.startswith('兑换军团礼品码')
+    return bool(re.search(r'(未完成|待处理|未处理|进行中|未结清).{0,8}订单', normalized))
+
+
+def _natural_purchase_requested(text: str) -> bool:
+    return bool(re.search(r'(买|购买|下单|来一[个份单发]?|要一[个份单发]?|想要|想买|我要|我想)', str(text or '')))
+
+
+def _product_match_keys(product: dict[str, Any]) -> list[str]:
+    values: list[Any] = [
+        product.get('name'),
+        product.get('sku'),
+        product.get('contents'),
+    ]
+    aliases = product.get('aliases')
+    if isinstance(aliases, list):
+        values.extend(aliases)
+    keys: list[str] = []
+    for value in values:
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            for variant in _product_match_text_variants(item):
+                key = _normalize_product_text(variant)
+                if len(key) >= 3 and key not in keys:
+                    keys.append(key)
+    return keys
+
+
+def _natural_product_candidates(text: str, user_id: str) -> list[dict[str, Any]]:
+    haystack = _normalize_product_text(text)
+    if not haystack:
+        return []
+    matches: list[tuple[int, dict[str, Any]]] = []
+    for product in arsenal_catalog.list_products():
+        if not arsenal_catalog.product_is_available(product):
+            continue
+        best = 0
+        for key in _product_match_keys(product):
+            if key and key in haystack:
+                best = max(best, len(key))
+        if best:
+            matches.append((best, _product_for_user(user_id, product)))
+    matches.sort(key=lambda item: (item[0], len(str(item[1].get('name') or ''))), reverse=True)
+    if not matches:
+        return []
+    best_score = matches[0][0]
+    return [product for score, product in matches if score == best_score]
+
+
+def _natural_product_ambiguity_reply(products: list[dict[str, Any]]) -> str:
+    lines = ['Alyx 找到多个可能的军火库商品喵，请再说具体数量/档位：']
+    for idx, product in enumerate(products[:8], start=1):
+        lines.append(f"{idx}. {_product_title(product)}｜{_product_price_label(product)}")
+    lines.append('也可以发送“军火库”进入货架慢慢选。')
+    return '\n'.join(lines)
+
+
+def _handle_private_natural_arsenal_intent(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, Any] | None:
+    if _is_open_order_query(text):
+        if not is_deputy_or_above(user_id):
+            return {'handled': True, 'reply': '查看未完成军火库订单仅限副团长及以上使用喵。', 'action': 'arsenal_master_denied'}
+        return {'handled': True, 'reply': _format_master_orders(), 'action': 'arsenal_master_orders'}
+    if not _natural_purchase_requested(text):
+        return None
+    products = _natural_product_candidates(text, user_id)
+    if not products:
+        return None
+    if len(products) > 1:
+        _set_session(user_id, 'shop_front')
+        return {'handled': True, 'reply': _natural_product_ambiguity_reply(products), 'action': 'arsenal_natural_product_ambiguous'}
+    result = _select_product_reply(user_id, products[0])
+    result['action'] = 'arsenal_natural_product_intent'
+    return result
+
+
+def _handle_private_local_command(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, Any] | None:
+    arsenal_entry = _private_arsenal_entry_reply(text, user_id)
+    if arsenal_entry:
+        return arsenal_entry
+    natural_arsenal = _handle_private_natural_arsenal_intent(text, ctx, user_id)
+    if natural_arsenal:
+        return natural_arsenal
+    if text in {'功勋充值', '充值功勋'}:
+        _set_session(user_id, 'merit_recharge')
+        return {'handled': True, 'reply': _merit_recharge_menu(), 'action': 'arsenal_merit_recharge'}
+    if text in {'限时礼包'}:
+        _set_session(user_id, 'product', category='limited_bundle')
+        return {'handled': True, 'reply': _product_menu('limited_bundle', user_id), 'action': 'arsenal_products'}
+    if text in {'当红爆款'}:
+        _set_session(user_id, 'product', category='hot')
+        return {'handled': True, 'reply': _product_menu('hot', user_id), 'action': 'arsenal_products'}
+    if text in {'金币商品', '金币/金券'}:
+        return _shop_front_series_reply(user_id, 'gold', 'arsenal_shop_series')
+    if text in {'查看商品', '军火库商品'}:
+        _set_session(user_id, 'shop_front')
+        return {'handled': True, 'reply': _shop_front_menu(user_id), 'action': 'arsenal_shop_front'}
+    if text in {'我的订单', '查看我的订单'}:
+        return {'handled': True, 'reply': _my_orders(user_id), 'action': 'arsenal_my_orders'}
+    if text in {'订单帮助', '军火库帮助'}:
+        return {'handled': True, 'reply': _help_reply(), 'action': 'arsenal_help'}
+    if text.startswith('兑换军团礼品码'):
+        arg = text.removeprefix('兑换军团礼品码').strip()
+        if arg:
+            return _redeem_gift_code(user_id, arg)
+        _set_session(user_id, 'legion_gift_code')
+        return {'handled': True, 'reply': _gift_code_entry_reply(), 'action': 'legion_gift_code_prompt'}
+    if text in {'基础指令', '指令', '功能', '帮助', 'help'}:
+        return _basic_help_entry(ctx)
+    if text in {'末日', '末日生存'}:
+        return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
+    return None
 
 
 def _display_name(ctx: dict[str, Any], user_id: str) -> str:
@@ -827,8 +971,6 @@ def _discount_menu(user_id: str, product: dict[str, Any]) -> str:
         '2. 不使用功勋下单',
         '3. 自定义功勋抵扣',
     ]
-    if arsenal_orders.first_order_discount_available(user_id):
-        choices.append('4. 首单九折购买')
     choices.append('0. 返回')
     return (
         f"Alyx 已选中：{product.get('name')} 喵。\n"
@@ -846,17 +988,14 @@ def _custom_discount_prompt() -> str:
 
 def _payment_reply(order: dict[str, Any]) -> str:
     qr = arsenal_catalog.payment_qr()
-    if bool(order.get('first_order_discount')) or str(order.get('pricing_strategy') or '') == arsenal_orders.FIRST_ORDER_DISCOUNT_STRATEGY:
-        discount_line = f"首单九折：-¥{_format_money(order.get('discount_cny'))}"
-    else:
-        discount_line = f"功勋抵扣：{int(order.get('merit_used') or 0)}功勋 / ¥{_format_money(order.get('discount_cny'))}"
+    discount_line = f"功勋抵扣：{int(order.get('merit_used') or 0)}功勋 / ¥{_format_money(order.get('discount_cny'))}"
     msg = (
         f"订单已创建：{order.get('order_id')}，Alyx 先帮你收好喵。\n"
         f"应付：¥{_format_money(order.get('payable_cny'))}\n"
         f"{discount_line}\n"
         '请扫码付款：\n'
         f"{str(qr.get('display_text') or '').strip()}\n"
-        '付款备注请填写登录账号，方便 Alyx 核验喵。\n\n'
+        '付款备注请填写登录邮箱，方便 Alyx 核验喵。\n\n'
         '付款后告诉 Alyx：\n'
         '1. 我已付款\n'
         '2. 取消订单'
@@ -878,7 +1017,7 @@ def _order_create_error_reply(exc: Exception) -> str:
 def _recharge_queue_notice(order: dict[str, Any]) -> str:
     queue = arsenal_orders.recharge_queue_estimate(order)
     return (
-        f"当前排队用户：{int(queue.get('queue_user_count') or 0)}人\n"
+        f"当前排队订单：{int(queue.get('queue_order_count') or 0)}单\n"
         f"预计用时：{_format_minutes(queue.get('estimated_minutes'))}，Alyx 会盯着进度喵。"
     )
 
@@ -930,7 +1069,7 @@ def _order_detail(order: dict[str, Any], *, include_secret: bool = False, includ
     if acct:
         lines.extend([
             f"服务器：{str(acct.get('server') or '').upper()}",
-            f"登录账号：{acct.get('login_account') or pw.get('login_account') or ''}",
+            f"登录邮箱：{acct.get('login_account') or pw.get('login_account') or ''}",
         ])
         if include_secret and str(pw.get('password_ciphertext') or '').strip():
             lines.append(f"登录密码：{arsenal_orders.decrypted_password(order)}")
@@ -939,6 +1078,14 @@ def _order_detail(order: dict[str, Any], *, include_secret: bool = False, includ
     if str(order.get('order_type') or '') == 'merit_recharge':
         lines.append(f"充值功勋：{int(order.get('merit_credit') or 0)}")
         lines.append(f"入账状态：{'已入账' if bool(order.get('merit_credit_granted')) else '待入账'}")
+    if order.get('steam_balance_debited_usd') not in (None, ''):
+        lines.append(f"Steam余额扣减：${_format_money(order.get('steam_balance_debited_usd'))}")
+        lines.append(f"Steam余额：${_format_money(order.get('steam_balance_after_usd'))}")
+        try:
+            if float(order.get('steam_balance_after_usd') or 0) < 100:
+                lines.append('Steam余额提醒：低于 $100，需要补充余额')
+        except (TypeError, ValueError):
+            pass
     note = str(order.get('master_note') or '').strip()
     if note:
         lines.append(f'备注：{note}')
@@ -962,6 +1109,25 @@ def _notify_master(order: dict[str, Any], *, dry_run: bool = False) -> dict[str,
     return {'sent': sent, 'target_count': len(masters)}
 
 
+def _notify_master_launch(order: dict[str, Any], dispatch_text: str, *, dry_run: bool = False) -> dict[str, Any]:
+    text = (
+        '【铁血军火库订单已拉起】\n'
+        + _order_detail(order, include_secret=True, include_master_actions=True)
+        + '\n\n状态：订单已拉起，runner 正在自主执行。'
+    )
+    dispatch_text = str(dispatch_text or '').strip()
+    if dispatch_text:
+        text += '\n\n' + dispatch_text
+    masters = role_members('system_master') or ['534612161']
+    sent: list[dict[str, Any]] = []
+    for uid in masters:
+        if dry_run:
+            sent.append({'success': True, 'dry_run': True, 'user_id': uid})
+            continue
+        sent.append(send_private_reply(uid, text, source='ironblood_arsenal_master_launch_notice', context={'order_id': order.get('order_id')}))
+    return {'sent': sent, 'target_count': len(masters)}
+
+
 def _notify_user(user_id: str, text: str, *, dry_run: bool = False) -> dict[str, Any]:
     if dry_run:
         return {'success': True, 'dry_run': True}
@@ -969,8 +1135,7 @@ def _notify_user(user_id: str, text: str, *, dry_run: bool = False) -> dict[str,
 
 
 def _auto_payment_confirm_window_open() -> bool:
-    hour = int(beijing_now().hour)
-    return AUTO_PAYMENT_CONFIRM_START_HOUR <= hour < AUTO_PAYMENT_CONFIRM_END_HOUR
+    return True
 
 
 def _dispatch_confirmed_recharge_order(
@@ -980,24 +1145,32 @@ def _dispatch_confirmed_recharge_order(
     skip_final_authorization_click: bool = False,
     dry_run: bool = False,
     include_runtime_notice: bool = True,
+    submit_session_async: bool = False,
 ) -> str:
-    dispatch = arsenal_orders.create_qqma_recharge_dispatch(
+    result = qqma_recharge_queue.dispatch_order(
         order_id,
         operator_user_id,
         skip_final_authorization_click=skip_final_authorization_click,
+        dry_run=dry_run,
+        include_runtime_notice=include_runtime_notice,
+        flow_mode=_frontend_recharge_flow_mode(),
+        submit_session_async=submit_session_async,
     )
-    if dry_run:
-        if not include_runtime_notice:
-            return ''
-        return f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}\nQQMA主体执行会话未提交：dry_run"
-    runner = qqma_recharge_runner.start_login_runner(dispatch, operator_user_id=operator_user_id)
-    submit = qqma_recharge_dispatcher.submit_recharge_dispatch(dispatch, operator_user_id=operator_user_id, runner_info=runner)
-    if not include_runtime_notice:
-        return ''
-    runner_text = f"\nrunner工具宿主已启动：pid={runner.get('pid')}" if runner.get('started') else f"\nrunner工具宿主未启动：{runner.get('reason')}"
-    if submit.get('submitted'):
-        return f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}\nQQMA主体执行会话已提交：{submit.get('session_key')}{runner_text}"
-    return f"\n\nQQMA派发JSON已生成：{dispatch.get('task_id')}\nQQMA主体执行会话未提交：{submit.get('reason')}{runner_text}"
+    return str(result.get('notice') or '')
+
+
+def _dispatch_next_queued_recharge_order(
+    *,
+    operator_user_id: str,
+    exclude_order_id: str = '',
+    include_runtime_notice: bool = True,
+) -> dict[str, Any]:
+    return qqma_recharge_queue.dispatch_next_queued_order(
+        operator_user_id=operator_user_id,
+        exclude_order_id=exclude_order_id,
+        include_runtime_notice=include_runtime_notice,
+        flow_mode=_frontend_recharge_flow_mode(),
+    )
 
 
 def _auto_confirm_and_dispatch_if_allowed(order: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any] | None:
@@ -1005,14 +1178,17 @@ def _auto_confirm_and_dispatch_if_allowed(order: dict[str, Any], *, dry_run: boo
         return None
     if not _auto_payment_confirm_window_open():
         return None
+    if arsenal_orders.qqma_recharge_product_dispatch_blocker(order):
+        return None
     order_id = str(order.get('order_id') or '')
-    confirmed = arsenal_orders.confirm_payment(order_id, AUTO_PAYMENT_CONFIRM_OPERATOR, '北京时间 06:00-14:00 自动确认收款')
+    confirmed = arsenal_orders.confirm_payment(order_id, AUTO_PAYMENT_CONFIRM_OPERATOR, AUTO_PAYMENT_CONFIRM_WINDOW_LABEL)
     dispatch_text = _dispatch_confirmed_recharge_order(
         order_id,
         AUTO_PAYMENT_CONFIRM_OPERATOR,
         skip_final_authorization_click=False,
         dry_run=dry_run,
         include_runtime_notice=False,
+        submit_session_async=True,
     )
     return {'order': confirmed, 'dispatch_text': dispatch_text}
 
@@ -1028,9 +1204,10 @@ def _server_menu_reply() -> str:
 def _credential_prompt(*, server: str = 'asia') -> str:
     return (
         'Alyx 需要登录信息才能继续代充喵。\n'
-        '请按两行发送登录账号和登录密码：\n'
-        '第一行：登录账号\n'
-        '第二行：登录密码\n\n'
+        '请发送登录邮箱和登录密码：\n'
+        '第一行：登录邮箱\n'
+        '第二行：登录密码\n'
+        '也可以单行发送：登录邮箱后面直接接密码；邮箱 .com 后面的内容会作为密码。\n\n'
         f'服务器默认：{str(server or "asia").upper()}\n'
         '如需切换服务器，回复 3 或“切换服务器”。\n'
         '密码会加密保存，订单完成/取消后会自动清除。'
@@ -1044,9 +1221,19 @@ def _wants_server_switch(text: str) -> bool:
 
 def _parse_login_credentials(text: str) -> tuple[str, str] | None:
     lines = [line.strip() for line in str(text or '').splitlines() if line.strip()]
-    if len(lines) != 2:
+    if len(lines) == 2:
+        return lines[0], lines[1]
+    if len(lines) != 1:
         return None
-    return lines[0], lines[1]
+    match = re.search(r'([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.com)(.*)\Z', lines[0], re.I)
+    if not match:
+        return None
+    username = match.group(1).strip()
+    password = match.group(2).strip()
+    password = re.sub(r'^[\s:：,，;；-]*(?:密码|password|pwd)\s*[:：]?\s*', '', password, flags=re.I).strip()
+    if not password:
+        return None
+    return username, password
 
 
 def _handle_back(user_id: str, session: dict[str, Any]) -> dict[str, Any]:
@@ -1094,8 +1281,22 @@ def _handle_back(user_id: str, session: dict[str, Any]) -> dict[str, Any]:
     return _main_menu_response(user_id)
 
 
-def _forward_private_normal_text_to_qqma(user_id: str) -> None:
-    _set_session(user_id, 'qqma_chat')
+def _forward_private_normal_text_to_qqma(user_id: str, previous_session: dict[str, Any] | None = None) -> None:
+    values: dict[str, Any] = {}
+    if previous_session:
+        values['return_session'] = dict(previous_session)
+    _set_session(user_id, 'qqma_chat', **values)
+
+
+def _active_return_session(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    step = str(value.get('step') or '').strip()
+    if not step:
+        return None
+    if arsenal_orders.session_is_expired(value):
+        return None
+    return dict(value)
 
 
 def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[str, Any], *, raw_text: str | None = None) -> dict[str, Any] | None:
@@ -1106,6 +1307,22 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         _clear_session(user_id)
         return _main_menu_response(user_id)
     if step == 'qqma_chat':
+        if text == '0':
+            restored = _active_return_session(session.get('return_session'))
+            if restored:
+                arsenal_orders.set_session(user_id, restored)
+                return _handle_back(user_id, restored)
+            _clear_session(user_id)
+            return _main_menu_response(user_id)
+        return_session = _active_return_session(session.get('return_session'))
+        if (
+            text.isdigit()
+            and return_session
+            and str(return_session.get('step') or '') in RETURN_SESSION_DIGIT_STEPS
+        ):
+            restored = dict(return_session)
+            arsenal_orders.set_session(user_id, restored)
+            return _handle_session(text, ctx, user_id, restored, raw_text=raw_text)
         if text in PRIVATE_MAIN_MENU_DIGITS:
             _clear_session(user_id)
             result = _handle_private_main_menu_digit(text, ctx, user_id)
@@ -1159,7 +1376,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         if text in {'3', '订单帮助', '军火库帮助', '帮助'}:
             return {'handled': True, 'reply': _help_reply(), 'action': 'arsenal_help'}
         if not text.isdigit():
-            _forward_private_normal_text_to_qqma(user_id)
+            _forward_private_normal_text_to_qqma(user_id, session)
             return None
         return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
     if step == 'shop_front':
@@ -1168,7 +1385,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         entry = arsenal_catalog.shop_front_entry_by_slot(text)
         if not entry:
             if not text.isdigit():
-                _forward_private_normal_text_to_qqma(user_id)
+                _forward_private_normal_text_to_qqma(user_id, session)
                 return None
             return {'handled': True, 'reply': _shop_front_menu(user_id), 'action': 'arsenal_shop_front'}
         entry_type = str(entry.get('type') or '').strip()
@@ -1189,7 +1406,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             product = rows[int(text) - 1]
         except Exception:
             if not text.isdigit():
-                _forward_private_normal_text_to_qqma(user_id)
+                _forward_private_normal_text_to_qqma(user_id, session)
                 return None
             return {'handled': True, 'reply': _shop_series_menu(series_key, user_id), 'action': 'arsenal_shop_series'}
         return _select_product_reply(user_id, product, origin='shop_front_series', series_key=series_key)
@@ -1201,7 +1418,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             amount = MERIT_RECHARGE_CNY_OPTIONS[int(text) - 1]
         except Exception:
             if not text.isdigit():
-                _forward_private_normal_text_to_qqma(user_id)
+                _forward_private_normal_text_to_qqma(user_id, session)
                 return None
             return {'handled': True, 'reply': _merit_recharge_menu(), 'action': 'arsenal_merit_recharge'}
         order = _create_merit_recharge_order(user_id, ctx, amount)
@@ -1224,7 +1441,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             product = rows[int(text) - 1]
         except Exception:
             if not text.isdigit():
-                _forward_private_normal_text_to_qqma(user_id)
+                _forward_private_normal_text_to_qqma(user_id, session)
                 return None
             return {'handled': True, 'reply': _product_menu(category, user_id), 'action': 'arsenal_products'}
         return _select_product_reply(user_id, product)
@@ -1240,22 +1457,9 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         merit = 0
         if text == '1':
             merit = int(arsenal_orders.calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0)).get('merit_used') or 0)
-        elif text == '4' and arsenal_orders.first_order_discount_available(user_id):
-            try:
-                order = arsenal_orders.create_order(
-                    user_id,
-                    _display_name(ctx, user_id),
-                    str(product.get('sku') or ''),
-                    0,
-                    pricing_strategy=arsenal_orders.FIRST_ORDER_DISCOUNT_STRATEGY,
-                )
-            except arsenal_orders.ArsenalOrderError as exc:
-                return {'handled': True, 'reply': _order_create_error_reply(exc), 'action': 'arsenal_order_create_failed'}
-            _set_session(user_id, 'payment', order_id=str(order.get('order_id') or ''))
-            return {'handled': True, 'reply': _payment_reply(order), 'action': 'arsenal_order_created'}
         elif text != '2':
             if not text.isdigit():
-                _forward_private_normal_text_to_qqma(user_id)
+                _forward_private_normal_text_to_qqma(user_id, session)
                 return None
             return {'handled': True, 'reply': _discount_menu(user_id, product), 'action': 'arsenal_discount'}
         try:
@@ -1292,7 +1496,15 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 return {'handled': True, 'reply': f"Alyx 已记录付款声明喵。\n充值金额：¥{_format_money(order.get('payable_cny'))}\n预计到账：{int(order.get('merit_credit') or 0)}功勋\n订单状态：等待 master 核验收款并入账。", 'action': 'arsenal_merit_recharge_paid_declared', 'master_notice': notice}
             _set_session(user_id, 'collect_credentials', order_id=order_id)
             acct = order.get('wotb_account') if isinstance(order.get('wotb_account'), dict) else {}
-            return {'handled': True, 'reply': _credential_prompt(server=str(acct.get('server') or 'asia')), 'action': 'arsenal_collect_credentials'}
+            return {
+                'handled': True,
+                'reply': (
+                    'Alyx 已记录付款声明喵。\n'
+                    '订单状态：等待提交登录邮箱和密码，提交后自动确认收款并拉起游戏内购买。\n\n'
+                    + _credential_prompt(server=str(acct.get('server') or 'asia'))
+                ),
+                'action': 'arsenal_collect_credentials',
+            }
         if text in {'2', '取消订单'}:
             order = arsenal_orders.cancel_order(order_id, user_id, '用户取消订单')
             _clear_session(user_id)
@@ -1321,13 +1533,19 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         except arsenal_orders.ArsenalOrderError as exc:
             auto = None
             notice = _notify_master(order, dry_run=bool(ctx.get('dry_run')))
-            return {'handled': True, 'reply': f'账号信息已收到，Alyx 已加密收好喵。\n自动确认收款暂时失败：{exc}\n订单状态：等待 master 核验付款。', 'action': 'arsenal_credentials_submitted_auto_confirm_failed', 'master_notice': notice}
+            return {'handled': True, 'reply': f'邮箱信息已收到，Alyx 已加密收好喵。\n自动确认收款暂时失败：{exc}\n订单状态：等待 master 核验付款。', 'action': 'arsenal_credentials_submitted_auto_confirm_failed', 'master_notice': notice}
         if auto:
             confirmed = dict(auto.get('order') or order)
+            launched = arsenal_orders.get_order(str(confirmed.get('order_id') or order_id)) or confirmed
+            master_notice = _notify_master_launch(
+                launched,
+                str(auto.get('dispatch_text') or ''),
+                dry_run=bool(ctx.get('dry_run')),
+            )
             return {
                 'handled': True,
                 'reply': (
-                    '账号信息已收到，Alyx 已加密收好喵。\n'
+                    '邮箱信息已收到，Alyx 已加密收好喵。\n'
                     '订单状态：已自动确认收款，正在拉起游戏内购买。\n'
                     + _recharge_queue_notice(confirmed)
                     + str(auto.get('dispatch_text') or '')
@@ -1335,9 +1553,10 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 'action': 'arsenal_credentials_submitted_auto_confirmed',
                 'order': confirmed,
                 'auto_dispatch': auto,
+                'master_notice': master_notice,
             }
         notice = _notify_master(order, dry_run=bool(ctx.get('dry_run')))
-        return {'handled': True, 'reply': '账号信息已收到，Alyx 已加密收好喵。\n订单状态：等待 master 核验付款。\n为安全起见，订单完成后账号密码会自动清除。', 'action': 'arsenal_credentials_submitted', 'master_notice': notice}
+        return {'handled': True, 'reply': '邮箱信息已收到，Alyx 已加密收好喵。\n订单状态：等待 master 核验付款。\n为安全起见，订单完成后邮箱和密码会自动清除。', 'action': 'arsenal_credentials_submitted', 'master_notice': notice}
     _clear_session(user_id)
     return _main_menu_response(user_id)
 
@@ -1393,6 +1612,28 @@ def _handle_group_session(text: str, ctx: dict[str, Any], user_id: str, session:
         return {'handled': True, 'reply': _group_safety_reply(), 'action': 'arsenal_group_safety'}
     _clear_session(user_id)
     return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_group_menu'}
+
+
+def _is_group_session_input(text: str, session: dict[str, Any]) -> bool:
+    step = str((session or {}).get('step') or '')
+    if text in {'#', '0'}:
+        return True
+    if not text.isdigit():
+        return False
+    if step == 'arsenal_menu':
+        return text in {'1', '2', '3'}
+    if step == 'shop_front':
+        return arsenal_catalog.shop_front_entry_by_slot(text) is not None
+    if step == 'shop_front_series':
+        series_key = str((session or {}).get('series_key') or '')
+        try:
+            idx = int(text)
+        except Exception:
+            return False
+        return 1 <= idx <= len(arsenal_catalog.shop_front_series_products(series_key))
+    if step == 'product':
+        return text in {'1', '2', '3'}
+    return False
 
 
 def _handle_giftcard_market(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, Any] | None:
@@ -1456,16 +1697,26 @@ def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, An
             if str(order.get('order_type') or '') == 'merit_recharge':
                 _notify_user(str(order.get('user_id') or ''), f"你的功勋充值订单已完成：{oid}\n已入账：{int(order.get('merit_credit') or 0)}功勋。", dry_run=bool(ctx.get('dry_run')))
                 return {'handled': True, 'reply': '功勋充值订单已完成并入账。\n' + _order_detail(order), 'action': 'arsenal_merit_recharge_completed'}
-            _notify_user(str(order.get('user_id') or ''), f"你的铁血军火库订单已完成：{oid}\n账号凭据已清除。", dry_run=bool(ctx.get('dry_run')))
-            return {'handled': True, 'reply': '订单已完成并清除凭据。\n' + _order_detail(order), 'action': 'arsenal_completed'}
+            _notify_user(str(order.get('user_id') or ''), f"你的铁血军火库订单已完成：{oid}\n邮箱凭据已清除。", dry_run=bool(ctx.get('dry_run')))
+            next_queue = _dispatch_next_queued_recharge_order(
+                operator_user_id=user_id,
+                exclude_order_id=oid,
+                include_runtime_notice=True,
+            )
+            return {'handled': True, 'reply': '订单已完成并清除凭据。\n' + _order_detail(order) + str(next_queue.get('notice') or ''), 'action': 'arsenal_completed'}
         if action == '驳回付款':
             order = arsenal_orders.reject_payment(oid, user_id, note)
             _notify_user(str(order.get('user_id') or ''), f"你的铁血军火库订单付款核验未通过：{oid}\n原因：{note or '请联系 master'}", dry_run=bool(ctx.get('dry_run')))
             return {'handled': True, 'reply': '已驳回付款。\n' + _order_detail(order), 'action': 'arsenal_payment_rejected'}
         if action == '取消订单':
             order = arsenal_orders.cancel_order(oid, user_id, note or 'master 取消订单')
-            _notify_user(str(order.get('user_id') or ''), f"你的铁血军火库订单已取消：{oid}\n账号凭据已清除。", dry_run=bool(ctx.get('dry_run')))
-            return {'handled': True, 'reply': '订单已取消并清除凭据。\n' + _order_detail(order), 'action': 'arsenal_cancelled'}
+            _notify_user(str(order.get('user_id') or ''), f"你的铁血军火库订单已取消：{oid}\n邮箱凭据已清除。", dry_run=bool(ctx.get('dry_run')))
+            next_queue = _dispatch_next_queued_recharge_order(
+                operator_user_id=user_id,
+                exclude_order_id=oid,
+                include_runtime_notice=True,
+            )
+            return {'handled': True, 'reply': '订单已取消并清除凭据。\n' + _order_detail(order) + str(next_queue.get('notice') or ''), 'action': 'arsenal_cancelled'}
         if action == '清除凭据':
             order = arsenal_orders.clear_credentials(oid, user_id)
             return {'handled': True, 'reply': '凭据已清除。\n' + _order_detail(order), 'action': 'arsenal_credentials_cleared'}
@@ -1494,7 +1745,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         if giftcard:
             return giftcard
         session = _session(user_id)
-        if session and str(session.get('step') or '') in {'arsenal_menu', 'product', 'shop_front', 'shop_front_series'} and (text in {'#', '0'} or text.isdigit()):
+        if session and str(session.get('step') or '') in {'arsenal_menu', 'product', 'shop_front', 'shop_front_series'} and _is_group_session_input(text, session):
             return _handle_group_session(text, ctx, user_id, session)
         if text in {'铁血军火库', '军火库', '铁血军火库指令', '军火库指令'}:
             _set_session(user_id, 'arsenal_menu')
@@ -1512,51 +1763,21 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     master = _handle_master(text, ctx, user_id)
     if master:
         return master
+    local_command = _handle_private_local_command(text, ctx, user_id)
+    if local_command:
+        return local_command
     session = _session(user_id)
     if session:
         result = _handle_session(text, ctx, user_id, session, raw_text=raw_text)
         if result:
             return result
-        if str(session.get('step') or '') != 'qqma_chat' or not _is_private_local_command(text):
-            return None
-        _clear_session(user_id)
+        return None
     if text == PRIVATE_QQMA_CHAT_CLOSE_COMMAND:
         return _close_qqma_chat(user_id)
     if text in {'#', '菜单', '主菜单', '0'}:
         _clear_session(user_id)
         return _main_menu_response(user_id)
-    if text in {'功勋充值', '充值功勋'}:
-        _set_session(user_id, 'merit_recharge')
-        return {'handled': True, 'reply': _merit_recharge_menu(), 'action': 'arsenal_merit_recharge'}
-    if text in {'限时礼包'}:
-        _set_session(user_id, 'product', category='limited_bundle')
-        return {'handled': True, 'reply': _product_menu('limited_bundle', user_id), 'action': 'arsenal_products'}
-    if text in {'当红爆款'}:
-        _set_session(user_id, 'product', category='hot')
-        return {'handled': True, 'reply': _product_menu('hot', user_id), 'action': 'arsenal_products'}
-    if text in {'金币商品', '金币/金券'}:
-        return _shop_front_series_reply(user_id, 'gold', 'arsenal_shop_series')
-    if text in {'查看商品', '军火库商品'}:
-        _set_session(user_id, 'shop_front')
-        return {'handled': True, 'reply': _shop_front_menu(user_id), 'action': 'arsenal_shop_front'}
-    if text in {'我的订单', '查看我的订单'}:
-        return {'handled': True, 'reply': _my_orders(user_id), 'action': 'arsenal_my_orders'}
-    if text in {'订单帮助', '军火库帮助'}:
-        return {'handled': True, 'reply': _help_reply(), 'action': 'arsenal_help'}
-    if text.startswith('兑换军团礼品码'):
-        arg = text.removeprefix('兑换军团礼品码').strip()
-        if arg:
-            return _redeem_gift_code(user_id, arg)
-        _set_session(user_id, 'legion_gift_code')
-        return {'handled': True, 'reply': _gift_code_entry_reply(), 'action': 'legion_gift_code_prompt'}
-    if text in {'铁血军火库', '军火库', '代充', '充值'}:
-        _set_session(user_id, 'arsenal_menu')
-        return {'handled': True, 'reply': arsenal_menu_reply(), 'action': 'arsenal_menu'}
     digit_reply = _handle_private_main_menu_digit(text, ctx, user_id)
     if digit_reply:
         return digit_reply
-    if text in {'基础指令', '指令', '功能', '帮助', 'help'}:
-        return _basic_help_entry(ctx)
-    if text in {'末日', '末日生存'}:
-        return {'handled': True, 'reply': '末日生存请发送“末日帮助”。', 'action': 'main_menu_zombie'}
     return None

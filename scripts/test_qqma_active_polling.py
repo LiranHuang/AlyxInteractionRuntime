@@ -1,4 +1,6 @@
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 from qq_agent_service.app import qqma_session_mirror as mirror
@@ -270,6 +272,36 @@ def test_mirror_default_scan_uses_single_worker():
     assert calls == ['sess-1', 'sess-2', 'sess-3']
 
 
+def test_mirror_mentions_json_user_id_when_reply_has_no_qq_at():
+    mention_ids = mirror._mention_user_ids(
+        {'text': '你好呀喵'},
+        {'scene': 'group', 'group_id': '1138387946', 'user_id': '534612161'},
+        {'user_id': '534612161', 'mention_user_ids': ['1677023143']},
+        {'task_type': 'chat'},
+    )
+    assert mention_ids == ['534612161']
+
+
+def test_mirror_reply_text_qq_at_takes_priority_over_json_user_id():
+    mention_ids = mirror._mention_user_ids(
+        {'text': '{"user_id":"534612161","reply":"@1677023143 你好呀喵","safety":"ok","reason":""}'},
+        {'scene': 'group', 'group_id': '1138387946', 'user_id': '534612161'},
+        {'user_id': '534612161'},
+        {'task_type': 'chat'},
+    )
+    assert mention_ids == []
+
+
+def test_mirror_ignores_structured_mentions_for_proactive_tick():
+    mention_ids = mirror._mention_user_ids(
+        {'text': 'POKE'},
+        {'scene': 'group', 'group_id': '1072756612', 'user_id': '534612161'},
+        {'user_id': '534612161', 'mention_user_ids': ['1677023143']},
+        {'task_type': 'group_proactive_topic'},
+    )
+    assert mention_ids == ['534612161']
+
+
 def test_mirror_advances_cursor_for_unknown_delivery_status():
     old_post = mirror._post_json
     old_send = mirror.send_private_reply
@@ -488,13 +520,48 @@ def test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes():
     assert not any(event == 'qqma_mirror_no_active_routes' for event, _payload in events)
 
 
-def test_mirror_notifies_private_pending_run_expiry_without_polling():
+def test_mirror_listener_wakes_immediately_on_route_activation():
+    old_scan = mirror.scan_once
+    old_active = mirror.active_routes
+    old_cleanup = mirror.cleanup_polling_audit_logs
+    calls = []
+    mirror.STOP.clear()
+    mirror.POLL_WAKE.clear()
+    try:
+        mirror.active_routes = lambda: [{'route_key': 'private:1', 'session_id': 'sess-1', 'scene': 'private', 'user_id': '1'}]
+        mirror.cleanup_polling_audit_logs = lambda: {'removed': 0, 'kept': 0, 'bad_lines': 0}
+
+        def fake_scan_once(**_kwargs):
+            calls.append(time.time())
+            if len(calls) >= 2:
+                mirror.STOP.set()
+            return 0
+
+        mirror.scan_once = fake_scan_once
+        thread = threading.Thread(target=mirror._loop, args=('http://worker', 60.0, True, 1), daemon=True)
+        thread.start()
+        deadline = time.time() + 1.0
+        while len(calls) < 1 and time.time() < deadline:
+            time.sleep(0.01)
+        assert len(calls) == 1
+        mirror.notify_route_polling_activated()
+        thread.join(timeout=1.0)
+        assert len(calls) >= 2
+        assert calls[1] - calls[0] < 1.0
+    finally:
+        mirror.STOP.set()
+        mirror.POLL_WAKE.set()
+        mirror.scan_once = old_scan
+        mirror.active_routes = old_active
+        mirror.cleanup_polling_audit_logs = old_cleanup
+
+
+def test_mirror_logs_private_pending_run_expiry_without_user_notice():
     old_expire = mirror.expire_pending_routes_without_final
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_send = mirror.send_private_reply
     old_audit = mirror.audit
-    send_calls = []
     events = []
     try:
         mirror.expire_pending_routes_without_final = lambda: [{
@@ -506,20 +573,17 @@ def test_mirror_notifies_private_pending_run_expiry_without_polling():
         }]
         mirror.active_routes = lambda: []
         mirror._post_json = lambda *a, **k: (_ for _ in ()).throw(AssertionError('expired-only scan must not poll worker outputs'))
-        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True, 'delivery_status': 'success'}
+        mirror.send_private_reply = lambda *a, **k: (_ for _ in ()).throw(AssertionError('expired run must not send user-facing timeout notice'))
         mirror.audit = lambda event_type, **payload: events.append((event_type, payload))
-        assert mirror.scan_once(worker_url='http://worker') == 1
+        assert mirror.scan_once(worker_url='http://worker') == 0
     finally:
         mirror.expire_pending_routes_without_final = old_expire
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.send_private_reply = old_send
         mirror.audit = old_audit
-    assert send_calls
-    assert send_calls[0][0][0] == '10001'
-    assert send_calls[0][0][1].startswith('QQMA 这次没有产出可发送回复')
     assert any(event == 'qqma_mirror_pending_run_expired_without_reply' for event, _payload in events)
-    assert any(event == 'qqma_mirror_pending_run_expiry_notice_sent' for event, _payload in events)
+    assert not any(event == 'qqma_mirror_pending_run_expiry_notice_sent' for event, _payload in events)
 
 
 def test_polling_audit_cleanup_removes_only_expired_polling_events():
@@ -558,6 +622,9 @@ if __name__ == '__main__':
     test_observed_route_keeps_existing_active_window_semantics()
     test_mirror_polls_multiple_routes_with_worker_limit()
     test_mirror_default_scan_uses_single_worker()
+    test_mirror_mentions_json_user_id_when_reply_has_no_qq_at()
+    test_mirror_reply_text_qq_at_takes_priority_over_json_user_id()
+    test_mirror_ignores_structured_mentions_for_proactive_tick()
     test_mirror_advances_cursor_for_unknown_delivery_status()
     test_private_duplicate_signature_suppresses_before_affinity_and_send()
     test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
@@ -565,6 +632,7 @@ if __name__ == '__main__':
     test_mirror_does_not_poll_inactive_main_routes()
     test_mirror_does_not_poll_when_no_routes()
     test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes()
-    test_mirror_notifies_private_pending_run_expiry_without_polling()
+    test_mirror_listener_wakes_immediately_on_route_activation()
+    test_mirror_logs_private_pending_run_expiry_without_user_notice()
     test_polling_audit_cleanup_removes_only_expired_polling_events()
     print('OK: QQMA active polling windows verified')

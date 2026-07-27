@@ -23,10 +23,10 @@ LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 CACHE_TTL_SECONDS = 6 * 3600
 DEFAULT_TZ = 'Asia/Shanghai'
 UNLIMITED_QUOTA = -1
-LEADER_DAILY_QUOTA = 10
-DEPUTY_DAILY_QUOTA = 5
+LEADER_DAILY_QUOTA = 0
+DEPUTY_DAILY_QUOTA = 0
 PAID_MEMBER_DAILY_QUOTA = 0
-GROUP_DAILY_QUOTA_OVERRIDES = {
+DEFAULT_GROUP_DAILY_QUOTA_OVERRIDES = {
     '1051881741': 5,
 }
 
@@ -127,6 +127,22 @@ def _acl_role_quota(user_id: str | None) -> tuple[str, int]:
     return ROLE_NORMAL_MEMBER, PAID_MEMBER_DAILY_QUOTA
 
 
+def _group_daily_quota_overrides() -> dict[str, int]:
+    overrides = dict(DEFAULT_GROUP_DAILY_QUOTA_OVERRIDES)
+    raw = _quota_cfg().get('group_daily_quota_overrides')
+    if not isinstance(raw, dict):
+        return overrides
+    for key, value in raw.items():
+        gid = str(key or '').strip()
+        if not gid:
+            continue
+        try:
+            overrides[gid] = int(value)
+        except Exception:
+            continue
+    return overrides
+
+
 def _napcat_cfg() -> dict[str, Any]:
     return ((_load_yaml(NAPCAT_CONFIG_PATH) or {}).get('napcat', {}) or {})
 
@@ -212,14 +228,16 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
     level_available = bool(level_info.get('ok')) and level is not None
     acl_role, quota = _acl_role_quota(uid)
     is_master = acl_role == ROLE_SYSTEM_MASTER
-    if not is_master and gid in GROUP_DAILY_QUOTA_OVERRIDES:
-        quota = max(int(quota or 0), int(GROUP_DAILY_QUOTA_OVERRIDES[gid]))
+    group_overrides = _group_daily_quota_overrides()
+    if not is_master and gid in group_overrides:
+        group_quota = int(group_overrides[gid])
+        quota = UNLIMITED_QUOTA if group_quota < 0 else max(int(quota or 0), group_quota)
     day = current_quota_day()
     usage = _load_json(USAGE_PATH, {})
     day_bucket = usage.get(day, {}) if isinstance(usage, dict) else {}
     item = day_bucket.get(_usage_key(gid, uid), {}) if isinstance(day_bucket, dict) else {}
     used = int((item.get('used') or 0) if isinstance(item, dict) else 0)
-    remaining = UNLIMITED_QUOTA if is_master else max(0, quota - used)
+    remaining = UNLIMITED_QUOTA if is_master or int(quota) < 0 else max(0, quota - used)
     return {
         'ok': bool(level_info.get('ok')),
         'group_id': gid,
@@ -278,10 +296,13 @@ def increment_group_level_usage(group_id: str | None, user_id: str | None) -> di
 def quota_rules_text() -> str:
     lines = ['Alyx 对话功勋/额度规则：']
     lines.append('master：不限额度，不扣功勋')
-    lines.append(f'团长：{LEADER_DAILY_QUOTA} 次/天免费额度')
-    lines.append(f'副团长：{DEPUTY_DAILY_QUOTA} 次/天免费额度')
-    lines.append('1051881741 群：每人 5 次/天免费额度')
-    lines.append('其他群友：当天第 1、11、21… 次 Alyx 对话各自动扣除 1 功勋')
+    lines.append('团长/副团长：无免费额度，当天第 1、6、11… 次 Alyx 对话各自动扣除 1 功勋')
+    for gid, quota in sorted(_group_daily_quota_overrides().items()):
+        if int(quota) < 0:
+            lines.append(f'{gid} 群：不限额度，不扣功勋')
+        elif int(quota) > 0:
+            lines.append(f'{gid} 群：每人 {int(quota)} 次/天免费额度')
+    lines.append('其他群友：当天第 1、6、11… 次 Alyx 对话各自动扣除 1 功勋')
     return '\n'.join(lines)[:1400]
 
 

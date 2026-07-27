@@ -3,3 +3,5 @@ scipy==1.15.3
 scikit-learn==1.7.2
 protobuf>=4.25
 grpcio-tools>=1.60
+rapidocr_onnxruntime==1.4.4
+onnxruntime==1.23.2

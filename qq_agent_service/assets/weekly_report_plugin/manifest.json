@@ -1,0 +1,459 @@
+{
+  "version": "2026-07-27-image2-redo-v3",
+  "source_reference": "current weekly report reference image + image2 refined notebook template + image2 generated component sheets",
+  "generation_note": "Runtime component PNG templates are image2-derived; the renderer now follows the refined image2 notebook template structure with code-owned text, chart, avatar, and progress overlays. File names and sizes stay compatible with weekly_report_plugin_template.",
+  "contracts": {
+    "layout": "layout_contract.json",
+    "content_schema": "weekly_report_content_schema.json",
+    "dynamic_pipeline_doc": "../../../docs/weekly_report_dynamic_pipeline.md"
+  },
+  "assets": [
+    {
+      "file": "assets/stat_tile_blank.png",
+      "kind": "card",
+      "notes": "Blank stat tile; fill icon/value/label by code.",
+      "size": [
+        250,
+        150
+      ]
+    },
+    {
+      "file": "assets/stat_tile_orange.png",
+      "kind": "card",
+      "notes": "Blank stat tile; fill icon/value/label by code.",
+      "size": [
+        250,
+        150
+      ]
+    },
+    {
+      "file": "assets/stat_tile_blue.png",
+      "kind": "card",
+      "notes": "Blank stat tile; fill icon/value/label by code.",
+      "size": [
+        250,
+        150
+      ]
+    },
+    {
+      "file": "assets/stat_tile_green.png",
+      "kind": "card",
+      "notes": "Blank stat tile; fill icon/value/label by code.",
+      "size": [
+        250,
+        150
+      ]
+    },
+    {
+      "file": "assets/stat_tile_yellow.png",
+      "kind": "card",
+      "notes": "Blank stat tile; fill icon/value/label by code.",
+      "size": [
+        250,
+        150
+      ]
+    },
+    {
+      "file": "assets/chart_bar_frame_blank.png",
+      "kind": "chart",
+      "notes": "Legacy plugin chart crop. Do not use for weekly heat because it contains baked 24H/activity-frame remnants.",
+      "size": [
+        680,
+        270
+      ]
+    },
+    {
+      "file": "assets/weekly_heat_frame_blank.png",
+      "kind": "chart",
+      "notes": "Clean blank weekly heat frame; code draws real weekly topic heat bars and labels.",
+      "size": [
+        680,
+        270
+      ]
+    },
+    {
+      "file": "assets/section_header_topics.png",
+      "kind": "section_header",
+      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "size": [
+        520,
+        90
+      ]
+    },
+    {
+      "file": "assets/section_header_portraits.png",
+      "kind": "section_header",
+      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "size": [
+        520,
+        90
+      ]
+    },
+    {
+      "file": "assets/section_header_quotes.png",
+      "kind": "section_header",
+      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "size": [
+        520,
+        90
+      ]
+    },
+    {
+      "file": "assets/section_header_commentary.png",
+      "kind": "section_header",
+      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "size": [
+        520,
+        90
+      ]
+    },
+    {
+      "file": "assets/section_header_progress.png",
+      "kind": "section_header",
+      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "size": [
+        520,
+        90
+      ]
+    },
+    {
+      "file": "assets/washi_tape_blue.png",
+      "kind": "decor",
+      "notes": "Semi-transparent tape strip for pinning cards/sections.",
+      "size": [
+        360,
+        48
+      ]
+    },
+    {
+      "file": "assets/washi_tape_orange.png",
+      "kind": "decor",
+      "notes": "Semi-transparent tape strip for pinning cards/sections.",
+      "size": [
+        360,
+        48
+      ]
+    },
+    {
+      "file": "assets/washi_tape_yellow.png",
+      "kind": "decor",
+      "notes": "Semi-transparent tape strip for pinning cards/sections.",
+      "size": [
+        360,
+        48
+      ]
+    },
+    {
+      "file": "assets/washi_tape_pink.png",
+      "kind": "decor",
+      "notes": "Semi-transparent tape strip for pinning cards/sections.",
+      "size": [
+        360,
+        48
+      ]
+    },
+    {
+      "file": "assets/washi_tape_green.png",
+      "kind": "decor",
+      "notes": "Semi-transparent tape strip for pinning cards/sections.",
+      "size": [
+        360,
+        48
+      ]
+    },
+    {
+      "file": "assets/topic_card_blank.png",
+      "kind": "card",
+      "notes": "Dynamic topic summary card; code fills title/body/tags.",
+      "size": [
+        640,
+        260
+      ]
+    },
+    {
+      "file": "assets/portrait_card_blank_orange.png",
+      "kind": "portrait_card",
+      "notes": "Blank group-member portrait card; code fills avatar/name/tags/summary.",
+      "size": [
+        330,
+        210
+      ]
+    },
+    {
+      "file": "assets/portrait_card_blank_blue.png",
+      "kind": "portrait_card",
+      "notes": "Blank group-member portrait card; code fills avatar/name/tags/summary.",
+      "size": [
+        330,
+        210
+      ]
+    },
+    {
+      "file": "assets/portrait_card_blank_green.png",
+      "kind": "portrait_card",
+      "notes": "Blank group-member portrait card; code fills avatar/name/tags/summary.",
+      "size": [
+        330,
+        210
+      ]
+    },
+    {
+      "file": "assets/portrait_card_blank_purple.png",
+      "kind": "portrait_card",
+      "notes": "Blank group-member portrait card; code fills avatar/name/tags/summary.",
+      "size": [
+        330,
+        210
+      ]
+    },
+    {
+      "file": "assets/quote_bubble_left.png",
+      "kind": "bubble",
+      "notes": "Blank quote/speech bubble for extracted chat lines or Alyx notes.",
+      "size": [
+        620,
+        185
+      ]
+    },
+    {
+      "file": "assets/quote_bubble_right.png",
+      "kind": "bubble",
+      "notes": "Blank quote/speech bubble for extracted chat lines or Alyx notes.",
+      "size": [
+        620,
+        185
+      ]
+    },
+    {
+      "file": "assets/alyx_note_bubble.png",
+      "kind": "bubble",
+      "notes": "Blank quote/speech bubble for extracted chat lines or Alyx notes.",
+      "size": [
+        620,
+        185
+      ]
+    },
+    {
+      "file": "assets/weekly_commentary_panel_blank.png",
+      "kind": "panel",
+      "notes": "Clean blank Alyx commentary panel without baked labels, chips, or subcards; code fills dynamic content.",
+      "size": [
+        690,
+        520
+      ]
+    },
+    {
+      "file": "assets/chip_orange_blank.png",
+      "kind": "chip",
+      "notes": "Blank keyword/status chip; text rendered by code.",
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "file": "assets/chip_blue_blank.png",
+      "kind": "chip",
+      "notes": "Blank keyword/status chip; text rendered by code.",
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "file": "assets/chip_green_blank.png",
+      "kind": "chip",
+      "notes": "Blank keyword/status chip; text rendered by code.",
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "file": "assets/chip_purple_blank.png",
+      "kind": "chip",
+      "notes": "Blank keyword/status chip; text rendered by code.",
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "file": "assets/chip_yellow_blank.png",
+      "kind": "chip",
+      "notes": "Blank keyword/status chip; text rendered by code.",
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "file": "assets/icon_topic_spark.png",
+      "kind": "icon",
+      "notes": "Reusable weekly report sticker/icon.",
+      "size": [
+        96,
+        96
+      ]
+    },
+    {
+      "file": "assets/icon_fire_hot.png",
+      "kind": "icon",
+      "notes": "Reusable weekly report sticker/icon.",
+      "size": [
+        96,
+        96
+      ]
+    },
+    {
+      "file": "assets/icon_quote_mark.png",
+      "kind": "icon",
+      "notes": "Reusable weekly report sticker/icon.",
+      "size": [
+        96,
+        96
+      ]
+    },
+    {
+      "file": "assets/icon_progress_flag.png",
+      "kind": "icon",
+      "notes": "Reusable weekly report sticker/icon.",
+      "size": [
+        96,
+        96
+      ]
+    },
+    {
+      "file": "assets/icon_comment_pen.png",
+      "kind": "icon",
+      "notes": "Reusable weekly report sticker/icon.",
+      "size": [
+        96,
+        96
+      ]
+    },
+    {
+      "file": "assets/icon_portrait_pin.png",
+      "kind": "icon",
+      "notes": "Reusable weekly report sticker/icon.",
+      "size": [
+        96,
+        96
+      ]
+    },
+    {
+      "file": "assets/page_panel_frame_blank.png",
+      "kind": "frame",
+      "notes": "Legacy panel crop. Do not use for formal weekly report sections because it contains baked blue/pink tape strips.",
+      "size": [
+        740,
+        220
+      ]
+    },
+    {
+      "file": "assets/weekly_panel_frame_blank.png",
+      "kind": "frame",
+      "notes": "Clean blank weekly panel frame without baked tape strips; code fills dynamic content.",
+      "size": [
+        740,
+        220
+      ]
+    },
+    {
+      "file": "assets/ref_crop_title_area.png",
+      "kind": "reference_crop",
+      "notes": "Source title/header style crop.",
+      "size": [
+        709,
+        393
+      ]
+    },
+    {
+      "file": "assets/ref_crop_stats_chart.png",
+      "kind": "reference_crop",
+      "notes": "Source stat tiles and chart style crop.",
+      "size": [
+        704,
+        992
+      ]
+    },
+    {
+      "file": "assets/ref_crop_topics.png",
+      "kind": "reference_crop",
+      "notes": "Source topics/card style crop.",
+      "size": [
+        704,
+        1100
+      ]
+    },
+    {
+      "file": "assets/ref_crop_portraits.png",
+      "kind": "reference_crop",
+      "notes": "Source portrait card style crop.",
+      "size": [
+        626,
+        1200
+      ]
+    },
+    {
+      "file": "assets/ref_crop_quotes_comments.png",
+      "kind": "reference_crop",
+      "notes": "Source quote/comment/footer style crop.",
+      "size": [
+        599,
+        1200
+      ]
+    },
+    {
+      "file": "assets/image2_asset_sheet_01.png",
+      "kind": "image2_asset_sheet",
+      "notes": "Generated by image2 from weekly report reference and Alyx reference; source sheet for later component selection/cropping.",
+      "size": [
+        1536,
+        1024
+      ]
+    },
+    {
+      "file": "assets/image2_asset_sheet_02.png",
+      "kind": "image2_asset_sheet",
+      "notes": "Generated by image2 from weekly report reference and Alyx reference; source sheet for later component selection/cropping.",
+      "size": [
+        1254,
+        1254
+      ]
+    },
+    {
+      "file": "assets/image2_asset_sheet_03.png",
+      "kind": "image2_asset_sheet",
+      "notes": "Generated by image2 from weekly report reference and Alyx reference; source sheet for later component selection/cropping.",
+      "size": [
+        1254,
+        1254
+      ]
+    },
+    {
+      "file": "assets/image2_asset_sheet_04.png",
+      "kind": "image2_asset_sheet",
+      "notes": "Generated by image2 from weekly report reference and Alyx reference; source sheet for later component selection/cropping.",
+      "size": [
+        1254,
+        1254
+      ]
+    },
+    {
+      "file": "assets/alyx_weekly_hero_image2.png",
+      "kind": "alyx_illustration",
+      "notes": "Image2-generated Alyx hero sticker for weekly report; silver-white short hair, green eyes, white cat ears, red collar with gold bell, off-shoulder white outfit.",
+      "size": [
+        232,
+        282
+      ]
+    }
+  ],
+  "image2_generated_sheets": [
+    "assets/image2_asset_sheet_01.png",
+    "assets/image2_asset_sheet_02.png",
+    "assets/image2_asset_sheet_03.png",
+    "assets/image2_asset_sheet_04.png"
+  ]
+}

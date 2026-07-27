@@ -23,9 +23,10 @@ from functools import lru_cache
 import httpx
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
+from qq_agent_service.app.audit_logger import safe_user_id
 from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
+from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 
@@ -34,10 +35,17 @@ LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 BRIDGE_OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
 
 STATE_BASE = SERVICE_ROOT / 'state/weekly_reports'
+WEEKLY_REPORT_PLUGIN_ROOT = SERVICE_ROOT / 'assets/weekly_report_plugin'
+WEEKLY_REPORT_ASSET_ROOT = WEEKLY_REPORT_PLUGIN_ROOT / 'assets'
+WEEKLY_ALYX_REFERENCE_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_hero_image2.png'
+WEEKLY_ALYX_FALLBACK_IMAGE = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/avatars/Alyx.png')
+WEEKLY_ALYX_IMAGE_GENERATOR = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/scripts/generate_image.py')
+WEEKLY_AVATAR_CACHE_DIR = STATE_BASE / 'avatar_cache'
 QQAGENT_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 KB_BASE = get_qqmanager_memory_knowledge_root()
 SUBGROUPS_PATH = KB_BASE / '军团战略/subgroups.json'
 MASTER_USER_ID = '534612161'
+BOT_USER_ID = '2267236706'
 ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 WEEKLY_FORWARD_COMMANDS = {'转发到主群', '转发周报到主群'}
@@ -54,7 +62,7 @@ WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
 SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部|HHC)', re.IGNORECASE)
 SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
-DIRECT_SUBGROUP_UPLOAD_COMMAND_PATTERN = re.compile(r'(?:请|麻烦|帮我|我要|我想|给我)?\s*(?:添加|提交|上传|登记|记录|汇报|发|发送)?\s*(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
+DIRECT_SUBGROUP_UPLOAD_COMMAND_PATTERN = re.compile(r'(?:请|麻烦|帮我|我要|我想|给我|这(?:个|张)?(?:就是|是))?\s*(?:添加|提交|上传|登记|记录|汇报|发|发送)?\s*(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
 PROGRESS_PATTERN = re.compile(r'(\d{1,2})\s*/\s*10(?:\s*个?奖励)?')
 OCR_TEXT_HINTS = ('军团', '任务', '奖励', '排行榜', '本周排名', '已解锁', '成员')
 USERNAME_PATTERN = re.compile(r'[A-Za-z0-9_\-]{3,32}')
@@ -64,6 +72,7 @@ LOOKSTRAIGHT_MONGRELS = 'LookStraightAtMeMongrels'
 LOOKSTRAIGHT_HINTS = ('look', 'straight', 'at', 'me', 'mongrels')
 PROCESSED_MESSAGES_PATH = STATE_BASE / 'processed_messages.json'
 PENDING_UPLOAD_INTENTS_PATH = STATE_BASE / 'pending_upload_intents.json'
+PENDING_UPLOAD_IMAGES_PATH = STATE_BASE / 'pending_upload_images.json'
 PENDING_UPLOAD_INTENT_TTL_SECONDS = 10 * 60
 GROUP_LOCKS: dict[str, threading.Lock] = {}
 JOB_LOCKS: dict[str, threading.Lock] = {}
@@ -278,6 +287,18 @@ def _pending_upload_key(group_id: str, user_id: str) -> str:
     return f'{_normalized_group_id(group_id)}:{str(user_id or "").strip()}'
 
 
+def _image_placeholder_only(text: str, has_image: bool) -> bool:
+    return bool(has_image and str(text or '').strip() in {'[图片]', '[CQ:image]', '【图片】', '图片'})
+
+
+def _pending_upload_context_key(context: dict | None) -> tuple[str, str]:
+    ctx = context or {}
+    return (
+        _normalized_group_id(str(ctx.get('group_id', '') or '')),
+        str(ctx.get('user_id', '') or '').strip(),
+    )
+
+
 def _load_pending_upload_intents(now_ts: float | None = None) -> dict[str, Any]:
     now_value = float(now_ts if now_ts is not None else time.time())
     data = _load_json(PENDING_UPLOAD_INTENTS_PATH, {})
@@ -298,6 +319,105 @@ def _load_pending_upload_intents(now_ts: float | None = None) -> dict[str, Any]:
     if changed:
         _save_json(PENDING_UPLOAD_INTENTS_PATH, {'intents': cleaned})
     return cleaned
+
+
+def _load_pending_upload_images(now_ts: float | None = None) -> dict[str, Any]:
+    now_value = float(now_ts if now_ts is not None else time.time())
+    data = _load_json(PENDING_UPLOAD_IMAGES_PATH, {})
+    images = data.get('images') if isinstance(data, dict) else {}
+    if not isinstance(images, dict):
+        images = {}
+    cleaned: dict[str, Any] = {}
+    changed = False
+    for key, item in images.items():
+        if not isinstance(item, dict):
+            changed = True
+            continue
+        expires_at = float(item.get('expires_at') or 0)
+        if expires_at <= now_value:
+            changed = True
+            continue
+        cleaned[str(key)] = item
+    if changed:
+        _save_json(PENDING_UPLOAD_IMAGES_PATH, {'images': cleaned})
+    return cleaned
+
+
+def _set_pending_weekly_upload_image(context: dict) -> bool:
+    images = _extract_images(context.get('media'), context.get('message_segments'))
+    group_id, user_id = _pending_upload_context_key(context)
+    if not group_id or not user_id or not images:
+        return False
+    key = _pending_upload_key(group_id, user_id)
+    lock = _lock_for(GROUP_LOCKS, f'pending-image:{group_id}')
+    now_value = time.time()
+    item = {
+        'group_id': group_id,
+        'user_id': user_id,
+        'message_id': str(context.get('message_id', '') or ''),
+        'media': {'images': images},
+        'message_segments': [
+            seg for seg in list(context.get('message_segments') or [])
+            if isinstance(seg, dict) and str(seg.get('type') or '') == 'image'
+        ],
+        'raw_text': str(context.get('raw_text', '') or context.get('content', '') or ''),
+        'content': str(context.get('content', '') or ''),
+        'timestamp': str(context.get('timestamp', '') or ''),
+        'created_at': datetime.now(timezone.utc).isoformat(),
+        'expires_at': now_value + PENDING_UPLOAD_INTENT_TTL_SECONDS,
+    }
+    with lock:
+        pending = _load_pending_upload_images(now_value)
+        pending[key] = item
+        _save_json(PENDING_UPLOAD_IMAGES_PATH, {'images': pending})
+    _log('weekly_pending_upload_image_set', {'group_id': group_id, 'user_id': user_id, 'message_id': item['message_id'], 'image_count': len(images), 'ttl_seconds': PENDING_UPLOAD_INTENT_TTL_SECONDS})
+    return True
+
+
+def _pending_weekly_upload_image(context: dict | None) -> dict[str, Any] | None:
+    group_id, user_id = _pending_upload_context_key(context)
+    if not group_id or not user_id:
+        return None
+    images = _load_pending_upload_images()
+    item = images.get(_pending_upload_key(group_id, user_id))
+    return dict(item) if isinstance(item, dict) else None
+
+
+def has_pending_weekly_upload_image(context: dict | None) -> bool:
+    return _pending_weekly_upload_image(context) is not None
+
+
+def _consume_pending_weekly_upload_image(context: dict | None) -> dict[str, Any] | None:
+    group_id, user_id = _pending_upload_context_key(context)
+    if not group_id or not user_id:
+        return None
+    key = _pending_upload_key(group_id, user_id)
+    lock = _lock_for(GROUP_LOCKS, f'pending-image:{group_id}')
+    with lock:
+        pending = _load_pending_upload_images()
+        item = pending.pop(key, None)
+        _save_json(PENDING_UPLOAD_IMAGES_PATH, {'images': pending})
+    if isinstance(item, dict):
+        _log('weekly_pending_upload_image_consumed', {'group_id': group_id, 'user_id': user_id, 'message_id': str(item.get('message_id') or '')})
+        return dict(item)
+    return None
+
+
+def _with_pending_upload_image(context: dict, pending_image: dict[str, Any], subgroup: str) -> dict:
+    patched = dict(context or {})
+    pending_media = pending_image.get('media') if isinstance(pending_image.get('media'), dict) else {}
+    current_media = patched.get('media') if isinstance(patched.get('media'), dict) else {}
+    patched['media'] = {
+        **current_media,
+        'images': list(pending_media.get('images') or []) + list(current_media.get('images') or []),
+    }
+    patched['message_segments'] = list(pending_image.get('message_segments') or []) + list(patched.get('message_segments') or [])
+    patched['trigger_message_id'] = str(patched.get('message_id', '') or '')
+    patched['message_id'] = str(pending_image.get('message_id') or patched.get('message_id') or '')
+    patched['content'] = f'{subgroup}进度'
+    patched['raw_text'] = f'{subgroup}进度'
+    patched['has_bot_mention'] = True
+    return patched
 
 
 def _set_pending_weekly_upload_intent(context: dict, subgroup: str) -> None:
@@ -591,6 +711,17 @@ def _detect_subgroup_value(text: str) -> str:
 
 def normalize_weekly_subgroup(text: str) -> str:
     return _canonical_weekly_subgroup_token(text)
+
+
+def _weekly_subgroup_chart_label(subgroup: Any) -> str:
+    canonical = normalize_weekly_subgroup(str(subgroup or '').strip())
+    if canonical == 'HHC':
+        return 'HHC'
+    matched = re.fullmatch(r'HHC-([A-Z])', canonical)
+    if matched:
+        return f'{matched.group(1)}团'
+    text = _weekly_clean_text(subgroup, max_chars=8)
+    return text or '未知'
 
 
 def _weekly_subgroup_is_specific(subgroup: str) -> bool:
@@ -1301,6 +1432,27 @@ def _extract_ranking_members(text: str) -> list[dict]:
 
 
 @lru_cache(maxsize=1)
+def _weekly_layout_contract() -> dict[str, Any]:
+    contract_path = WEEKLY_REPORT_PLUGIN_ROOT / 'layout_contract.json'
+    data = _load_json(contract_path, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _weekly_layout_engine() -> dict[str, Any]:
+    contract = _weekly_layout_contract()
+    engine = contract.get('layout_engine') if isinstance(contract.get('layout_engine'), dict) else {}
+    return engine
+
+
+def _weekly_layout_int(key: str, default: int) -> int:
+    engine = _weekly_layout_engine()
+    try:
+        return int(engine.get(key, default))
+    except Exception:
+        return default
+
+
+@lru_cache(maxsize=1)
 def _top_member_username_attempts() -> tuple[tuple[str, str, str], ...]:
     return (
         ('raw_up3_psm7', '7', 'eng'),
@@ -1938,6 +2090,17 @@ def _ensure_metadata_shape(metadata: dict, week_id: str, group_id: str) -> dict:
     return metadata
 
 
+def _weekly_report_is_finalized(group_id: str, week_id: str | None = None) -> bool:
+    gid = _normalized_group_id(group_id)
+    wid = week_id or current_week_id()
+    metadata = _ensure_metadata_shape(_load_json(metadata_path(wid, gid), {}), wid, gid)
+    return bool(str(metadata.get('finalized_at', '') or '').strip())
+
+
+def _weekly_report_finalized_reply() -> str:
+    return '本周汇报已经生成完成喵，本周任务进度提交已关闭。'
+
+
 def weekly_trigger_check(context: dict | None) -> dict:
     ctx = context or {}
     group_id = str(ctx.get('group_id', '') or '').strip()
@@ -1986,6 +2149,9 @@ def _store_item(context: dict) -> dict:
     with lock:
         meta_path = metadata_path(week_id, group_id)
         metadata = _ensure_metadata_shape(_load_json(meta_path, {}), week_id, group_id)
+        if str(metadata.get('finalized_at', '') or '').strip():
+            _log('weekly_submission_rejected_after_finalized', {'group_id': group_id, 'week_id': week_id, 'submission_id': submission_id})
+            return {'rejected': True, 'reason': 'weekly_report_finalized', 'submission_id': submission_id}
         for existing in list(metadata.get('items', []) or []):
             if str(existing.get('submission_id', '') or '') == submission_id:
                 _log('weekly_duplicate_submission_ignored', {'group_id': group_id, 'submission_id': submission_id})
@@ -2062,7 +2228,22 @@ def _store_item(context: dict) -> dict:
     metadata['items'].append(item)
     _save_json(meta_path, metadata)
 
-    if subgroup == 'unknown' or not image_path_value or not validation.get('is_valid'):
+    validation_status = str(validation.get('image_validation_status') or '').strip()
+    if (
+        validation_status in QQMA_PARSE_PENDING_STATUSES
+        and subgroup != 'unknown'
+        and image_path_value
+        and not validation.get('is_valid')
+    ):
+        _log('weekly_report_pending_qqma_parse', {
+            'message_id': item['message_id'],
+            'subgroup': subgroup,
+            'subgroup_source': subgroup_source,
+            'download_status': download_status,
+            'validation_status': validation.get('image_validation_status'),
+            'validation_reason': validation.get('reason', ''),
+        })
+    elif subgroup == 'unknown' or not image_path_value or not validation.get('is_valid'):
         _log('weekly_report_invalid_submission', {
             'message_id': item['message_id'],
             'subgroup': subgroup,
@@ -2165,6 +2346,20 @@ def _weekly_submission_order_value(item: dict) -> str:
     return str(item.get('received_at', '') or item.get('uploaded_at', '') or '')
 
 
+def _latest_valid_submissions_by_subgroup(items: list[dict]) -> dict[str, dict]:
+    latest: dict[str, dict] = {}
+    for item in list(items or []):
+        if not isinstance(item, dict) or not _valid_submission(item):
+            continue
+        subgroup = str(item.get('subgroup', 'unknown') or 'unknown')
+        if subgroup == 'unknown':
+            continue
+        current = latest.get(subgroup)
+        if current is None or _weekly_submission_order_value(item) >= _weekly_submission_order_value(current):
+            latest[subgroup] = item
+    return latest
+
+
 def _status_text(week_id: str | None = None, group_id: str | None = None, resolved_items: list[dict] | None = None, pending_download_count: int | None = None) -> str:
     started = time.time()
     wid = week_id or current_week_id()
@@ -2176,9 +2371,10 @@ def _status_text(week_id: str | None = None, group_id: str | None = None, resolv
     expected = [str(x.get('name', '') or '').strip() for x in subgroup_defs if str(x.get('name', '') or '').strip() in _allowed_subgroup_names()]
     if not expected:
         expected = _allowed_subgroup_names()
-    received_map: dict[str, dict] = {}
+    received_map = _latest_valid_submissions_by_subgroup(items)
     unknown_count = 0
     pending_count = int(pending_download_count or 0)
+    pending_parse_count = 0
     rejected_invalid_image_count = 0
     for item in items:
         subgroup = str(item.get('subgroup', 'unknown') or 'unknown')
@@ -2187,12 +2383,14 @@ def _status_text(week_id: str | None = None, group_id: str | None = None, resolv
         if str(item.get('download_status', '') or '') == 'pending_download':
             pending_count += 1
         if not _valid_submission(item):
+            validation = item.get('image_validation', {}) if isinstance(item.get('image_validation'), dict) else {}
+            validation_status = str(validation.get('image_validation_status') or '').strip()
+            if validation_status in QQMA_PARSE_PENDING_STATUSES and str(item.get('download_status', '') or '') == 'downloaded':
+                pending_parse_count += 1
+                continue
             if subgroup != 'unknown':
                 rejected_invalid_image_count += 1
             continue
-        current = received_map.get(subgroup)
-        if current is None or _weekly_submission_order_value(item) >= _weekly_submission_order_value(current):
-            received_map[subgroup] = item
     missing = [name for name in expected if name not in received_map]
     if received_map:
         received_lines = '\n'.join([f'- {name}：{_progress_summary(_effective_validation(received_map[name]))}' for name in expected if name in received_map])
@@ -2207,6 +2405,7 @@ def _status_text(week_id: str | None = None, group_id: str | None = None, resolv
         f'{missing_lines}\n\n'
         f'未识别分团：{unknown_count} 张\n'
         f'无效截图：{rejected_invalid_image_count} 张\n'
+        f'待复验：{pending_parse_count} 张\n'
         f'待下载：{pending_count} 张\n\n'
         '如需生成本周汇报，请发送：生成本周汇报'
     )
@@ -2323,6 +2522,1035 @@ def _draw_subgroup_badge(img: Image.Image, subgroup: str) -> Image.Image:
     return Image.alpha_composite(canvas.convert('RGBA'), overlay).convert('RGB')
 
 
+def _weekly_font(size: int, *, bold: bool = False):
+    cjk = SERVICE_ROOT / 'assets/farm/fonts/NotoSansCJK-Regular.ttc'
+    win_regular = Path('/mnt/c/Windows/Fonts/msyh.ttc')
+    win_bold = Path('/mnt/c/Windows/Fonts/msyhbd.ttc')
+    candidates = [
+        str(win_bold if bold else win_regular),
+        str(cjk),
+        '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf' if bold else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    ]
+    for path in candidates:
+        try:
+            if Path(path).exists():
+                return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _weekly_asset(name: str) -> Image.Image | None:
+    path = WEEKLY_REPORT_ASSET_ROOT / name
+    if not path.exists():
+        return None
+    try:
+        return Image.open(path).convert('RGBA')
+    except Exception as exc:
+        _log('weekly_report_visual_asset_load_failed', {'asset': name, 'error': str(exc)[:160]})
+        return None
+
+
+def _paste_weekly_asset(canvas: Image.Image, name: str, box: tuple[int, int, int, int]) -> bool:
+    asset = _weekly_asset(name)
+    if asset is None:
+        return False
+    resampling = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.BICUBIC)
+    x0, y0, x1, y1 = box
+    asset = asset.resize((max(1, x1 - x0), max(1, y1 - y0)), resampling)
+    canvas.alpha_composite(asset, (x0, y0))
+    return True
+
+
+def _draw_weekly_notebook_background(canvas: Image.Image, draw: ImageDraw.ImageDraw, *, margin: int, height: int) -> None:
+    width = canvas.width
+    for stripe_y in range(0, height, 36):
+        draw.line((0, stripe_y, width, stripe_y), fill=(240, 232, 219), width=1)
+    border = (104, 82, 73)
+    for x in range(margin - 22, width - margin + 22, 12):
+        draw.line((x, 28, min(x + 5, width - margin + 22), 28), fill=border, width=1)
+        draw.line((x, height - 28, min(x + 5, width - margin + 22), height - 28), fill=border, width=1)
+    for y in range(28, height - 28, 12):
+        draw.line((margin - 22, y, margin - 22, min(y + 5, height - 28)), fill=border, width=1)
+        draw.line((width - margin + 22, y, width - margin + 22, min(y + 5, height - 28)), fill=border, width=1)
+    _paste_weekly_asset(canvas, 'washi_tape_pink.png', (70, 38, 210, 66))
+    _paste_weekly_asset(canvas, 'washi_tape_blue.png', (width - 205, 50, width - 76, 77))
+    for x, y, color in ((118, 118, (245, 188, 48)), (width - 150, 150, (245, 188, 48)), (78, height - 168, (244, 145, 156)), (width - 104, height - 112, (97, 176, 218))):
+        draw.line((x - 10, y, x + 10, y), fill=color, width=3)
+        draw.line((x, y - 10, x, y + 10), fill=color, width=3)
+
+
+def _draw_weekly_pin(draw: ImageDraw.ImageDraw, x: int, y: int, tone: str = 'blue') -> None:
+    palette = {
+        'blue': ((105, 188, 231), (47, 126, 162)),
+        'pink': ((244, 145, 156), (194, 88, 105)),
+        'yellow': ((247, 198, 67), (180, 134, 34)),
+        'green': ((130, 197, 114), (83, 144, 78)),
+    }
+    fill, outline = palette.get(tone, palette['blue'])
+    draw.ellipse((x, y, x + 24, y + 24), fill=fill, outline=outline, width=2)
+    draw.line((x + 17, y + 20, x + 4, y + 45), fill=outline, width=3)
+
+
+def _weekly_text_size(draw: ImageDraw.ImageDraw, text: str, font) -> tuple[int, int]:
+    bbox = draw.textbbox((0, 0), str(text or ''), font=font)
+    return int(bbox[2] - bbox[0]), int(bbox[3] - bbox[1])
+
+
+def _weekly_text_metrics(draw: ImageDraw.ImageDraw, font) -> tuple[int, int]:
+    bbox = draw.textbbox((0, 0), '国Ay', font=font)
+    return int(bbox[3] - bbox[1]), int(bbox[1])
+
+
+def _weekly_draw_text(draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: Any, font, fill: tuple[int, int, int]) -> None:
+    x, y = xy
+    _, top = _weekly_text_metrics(draw, font)
+    draw.text((x, y - top), str(text or ''), font=font, fill=fill)
+
+
+def _weekly_wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_width: int, *, max_lines: int = 3) -> list[str]:
+    raw_lines = str(text or '').replace('\r', '').splitlines() or ['']
+    out: list[str] = []
+    truncated = False
+    for raw in raw_lines:
+        line = ''
+        for index, ch in enumerate(raw):
+            trial = line + ch
+            if line and _weekly_text_size(draw, trial, font)[0] > max_width:
+                out.append(line)
+                line = ch
+                if len(out) >= max_lines:
+                    truncated = index < len(raw) - 1
+                    break
+            else:
+                line = trial
+        if len(out) >= max_lines:
+            if raw != raw_lines[-1]:
+                truncated = True
+            break
+        if line:
+            out.append(line)
+        if len(out) >= max_lines:
+            if raw != raw_lines[-1]:
+                truncated = True
+            break
+    if len(out) > max_lines:
+        out = out[:max_lines]
+        truncated = True
+    if out and truncated:
+        while out[-1] and _weekly_text_size(draw, out[-1] + '...', font)[0] > max_width:
+            out[-1] = out[-1][:-1]
+        if out[-1] and not out[-1].endswith('...'):
+            out[-1] += '...'
+    return out
+
+
+def _weekly_draw_wrapped(draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, font, fill: tuple[int, int, int], max_width: int, *, line_gap: int = 8, max_lines: int = 3) -> int:
+    x, y = xy
+    lines = _weekly_wrap_text(draw, text, font, max_width, max_lines=max_lines)
+    text_h, _ = _weekly_text_metrics(draw, font)
+    line_h = text_h + line_gap
+    for line in lines:
+        _weekly_draw_text(draw, (x, y), line, font, fill)
+        y += line_h
+    return y
+
+
+def _weekly_wrapped_height(draw: ImageDraw.ImageDraw, text: str, font, max_width: int, *, line_gap: int = 8, max_lines: int = 3) -> int:
+    lines = _weekly_wrap_text(draw, text, font, max_width, max_lines=max_lines)
+    if not lines:
+        return 0
+    text_h, _ = _weekly_text_metrics(draw, font)
+    return len(lines) * (text_h + line_gap)
+
+
+def _draw_weekly_paper_card(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], *, fill: tuple[int, int, int] = (255, 253, 248), outline: tuple[int, int, int] = (94, 64, 55), radius: int = 14, shadow: bool = True) -> None:
+    x0, y0, x1, y1 = box
+    if shadow:
+        draw.rounded_rectangle((x0 + 6, y0 + 7, x1 + 6, y1 + 7), radius=radius, fill=(224, 216, 201))
+    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=2)
+
+
+def _weekly_avatar_cache_path(user_id: Any) -> Path:
+    safe = re.sub(r'[^0-9A-Za-z_-]+', '_', str(user_id or '').strip() or 'unknown')
+    return WEEKLY_AVATAR_CACHE_DIR / f'{safe}.jpg'
+
+
+def _download_weekly_avatar(user_id: Any) -> Path | None:
+    uid = str(user_id or '').strip()
+    if not uid or not uid.isdigit():
+        return None
+    WEEKLY_AVATAR_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = _weekly_avatar_cache_path(uid)
+    try:
+        if path.exists() and path.stat().st_size > 200:
+            return path
+    except Exception:
+        pass
+    for legacy in (
+        SERVICE_ROOT / f'state/deer_checkin_avatars/{uid}.jpg',
+        SERVICE_ROOT / f'state/farm_avatar_cache/{uid}.jpg',
+    ):
+        try:
+            if legacy.exists() and legacy.stat().st_size > 200:
+                shutil.copy2(legacy, path)
+                return path
+        except Exception:
+            continue
+    urls = [
+        f'https://q1.qlogo.cn/g?b=qq&nk={uid}&s=640',
+        f'https://q.qlogo.cn/headimg_dl?dst_uin={uid}&spec=640&img_type=jpg',
+    ]
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent-WeeklyReport/1.0'})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                raw = resp.read(512 * 1024)
+            if len(raw) < 200:
+                continue
+            tmp = path.with_suffix('.tmp')
+            tmp.write_bytes(raw)
+            with Image.open(tmp) as im:
+                im.verify()
+            os.replace(tmp, path)
+            return path
+        except Exception as exc:
+            _log('weekly_report_avatar_fetch_failed', {'user_id': safe_user_id(uid), 'error': str(exc)[:160]})
+            try:
+                tmp = path.with_suffix('.tmp')
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
+    return path if path.exists() else None
+
+
+def _draw_weekly_avatar(canvas: Image.Image, draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], *, user_id: Any = '', name: Any = '', outline: tuple[int, int, int] = (91, 64, 55), fill: tuple[int, int, int] = (246, 239, 221)) -> bool:
+    x0, y0, x1, y1 = box
+    size = max(1, min(x1 - x0, y1 - y0))
+    draw.ellipse((x0 - 3, y0 - 3, x0 + size + 3, y0 + size + 3), fill=(255, 250, 242), outline=outline, width=2)
+    avatar_path = _download_weekly_avatar(user_id)
+    if avatar_path:
+        try:
+            av = Image.open(avatar_path).convert('RGBA').resize((size, size), getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.BICUBIC))
+            mask = Image.new('L', (size, size), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+            canvas.paste(av, (x0, y0), mask)
+            return True
+        except Exception as exc:
+            _log('weekly_report_avatar_draw_failed', {'user_id': safe_user_id(str(user_id or '')), 'error': str(exc)[:160]})
+    draw.ellipse((x0, y0, x0 + size, y0 + size), fill=fill, outline=outline, width=1)
+    label = (_weekly_clean_text(name or user_id or '?', max_chars=1) or '?').upper()
+    font = _weekly_font(max(18, size // 2), bold=True)
+    tw, th = _weekly_text_size(draw, label, font)
+    _weekly_draw_text(draw, (int(x0 + (size - tw) / 2), int(y0 + (size - th) / 2 - 1)), label, font, (62, 103, 106))
+    return False
+
+
+def _draw_weekly_section_title(canvas: Image.Image, draw: ImageDraw.ImageDraw, y: int, label: str, tone: str = 'blue') -> int:
+    tone_colors = {
+        'blue': (42, 122, 124),
+        'green': (84, 151, 96),
+        'orange': (221, 95, 61),
+        'pink': (184, 95, 119),
+        'yellow': (154, 119, 48),
+    }
+    accent = tone_colors.get(str(tone or 'blue'), tone_colors['blue'])
+    font = _weekly_font(30, bold=True)
+    x0 = 72
+    y0 = y + 6
+    text = _weekly_clean_text(label, max_chars=24)
+    _weekly_draw_text(draw, (x0, y0), text, font, accent)
+    text_w, text_h = _weekly_text_size(draw, text, font)
+    line_y = y0 + text_h + 16
+    draw.line((x0, line_y, canvas.width - 72, line_y), fill=(220, 211, 198), width=2)
+    draw.line((x0, line_y + 4, min(canvas.width - 72, x0 + max(108, text_w)), line_y + 4), fill=accent, width=3)
+    return line_y + 24
+
+
+def _weekly_section_title_height(draw: ImageDraw.ImageDraw) -> int:
+    font = _weekly_font(30, bold=True)
+    _, text_h = _weekly_text_size(draw, '周报栏目', font)
+    return text_h + 46
+
+
+def _weekly_progress_numbers(item: dict[str, Any]) -> tuple[int, int]:
+    done = item.get('completed_rewards')
+    total = item.get('total_rewards') or 10
+    progress = str(item.get('progress') or '').strip()
+    try:
+        done_i = int(done if done is not None else progress.split('/', 1)[0])
+        total_i = int(total)
+    except Exception:
+        done_i, total_i = 0, 10
+    return max(0, done_i), max(1, total_i)
+
+
+def _weekly_list_of_dicts(value: Any, *, limit: int | None = None) -> list[dict[str, Any]]:
+    rows = [x for x in list(value or []) if isinstance(x, dict)] if isinstance(value, list) else []
+    return rows[:limit] if limit is not None else rows
+
+
+def _weekly_clean_text(value: Any, *, max_chars: int = 240) -> str:
+    text = re.sub(r'\s+', ' ', str(value or '').strip())
+    if max_chars > 0 and len(text) > max_chars:
+        return text[: max(0, max_chars - 1)].rstrip() + '…'
+    return text
+
+
+def _weekly_member_portrait_summary(value: Any, tags: list[str] | None = None) -> str:
+    text = _weekly_clean_text(value, max_chars=160)
+    for marker in ('；代表内容：', ';代表内容:', '代表内容：', '代表内容:', '；原话：', '原话：', '他说过', '曾说：', '曾说:'):
+        if marker in text:
+            text = text.split(marker, 1)[0].rstrip(' ；;，,。')
+            break
+    label_text = '、'.join(str(tag or '').strip() for tag in (tags or []) if str(tag or '').strip())
+    if not text or (label_text and text.strip('。') in {label_text, f'主要参与{label_text}', f'主要参与 {label_text}'}):
+        return ''
+    if re.fullmatch(r'(?:本周|上周)?发言\s*\d+\s*条[，,、\s]*(?:主要)?(?:参与)?[\w\u4e00-\u9fff、/，,\s]+', text):
+        return ''
+    if re.fullmatch(r'(?:主要)?参与\s*[\w\u4e00-\u9fff、/，,\s]+', text) and not re.search(r'(是|会|喜欢|习惯|经常|负责|带动|补充|承担|形成|体现|显得)', text):
+        return ''
+    return _weekly_clean_text(text, max_chars=96)
+
+
+def _weekly_clean_tag_text(value: Any, *, max_chars: int = 24) -> str:
+    text = _weekly_clean_text(value, max_chars=max_chars)
+    return text.replace('-', '').replace('－', '').replace('—', '').replace('–', '')
+
+
+def _weekly_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except Exception:
+        return default
+
+
+def _weekly_stat_value_by_label(stats: Any, labels: set[str]) -> str:
+    if not isinstance(stats, list):
+        return ''
+    for item in stats:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get('label') or '').strip()
+        if label in labels:
+            value = str(item.get('value') or '').strip()
+            if value:
+                return _weekly_clean_text(value, max_chars=12)
+    return ''
+
+
+def _weekly_group_memory_counters(memory_window: dict[str, Any]) -> dict[str, int]:
+    counters = {'message_count': 0, 'active_member_count': 0}
+    files = [Path(str(p)) for p in list(memory_window.get('files') or []) if str(p).strip()]
+    if not files:
+        return counters
+    active_user_ids: set[str] = set()
+    for path in files:
+        try:
+            text = path.read_text(encoding='utf-8', errors='ignore')
+        except Exception as exc:
+            _log('weekly_report_group_memory_counter_read_failed', {'path': str(path), 'error': str(exc)[:160]})
+            continue
+        counters['message_count'] += len(re.findall(r'(?m)^###\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*$', text))
+        for match in re.finditer(r'(?m)^\[user_id:\s*([^\]\s]+)\s*\]\s*$', text):
+            user_id = match.group(1).strip()
+            if user_id and user_id != BOT_USER_ID:
+                active_user_ids.add(user_id)
+    counters['active_member_count'] = len(active_user_ids)
+    return counters
+
+
+def _weekly_top_counter_stats(content: dict[str, Any], structured: dict[str, Any]) -> list[dict[str, str]]:
+    existing_stats = content.get('stats') if isinstance(content.get('stats'), list) else []
+    topic_tags = {
+        str(tag).strip()
+        for topic in _weekly_list_of_dicts(content.get('topics'))
+        for tag in list(topic.get('tags') or [])
+        if str(tag).strip()
+    }
+    keywords = content.get('keywords') if isinstance(content.get('keywords'), list) else []
+    memory_counts = structured.get('group_memory_counters') if isinstance(structured.get('group_memory_counters'), dict) else {}
+
+    message_value = (
+        _weekly_stat_value_by_label(existing_stats, {'消息数', '总消息数', '本周消息数'})
+        or _weekly_clean_text(content.get('message_count') or content.get('total_messages') or memory_counts.get('message_count') or '0', max_chars=12)
+    )
+    active_value = (
+        _weekly_stat_value_by_label(existing_stats, {'活跃成员', '活跃人数', '本周活跃成员'})
+        or _weekly_clean_text(content.get('active_member_count') or content.get('active_members') or memory_counts.get('active_member_count') or '0', max_chars=12)
+    )
+    keyword_value = (
+        _weekly_stat_value_by_label(existing_stats, {'关键词', '本周关键词'})
+        or _weekly_clean_text(content.get('keyword_count') or len(keywords) or len(topic_tags) or len(_weekly_list_of_dicts(content.get('topics'))), max_chars=12)
+    )
+    scene_value = (
+        _weekly_stat_value_by_label(existing_stats, {'名场面', '高能名场面'})
+        or _weekly_clean_text(content.get('famous_scene_count') or content.get('highlight_count') or len(_weekly_list_of_dicts(content.get('high_energy_quotes'))), max_chars=12)
+    )
+    return [
+        {'label': '消息数', 'value': message_value, 'tone': 'blue', 'icon': 'progress'},
+        {'label': '活跃成员', 'value': active_value, 'tone': 'green', 'icon': 'portrait'},
+        {'label': '关键词', 'value': keyword_value, 'tone': 'orange', 'icon': 'topic'},
+        {'label': '名场面', 'value': scene_value, 'tone': 'yellow', 'icon': 'quote'},
+    ]
+
+
+def _weekly_default_dynamic_stats(content: dict[str, Any], structured: dict[str, Any]) -> list[dict[str, str]]:
+    return _weekly_top_counter_stats(content, structured)
+
+
+def _normalize_weekly_dynamic_content(content: dict[str, Any], structured: dict[str, Any], week_id: str) -> dict[str, Any]:
+    source_subgroups = structured.get('subgroups') if isinstance(structured, dict) else []
+    normalized = dict(content or {})
+    normalized['schema_version'] = 'weekly_report_content_v1'
+    normalized['week_id'] = _weekly_clean_text(normalized.get('week_id') or week_id, max_chars=16) or week_id
+    normalized['title'] = _weekly_clean_text(normalized.get('title') or _weekly_report_broadcast_title(week_id).replace('放送中~', ''), max_chars=48)
+    normalized['summary'] = _weekly_clean_text(normalized.get('summary') or normalized.get('overview') or normalized.get('report_text') or '', max_chars=180)
+    normalized['topics'] = [
+        {
+            **item,
+            'title': _weekly_clean_text(item.get('title') or '热点', max_chars=32),
+            'summary': _weekly_clean_text(item.get('summary') or '', max_chars=180),
+            'tags': [_weekly_clean_tag_text(tag, max_chars=12) for tag in list(item.get('tags') or [])[:4] if str(tag).strip()],
+            'evidence_dates': [_weekly_clean_text(date, max_chars=12) for date in list(item.get('evidence_dates') or [])[:5] if str(date).strip()],
+        }
+        for item in _weekly_list_of_dicts(normalized.get('topics'), limit=8)
+    ]
+    raw_portraits = _weekly_list_of_dicts(normalized.get('member_portraits'), limit=10)
+    normalized['member_portraits'] = [
+        {
+            'user_id': _weekly_clean_text(item.get('user_id') or '', max_chars=24),
+            'name': _weekly_clean_text(item.get('name') or '群友', max_chars=24),
+            'tags': [_weekly_clean_tag_text(tag, max_chars=8) for tag in list(item.get('tags') or [])[:2] if str(tag).strip()],
+            'summary': _weekly_member_portrait_summary(item.get('summary') or '', [_weekly_clean_tag_text(tag, max_chars=8) for tag in list(item.get('tags') or [])[:2] if str(tag).strip()]),
+        }
+        for item in raw_portraits
+    ]
+    normalized['high_energy_quotes'] = _weekly_list_of_dicts(normalized.get('high_energy_quotes'), limit=6)
+    normalized['subgroups'] = _weekly_list_of_dicts(normalized.get('subgroups')) or _weekly_list_of_dicts(source_subgroups)
+    normalized['stats'] = _weekly_default_dynamic_stats(normalized, structured)
+    commentary = normalized.get('alyx_commentary') if isinstance(normalized.get('alyx_commentary'), dict) else {}
+    normalized['alyx_commentary'] = {
+        'title': _weekly_clean_text(commentary.get('title') or 'Alyx点评', max_chars=24),
+        'text': _weekly_clean_text(commentary.get('text') or normalized.get('report_text') or normalized.get('summary') or '', max_chars=520),
+        'mood': _weekly_clean_text(commentary.get('mood') or 'warm', max_chars=16),
+    }
+    illustration = normalized.get('alyx_illustration') if isinstance(normalized.get('alyx_illustration'), dict) else {}
+    normalized['alyx_illustration'] = {
+        'required': bool(illustration.get('required', True)),
+        'fresh_each_report': bool(illustration.get('fresh_each_report', True)),
+        'prompt': _weekly_clean_text(illustration.get('prompt') or f'{normalized["title"]} Alyx 军团周报插图，银白短发绿眼猫耳，红项圈金铃铛，手账风，温暖活泼', max_chars=360),
+        'placement': _weekly_clean_text(illustration.get('placement') or 'hero', max_chars=16),
+    }
+    try:
+        normalized['confidence'] = float(normalized.get('confidence') or 0.0)
+    except Exception:
+        normalized['confidence'] = 0.0
+    normalized['reason'] = _weekly_clean_text(normalized.get('reason') or 'schema normalized by QQAgent renderer', max_chars=240)
+    return normalized
+
+
+def _validate_weekly_dynamic_content(content: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    required = (
+        'schema_version', 'week_id', 'title', 'summary', 'stats', 'subgroups',
+        'topics', 'member_portraits', 'high_energy_quotes', 'alyx_commentary',
+        'alyx_illustration', 'confidence', 'reason',
+    )
+    for key in required:
+        if key not in content:
+            errors.append(f'missing:{key}')
+    if content.get('schema_version') != 'weekly_report_content_v1':
+        errors.append('schema_version')
+    for key in ('stats', 'subgroups', 'topics', 'member_portraits', 'high_energy_quotes'):
+        if not isinstance(content.get(key), list):
+            errors.append(f'not_list:{key}')
+    for key in ('alyx_commentary', 'alyx_illustration'):
+        if not isinstance(content.get(key), dict):
+            errors.append(f'not_object:{key}')
+    return errors
+
+
+def _weekly_dynamic_content_from_reply(reply: str, structured: dict[str, Any], week_id: str) -> dict[str, Any]:
+    parsed = _parse_qqma_weekly_json(reply)
+    nested = parsed.get('reply') if isinstance(parsed, dict) else ''
+    if isinstance(nested, str):
+        nested_parsed = _parse_qqma_weekly_json(nested)
+        if nested_parsed:
+            parsed = nested_parsed
+    if not isinstance(parsed, dict):
+        parsed = {}
+    content = _normalize_weekly_dynamic_content(dict(parsed), structured, week_id)
+    errors = _validate_weekly_dynamic_content(content)
+    _log('weekly_report_dynamic_content_schema_checked', {
+        'week_id': week_id,
+        'schema_version': str(content.get('schema_version') or ''),
+        'error_count': len(errors),
+        'errors': errors[:12],
+    })
+    return content
+
+
+def _paste_weekly_alyx_illustration(canvas: Image.Image, image_path: str, box: tuple[int, int, int, int]) -> bool:
+    p = Path(str(image_path or ''))
+    if not p.exists():
+        return False
+    try:
+        img = Image.open(p).convert('RGBA')
+    except Exception as exc:
+        _log('weekly_report_alyx_illustration_load_failed', {'path': str(p), 'error': str(exc)[:160]})
+        return False
+    x0, y0, x1, y1 = box
+    target_w, target_h = max(1, x1 - x0), max(1, y1 - y0)
+    img.thumbnail((target_w, target_h), getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.BICUBIC))
+    px = x0 + (target_w - img.width) // 2
+    py = y0 + target_h - img.height
+    shadow = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    alpha = img.getchannel('A').filter(ImageFilter.GaussianBlur(7))
+    shadow.putalpha(alpha.point(lambda a: int(a * 0.22)))
+    canvas.alpha_composite(shadow, (px + 8, py + 10))
+    canvas.alpha_composite(img, (px, py))
+    return True
+
+
+def _weekly_quote_bubble_height(canvas_width: int, margin: int) -> int:
+    asset = _weekly_asset('quote_bubble_left.png')
+    if asset is None or asset.width <= 0:
+        return 280
+    bubble_w = min(canvas_width - margin * 2 - 120, max(asset.width, int(canvas_width * 0.70)))
+    return max(220, int(round(bubble_w * asset.height / asset.width)))
+
+
+def _weekly_quote_bubble_layout(
+    tone: str,
+    y: int,
+    canvas_width: int,
+    margin: int,
+    *,
+    draw: ImageDraw.ImageDraw | None = None,
+    speaker: str = '',
+    date: str = '',
+    text: str = '',
+    header_font=None,
+    body_font=None,
+) -> dict[str, Any]:
+    side = 'right' if str(tone or '').lower() == 'right' else 'left'
+    asset_name = 'quote_bubble_right.png' if side == 'right' else 'quote_bubble_left.png'
+    max_bubble_w = min(canvas_width - margin * 2 - 120, max(620, int(canvas_width * 0.70)))
+    min_bubble_w = min(max_bubble_w, 500)
+    bubble_w = max_bubble_w
+    bubble_h = _weekly_quote_bubble_height(canvas_width, margin)
+    if draw is not None and header_font is not None and body_font is not None:
+        max_text_w = max(1, max_bubble_w - 118)
+        head = f"{str(speaker or '群友')} · {str(date or '')}".strip(' ·')
+        body_lines = _weekly_wrap_text(draw, str(text or ''), body_font, max_text_w, max_lines=3)
+        header_w, header_h = _weekly_text_size(draw, head, header_font)
+        body_w = max((_weekly_text_size(draw, line, body_font)[0] for line in body_lines), default=0)
+        body_h = _weekly_wrapped_height(draw, str(text or ''), body_font, max_text_w, max_lines=3)
+        desired_text_w = max(header_w, body_w)
+        bubble_w = max(min_bubble_w, min(max_bubble_w, desired_text_w + 132))
+        text_h = header_h + 34 + body_h
+        bubble_h = max(136, min(248, text_h + 68))
+    bubble_x0 = canvas_width - margin - bubble_w - 34 if side == 'right' else margin + 34
+    bubble_box = (bubble_x0, y, bubble_x0 + bubble_w, y + bubble_h)
+    scale_x = bubble_w / 620
+    scale_y = bubble_h / 185
+    tail_asset_x = 535 if side == 'right' else 84
+    tail_asset_y = 169
+    tail_x = bubble_box[0] + int(round(tail_asset_x * scale_x))
+    tail_y = bubble_box[1] + int(round(tail_asset_y * scale_y))
+    avatar_size = 58
+    avatar_y = tail_y - 2
+    avatar_x = max(margin + 2, min(canvas_width - margin - avatar_size - 2, tail_x - avatar_size // 2))
+    avatar_box = (
+        avatar_x,
+        avatar_y,
+        avatar_x + avatar_size,
+        avatar_y + avatar_size,
+    )
+    left_pad = 70 if side == 'left' else 48
+    right_pad = 70 if side == 'right' else 48
+    text_top = bubble_box[1] + max(22, int(round(30 * scale_y)))
+    text_box = (
+        bubble_box[0] + int(round(left_pad * scale_x)),
+        text_top,
+        bubble_box[2] - int(round(right_pad * scale_x)),
+        bubble_box[3] - max(24, int(round(31 * scale_y))),
+    )
+    return {
+        'side': side,
+        'asset': asset_name,
+        'bubble_box': bubble_box,
+        'avatar_box': avatar_box,
+        'text_box': text_box,
+    }
+
+
+def _weekly_topic_heat_value(item: dict[str, Any], fallback_index: int) -> int:
+    raw_heat = item.get('heat')
+    try:
+        raw = float(raw_heat)
+        if raw <= 1:
+            raw *= 10
+        return max(1, min(10, int(round(raw))))
+    except Exception:
+        summary_strength = min(5, len(str(item.get('summary') or '')) // 24)
+        tag_strength = min(3, len(list(item.get('tags') or [])) if isinstance(item.get('tags'), list) else 0)
+        return max(1, min(10, 3 + summary_strength + tag_strength + (fallback_index % 2)))
+
+
+def _weekly_dynamic_section_heights(
+    draw: ImageDraw.ImageDraw,
+    *,
+    width: int,
+    margin: int,
+    section_gap: int,
+    stats: list[dict[str, Any]],
+    subgroups: list[dict[str, Any]],
+    topics: list[dict[str, Any]],
+    portraits: list[dict[str, Any]],
+    quotes: list[dict[str, Any]],
+    commentary: dict[str, Any],
+    alyx_image_path: str,
+    hero_title: str = '',
+    hero_summary: str = '',
+    h2_font=None,
+    body_font=None,
+) -> list[dict[str, Any]]:
+    header_h = _weekly_section_title_height(draw)
+    body_font = body_font or _weekly_font(23)
+    h2_font = h2_font or body_font
+    title_text_w = width - margin * 2 - (332 if alyx_image_path else 96)
+    title_text_h = _weekly_wrapped_height(draw, hero_title, h2_font, title_text_w, max_lines=2)
+    summary_lines = 3 if alyx_image_path else 2
+    summary_text_h = _weekly_wrapped_height(draw, hero_summary, body_font, title_text_w, max_lines=summary_lines)
+    title_panel_h = max(166 if alyx_image_path else 92, 26 + title_text_h + 14 + summary_text_h + 28)
+    title_box_h = title_panel_h + 104
+    sections: list[dict[str, Any]] = [
+        {'key': 'hero', 'height': title_box_h + section_gap},
+    ]
+    if stats:
+        stat_rows = (min(len(stats), 4) + 1) // 2
+        sections.append({'key': 'stats', 'height': stat_rows * 116 + max(0, stat_rows - 1) * 16 + section_gap, 'count': len(stats)})
+    sections.append({'key': 'weekly_heat', 'height': 220 + section_gap})
+    if subgroups:
+        rows_h = 0
+        for item in subgroups:
+            contributors = _weekly_list_of_dicts(item.get('top_contributors'), limit=3)
+            note = _weekly_clean_text(item.get('note'), max_chars=90)
+            rows_h += (96 if contributors or note else 68) + 12
+        sections.append({
+            'key': 'subgroups',
+            'height': header_h + 138 + 18 + rows_h + section_gap - 8,
+            'count': len(subgroups),
+        })
+    if topics:
+        topic_body_w = width - margin * 2 - 108
+        cards_h = sum(
+            max(152, 112 + _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, topic_body_w, max_lines=3)) + 14
+            for item in topics
+        )
+        sections.append({'key': 'topics', 'height': header_h + cards_h + section_gap - 8, 'count': len(topics)})
+    if portraits:
+        row_count = (len(portraits) + 1) // 2
+        portraits_h = row_count * 176 + max(0, row_count - 1) * 16
+        sections.append({'key': 'portraits', 'height': header_h + portraits_h + section_gap, 'count': len(portraits)})
+    if quotes:
+        quotes_h = 0
+        for idx, item in enumerate(quotes):
+            tone = str(item.get('tone') or ('right' if idx % 2 else 'left')).lower()
+            layout = _weekly_quote_bubble_layout(
+                tone,
+                0,
+                width,
+                margin,
+                draw=draw,
+                speaker=str(item.get('speaker') or '群友'),
+                date=str(item.get('date') or ''),
+                text=str(item.get('text') or ''),
+                header_font=body_font,
+                body_font=body_font,
+            )
+            bubble_h = int(layout['bubble_box'][3] - layout['bubble_box'][1])
+            quotes_h += max(bubble_h, int(layout['avatar_box'][3])) + 18
+        sections.append({'key': 'quotes', 'height': header_h + quotes_h + section_gap - 8, 'count': len(quotes)})
+    if str(commentary.get('text') or '').strip():
+        note_text_w = width - margin * 2 - 260 - 96
+        note_text_h = _weekly_wrapped_height(draw, str(commentary.get('text') or ''), body_font, note_text_w, max_lines=4)
+        note_h = max(118, min(214, note_text_h + 64))
+        panel_h = max(430, 278 + note_h + 36)
+        sections.append({'key': 'commentary', 'height': header_h + panel_h + section_gap, 'panel_h': panel_h, 'note_h': note_h})
+    sections.append({'key': 'footer', 'height': 112})
+    return sections
+
+
+def _generate_weekly_alyx_illustration(week_id: str, group_id: str, illustration: dict[str, Any]) -> str:
+    out_dir = week_dir(week_id, group_id) / 'assets'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefer_reference = os.getenv('QQAGENT_WEEKLY_GENERATE_FRESH_ALYX', '').strip().lower() not in {'1', 'true', 'yes'}
+    if WEEKLY_ALYX_REFERENCE_IMAGE.exists() and prefer_reference:
+        _log('weekly_report_alyx_image2_reference_preferred', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'path': str(WEEKLY_ALYX_REFERENCE_IMAGE)})
+        return str(WEEKLY_ALYX_REFERENCE_IMAGE)
+    existing = sorted(out_dir.glob('alyx_illustration_*.png'), key=lambda p: p.stat().st_mtime, reverse=True)
+    if existing and os.getenv('QQAGENT_WEEKLY_REUSE_ALYX_ILLUSTRATION', '').strip().lower() in {'1', 'true', 'yes'}:
+        return str(existing[0])
+    prompt = _weekly_clean_text(illustration.get('prompt'), max_chars=500)
+    full_prompt = (
+        '18yo human anime catgirl Alyx, silvery white short hair, green eyes, white cat ears on top of human head, '
+        'red collar with gold bell, human hands, human body, cute warm commander assistant, weekly legion report illustration, '
+        f'{prompt}'
+    )
+    negative = 'furry head, animal face, cat head, paw hands, animal snout, extra fingers, bad hands, blurry, low quality, text, watermark'
+    if WEEKLY_ALYX_IMAGE_GENERATOR.exists():
+        try:
+            env = dict(os.environ)
+            env.setdefault('COMFYUI_AUTO_START', '0')
+            generation_started = time.time()
+            proc = subprocess.run(
+                [
+                    'python3', str(WEEKLY_ALYX_IMAGE_GENERATOR), '--provider', 'comfyui', 'generate',
+                    '--model', 'pony-diffusion-v6-xl',
+                    '--prompt', full_prompt,
+                    '--negative-prompt', negative,
+                    '--output', str(out_dir),
+                    '--timeout', '90',
+                    'width=512',
+                    'height=768',
+                ],
+                cwd=str(WEEKLY_ALYX_IMAGE_GENERATOR.parent),
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=120,
+            )
+            generated = sorted(
+                [p for p in out_dir.glob('*.png') if p.stat().st_mtime >= generation_started - 1],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if proc.returncode == 0 and generated:
+                final = out_dir / f'alyx_illustration_{int(time.time())}.png'
+                if generated[0] != final:
+                    shutil.copy2(generated[0], final)
+                _log('weekly_report_alyx_illustration_generated', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'path': str(final)})
+                return str(final)
+            _log('weekly_report_alyx_illustration_generate_failed', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'returncode': proc.returncode, 'stderr': proc.stderr[-400:]})
+        except Exception as exc:
+            _log('weekly_report_alyx_illustration_generate_failed', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'error': str(exc)[:240]})
+    for fallback in (WEEKLY_ALYX_REFERENCE_IMAGE, WEEKLY_ALYX_FALLBACK_IMAGE):
+        if fallback.exists():
+            _log('weekly_report_alyx_illustration_reference_used', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'path': str(fallback)})
+            return str(fallback)
+    return ''
+
+
+def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_reply: str, structured: dict[str, Any], evidence_collage_path: str) -> str:
+    content = _weekly_dynamic_content_from_reply(qqma_reply, structured, week_id)
+    contract = _weekly_layout_contract()
+    width = _weekly_layout_int('canvas_width', 1080)
+    margin = _weekly_layout_int('outer_margin', 58)
+    section_gap = _weekly_layout_int('section_spacing', 24)
+    title_font = _weekly_font(58, bold=True)
+    h2_font = _weekly_font(30, bold=True)
+    h3_font = _weekly_font(25, bold=True)
+    body_font = _weekly_font(23)
+    small_font = _weekly_font(20)
+    tiny_font = _weekly_font(17)
+    ink = (76, 55, 49)
+    muted = (116, 101, 92)
+    teal = (42, 122, 124)
+    orange = (221, 95, 61)
+    paper = (253, 251, 247)
+    topics = [x for x in list(content.get('topics') or []) if isinstance(x, dict)][:8]
+    portraits = [x for x in list(content.get('member_portraits') or []) if isinstance(x, dict)][:10]
+    quotes = [x for x in list(content.get('high_energy_quotes') or []) if isinstance(x, dict)][:6]
+    subgroups = [x for x in list(content.get('subgroups') or []) if isinstance(x, dict)]
+    stats = [x for x in list(content.get('stats') or []) if isinstance(x, dict)][:4]
+    commentary = content.get('alyx_commentary') if isinstance(content.get('alyx_commentary'), dict) else {}
+    alyx_image_path = _generate_weekly_alyx_illustration(week_id, group_id, content.get('alyx_illustration') if isinstance(content.get('alyx_illustration'), dict) else {})
+    title = str(content.get('title') or '').strip() or _weekly_report_broadcast_title(week_id)
+    summary = str(content.get('summary') or '').strip()
+    probe = Image.new('RGBA', (width, 100), paper)
+    probe_draw = ImageDraw.Draw(probe)
+    section_heights = _weekly_dynamic_section_heights(
+        probe_draw,
+        width=width,
+        margin=margin,
+        section_gap=section_gap,
+        stats=stats,
+        subgroups=subgroups,
+        topics=topics,
+        portraits=portraits,
+        quotes=quotes,
+        commentary=commentary,
+        alyx_image_path=alyx_image_path,
+        hero_title=title,
+        hero_summary=summary,
+        h2_font=h2_font,
+        body_font=body_font,
+    )
+    measured_height = 56 + sum(int(section.get('height') or 0) for section in section_heights) + 72
+    canvas_h = max(1800, measured_height)
+    canvas = Image.new('RGBA', (width, canvas_h), paper)
+    draw = ImageDraw.Draw(canvas)
+    _draw_weekly_notebook_background(canvas, draw, margin=margin, height=canvas_h)
+    y = 58
+    hero_section = next((section for section in section_heights if section.get('key') == 'hero'), {})
+    title_box_h = max(196, int(hero_section.get('height') or 0) - section_gap)
+    headline = '本周群聊周报'
+    headline_w, _ = _weekly_text_size(draw, headline, title_font)
+    _weekly_draw_text(draw, ((width - headline_w) // 2, y), headline, title_font, (80, 46, 30))
+    draw.line((290, y + 76, width - 290, y + 76), fill=(238, 204, 128), width=5)
+    y += 104
+    _paste_weekly_asset(canvas, 'weekly_panel_frame_blank.png', (margin, y, width - margin, y + title_box_h - 104))
+    title_text_w = width - margin * 2 - (332 if alyx_image_path else 96)
+    title_bottom = _weekly_draw_wrapped(draw, (margin + 42, y + 26), title, h2_font, orange, title_text_w, max_lines=2)
+    summary_y = max(y + 82, title_bottom + 14)
+    _weekly_draw_wrapped(draw, (margin + 48, summary_y), summary, body_font, muted, title_text_w, max_lines=3 if alyx_image_path else 2)
+    if alyx_image_path:
+        _paste_weekly_alyx_illustration(canvas, alyx_image_path, (width - margin - 246, y + 10, width - margin - 24, y + title_box_h - 114))
+    y += title_box_h + section_gap
+
+    def section_header(label: str, tone: str = 'blue') -> None:
+        nonlocal y
+        y = _draw_weekly_section_title(canvas, draw, y, label, tone)
+
+    stat_assets = {'blue': 'stat_tile_blue.png', 'green': 'stat_tile_green.png', 'orange': 'stat_tile_orange.png', 'yellow': 'stat_tile_yellow.png', 'purple': 'stat_tile_blank.png'}
+    icon_assets = {'progress': 'icon_progress_flag.png', 'topic': 'icon_topic_spark.png', 'quote': 'icon_quote_mark.png', 'portrait': 'icon_portrait_pin.png', 'fire': 'icon_fire_hot.png'}
+    if stats:
+        card_w, card_h, gap_x, gap_y = (width - margin * 2 - 20) // 2, 116, 20, 16
+        for idx, stat in enumerate(stats[:4]):
+            x = margin + (idx % 2) * (card_w + gap_x)
+            yy = y + (idx // 2) * (card_h + gap_y)
+            tone = str(stat.get('tone') or 'blue')
+            _paste_weekly_asset(canvas, stat_assets.get(tone, 'stat_tile_blank.png'), (x, yy, x + card_w, yy + card_h))
+            icon_name = icon_assets.get(str(stat.get('icon') or ''), 'icon_progress_flag.png')
+            _paste_weekly_asset(canvas, icon_name, (x + 26, yy + 22, x + 76, yy + 72))
+            _weekly_draw_wrapped(draw, (x + 96, yy + 22), str(stat.get('label') or ''), small_font, orange if tone == 'orange' else teal, card_w - 124, max_lines=1)
+            _weekly_draw_text(draw, (x + 96, yy + 62), str(stat.get('value') or ''), h2_font, ink)
+        stat_rows = (min(len(stats), 4) + 1) // 2
+        y += stat_rows * card_h + max(0, stat_rows - 1) * gap_y + section_gap
+
+    chart_x0, chart_y0, chart_w, chart_h = margin, y, width - margin * 2, 220
+    _paste_weekly_asset(canvas, 'weekly_heat_frame_blank.png', (chart_x0, chart_y0, chart_x0 + chart_w, chart_y0 + chart_h))
+    _paste_weekly_asset(canvas, 'icon_fire_hot.png', (chart_x0 + 28, chart_y0 + 24, chart_x0 + 58, chart_y0 + 54))
+    _weekly_draw_text(draw, (chart_x0 + 68, chart_y0 + 24), '本周活跃热度', small_font, ink)
+    axis_x, axis_y = chart_x0 + 72, chart_y0 + 162
+    draw.line((axis_x, axis_y, chart_x0 + chart_w - 42, axis_y), fill=(224, 217, 207), width=2)
+    heat_values = [_weekly_topic_heat_value(item, idx) for idx, item in enumerate(topics[:8])]
+    if not heat_values:
+        heat_values = [_weekly_topic_heat_value(item, idx) for idx, item in enumerate(portraits[:6])]
+    if not heat_values:
+        heat_values = [sum(1 for x in subgroups if _weekly_progress_numbers(x)[0] > 0) or 1]
+    max_heat = max(1, max(heat_values))
+    bar_count = len(heat_values)
+    bar_w = max(30, min(78, (chart_w - 150) // max(1, bar_count * 2)))
+    gap = max(18, (chart_w - 150 - bar_w * bar_count) // max(1, bar_count - 1))
+    bx = axis_x
+    for idx, value in enumerate(heat_values):
+        bh = max(8, int(92 * value / max_heat))
+        color = (238, 116, 76) if idx == 0 or value == max_heat else ((151, 218, 232) if idx % 3 else (161, 218, 187))
+        draw.rounded_rectangle((bx, axis_y - bh, bx + bar_w, axis_y), radius=5, fill=color)
+        if topics:
+            _weekly_draw_text(draw, (bx + max(0, bar_w // 2 - 8), axis_y + 12), str(idx + 1), tiny_font, (168, 153, 140))
+        bx += bar_w + gap
+    y += chart_h + section_gap
+
+    if subgroups:
+        section_header('分团进度', 'green')
+        chart_x0, chart_y0, chart_w, chart_h = margin, y, width - margin * 2, 138
+        _paste_weekly_asset(canvas, 'weekly_panel_frame_blank.png', (chart_x0, chart_y0, chart_x0 + chart_w, chart_y0 + chart_h))
+        bar_gap = 18
+        bar_count = max(1, len(subgroups))
+        bar_w = max(22, min(46, (chart_w - 100 - bar_gap * (bar_count - 1)) // bar_count))
+        bx = chart_x0 + 56
+        baseline = chart_y0 + 96
+        for item in subgroups:
+            done_i, total_i = _weekly_progress_numbers(item)
+            pct = max(0.0, min(1.0, done_i / max(1, total_i)))
+            bh = max(8, int(78 * pct))
+            color = orange if pct >= 0.9 else ((105, 184, 111) if pct >= 0.5 else (147, 211, 232))
+            draw.rounded_rectangle((bx, baseline - bh, bx + bar_w, baseline), radius=6, fill=color)
+            _weekly_draw_text(draw, (bx - 2, baseline + 10), _weekly_subgroup_chart_label(item.get('name')), tiny_font, muted)
+            bx += bar_w + bar_gap
+        y += chart_h + 18
+        for item in subgroups:
+            contributors = _weekly_list_of_dicts(item.get('top_contributors'), limit=3)
+            note = _weekly_clean_text(item.get('note'), max_chars=90)
+            row_h = 96 if contributors or note else 68
+            x0 = margin
+            _paste_weekly_asset(canvas, 'weekly_panel_frame_blank.png', (x0, y, width - margin, y + row_h))
+            name = str(item.get('name') or 'HHC').strip()
+            done_i, total_i = _weekly_progress_numbers(item)
+            _weekly_draw_text(draw, (x0 + 24, y + 18), name, body_font, ink)
+            bar_x0, bar_y0, bar_w = x0 + 190, y + 26, 500
+            draw.rounded_rectangle((bar_x0, bar_y0, bar_x0 + bar_w, bar_y0 + 16), radius=8, fill=(225, 235, 235))
+            fill_w = int(bar_w * max(0, min(1, done_i / max(1, total_i))))
+            draw.rounded_rectangle((bar_x0, bar_y0, bar_x0 + fill_w, bar_y0 + 16), radius=8, fill=(105, 184, 111))
+            _weekly_draw_text(draw, (width - margin - 128, y + 18), f'{done_i}/{total_i}', body_font, teal)
+            detail_parts: list[str] = []
+            for member in contributors:
+                rank = _weekly_int(member.get('rank'), len(detail_parts) + 1)
+                reward = CONTRIBUTION_REWARD_AMOUNTS_BY_RANK.get(rank, 0)
+                reward_text = f' 奖{int(reward)}' if int(reward or 0) > 0 else ''
+                detail_parts.append(f"{rank}.{_weekly_clean_text(member.get('name'), max_chars=18)} {member.get('score') or ''}{reward_text}")
+            detail = '  '.join(x for x in detail_parts if x.strip()) or note
+            if detail:
+                _weekly_draw_wrapped(draw, (x0 + 190, y + 54), detail, tiny_font, muted, width - margin * 2 - 228, max_lines=1)
+            y += row_h + 12
+        y += section_gap - 8
+
+    if topics:
+        section_header('本周话题', 'orange')
+        for idx, item in enumerate(topics, 1):
+            text_h = _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, width - margin * 2 - 108, max_lines=3)
+            card_h2 = max(152, 112 + text_h)
+            x0 = margin
+            _paste_weekly_asset(canvas, 'topic_card_blank.png', (x0, y, width - margin, y + card_h2))
+            _paste_weekly_asset(canvas, 'icon_topic_spark.png', (x0 + 22, y + 22, x0 + 56, y + 56))
+            _weekly_draw_text(draw, (x0 + 72, y + 22), f"{idx}. {str(item.get('title') or '热点')}", h3_font, ink)
+            _weekly_draw_wrapped(draw, (x0 + 72, y + 64), str(item.get('summary') or ''), body_font, muted, width - margin * 2 - 116, max_lines=3)
+            tags = [str(t) for t in list(item.get('tags') or [])[:4]]
+            tx = x0 + 66
+            for tag in tags:
+                _paste_weekly_asset(canvas, 'chip_orange_blank.png', (tx, y + card_h2 - 44, tx + 98, y + card_h2 - 12))
+                _weekly_draw_text(draw, (tx + 14, y + card_h2 - 38), tag[:6], tiny_font, orange)
+                tx += 104
+            y += card_h2 + 14
+        y += section_gap - 8
+
+    if portraits:
+        section_header('群友画像', 'pink')
+        card_w2, card_h3 = 480, 176
+        for idx, item in enumerate(portraits):
+            col = idx % 2
+            if col == 0 and idx:
+                y += card_h3 + 16
+            x0 = margin + col * (card_w2 + 24)
+            accent = [(238, 129, 84), (89, 172, 196), (103, 174, 122), (154, 119, 194)][idx % 4]
+            portrait_asset = ['portrait_card_blank_orange.png', 'portrait_card_blank_blue.png', 'portrait_card_blank_green.png', 'portrait_card_blank_purple.png'][idx % 4]
+            _paste_weekly_asset(canvas, portrait_asset, (x0, y, x0 + card_w2, y + card_h3))
+            avatar_ok = _draw_weekly_avatar(
+                canvas,
+                draw,
+                (x0 + 26, y + 30, x0 + 82, y + 86),
+                user_id=item.get('user_id'),
+                name=item.get('name') or '群友',
+                outline=accent,
+                fill=(238, 244, 245),
+            )
+            _weekly_draw_text(draw, (x0 + 100, y + 24), str(item.get('name') or '群友'), body_font, ink)
+            tags = [str(t) for t in list(item.get('tags') or [])[:2] if str(t).strip()]
+            tx = x0 + 100
+            chip_asset = ['chip_orange_blank.png', 'chip_blue_blank.png', 'chip_green_blank.png', 'chip_purple_blank.png'][idx % 4]
+            for tag in tags:
+                tag_w = min(104, max(64, _weekly_text_size(draw, tag, tiny_font)[0] + 24))
+                _paste_weekly_asset(canvas, chip_asset, (tx, y + 54, tx + tag_w, y + 86))
+                _weekly_draw_text(draw, (tx + 12, y + 61), tag[:7], tiny_font, (107, 82, 154) if avatar_ok else teal)
+                tx += tag_w + 8
+            _weekly_draw_wrapped(draw, (x0 + 28, y + 98), str(item.get('summary') or ''), small_font, muted, card_w2 - 56, max_lines=2)
+        y += card_h3 + section_gap
+
+    if quotes:
+        section_header('高能发言', 'blue')
+        for idx, item in enumerate(quotes):
+            tone = str(item.get('tone') or ('right' if idx % 2 else 'left')).lower()
+            layout = _weekly_quote_bubble_layout(
+                tone,
+                y,
+                width,
+                margin,
+                draw=draw,
+                speaker=str(item.get('speaker') or '群友'),
+                date=str(item.get('date') or ''),
+                text=str(item.get('text') or ''),
+                header_font=small_font,
+                body_font=body_font,
+            )
+            _paste_weekly_asset(canvas, str(layout['asset']), layout['bubble_box'])
+            _draw_weekly_avatar(canvas, draw, layout['avatar_box'], user_id=item.get('user_id'), name=item.get('speaker') or '群友')
+            text_x, text_y, text_right, _ = layout['text_box']
+            head = f"{str(item.get('speaker') or '群友')} · {str(item.get('date') or '')}".strip(' ·')
+            _weekly_draw_text(draw, (text_x, text_y), head, small_font, teal)
+            _weekly_draw_wrapped(draw, (text_x, text_y + 34), str(item.get('text') or ''), body_font, ink, text_right - text_x, max_lines=3)
+            bubble_h = layout['bubble_box'][3] - layout['bubble_box'][1]
+            y += max(bubble_h, layout['avatar_box'][3] - y) + 18
+        y += section_gap - 8
+
+    comment_text = str(commentary.get('text') or '').strip()
+    if comment_text:
+        section_header(str(commentary.get('title') or 'Alyx点评'), 'yellow')
+        panel_w = width - margin * 2
+        commentary_section = next((section for section in section_heights if section.get('key') == 'commentary'), {})
+        panel_h = max(430, int(commentary_section.get('panel_h') or 470))
+        panel_x = margin
+        _paste_weekly_asset(canvas, 'weekly_commentary_panel_blank.png', (panel_x, y, panel_x + panel_w, y + panel_h))
+        _paste_weekly_asset(canvas, 'icon_comment_pen.png', (panel_x + 28, y + 28, panel_x + 76, y + 76))
+        categories = [
+            ('整体氛围', 'orange', (240, 125, 77)),
+            ('内容质量', 'yellow', (218, 158, 49)),
+            ('活跃度', 'green', (98, 161, 89)),
+            ('协作效率', 'blue', (74, 157, 201)),
+            ('建议', 'purple', (145, 99, 196)),
+        ]
+        card_gap = 14
+        card_w = (panel_w - 86 - card_gap * 4) // 5
+        card_y = y + 82
+        for idx, (label, tone, color) in enumerate(categories):
+            cx = panel_x + 42 + idx * (card_w + card_gap)
+            _paste_weekly_asset(canvas, f'chip_{tone}_blank.png' if tone != 'purple' else 'chip_purple_blank.png', (cx + 12, card_y - 34, cx + card_w - 12, card_y))
+            lw, _ = _weekly_text_size(draw, label, tiny_font)
+            _weekly_draw_text(draw, (cx + (card_w - lw) // 2, card_y - 25), label, tiny_font, (255, 255, 255))
+            draw.rounded_rectangle((cx, card_y, cx + card_w, card_y + 156), radius=10, fill=(255, 253, 248), outline=color, width=2)
+            for dot_idx in range(4):
+                _weekly_draw_text(draw, (cx + 18, card_y + 24 + dot_idx * 27), '•', small_font, ink)
+            marker = ['♡', '☆', '♧', '✩', '✧'][idx]
+            _weekly_draw_text(draw, (cx + card_w - 40, card_y + 116), marker, small_font, color)
+        text_top = y + 278
+        if alyx_image_path:
+            _paste_weekly_alyx_illustration(canvas, alyx_image_path, (panel_x + 18, text_top - 32, panel_x + 200, y + panel_h - 16))
+        note_x = panel_x + 230
+        note_w = panel_w - 260
+        note_h = max(118, int(commentary_section.get('note_h') or 152))
+        _paste_weekly_asset(canvas, 'alyx_note_bubble.png', (note_x, text_top, note_x + note_w, text_top + note_h))
+        _weekly_draw_wrapped(draw, (note_x + 54, text_top + 32), comment_text, body_font, ink, note_w - 96, max_lines=4)
+        _draw_weekly_pin(draw, panel_x + panel_w - 66, y + 26, 'blue')
+        y += panel_h + section_gap
+
+    footer_text = f'HHC Weekly Report · {week_id}'
+    draw.line((margin, y + 10, width - margin, y + 10), fill=(219, 210, 197), width=2)
+    tw, _ = _weekly_text_size(draw, footer_text, tiny_font)
+    _weekly_draw_text(draw, ((width - tw) // 2, y + 28), footer_text, tiny_font, (142, 124, 108))
+    y += 72
+
+    final = canvas.crop((0, 0, width, min(canvas_h, y + 40))).convert('RGB')
+    out = week_dir(week_id, group_id) / 'final_report.jpg'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    final.save(out, quality=92)
+    _log('weekly_report_dynamic_renderer_success', {
+        'week_id': week_id,
+        'group_id': _normalized_group_id(group_id),
+        'final_report_path': str(out),
+        'visual_asset_root': str(WEEKLY_REPORT_ASSET_ROOT),
+        'visual_contract_strategy': str(contract.get('strategy') or ''),
+        'canonical_renderer': 'weekly_report_plugin_template',
+        'section_heights': section_heights,
+        'measured_height': measured_height,
+        'final_height': final.height,
+        'topics': len(topics),
+        'portraits': len(portraits),
+        'quotes': len(quotes),
+        'subgroups': len(subgroups),
+    })
+    return str(out)
+
+
+def _render_weekly_dynamic_report(week_id: str, group_id: str, qqma_reply: str, structured: dict[str, Any], evidence_collage_path: str) -> str:
+    return _render_weekly_plugin_template_report(week_id, group_id, qqma_reply, structured, evidence_collage_path)
+
+
 def _make_collage(week_id: str | None = None, group_id: str | None = None, resolved_items: list[dict] | None = None, pending_download_count: int | None = None) -> tuple[bool, str]:
     _log('collage_generation_started', {'week_id': week_id or current_week_id(), 'group_id': _normalized_group_id(group_id)})
     try:
@@ -2339,7 +3567,8 @@ def _make_collage(week_id: str | None = None, group_id: str | None = None, resol
     else:
         items = list(resolved_items or [])
         pending_count = int(pending_download_count or 0)
-    usable = [x for x in items if _valid_submission(x) and str(x.get('image_path', '') or '') and Path(str(x.get('image_path'))).exists()]
+    latest_by_subgroup = _latest_valid_submissions_by_subgroup(items)
+    usable = [x for x in latest_by_subgroup.values() if str(x.get('image_path', '') or '') and Path(str(x.get('image_path'))).exists()]
     _log('weekly_collage_input_count', {'week_id': wid, 'count': len(usable), 'pending_download_count': pending_count})
     if not usable:
         _log('collage_generation_failed', {'week_id': wid, 'reason': 'no_valid_images'})
@@ -2441,7 +3670,7 @@ def _weekly_group_memory_window(week_id: str, group_id: str, *, days: int = 7) -
 
 def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     meta = _ensure_metadata_shape(_load_json(metadata_path(week_id, group_id), {}), week_id, group_id)
-    items = [x for x in list(meta.get('items', []) or []) if _valid_submission(x)]
+    items = list(_latest_valid_submissions_by_subgroup(list(meta.get('items', []) or [])).values())
     order = _allowed_subgroup_names()
     def sort_key(item: dict):
         subgroup = str(item.get('subgroup', 'unknown') or 'unknown')
@@ -2451,7 +3680,7 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     grouped: dict[str, dict] = {}
     for item in items:
         subgroup = str(item.get('subgroup', 'unknown') or 'unknown')
-        if subgroup == 'unknown' or subgroup in grouped:
+        if subgroup == 'unknown':
             continue
         validation = _effective_validation(item)
         grouped[subgroup] = {
@@ -2462,13 +3691,18 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
             'top_contributors': _reward_eligible_top_contributors(validation.get('ranking_members')),
         }
     memory_window = _weekly_group_memory_window(week_id, group_id)
+    group_memory_counters = _weekly_group_memory_counters(memory_window)
     return {
-        'type': 'weekly_report_collage',
-        'request_type': 'weekly_report_qqma_group_memory_topics_v2',
+        'type': 'weekly_report_dynamic_content_request',
+        'request_type': 'weekly_report_dynamic_content_v1',
         'week_id': week_id,
         'source_group_id': group_id,
+        'content_schema_path': str(SERVICE_ROOT / 'assets/weekly_report_plugin/weekly_report_content_schema.json'),
+        'layout_contract_path': str(SERVICE_ROOT / 'assets/weekly_report_plugin/layout_contract.json'),
+        'visual_asset_root': str(SERVICE_ROOT / 'assets/weekly_report_plugin'),
         'group_memory_scope': 'all_weekly_report_groups',
         'group_memory_group_ids': list(memory_window.get('group_ids') or []),
+        'group_memory_counters': group_memory_counters,
         'subgroups': list(grouped.values()),
         'group_memory_topic_request': {
             'scope': 'previous_week_all_weekly_report_group_memory',
@@ -2507,6 +3741,16 @@ def _reward_eligible_top_contributors(value: Any) -> list[dict]:
     return out
 
 
+def _contribution_reward_rule_text() -> str:
+    amounts = CONTRIBUTION_REWARD_AMOUNTS_BY_RANK
+    example_amount = int(amounts.get(1, 0) or 0)
+    rank_text = '、'.join(f'第{rank}名{int(amount)}功勋' for rank, amount in sorted(amounts.items()) if int(amount or 0) > 0)
+    return (
+        f'贡献榜只列结构数据中 top_contributors 已提供的成员；这些成员已经按贡献分数＞{CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE}过滤。'
+        f'贡献榜行写"HHC-A： 玩家名，分数分（奖励{example_amount}功勋）"，并在第二、第三名出现时按奖励规则标注：{rank_text}。'
+    )
+
+
 def _qqma_weekly_summary_text(reply: str) -> str:
     raw_reply = str(reply or '').strip()
     if raw_reply in {'', 'NO_REPLY'}:
@@ -2529,7 +3773,7 @@ def _qqma_weekly_summary_text(reply: str) -> str:
         lines.append(overview)
     hot = parsed.get('hot_events_summary') or parsed.get('hot_events') or []
     if isinstance(hot, list) and hot:
-        lines.append('上周热点：')
+        lines.append('本周话题：')
         for item in hot[:5]:
             if isinstance(item, dict):
                 title = str(item.get('title') or item.get('event') or item.get('summary') or '').strip()
@@ -2572,18 +3816,29 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
     structured = _structured_weekly_report_payload(week_id, group_id)
     memory_window = structured.get('group_memory_topic_request') if isinstance(structured.get('group_memory_topic_request'), dict) else {}
     report_title = _weekly_report_broadcast_title(week_id)
+    contribution_rule_text = _contribution_reward_rule_text()
     content = (
-        '请使用可用图片分析能力读取 weekly_collage_path 指向的周报长图，并结合结构元数据输出完整QQ群周报：分团进度/前三贡献者 + 上周热点事件总结。\n'
-        '热点事件只允许由 QQMA 自己调取/搜索/读取 group memory 后精炼；不要使用、等待或假设 Alyx/QQA 已经预先提炼了热点候选。若没有足够热点，返回空数组并在 report_text 中简短说明。\n'
+        '你是 QQManagerAgent 专用周报 session。请使用可用工具读取群记忆、用户画像和结构事实，输出给 QQAgent 组装器使用的动态周报 JSON；不要直接生成最终长图，不要输出纯文本周报作为唯一结果。\n'
+        '热点话题与高能发言必须按插件式逻辑整理：先把消息清洗成 "[HH:MM] [用户ID]: 内容" 的纯文本序列，再据此抽取主要话题与最具冲击力的发言；不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接。\n'
+        '热点话题优先选讨论深、参与多、能讲清前因后果的内容，忽略闲聊、表情和灌水；高能发言优先选逆天、反常识、争议性或冲击力强的原话短摘。若没有足够内容，分别返回空数组。\n'
         'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；必须覆盖其中 group_ids/groups 列出的所有军团群，不要只读取 source_group_id 单一群；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
-        f'排版格式：报告使用纯文本群聊风格，不带Markdown标题/表格/分割线。第一行必须是大标题"{report_title}"，随后依次使用"一、分团进度" "二、本周贡献榜" "三、上周军团群热点"。贡献榜只列结构数据中 top_contributors 已提供的成员；这些成员已经按贡献分数＞{CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE}过滤。贡献榜行写"HHC-A： 玩家名，分数分（奖励5功勋）"，并在第二、第三名出现时按奖励规则标注：第1名5功勋、第2名3功勋、第3名1功勋。热点用"1. xxx"编号。适当少量emoji点缀，不要滥用。\n'
-        '只返回严格 JSON，不要 markdown，不要解释。固定格式：'
-        '{"report_text":"适合直接发到QQ群的完整周报文本，第一行必须是周报大标题，必须包含上周热点事件段落",'
-        '"subgroups":[{"name":"HHC-B","progress":"7/10","top_contributors":[{"rank":1,"name":"player","score":""}]}],'
-        '"hot_events_summary":[{"title":"热点标题","detail":"一句话总结","participants":["可选"],"evidence_date":"YYYY-MM-DD"}],"confidence":0.0,"reason":""}\n'
+        f'分团贡献规则：{contribution_rule_text}\n'
+        '顶部统计卡固定为四项：消息数、活跃成员、关键词、名场面。消息数/活跃成员优先使用结构元数据 group_memory_counters；关键词统计本周主要话题标签/关键词数量；名场面统计 high_energy_quotes 数量。\n'
+        '群友画像只按卡片格式生成：name + 1-2 个 tags + 一段 summary；tags 只负责角色定位，summary 必须写成自然的总结性画像文案，概括这个人的互动风格、群内位置、性格气质或本周状态。summary 禁止复读标签，禁止写“上周发言X条/主要参与X/Y”这种统计说明，禁止摘录具体原话、禁止列聊天记录证据、禁止写“曾说/原话/他说过”这类发言摘录说明。需要摘原文的内容只能放入 high_energy_quotes。\n'
+        '只返回严格 JSON，不要 markdown，不要解释。必须匹配 weekly_report_content_schema.json：'
+        '{"schema_version":"weekly_report_content_v1","week_id":"YYYY-Www","title":"周报标题","summary":"总评",'
+        '"stats":[{"label":"消息数","value":"1234","tone":"blue","icon":"progress"},{"label":"活跃成员","value":"56","tone":"green","icon":"portrait"},{"label":"关键词","value":"12","tone":"orange","icon":"topic"},{"label":"名场面","value":"6","tone":"yellow","icon":"quote"}],'
+        '"subgroups":[{"name":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10,"top_contributors":[{"rank":1,"name":"player","score":123,"reward":3}],"note":"短评"}],'
+        '"topics":[{"title":"热点标题","summary":"一句话总结","tags":["军团"],"heat":0.8,"evidence_dates":["YYYY-MM-DD"]}],'
+        '"member_portraits":[{"user_id":"可空","name":"群友名","tags":["高活跃","整活"],"summary":"经常把话题接热，既能补充军团信息也会顺手整活，是本周气氛和讨论节奏的稳定发动机。"}],'
+        '"high_energy_quotes":[{"user_id":"可空","speaker":"群友名","text":"短摘原文","context":"上下文","date":"YYYY-MM-DD","tone":"left"}],'
+        '"alyx_commentary":{"title":"Alyx点评","text":"点评正文","mood":"playful"},'
+        '"alyx_illustration":{"required":true,"fresh_each_report":true,"prompt":"当期全新 Alyx 插图提示词","placement":"hero"},'
+        '"report_text":"可选群聊纯文本备用摘要","confidence":0.0,"reason":"证据覆盖情况"}\n'
+        f'周报标题建议：{report_title}\n'
         f'结构元数据：{json.dumps(structured, ensure_ascii=False)}\n'
-        f'weekly_collage_path: {Path(str(collage_path_value)).resolve()}'
+        f'weekly_collage_path: {Path(str(collage_path_value)).resolve()}（仅作为进度截图证据，不是最终模板）'
     )
     payload = {
         'content': content,
@@ -2654,6 +3909,9 @@ def _read_generation_status(group_id: str, week_id: str) -> dict[str, Any]:
 def _collect_weekly_output_images(group_id: str, week_id: str, result: dict[str, Any] | None = None) -> list[str]:
     out: list[str] = []
     r = result or {}
+    dynamic_report = str(r.get('dynamic_report_path') or '').strip()
+    if dynamic_report:
+        out.append(dynamic_report)
     collage = str(r.get('collage_path') or '').strip()
     if collage:
         out.append(collage)
@@ -2697,14 +3955,12 @@ def _is_source_image_path(path: str) -> bool:
     return any(seg in p for seg in ['/uploads/', '/recovered/', '/raw/', '/debug/', '/ocr_debug/', '/processed/', '/images/'])
 
 
-def _is_final_collage_name(path: str) -> bool:
+def _is_final_report_name(path: str) -> bool:
     name = Path(str(path or '')).name.lower()
-    if name in {'weekly_report_collage.jpg', 'weekly_report_collage.png', 'final_report.jpg', 'final_collage.jpg', 'final_report.png', 'final_collage.png'}:
-        return True
-    return ('collage' in name) or ('final' in name)
+    return name in {'final_report.jpg', 'final_report.png'}
 
 
-def _select_final_collage_image(group_id: str, week_id: str, output_files: list[str]) -> tuple[str, list[str]]:
+def _select_final_report_image(group_id: str, week_id: str, output_files: list[str]) -> tuple[str, list[str]]:
     candidates: list[Path] = []
     filtered_out: list[str] = []
     for p in list(output_files or []):
@@ -2714,11 +3970,11 @@ def _select_final_collage_image(group_id: str, week_id: str, output_files: list[
         if _is_source_image_path(s):
             filtered_out.append(s)
             continue
-        if _is_final_collage_name(s) and Path(s).exists() and Path(s).suffix.lower() in ALLOWED_IMAGE_EXTS:
+        if _is_final_report_name(s) and Path(s).exists() and Path(s).suffix.lower() in ALLOWED_IMAGE_EXTS:
             candidates.append(Path(s))
     wd = week_dir(week_id, group_id)
     if wd.exists():
-        for p in wd.glob('weekly_report_collage.*'):
+        for p in wd.glob('final_report.*'):
             if p.exists() and p.suffix.lower() in ALLOWED_IMAGE_EXTS:
                 candidates.append(p)
     uniq: list[Path] = []
@@ -2728,7 +3984,11 @@ def _select_final_collage_image(group_id: str, week_id: str, output_files: list[
         if k not in seen:
             seen.add(k)
             uniq.append(p)
-    uniq.sort(key=lambda x: x.stat().st_mtime if x.exists() else 0, reverse=True)
+    def candidate_sort_key(path: Path) -> tuple[int, float]:
+        name = path.name.lower()
+        priority = 1 if name.startswith('final_report') else 0
+        return (priority, path.stat().st_mtime if path.exists() else 0)
+    uniq.sort(key=candidate_sort_key, reverse=True)
     final_path = str(uniq[0]) if uniq else ''
     _log('weekly_report_source_images_filtered_out', {
         'group_id': _normalized_group_id(group_id),
@@ -2736,7 +3996,7 @@ def _select_final_collage_image(group_id: str, week_id: str, output_files: list[
         'source_images_filtered_count': len(filtered_out),
         'source_preview': [Path(x).name for x in filtered_out[:10]],
     })
-    _log('weekly_report_final_collage_selected', {
+    _log('weekly_report_final_report_selected', {
         'group_id': _normalized_group_id(group_id),
         'week_id': week_id,
         'final_image_path': final_path,
@@ -2765,9 +4025,9 @@ def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_f
     if not output_files:
         _log('weekly_report_no_image_outputs_found', {'group_id': _normalized_group_id(group_id), 'week_id': week_id})
         return False, 'no_image_outputs'
-    final_image_path, filtered_out = _select_final_collage_image(group_id, week_id, output_files)
+    final_image_path, filtered_out = _select_final_report_image(group_id, week_id, output_files)
     if not final_image_path:
-        _log('weekly_report_unexpected_source_image_send_blocked', {'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'reason': 'no_final_collage', 'filtered_count': len(filtered_out)})
+        _log('weekly_report_unexpected_source_image_send_blocked', {'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'reason': 'no_final_report', 'filtered_count': len(filtered_out)})
         return False, 'no_image_outputs'
     path = Path(final_image_path)
     ref = _image_send_ref(str(path))
@@ -2833,7 +4093,7 @@ def _resend_weekly_report_long_image(group_id: str, requested_by: str) -> tuple[
     if not output_files:
         _log('weekly_report_resend_image_not_found', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
         return False, 'not_found'
-    final_image_path, filtered_out = _select_final_collage_image(group_id, wid, output_files)
+    final_image_path, filtered_out = _select_final_report_image(group_id, wid, output_files)
     if not final_image_path:
         _log('weekly_report_resend_image_not_found', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
         return False, 'not_found'
@@ -2958,7 +4218,7 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 if final_ok:
                     meta_path = metadata_path(wid, _normalized_group_id(group_id))
                     meta = _ensure_metadata_shape(_load_json(meta_path, {}), wid, _normalized_group_id(group_id))
-                    final_image_path, _ = _select_final_collage_image(group_id, wid, output_files)
+                    final_image_path, _ = _select_final_report_image(group_id, wid, output_files)
                     meta['finalized_at'] = datetime.now(timezone.utc).isoformat()
                     meta['finalized_by'] = str(requested_by or trigger_reason or 'system')
                     meta['final_report_text'] = final_report_text
@@ -3001,7 +4261,10 @@ def run_weekly_report_job(week_id: str | None = None, dry_run: bool = False, gro
     with job_lock:
         resolved = _resolve_pending_images(wid, target_group_id)
         resolve_elapsed_ms = int(resolved.get('resolve_elapsed_ms', 0) or 0)
-        collage_inputs = [x for x in list(resolved.get('items', []) or []) if _valid_submission(x) and str(x.get('image_path', '') or '') and Path(str(x.get('image_path'))).exists()]
+        collage_inputs = [
+            x for x in _latest_valid_submissions_by_subgroup(list(resolved.get('items', []) or [])).values()
+            if str(x.get('image_path', '') or '') and Path(str(x.get('image_path'))).exists()
+        ]
         collage_started = time.time()
         ok, collage = _make_collage(wid, target_group_id, resolved_items=list(resolved.get('items', []) or []), pending_download_count=int(resolved.get('pending_download_count', 0) or 0))
         collage_elapsed_ms = int((time.time() - collage_started) * 1000)
@@ -3062,10 +4325,22 @@ def run_weekly_report_job(week_id: str | None = None, dry_run: bool = False, gro
         result['qqma_summary_reply'] = str(summary_result.get('reply', '') or '')
         result['qqma_summary_text'] = str(summary_result.get('summary_text', '') or '')
         result['qqma_summary_structured'] = summary_result.get('structured') if isinstance(summary_result.get('structured'), dict) else {}
+        result['dynamic_report_path'] = ''
         if result['qqma_summary_ok']:
+            try:
+                final_report_path = _render_weekly_dynamic_report(
+                    wid,
+                    target_group_id,
+                    str(summary_result.get('reply') or ''),
+                    result['qqma_summary_structured'],
+                    collage,
+                )
+                result['dynamic_report_path'] = final_report_path
+            except Exception as exc:
+                _log('weekly_report_dynamic_renderer_failed', {'week_id': wid, 'group_id': target_group_id, 'error': str(exc)[:240]})
             result['mixed_text_sent'] = False
             result['mixed_image_attempted'] = False
-            _log('weekly_report_mixed_send_delegated_to_async_callback', {'week_id': wid, 'group_id': target_group_id, 'collage_name': Path(collage).name})
+            _log('weekly_report_mixed_send_delegated_to_async_callback', {'week_id': wid, 'group_id': target_group_id, 'collage_name': Path(collage).name, 'dynamic_report_name': Path(str(result.get('dynamic_report_path') or '')).name})
         else:
             _log('weekly_report_summary_generation_failed', {'week_id': wid, 'group_id': target_group_id})
         if result.get('collage_generated') and result.get('explicit_image_sent') and result.get('qqma_summary_ok'):
@@ -3107,6 +4382,9 @@ def _apply_manual_correction(ctx: dict, correction: dict) -> str:
     wid = current_week_id()
     meta_path = metadata_path(wid, group_id)
     metadata = _ensure_metadata_shape(_load_json(meta_path, {}), wid, group_id)
+    if str(metadata.get('finalized_at', '') or '').strip():
+        _log('weekly_manual_correction_rejected_after_finalized', {'group_id': group_id, 'week_id': wid, 'subgroup': str(correction.get('subgroup', '') or ''), 'field': str(correction.get('field', '') or '')})
+        return _weekly_report_finalized_reply()
     subgroup = str(correction.get('subgroup', '') or '')
     items = list(metadata.get('items', []) or [])
     matches = [item for item in items if str(item.get('subgroup', '') or '') == subgroup]
@@ -3163,7 +4441,7 @@ def _latest_weekly_report_payload(group_id: str, week_id: str) -> tuple[str, str
         report_text = _without_weekly_followup_prompt(str(status.get('final_report_text') or status.get('summary_text') or status.get('result_summary') or '').strip())
     output_files = _collect_weekly_output_images(gid, week_id, None)
     if not image_path or not Path(image_path).exists():
-        selected, _ = _select_final_collage_image(gid, week_id, output_files)
+        selected, _ = _select_final_report_image(gid, week_id, output_files)
         image_path = selected
     finalized_at = str(meta.get('finalized_at') or '').strip()
     return report_text, image_path, finalized_at
@@ -3202,7 +4480,7 @@ def _forward_weekly_report_to_main_group(group_id: str, requested_by: str) -> tu
 def _weekly_valid_settlement_submissions(week_id: str, group_id: str) -> list[dict[str, Any]]:
     meta = _ensure_metadata_shape(_load_json(metadata_path(week_id, group_id), {}), week_id, group_id)
     rows: list[dict[str, Any]] = []
-    for item in list(meta.get('items', []) or []):
+    for item in _latest_valid_submissions_by_subgroup(list(meta.get('items', []) or [])).values():
         if not isinstance(item, dict) or not _valid_submission(item):
             continue
         row = dict(item)
@@ -3255,6 +4533,10 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     text = str(content or '').strip()
     group_id = str(ctx.get('group_id', '') or '').strip()
     report_group = _is_report_group(group_id)
+    images = _extract_images(ctx.get('media'), ctx.get('message_segments'))
+    has_pending_image = has_pending_weekly_upload_image(ctx)
+    direct_command = _detect_direct_subgroup_upload(ctx)
+    direct_command_ok = bool(direct_command.get('direct_command_ok') and str(direct_command.get('subgroup') or '') != 'unknown')
     is_control_command = bool(
         text in WEEKLY_CONTROL_KEYWORDS
         or text in WEEKLY_FORWARD_COMMANDS
@@ -3264,7 +4546,9 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         or text == '自动生成本周汇报'
         or bool(_parse_manual_correction(text))
     )
-    if not is_control_command and not _has_explicit_weekly_mention(ctx):
+    image_text = str(ctx.get('content', '') or text).strip()
+    image_only_upload_candidate = bool(images and (not image_text or _image_placeholder_only(image_text, True)))
+    if not is_control_command and not _has_explicit_weekly_mention(ctx) and not (has_pending_image and direct_command_ok) and not image_only_upload_candidate:
         return None
 
     if not report_group:
@@ -3281,7 +4565,14 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'status', group_id)
         if not allowed:
             return '查看周报状态仅限副团长及以上使用喵。'
-        return _status_text(group_id=group_id)
+        wid = current_week_id()
+        resolved = _resolve_pending_images(wid, group_id)
+        return _status_text(
+            wid,
+            group_id,
+            resolved_items=list(resolved.get('items', []) or []),
+            pending_download_count=int(resolved.get('pending_download_count', 0) or 0),
+        )
     if text in {'重发本周汇报长图', '重发周报长图', '重新发送本周汇报长图', '发送本周汇报长图'}:
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'generate', group_id)
         if not allowed:
@@ -3367,7 +4658,15 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
         return {'handled': True, 'reply': None}
 
-    images = _extract_images(ctx.get('media'), ctx.get('message_segments'))
+    if report_group and _weekly_report_is_finalized(group_id):
+        trigger = weekly_trigger_check(ctx)
+        if images and trigger['mention_ok'] and (trigger['keyword_ok'] or _pending_weekly_upload_intent(ctx) is not None):
+            _log('weekly_upload_rejected_after_finalized', {'group_id': group_id, 'week_id': current_week_id(), 'user_id': str(ctx.get('user_id', '') or ''), 'message_id': str(ctx.get('message_id', '') or ''), 'source': 'image_upload'})
+            return _weekly_report_finalized_reply()
+        direct_locked = _detect_direct_subgroup_upload(ctx)
+        if direct_locked.get('direct_command_ok') and direct_locked.get('mention_ok') and str(direct_locked.get('subgroup') or '') != 'unknown':
+            _log('weekly_upload_rejected_after_finalized', {'group_id': group_id, 'week_id': current_week_id(), 'user_id': str(ctx.get('user_id', '') or ''), 'message_id': str(ctx.get('message_id', '') or ''), 'source': 'direct_subgroup_upload'})
+            return _weekly_report_finalized_reply()
     if report_group and _has_explicit_weekly_mention(ctx) and images and not str(ctx.get('content', '') or '').strip():
         pending = _consume_pending_weekly_upload_intent(ctx)
         pending_subgroup = normalize_weekly_subgroup(str((pending or {}).get('subgroup') or ''))
@@ -3377,15 +4676,35 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             patched_ctx['raw_text'] = f'{pending_subgroup}进度'
             ctx = patched_ctx
             _log('weekly_pending_upload_image_routed', {'group_id': group_id, 'user_id': str(ctx.get('user_id', '') or ''), 'subgroup': pending_subgroup, 'image_count': len(images)})
+    image_text = str(ctx.get('content', '') or text).strip()
+    if report_group and images and (not image_text or _image_placeholder_only(image_text, True)) and _pending_weekly_upload_intent(ctx) is None:
+        allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'upload', group_id)
+        if not allowed:
+            _log('weekly_pending_upload_image_permission_denied', {'group_id': group_id, 'user_id': str(ctx.get('user_id', '') or ''), 'message_id': str(ctx.get('message_id', '') or '')})
+            return None
+        _set_pending_weekly_upload_image(ctx)
+        return {'handled': True, 'reply': None, 'action': 'weekly_pending_upload_image_set'}
 
     direct = _detect_direct_subgroup_upload(ctx)
-    if report_group and direct.get('direct_command_ok') and direct.get('mention_ok') and str(direct.get('subgroup') or '') != 'unknown':
+    pending_image = _pending_weekly_upload_image(ctx)
+    if report_group and direct.get('direct_command_ok') and (direct.get('mention_ok') or pending_image) and str(direct.get('subgroup') or '') != 'unknown':
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'upload', group_id)
         if not allowed:
             _log('weekly_direct_subgroup_upload_permission_denied', direct)
             return '周报汇报功能仅限副团长及以上使用喵。'
         if not bool(direct.get('has_image')):
-            _log('weekly_direct_subgroup_upload_missing_image', direct)
+            pending_image = _consume_pending_weekly_upload_image(ctx)
+            if pending_image:
+                subgroup = str(direct.get('subgroup') or '')
+                ctx = _with_pending_upload_image(ctx, pending_image, subgroup)
+                direct = _detect_direct_subgroup_upload(ctx)
+                _log('weekly_pending_upload_image_routed', {'group_id': group_id, 'user_id': str(ctx.get('user_id', '') or ''), 'subgroup': subgroup, 'image_message_id': str(pending_image.get('message_id') or ''), 'trigger_message_id': str(ctx.get('trigger_message_id') or '')})
+            else:
+                _log('weekly_direct_subgroup_upload_missing_image', direct)
+                _set_pending_weekly_upload_intent(ctx, str(direct.get('subgroup') or ''))
+                subgroup_prompt = str(direct.get('subgroup') or '').strip() or '对应分团'
+                return f'请同时发送 {subgroup_prompt} 进度截图喵。'
+        if not _extract_images(ctx.get('media'), ctx.get('message_segments')):
             _set_pending_weekly_upload_intent(ctx, str(direct.get('subgroup') or ''))
             subgroup_prompt = str(direct.get('subgroup') or '').strip() or '对应分团'
             return f'请同时发送 {subgroup_prompt} 进度截图喵。'
@@ -3399,6 +4718,9 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'upload', group_id)
         if not allowed:
             return '周报汇报功能仅限副团长及以上使用喵。'
+        if _weekly_report_is_finalized(group_id):
+            _log('weekly_upload_rejected_after_finalized', {'group_id': group_id, 'week_id': current_week_id(), 'user_id': str(ctx.get('user_id', '') or ''), 'message_id': str(ctx.get('message_id', '') or ''), 'source': 'weekly_report_message'})
+            return _weekly_report_finalized_reply()
         message_id = str(ctx.get('message_id', '') or '').strip()
         if _is_processed_message(message_id):
             _log('weekly_report_duplicate_message_detected', {'message_id': message_id, 'group_id': group_id})
@@ -3406,6 +4728,8 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             return {'handled': True, 'reply': None, 'duplicate': True}
         submission_id = _submission_id(ctx)
         item = _store_item(ctx)
+        if str(item.get('reason', '') or '') == 'weekly_report_finalized':
+            return _weekly_report_finalized_reply()
         if str(item.get('submission_id', '') or '') != submission_id:
             _log('weekly_duplicate_submission_ignored', {'group_id': group_id, 'submission_id': submission_id})
             return {'handled': True, 'reply': None, 'duplicate': True}
@@ -3448,6 +4772,9 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
 
     trigger = weekly_trigger_check(ctx)
     if report_group and trigger['group_ok'] and trigger['mention_ok'] and trigger['keyword_ok'] and not trigger['image_ok']:
+        if _weekly_report_is_finalized(group_id):
+            _log('weekly_upload_rejected_after_finalized', {'group_id': group_id, 'week_id': current_week_id(), 'user_id': str(ctx.get('user_id', '') or ''), 'message_id': str(ctx.get('message_id', '') or ''), 'source': 'missing_image_prompt'})
+            return _weekly_report_finalized_reply()
         _log('weekly_report_image_required_missing', {'group_id': group_id, 'raw_text': trigger['raw_text']})
         return '请同时发送军团任务进度截图喵。'
     return None

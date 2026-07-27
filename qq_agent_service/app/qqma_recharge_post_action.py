@@ -13,3 +13,11 @@ def wait_post_action_stabilize(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
     sleep_fn(max(0.0, float(delay_seconds)))
+
+
+def wait_pre_capture_stabilize(
+    delay_seconds: float = POST_ACTION_STABILIZE_SECONDS,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    sleep_fn(max(0.0, float(delay_seconds)))

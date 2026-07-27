@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import time
 
 
 def run() -> dict:
@@ -10,6 +11,8 @@ def run() -> dict:
     out = {'tests_passed': 0, 'tests_failed': 0, 'failed_tests': []}
     logs: list[tuple[str, dict]] = []
     handled: list[dict] = []
+    fresh_request_id = int(time.time() * 1_000_000)
+    stale_request_id = int((time.time() - 14 * 24 * 60 * 60) * 1_000_000)
 
     def audit(evt: str, payload: dict) -> None:
         logs.append((str(evt), dict(payload or {})))
@@ -26,7 +29,7 @@ def run() -> dict:
                     'data': {
                         'join_requests': [
                             {
-                                'request_id': 1779123456789,
+                                'request_id': fresh_request_id,
                                 'invitor_uin': 2598066179,
                                 'group_id': 111840729,
                                 'message': '问题：所在分团+游戏昵称\n答案：hhc goddeity',
@@ -39,6 +42,13 @@ def run() -> dict:
                                 'group_id': 894271601,
                                 'message': '答案：old checked request',
                                 'checked': True,
+                            },
+                            {
+                                'request_id': stale_request_id,
+                                'invitor_uin': 2922134687,
+                                'group_id': 111840729,
+                                'message': '问题：所在分团+游戏昵称\n答案：HHC\nm1z_1m',
+                                'checked': False,
                             },
                         ]
                     },
@@ -61,7 +71,7 @@ def run() -> dict:
 
         m.join_request_review.handle_group_add_request = handle
         result = m.poll_napcat_system_join_requests_once()
-        assert result == {'ok': True, 'polled': 2, 'handled': 1, 'skipped': 1}, result
+        assert result == {'ok': True, 'polled': 3, 'handled': 1, 'skipped': 2}, result
         assert len(handled) == 1, handled
         event = handled[0]
         assert event['post_type'] == 'request'
@@ -69,9 +79,10 @@ def run() -> dict:
         assert event['sub_type'] == 'add'
         assert event['group_id'] == '111840729'
         assert event['user_id'] == '2598066179'
-        assert event['flag'] == '1779123456789'
+        assert event['flag'] == str(fresh_request_id)
         assert 'hhc goddeity' in event['comment']
         assert any(evt == 'join_request_system_poll_dispatch_started' for evt, _ in logs), logs
+        assert any(evt == 'join_request_system_poll_row_skipped' and p.get('reason') == 'stale_request_id' and p.get('flag') == str(stale_request_id) for evt, p in logs), logs
         out['tests_passed'] += 1
     except Exception as exc:
         out['tests_failed'] += 1

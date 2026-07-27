@@ -62,6 +62,70 @@ const openAiCompatToolCallWithCommentary = {
   ],
 };
 
+const messageToolInterimTranscript = {
+  messages: [
+    {
+      id: 'message-tool-interim-1',
+      role: 'assistant',
+      timestamp: Date.now() - 650,
+      content: [{
+        type: 'toolCall',
+        id: 'call_message_1',
+        name: 'message',
+        arguments: { action: 'send', message: '开始验收喵，我先跑日期命令。' },
+      }],
+    },
+    {
+      role: 'toolResult',
+      toolName: 'message',
+      timestamp: Date.now() - 640,
+      content: [{ type: 'text', text: 'Queued visible reply to the current source conversation via internal-ui.' }],
+      details: {
+        sourceReplyDeliveryMode: 'message_tool_only',
+        sourceReplySink: 'internal-ui',
+        message: '开始验收喵，我先跑日期命令。',
+        sourceReply: { text: '开始验收喵，我先跑日期命令。' },
+      },
+    },
+    {
+      id: 'message-tool-interim-2',
+      role: 'assistant',
+      timestamp: Date.now() - 630,
+      content: [{
+        type: 'toolCall',
+        id: 'call_bash_1',
+        name: 'bash',
+        arguments: { command: 'date +%F' },
+      }],
+    },
+    { role: 'toolResult', timestamp: Date.now() - 620, content: [{ type: 'text', text: '2026-07-01' }] },
+    {
+      id: 'message-tool-interim-3',
+      role: 'assistant',
+      timestamp: Date.now() - 610,
+      content: [{
+        type: 'toolCall',
+        id: 'call_message_2',
+        name: 'message',
+        arguments: { action: 'send', message: '日期结果是 2026-07-01，继续执行标记命令。' },
+      }],
+    },
+    {
+      role: 'toolResult',
+      toolName: 'message',
+      timestamp: Date.now() - 600,
+      content: [{ type: 'text', text: 'Queued visible reply to the current source conversation via internal-ui.' }],
+      details: {
+        sourceReplyDeliveryMode: 'message_tool_only',
+        sourceReplySink: 'internal-ui',
+        message: '日期结果是 2026-07-01，继续执行标记命令。',
+        sourceReply: { text: '日期结果是 2026-07-01，继续执行标记命令。' },
+      },
+    },
+    ...finalAssistantJson.messages,
+  ],
+};
+
 const toolImageThenFinalJson = {
   messages: [
     { role: 'assistant', timestamp: Date.now() - 500, content: [{ type: 'toolCall', name: 'image_generate', arguments: {} }] },
@@ -213,6 +277,36 @@ if (compatCommentaryOutputs.some((item) => item.text.includes('date +%F') || ite
   throw new Error(`tool call internals leaked from commentary output: ${JSON.stringify(compatCommentaryOutputs)}`);
 }
 
+const messageToolInterimOutputs = collectAssistantOutputs(messageToolInterimTranscript, 0);
+const messageToolInterimCount = messageToolInterimOutputs.filter((item) => item.output_type === 'assistant_interim').length;
+if (
+  messageToolInterimCount > 2 ||
+  !messageToolInterimOutputs.some((item) => item.output_type === 'assistant_interim' && item.text.includes('开始验收喵')) ||
+  !messageToolInterimOutputs.some((item) => item.output_type === 'assistant_interim' && item.text.includes('日期结果是 2026-07-01')) ||
+  messageToolInterimOutputs.some((item) => item.text.includes('Queued visible reply')) ||
+  messageToolInterimOutputs.some((item) => item.text.includes('date +%F')) ||
+  !messageToolInterimOutputs.some((item) => item.text.includes('审计流失败主人'))
+) {
+  throw new Error(`message tool interim replies were not extracted cleanly: ${JSON.stringify(messageToolInterimOutputs)}`);
+}
+
+const messageToolResultWithoutSourceReply = collectAssistantOutputs({
+  messages: [
+    {
+      role: 'toolResult',
+      toolName: 'message',
+      timestamp: Date.now() + 1,
+      content: [{ type: 'text', text: 'Queued visible reply to the current source conversation via internal-ui.' }],
+    },
+  ],
+}, 0);
+if (
+  messageToolResultWithoutSourceReply.length !== 1 ||
+  messageToolResultWithoutSourceReply[0].output_type !== 'tool_activity' ||
+  messageToolResultWithoutSourceReply[0].text !== 'NO_REPLY'
+) {
+  throw new Error(`message tool delivery receipt leaked as visible output: ${JSON.stringify(messageToolResultWithoutSourceReply)}`);
+}
 
 const assistantTextAndToolCallWithOldMedia = {
   messages: [
@@ -253,8 +347,8 @@ if (!imageOutputs[0].text.includes('"affinity"') || !imageOutputs[0].text.includ
 }
 
 const toolImageOutputs = collectAssistantOutputs(toolImageThenFinalJson, 0);
-if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人')) || toolImageOutputs.some((item) => item.text.includes('/tmp/tool-output-cat.jpg'))) {
-  throw new Error(`tool output image should not be attached to final reply: ${JSON.stringify(toolImageOutputs)}`);
+if (!toolImageOutputs.some((item) => item.text.includes('审计流失败主人') && item.text.includes('MEDIA:/tmp/tool-output-cat.jpg'))) {
+  throw new Error(`image_generate tool output image should be attached to final reply: ${JSON.stringify(toolImageOutputs)}`);
 }
 if (!toolImageOutputs.some((item) => item.text.includes('"affinity"'))) {
   throw new Error(`tool output final JSON reply lost affinity metadata: ${JSON.stringify(toolImageOutputs)}`);
@@ -290,6 +384,25 @@ if (calls.includes('agent.wait')) {
 
 if (agentCalls.some((params) => params.provider || params.model)) {
   throw new Error(`runFlow forwarded unauthorized provider/model override: ${JSON.stringify(agentCalls)}`);
+}
+
+const visibleReplyCalls = [];
+await runFlow(async (method, params) => {
+  if (method === 'sessions.get') return { messages: [] };
+  if (method === 'agent') {
+    visibleReplyCalls.push(params);
+    return { runId: 'run-visible-reply-1' };
+  }
+  throw new Error(`unexpected method ${method}`);
+}, {
+  session_key: 'agent:qqmanageragent:test-visible-reply',
+  message: '需要工具的 QQMA 请求',
+  timeout_seconds: 5,
+  source_reply_delivery_mode: 'message_tool_only',
+});
+
+if (visibleReplyCalls[0]?.sourceReplyDeliveryMode !== 'message_tool_only') {
+  throw new Error(`runFlow did not forward sourceReplyDeliveryMode: ${JSON.stringify(visibleReplyCalls)}`);
 }
 
 console.log('OK: QQMA worker submit-only and mirror extraction verified');

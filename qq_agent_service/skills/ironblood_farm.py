@@ -111,6 +111,15 @@ ORDER_COMMANDS = {'农场订单', '今日订单'}
 ORDER_ALIAS_TO_COMMISSION_COMMANDS = {'农场订单', '今日订单', '接订单', '交订单'}
 LOGISTICS_COMMANDS = {'军团后勤', '军团后勤订单', '后勤订单', '查看后勤订单'}
 SELL_PREFIXES = ('出售收成', '出售农产', '出售作物', '出售渔获', '出售垃圾', '出售杂物', '出售')
+SELL_CATEGORY_ALIASES = {
+    '作物': 'crop',
+    '农作物': 'crop',
+    '渔获': 'fish',
+    '鱼获': 'fish',
+    '鱼类': 'fish',
+    '垃圾': 'junk',
+    '杂物': 'junk',
+}
 BUILDING_UPGRADE_PREFIXES = ('升级建筑', '农场升级建筑', '农场升级', '升级')
 HOUSE_EXPAND_PREFIXES = ('扩建小屋', '农场扩建小屋')
 SPECIALIZATION_PREFIXES = ('选择专精', '农场选择专精', '切换专精', '农场切换专精')
@@ -4727,17 +4736,17 @@ def _buy(uid: str, u: dict[str, Any], text: str) -> str:
 
 def _sell_request(text: str) -> tuple[str, int | None, str]:
     raw = str(text or '').strip()
-    if raw in {'出售作物', '出售农作物'}:
-        return '', None, 'crop'
-    if raw in {'出售渔获', '出售鱼获', '出售鱼类'}:
-        return '', None, 'fish'
-    if raw in {'出售垃圾', '出售杂物'}:
-        return '', None, 'junk'
+    if raw.startswith('出售'):
+        category_arg = raw[len('出售'):].strip()
+        if category_arg in SELL_CATEGORY_ALIASES:
+            return '', None, SELL_CATEGORY_ALIASES[category_arg]
     arg = raw
     for prefix in SELL_PREFIXES:
         if arg.startswith(prefix):
             arg = arg[len(prefix):].strip()
             break
+    if arg in SELL_CATEGORY_ALIASES:
+        return '', None, SELL_CATEGORY_ALIASES[arg]
     if not arg:
         return '', None, ''
     if arg in QUALITY_PREFIXES:

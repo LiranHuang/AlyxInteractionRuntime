@@ -22,9 +22,12 @@ from qq_agent_service.app.outbound_service import (
     _split_media_directives,
     build_image_segment,
 )
+from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app import qqma_proactive_scheduler
+from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
+from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action
 
 CONFIG = yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8'))
 ensure_safe_path(str(BASE))
@@ -96,7 +99,9 @@ def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str 
     text = str(reply or '').strip()
     if scene != 'group':
         return text
-    mention = str(display_name or '').strip() or str(user_id or '').strip()
+    if has_qq_at(text):
+        return text
+    mention = str(user_id or '').strip()
     if not mention:
         return text
     if text.startswith(f'@{mention} '):
@@ -190,6 +195,41 @@ async def health():
             },
         }
     return {'ok': True, 'status': 'ok', 'service': 'qq_agent_service', **summary}
+
+
+@app.post('/internal/qqma-recharge-action')
+async def internal_qqma_recharge_action(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    action = str(body.get('action') or '').strip()
+    if not action:
+        raise HTTPException(status_code=400, detail='missing_action')
+    payload = recharge_action_payload_from_request_body(body)
+    log_event('internal_qqma_recharge_action_ingress', {
+        'action': action,
+        'body_keys': sorted(str(key) for key in body.keys()),
+        'has_payload': isinstance(body.get('payload'), dict),
+        'payload_keys': sorted(str(key) for key in (body.get('payload') or {}).keys()) if isinstance(body.get('payload'), dict) else [],
+        'has_input': isinstance(body.get('input'), dict),
+        'input_keys': sorted(str(key) for key in (body.get('input') or {}).keys()) if isinstance(body.get('input'), dict) else [],
+        'has_arguments': isinstance(body.get('arguments'), dict),
+        'arguments_keys': sorted(str(key) for key in (body.get('arguments') or {}).keys()) if isinstance(body.get('arguments'), dict) else [],
+        'normalized_payload_keys': sorted(str(key) for key in payload.keys()),
+    })
+    try:
+        result = run_recharge_tool_action(action, payload)
+    except Exception as exc:
+        log_event('internal_qqma_recharge_action_failed', {
+            'action': action,
+            'exception_type': exc.__class__.__name__,
+            'error_preview': str(exc)[:300],
+        })
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    return {'ok': True, 'result': result}
+
+
 
 
 @app.get('/static/weekly_reports/{file_path:path}')

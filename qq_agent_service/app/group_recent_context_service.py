@@ -25,7 +25,7 @@ def _path(group_id: str | None) -> Path | None:
     return get_qqmanager_memory_root() / 'group_recent_context' / f'{gid}.md'
 
 
-def _trim_text(text: str | None) -> str:
+def _trim_text(text: str | None, *, role: str = 'user') -> str:
     value = ' '.join(str(text or '').split())
     lowered = value.lower()
     if str(value).strip() in {'NO_REPLY', '__NO_REPLY__'}:
@@ -33,6 +33,8 @@ def _trim_text(text: str | None) -> str:
     if any(marker.lower() in lowered for marker in SENSITIVE_MARKERS):
         return ''
     if len(value) > MAX_TEXT_CHARS:
+        if str(role or '').strip().lower() == 'assistant':
+            return value[: MAX_TEXT_CHARS - 1].rstrip() + '…'
         return ''
     return value
 
@@ -79,14 +81,14 @@ def record_group_recent_context(group_id: str | None, user_id: str | None, *, ro
     gid = _safe_group_id(group_id)
     if not gid:
         return
-    trimmed = _trim_text(text)
+    role_value = 'assistant' if str(role or '').strip().lower() == 'assistant' else 'user'
+    trimmed = _trim_text(text, role=role_value)
     if not trimmed:
         return
     path = _path(gid)
     if path is None:
         return
     uid = ''.join(ch for ch in str(user_id or '').strip() if ch.isalnum() or ch in {'_', '-'})[:64]
-    role_value = 'assistant' if str(role or '').strip().lower() == 'assistant' else 'user'
     item = {
         'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         'group_id': gid,

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { callInternalGateway, collectAssistantOutputs, runFlow, safeErr } from './openclaw_gateway_worker.js';
 
 const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
@@ -15,6 +16,9 @@ let lastRequestPhase = '';
 let lastSuccessAt = 0;
 let lastFailureAt = 0;
 let lastFailurePhase = '';
+const SOURCE_REPLY_EVENTS = [];
+const SOURCE_REPLY_EVENT_IDS = new Set();
+const MAX_SOURCE_REPLY_EVENTS = 500;
 
 function nowIso() {
   return new Date().toISOString();
@@ -104,6 +108,70 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function hashSourceReplyEvent(value) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 24);
+}
+
+function normalizeTimestampMs(value) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return Date.now();
+  return n < 10_000_000_000 ? Math.floor(n * 1000) : Math.floor(n);
+}
+
+function normalizeSourceReplyEvent(body) {
+  const sessionKey = String(body?.session_key || body?.sessionKey || '').trim();
+  const text = String(body?.text || body?.message || body?.content || '').trim();
+  if (!sessionKey || !text) return null;
+  const timestampMs = normalizeTimestampMs(body?.timestamp_ms || body?.timestampMs || body?.timestamp);
+  const runId = String(body?.run_id || body?.runId || '').trim();
+  const toolCallId = String(body?.tool_call_id || body?.toolCallId || '').trim();
+  const idempotencyKey = String(body?.idempotency_key || body?.idempotencyKey || '').trim();
+  const id = idempotencyKey
+    ? `source-reply:${hashSourceReplyEvent({ sessionKey, idempotencyKey, text })}`
+    : `source-reply:${hashSourceReplyEvent({ sessionKey, runId, toolCallId, text, timestampMs })}`;
+  return {
+    id,
+    text,
+    timestamp_ms: timestampMs,
+    run_id: runId,
+    role: 'assistant',
+    output_type: 'assistant_interim',
+    session_key: sessionKey,
+  };
+}
+
+function pruneSourceReplyEvents() {
+  while (SOURCE_REPLY_EVENTS.length > MAX_SOURCE_REPLY_EVENTS) {
+    const removed = SOURCE_REPLY_EVENTS.shift();
+    if (removed?.id) SOURCE_REPLY_EVENT_IDS.delete(removed.id);
+  }
+}
+
+function addSourceReplyEvent(body) {
+  const event = normalizeSourceReplyEvent(body);
+  if (!event) return { ok: false, error_type: 'InvalidSourceReplyEvent', error_message: 'session_key_and_text_required' };
+  if (SOURCE_REPLY_EVENT_IDS.has(event.id)) return { ok: true, duplicate: true, event };
+  SOURCE_REPLY_EVENTS.push(event);
+  SOURCE_REPLY_EVENT_IDS.add(event.id);
+  pruneSourceReplyEvents();
+  logTrace('source_reply_event_recorded', {
+    session_key: event.session_key,
+    run_id: event.run_id,
+    output_id: event.id,
+    timestamp_ms: event.timestamp_ms,
+    text_chars: event.text.length,
+  });
+  return { ok: true, duplicate: false, event };
+}
+
+function sourceReplyEventsForSession(sessionKey, afterTimestampMs = 0, limit = 20) {
+  const cutoff = Number(afterTimestampMs || 0);
+  return SOURCE_REPLY_EVENTS
+    .filter((event) => event.session_key === sessionKey && event.timestamp_ms > cutoff)
+    .map(({ session_key, ...event }) => event)
+    .sort((a, b) => (a.timestamp_ms - b.timestamp_ms) || String(a.id).localeCompare(String(b.id)))
+    .slice(0, limit);
+}
 
 async function warmupGatewayClient() {
   try {
@@ -165,6 +233,14 @@ const server = http.createServer(async (req, res) => {
       await resetGatewayClient(reason);
       return json(res, 200, { ok: true, gateway_client_ready: gatewayClientReady, reason });
     }
+    if (req.method === 'POST' && req.url === '/source-reply-event') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      const result = addSourceReplyEvent(body);
+      const event = result.event ? { ...result.event } : null;
+      if (event) delete event.session_key;
+      return json(res, result.ok ? 200 : 400, { ...result, event });
+    }
     if (req.method === 'POST' && req.url === '/session-outputs') {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
@@ -174,7 +250,18 @@ const server = http.createServer(async (req, res) => {
       const activeRunIds = Array.isArray(body.active_run_ids) ? body.active_run_ids.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
       const activeRunContexts = Array.isArray(body.active_run_contexts) ? body.active_run_contexts.slice(0, 20) : [];
       const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit }, false, 15000);
-      const outputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
+      const transcriptOutputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
+      const eventOutputs = sourceReplyEventsForSession(sessionKey, afterTimestampMs, limit);
+      const seen = new Set();
+      const outputs = [...eventOutputs, ...transcriptOutputs]
+        .filter((output) => {
+          const id = String(output?.id || '');
+          if (!id || seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        })
+        .sort((a, b) => (Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0)) || String(a.id).localeCompare(String(b.id)))
+        .slice(0, limit);
       return json(res, 200, { ok: true, session_key: sessionKey, outputs });
     }
     if (req.method === 'POST' && req.url === '/generate') {

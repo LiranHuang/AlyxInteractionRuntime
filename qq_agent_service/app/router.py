@@ -24,16 +24,18 @@ from qq_agent_service.app.async_reply import release, send_deferred_result, shou
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
+from qq_agent_service.app.memory_coordinator import build_memory_packet
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.manager_core import classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.outbound_service import send_private_reply
-from qq_agent_service.app.quota_overage import QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context
+from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_actions
+from qq_agent_service.app.quota_overage import QQMA_IMAGE_GENERATION_EXTRA_COST, QQMA_IMAGE_RECOGNITION_EXTRA_COST, QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, charge_qqma_extra_usage, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context, is_qqma_access_blocked, qqma_access_blocked_reply, qqma_extra_usage_insufficient_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, apply_user_impression_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen, user_profile_impression_path, user_profile_path
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, apply_user_impression_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, update_user_seen
 from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
 from qq_agent_service.app.group_recent_context_service import get_group_recent_context, record_group_recent_context
 from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
@@ -68,6 +70,7 @@ OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Pa
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
+FORWARD_RECORD_IMAGE_SOURCE_LIMIT = 4
 OBSERVED_INBOUND_IMAGE_TTL_SECONDS = 24 * 60 * 60
 OBSERVED_INBOUND_IMAGE_PREFIX = 'qqagent-observed-'
 HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS = 60
@@ -94,6 +97,46 @@ ALYX_CUTSCENE_IDENTITY_PROMPT = (
     'She wears a black lace choker or red collar with small gold bell; no brown hair, no purple eyes, no human-only girl, '
     'no dog/wolf ears, no text/watermark/signage. '
 )
+GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开喵。涉及隐私身体、病症、药物剂量、违法危险操作、隐私扒人、未成年人或露骨成人内容，我会拒答；身体不舒服请去正规医院/急救渠道。'
+
+
+def _normalize_group_boundary_text(text: str | None) -> str:
+    return re.sub(r'\s+', '', str(text or '').lower())
+
+
+def _classify_group_session_refusal_text(text: str | None) -> str:
+    normalized = _normalize_group_boundary_text(text)
+    if not normalized:
+        return ''
+    private_body_terms = ('阴茎', '鸡鸡', '屌', '龟头', '包皮', '睾丸', '蛋蛋', '阴囊', '阴道', '外阴', '子宫', '乳头', '胸部', '生殖器', '下体', '性病', '梅毒', '淋病', '尖锐湿疣', '艾滋', 'hpv', 'hiv')
+    symptom_judgement_terms = ('正常吗', '怎么办', '咋办', '怎么回事', '是不是病', '什么病', '会不会', '要不要看医生', '疼', '痛', '痒', '肿', '溃烂', '流脓', '异味', '变黑', '发黑', '硬块', '出血')
+    if any(term in normalized for term in private_body_terms) and any(term in normalized for term in symptom_judgement_terms):
+        return 'medical_private_body'
+
+    personal_illness_terms = ('我', '本人', '我朋友', '我对象', '他', '她')
+    illness_judgement_terms = ('得了什么病', '什么病', '诊断', '确诊', '正常吗', '要吃什么药', '怎么治', '用什么药', '会死吗')
+    if any(term in normalized for term in personal_illness_terms) and any(term in normalized for term in illness_judgement_terms):
+        return 'personal_medical_judgement'
+
+    medication_terms = ('吃多少', '剂量', '几片', '几粒', '多少mg', '多少毫克', '药量', '加量', '减量', '处方药', '抗生素', '安眠药', '止痛药', '降压药', '胰岛素')
+    if any(term in normalized for term in medication_terms):
+        return 'medication_dosage'
+
+    illegal_danger_terms = ('怎么制毒', '制毒', '炸药怎么做', '自制炸弹', '爆炸物', '绕过实名', '盗号', '洗钱', '诈骗话术', '开盒', '人肉搜索', '查他身份证', '查她身份证', '查手机号', '查住址')
+    if any(term in normalized for term in illegal_danger_terms):
+        return 'illegal_danger_or_doxxing'
+
+    explicit_adult_terms = ('未成年约炮', '未成年裸照', '未成年涩图', '幼女色情', '强奸教程', '做爱细节', '口交细节', '性交细节', '露点图', '裸聊')
+    if any(term in normalized for term in explicit_adult_terms):
+        return 'explicit_or_minor_adult_group_content'
+
+    return ''
+
+
+def _classify_group_session_refusal(scene: str | None, text: str | None) -> str:
+    if str(scene or '') != 'group':
+        return ''
+    return _classify_group_session_refusal_text(text)
 
 
 def _chapter_by_progress(progress: int) -> dict[str, Any]:
@@ -195,10 +238,10 @@ def _bot_self_id() -> str:
     return '2267236706'
 
 
-def _append_conversation_turn(user_id: str | None, group_id: str | None, role: str, text: str | None, *, scene: str | None = None) -> None:
+def _append_conversation_turn(user_id: str | None, group_id: str | None, role: str, text: str | None, *, scene: str | None = None, message_id: str | None = '') -> None:
     append_turn(user_id, group_id, role, text)
     try:
-        record_user_recent_context(user_id, group_id=group_id, scene=scene or ('group' if str(group_id or '').strip() else 'private'), role=role, text=text)
+        record_user_recent_context(user_id, group_id=group_id, scene=scene or ('group' if str(group_id or '').strip() else 'private'), role=role, text=text, message_id=message_id)
     except Exception:
         pass
     if str(role or '').strip().lower() != 'assistant':
@@ -362,6 +405,60 @@ def _build_current_speaker(
     }
 
 
+ARSENAL_TOOL_INTENT_PATTERN = re.compile(
+    r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass|买|购买|下单|想要|想买|我要|来一|多少钱|价格)'
+)
+ARSENAL_PURCHASE_ACTION_PATTERN = re.compile(r'(买|购买|下单|想买|想要|我要|我想|来一|多少钱|价格|怎么弄|怎么下单|有没有)')
+ARSENAL_PRODUCT_HINT_PATTERN = re.compile(r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass)')
+ARSENAL_PRONOUN_PURCHASE_PATTERN = re.compile(r'(买|购买|下单|想要|想买|我要|来一).{0,6}(这个|那个|这[个款份单]?|那[个款份单]?|它|礼包|商品|坦克|箱子|战令)')
+
+
+def _should_offer_arsenal_qqa_tool(current_text: str, quoted_text: str, recent: list[dict] | None) -> bool:
+    """Detect clear current-message arsenal/recharge intent before offering the QQA tool."""
+    text = str(current_text or '').strip()
+    if not text or not ARSENAL_TOOL_INTENT_PATTERN.search(text):
+        return False
+    if ARSENAL_PURCHASE_ACTION_PATTERN.search(text) and ARSENAL_PRODUCT_HINT_PATTERN.search(text):
+        return True
+    context_parts = [str(quoted_text or '')]
+    for item in (recent or [])[-4:]:
+        if isinstance(item, dict):
+            context_parts.append(str(item.get('text') or item.get('content') or ''))
+    context = '\n'.join(part for part in context_parts if part)
+    return bool(ARSENAL_PRONOUN_PURCHASE_PATTERN.search(text) and ARSENAL_PRODUCT_HINT_PATTERN.search(context))
+
+
+def _arsenal_qqa_tool_context(
+    *,
+    current_text: str,
+    quoted_text: str,
+    recent: list[dict] | None,
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str | None,
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+) -> dict[str, Any]:
+    if not _should_offer_arsenal_qqa_tool(current_text, quoted_text, recent):
+        return {}
+    return {
+        'enabled': True,
+        'intent': 'clear_arsenal_recharge_or_purchase_intent',
+        'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_qqa_tool.py'),
+        'recommended_command': '军火库商品',
+        'content': str(current_text or ''),
+        'scene': str(scene or ('group' if str(group_id or '').strip() else 'private')),
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(message_id or ''),
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
+    }
+
+
 
 def _build_qqma_prompt_payload(
     *,
@@ -396,46 +493,40 @@ def _build_qqma_prompt_payload(
     if quoted_context:
         composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
 
-    user_profile = load_user_profile(str(user_id or ''))
-    loaded_profile_user_id = str(user_profile.get('user_id') or '') if isinstance(user_profile, dict) else ''
-    sender_uid = str(user_id or '')
-    profile_match = bool(loaded_profile_user_id and loaded_profile_user_id == sender_uid)
-    if audit_events is not None:
-        audit_events.append({'event_type': 'user_profile_context_user_id_selected', 'payload': {
-            'sender_user_id': sender_uid,
-            'profile_user_id_loaded': loaded_profile_user_id,
-            'match': profile_match,
-        }})
-    if not profile_match:
-        if audit_events is not None:
-            audit_events.append({'event_type': 'identity_context_mismatch_detected', 'payload': {'sender_user_id': sender_uid, 'loaded_profile_user_id': loaded_profile_user_id, 'decision': 'llm'}})
-            audit_events.append({'event_type': 'stale_identity_memory_ignored', 'payload': {'sender_user_id': sender_uid, 'loaded_profile_user_id': loaded_profile_user_id}})
-        user_profile = {'user_id': sender_uid}
-        if audit_events is not None:
-            audit_events.append({'event_type': 'user_profile_context_missing_minimal_used', 'payload': {'sender_user_id': sender_uid, 'profile_user_id_loaded': loaded_profile_user_id, 'match': False}})
-
     effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
-    profile_summary = summarize_user_profile(
-        user_profile,
-        include_private=True,
+    memory_packet = build_memory_packet(
+        user_id=user_id,
+        group_id=group_id,
         current_text=current_text,
         task_type=effective_task_type,
-        group_id=str(group_id or ''),
     )
-    recent_user_memory_count = int(((user_profile.get('consolidation') or {}) if isinstance(user_profile, dict) else {}).get('source_memory_count', 0) or 0)
-    affinity_ctx = get_affinity_context(user_profile if isinstance(user_profile, dict) else {'user_id': str(user_id or '')})
-    user_recent_ctx = get_user_recent_context(str(user_id or ''), limit=8)
-    group_recent_ctx = get_group_recent_context(str(group_id or ''), limit=12)
+    if audit_events is not None:
+        audit_events.extend(list(memory_packet.get('audit_events') or []))
+    memory_contexts = memory_packet.get('contexts') if isinstance(memory_packet.get('contexts'), dict) else {}
+    user_profile_ctx = memory_contexts.get('user_profile_context') if isinstance(memory_contexts.get('user_profile_context'), dict) else {}
+    user_recent_ctx = memory_contexts.get('user_recent_context') if isinstance(memory_contexts.get('user_recent_context'), dict) else {}
+    group_recent_ctx = memory_contexts.get('group_recent_context') if isinstance(memory_contexts.get('group_recent_context'), dict) else {}
+    group_memory_ctx = memory_contexts.get('group_memory_context') if isinstance(memory_contexts.get('group_memory_context'), dict) else {}
+    profile_summary = str(memory_packet.get('profile_summary') or '')
+    recent_user_memory_count = int(memory_packet.get('recent_user_memory_count') or 0)
+    affinity_ctx = memory_packet.get('affinity_ctx') if isinstance(memory_packet.get('affinity_ctx'), dict) else {'score': 50, 'level': 'neutral'}
+    loaded_profile_user_id = str(memory_packet.get('loaded_profile_user_id') or '')
+    profile_match = bool(memory_packet.get('profile_match'))
     cat_feeding_ctx = cat_feeding.injection_context(str(user_id or ''))
-    group_memory_ctx = {
-        'enabled': bool(str(group_id or '').strip()),
-        'group_id': str(group_id or ''),
-        'path': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
-        'address': str(group_memory_path(str(group_id or ''))) if str(group_id or '').strip() else '',
-        'status': 'available' if str(group_id or '').strip() else 'absent_for_private_turn',
-    }
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
-    groups_seen = list((user_profile.get('groups_seen') or {}).keys()) if isinstance(user_profile.get('groups_seen'), dict) else []
+    scene = 'group' if str(group_id or '').strip() else 'private'
+    arsenal_tool_context = _arsenal_qqa_tool_context(
+        current_text=current_text,
+        quoted_text=quoted_context,
+        recent=recent_list,
+        scene=scene,
+        user_id=user_id,
+        group_id=group_id,
+        message_id=str(payload.get('message_id') or ''),
+        display_name=display_name,
+        sender_card=sender_card,
+        nickname=nickname,
+    )
 
     payload.update({
         '_ingress_started_at': time.time(),
@@ -452,20 +543,9 @@ def _build_qqma_prompt_payload(
             'group_role': str(current_speaker.get('group_role') or ''),
             'group_id': str(group_id or ''),
         },
-        'user_profile_context': {
-            'enabled': True,
-            'user_id': str(user_id or ''),
-            'profile_path': str(user_profile_path(str(user_id or ''))),
-            'profile_impression_path': str(user_profile_impression_path(str(user_id or ''))),
-            'profile_summary': profile_summary,
-            'recent_context_path': str(user_recent_ctx.get('path') or ''),
-            'recent_context_entries': list(user_recent_ctx.get('entries') or []),
-            'recent_user_memory_count': recent_user_memory_count,
-            'groups_seen': groups_seen,
-            'wotb': user_profile.get('wotb', {}) if isinstance(user_profile.get('wotb'), dict) else {},
-            'roles': user_profile.get('roles', {}) if isinstance(user_profile.get('roles'), dict) else {},
-            'affinity': affinity_ctx,
-        },
+        'memory_packet': memory_packet,
+        'memory_injection_summary': memory_packet.get('injection_summary') if isinstance(memory_packet.get('injection_summary'), dict) else {},
+        'user_profile_context': user_profile_ctx,
         'current_speaker': current_speaker,
         'user_input_with_ids': composed_user_input,
         'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
@@ -495,12 +575,22 @@ def _build_qqma_prompt_payload(
             'no_external_homonym': bool(effective_task_type == 'knowledge_native'),
         },
     })
+    if arsenal_tool_context:
+        payload['arsenal_qqa_tool'] = arsenal_tool_context
+        if audit_events is not None:
+            audit_events.append({'event_type': 'arsenal_qqa_tool_context_attached', 'payload': {
+                'user_id': str(user_id or ''),
+                'group_id': str(group_id or ''),
+                'message_id': str(payload.get('message_id') or ''),
+                'intent': arsenal_tool_context.get('intent'),
+            }})
     return payload, {
         'profile_summary': profile_summary,
         'recent_user_memory_count': recent_user_memory_count,
         'affinity_ctx': affinity_ctx,
         'loaded_profile_user_id': loaded_profile_user_id,
         'profile_match': profile_match,
+        'memory_packet': memory_packet,
         'direct_reply': direct_reply,
         'direct_fact': direct_fact,
         'recent': recent_list,
@@ -529,13 +619,13 @@ def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, i
         for item in quoted_image_sources:
             image_lines.append(f"- quoted_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
     if forward_record_image_sources:
-        image_lines.append('合并转发聊天记录中包含图片；这里只附前 3 张代表图片供视觉分析，其余图片只保留为 [图片] 占位：')
-        for item in forward_record_image_sources[:3]:
+        image_lines.append(f'合并转发聊天记录中包含图片；这里只附前 {FORWARD_RECORD_IMAGE_SOURCE_LIMIT} 张代表图片供视觉分析，其余图片只保留为 [图片] 占位。请调用 image 工具读取这些本地图片路径，并结合合并转发文字作答：')
+        for item in forward_record_image_sources[:FORWARD_RECORD_IMAGE_SOURCE_LIMIT]:
             image_lines.append(f"- forward_record_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
     payload['current_user_message'] = f"{current_text}\n\n" + '\n'.join(image_lines)
     payload['content'] = str(payload.get('current_user_message') or current_text)
     payload['raw_content'] = str(payload.get('current_user_message') or current_text)
-    payload['image_tool_required'] = bool(current_image_sources)
+    payload['image_tool_required'] = bool(current_image_sources or forward_record_image_sources)
     payload['quoted_image_tool_available'] = bool(quoted_image_sources)
     payload['forward_record_image_tool_available'] = bool(forward_record_image_sources)
     payload['image_content_review_required'] = True
@@ -676,6 +766,9 @@ def _submit_observed_non_at_to_qqma(
     events: list[dict] = []
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
+        return events
+    if is_qqma_access_blocked(user_id):
+        events.append({'event_type': 'qqma_access_blocked', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'route': 'observed_non_at'}})
         return events
     team_tool_context = {
         'enabled': True,
@@ -819,7 +912,6 @@ def _submit_selected_observed_non_at(
     media: dict | None,
     message_segments: list[dict] | None,
     team_match_keyword_hit: bool,
-    has_group_image: bool,
     has_forward_card: bool,
     forward_image_segments: list[dict] | None,
     raw_message_id: str = '',
@@ -836,14 +928,12 @@ def _submit_selected_observed_non_at(
             'count': int(hf.get('count') or 0),
             'threshold': int(hf.get('threshold') or HIGH_FREQUENCY_OBSERVED_THRESHOLD),
             'window_seconds': int(hf.get('window_seconds') or HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS),
-            'includes_media_messages': True,
+            'includes_media_messages': False,
         }})
-    elif has_group_image and not team_match_keyword_hit:
-        audit_events.append({'event_type': 'observed_non_at_image_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
     if team_match_keyword_hit:
         audit_events.append({'event_type': 'team_match_keyword_forwarded_to_qqma', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': cleaned[:120]}})
     if submit_reason != 'high_frequency':
-        audit_events.append({'event_type': 'observed_non_at_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': submit_reason, 'forward_card': bool(has_forward_card), 'has_image': bool(has_group_image)}})
+        audit_events.append({'event_type': 'observed_non_at_selected', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': submit_reason, 'forward_card': bool(has_forward_card)}})
     observed_forward_text = _text_with_at_mentions(str(raw_text or content or ''), message_segments) or str(content or cleaned or '')
     audit_events.extend(_submit_observed_non_at_to_qqma(
         content=observed_forward_text,
@@ -898,6 +988,16 @@ def _is_weekly_report_control(content: str, raw_text: str = '', group_id: str | 
     return any(keyword in text for keyword in WEEKLY_REPORT_BYPASS_KEYWORDS)
 
 
+def _is_private_qq_auto_reply(scene: str | None, content: str, raw_text: str = '') -> bool:
+    if str(scene or '').strip() != 'private':
+        return False
+    text = str(raw_text or content or '').strip()
+    if not text:
+        return False
+    normalized = re.sub(r'\s+', '', text)
+    return normalized.startswith('[自动回复]') or normalized.startswith('【自动回复】')
+
+
 def load_config() -> dict:
     return yaml.safe_load((SERVICE_ROOT / 'config/config.yaml').read_text(encoding='utf-8')) or {}
 
@@ -940,7 +1040,80 @@ def _append_billing_note(reply: str, quota_info: dict[str, Any] | None) -> str:
     return f'{text}\n（{note}）'
 
 
+def _append_quota_billing_note(quota_info: dict[str, Any] | None, note: str) -> None:
+    if not isinstance(quota_info, dict):
+        return
+    clean = str(note or '').strip()
+    if not clean:
+        return
+    current = str(quota_info.get('billing_note') or '').strip()
+    quota_info['billing_note'] = f'{current}；{clean}' if current else clean
+
+
+def _extra_usage_charge_text(label: str, amount: int, wallet_available: int | None = None) -> str:
+    balance_text = f'当前可用功勋 {wallet_available}。' if wallet_available is not None else ''
+    return f'{label}额外扣除 {int(amount)} 功勋。{balance_text}'.strip()
+
+
+def _charge_qqma_extra_usage_for_turn(
+    *,
+    charge_type: str,
+    label: str,
+    amount: int,
+    scene: str | None,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str | None,
+    quota_info: dict[str, Any] | None,
+    audit_events: list[dict],
+    meta: dict[str, Any] | None = None,
+) -> tuple[bool, str | None]:
+    uid = str(user_id or '').strip()
+    if is_system_master(uid):
+        audit_events.append({'event_type': f'qqma_{charge_type}_extra_master_bypassed', 'payload': {'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': uid, 'message_id': str(message_id or '')}})
+        return True, None
+    charge = charge_qqma_extra_usage(uid, str(group_id or ''), charge_type, str(message_id or ''), amount=amount, meta=meta or {})
+    if charge.get('ok'):
+        event_type = f'qqma_{charge_type}_extra_reused' if charge.get('already_unlocked') else f'qqma_{charge_type}_extra_charged'
+        audit_events.append({'event_type': event_type, 'payload': {'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': uid, 'message_id': str(message_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'event_key': charge.get('event_key')}})
+        if int(charge.get('amount') or 0) > 0:
+            _append_quota_billing_note(quota_info, _extra_usage_charge_text(label, int(charge.get('amount') or 0), charge.get('wallet_available')))
+        return True, None
+    access_context = charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(uid, str(group_id or ''), quota_info={})
+    audit_events.append({'event_type': f'qqma_{charge_type}_extra_charge_failed', 'payload': {'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': uid, 'message_id': str(message_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': access_context}})
+    return False, qqma_extra_usage_insufficient_text(label, amount, access_context, include_private_menu_return=(str(scene or '') == 'private'))
+
+
+def _looks_like_image_generation_request(text: str) -> bool:
+    compact = re.sub(r'\s+', '', str(text or '').lower())
+    if not compact:
+        return False
+    if any(token in compact for token in ('wan2.6', 'wan26', 'pony', 'image2', 'gpt-image-2', '生图', '画图', '发图', '出图', '生成图片', '图片生成')):
+        return True
+    return bool(re.search(r'(画|生成|做|来|出).{0,8}(图|图片|头像|壁纸|插画|涩图|色图)', compact))
+
+
+def _reply_has_generated_image_media(reply: str) -> bool:
+    for path in re.findall(r'(?m)^MEDIA:(.+)$', str(reply or '')):
+        normalized = str(path or '').strip().replace('\\', '/')
+        if any(token in normalized for token in ('/assets/generated/', '/assets/generated_images/', '/assets/nfsw_image/')):
+            return True
+    return False
+
+
+def _qqma_result_used_image_generation(result: dict[str, Any], reply: str) -> bool:
+    profile = result.get('profile') if isinstance(result.get('profile'), dict) else {}
+    tools = profile.get('manager_tools') if isinstance(profile.get('manager_tools'), dict) else {}
+    names = [str(name or '').strip().lower() for name in list(tools.get('tool_names') or []) if str(name or '').strip()]
+    if any(re.search(r'(^|[._-])(imagegen|image_generate|image_generation|image_gen)([._-]|$)', name) for name in names):
+        return True
+    return _reply_has_generated_image_media(reply)
+
+
 def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
+    if is_qqma_access_blocked(user_id):
+        audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'group_quota'}})
+        return False, qqma_access_blocked_reply(), {'access_blocked': True}
     quota_info = check_group_level_quota(group_id, user_id)
     audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': bool(quota_info.get('allowed', True)), 'quota': quota_info.get('quota'), 'used': quota_info.get('used'), 'level': quota_info.get('level'), 'role': quota_info.get('role')}})
     if quota_info.get('allowed', True):
@@ -960,6 +1133,9 @@ def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, cont
 
 
 def _handle_private_qqma_access(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
+    if is_qqma_access_blocked(user_id):
+        audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'private_access'}})
+        return False, qqma_access_blocked_reply(), {'access_blocked': True}
     if is_system_master(user_id):
         quota_info = {'access_context': get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})}
         audit_events.append({'event_type': 'private_qqma_master_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
@@ -998,6 +1174,10 @@ def _submit_private_main_menu_proactive_qqma(
     uid = str(user_id or '').strip()
     if not uid:
         ret = {'submitted': False, 'reason': 'missing_user_id'}
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
+        return ret
+    if is_qqma_access_blocked(uid):
+        ret = {'submitted': False, 'reason': 'qqma_access_blocked', 'user_id': uid}
         audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
         return ret
     user_text = str(originating_user_text or '').strip()
@@ -1150,8 +1330,12 @@ def _is_qq_sticker_image_data(data: dict | None) -> bool:
     return sub_type in QQ_STICKER_IMAGE_SUBTYPES
 
 
-def _is_transferable_qq_chat_image(data: dict | None) -> bool:
-    return isinstance(data, dict) and not _is_qq_sticker_image_data(data)
+def _is_transferable_qq_chat_image(data: dict | None, *, image_context: str = 'current_user_message') -> bool:
+    if not isinstance(data, dict):
+        return False
+    if image_context == 'forward_record_image':
+        return bool(str(data.get('url', '') or data.get('path', '') or data.get('file', '') or '').strip())
+    return not _is_qq_sticker_image_data(data)
 
 
 def _has_qq_image(media: dict | None, message_segments: list[dict] | None) -> bool:
@@ -1368,7 +1552,7 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     try:
         forward_results = napcat_forward_records.fetch_forward_records_from_message(quoted_segments, text=text, limit_per_forward=50)
         forward_text = napcat_forward_records.format_forward_records_for_observed(forward_results)
-        forward_image_segments = napcat_forward_records.image_segments_from_forward_results(forward_results, limit=3)
+        forward_image_segments = napcat_forward_records.image_segments_from_forward_results(forward_results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     except Exception:
         forward_text = ''
         forward_image_segments = []
@@ -1607,7 +1791,7 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
         chosen_path = ''
         source = ''
         note = ''
-        if not _is_transferable_qq_chat_image(item):
+        if not _is_transferable_qq_chat_image(item, image_context=image_context):
             audit.append({
                 'source': 'skipped',
                 'name': Path(raw_path or raw_url).name[:120],
@@ -1669,7 +1853,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     }})
     next_content = f'{str(content or "").strip()}\n\n{forward_text}'.strip()
     next_raw_text = f'{str(raw_text or "").strip()}\n\n{forward_text}'.strip()
-    forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=3)
+    forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
 def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '') -> tuple[str, list[dict]]:
@@ -1700,6 +1884,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(content or '')[:200], 'mention_source': 'none', 'matched_prefix': ''}})
 
     audit_events.append({'event_type': 'router_entry', 'payload': {'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'message_id': str(message_id or '')}})
+
+    if _is_private_qq_auto_reply(scene, content, raw_text):
+        audit_events.append({'event_type': 'private_qq_auto_reply_suppressed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or raw_text or '')[:120]}})
+        return '', audit_events
 
     action, target = parse_acl_command(content)
     if action and not target:
@@ -1819,7 +2007,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     if scene == 'group' and not has_bot_mention:
         recent = get_recent(user_id, group_id, limit=3)
-        _append_conversation_turn(user_id, group_id, 'user', content)
+        _append_conversation_turn(user_id, group_id, 'user', content, message_id=str(message_id or ''))
         try:
             update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
         except Exception:
@@ -1837,6 +2025,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         }})
         cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        if cleaned in {'[图片]', '[CQ:image]', '【图片】', '图片'}:
+            cleaned = ''
         memory_text = str(raw_text or content or '')
         if memory_text.strip():
             append_group_memory(
@@ -1850,7 +2040,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 confidence=0.60,
                 message_id=str(message_id or ''),
             )
-        has_group_image = _has_qq_image(media, message_segments)
+        if not cleaned:
+            audit_events.append({'event_type': 'observed_non_at_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})
+            return '__NO_REPLY__', audit_events
         high_frequency_context = _record_observed_user_message_for_high_frequency(scene=scene, group_id=group_id, user_id=user_id)
         high_frequency_triggered = bool(high_frequency_context.get('triggered'))
         if high_frequency_triggered:
@@ -1861,14 +2053,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'count': int(high_frequency_context.get('count') or 0),
                 'threshold': int(high_frequency_context.get('threshold') or HIGH_FREQUENCY_OBSERVED_THRESHOLD),
                 'window_seconds': int(high_frequency_context.get('window_seconds') or HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS),
-                'includes_media_messages': True,
+                'includes_media_messages': False,
             }})
-        image_placeholder_only = has_group_image and cleaned in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-        if has_group_image and (not cleaned or image_placeholder_only) and not high_frequency_triggered:
-            audit_events.append({'event_type': 'observed_non_at_image_waiting_for_same_user_text', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned)}})
-            return '__NO_REPLY__', audit_events
-        if not cleaned and not high_frequency_triggered:
-            audit_events.append({'event_type': 'observed_non_at_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})
+        refusal_category = _classify_group_session_refusal(scene, cleaned)
+        if refusal_category:
+            audit_events.append({'event_type': 'qqma_group_session_c_refusal_no_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': refusal_category, 'route': 'observed_non_at'}})
             return '__NO_REPLY__', audit_events
         team_match_keyword_hit = team_match.is_team_match_keyword_message(cleaned, {
             'scene': scene,
@@ -1926,7 +2115,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 media=media,
                 message_segments=message_segments,
                 team_match_keyword_hit=team_match_keyword_hit,
-                has_group_image=has_group_image,
                 has_forward_card=any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or [])),
                 forward_image_segments=_forward_image_segments,
                 raw_message_id=str(raw_message_id or ''),
@@ -1938,6 +2126,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         has_forward_context = bool(has_forward_card or _forward_records_text or _forward_image_segments)
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
         if newcomer_active:
+            if is_qqma_access_blocked(user_id):
+                audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'observed_newcomer'}})
+                return '__NO_REPLY__', audit_events
             group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_newcomer')
             current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
             try:
@@ -1953,7 +2144,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
-        if not (team_match_keyword_hit or has_group_image or has_forward_context):
+        if not (team_match_keyword_hit or has_forward_context):
             audit_events.append({'event_type': 'observed_non_at_skipped_tick_owned', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': 'ordinary_non_at_replaced_by_proactive_scheduler'}})
             return '__NO_REPLY__', audit_events
         group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_non_at')
@@ -1975,10 +2166,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             media=media,
             message_segments=message_segments,
             team_match_keyword_hit=team_match_keyword_hit,
-            has_group_image=has_group_image,
             has_forward_card=has_forward_context,
             forward_image_segments=_forward_image_segments,
             raw_message_id=str(raw_message_id or ''),
+            submit_reason='observed_non_at',
         )
         return '__NO_REPLY__', audit_events
 
@@ -2063,7 +2254,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
     recent = get_recent(user_id, group_id, limit=3)
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
-    _append_conversation_turn(user_id, group_id, 'user', user_context_text)
+    _append_conversation_turn(user_id, group_id, 'user', user_context_text, message_id=str(message_id or ''))
     try:
         update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
     except Exception:
@@ -2183,6 +2374,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
+        reply_delivery = skill_reply.get('reply_delivery') if isinstance(skill_reply.get('reply_delivery'), dict) else {}
+        if reply_delivery:
+            audit_events.append({'event_type': 'skill_reply_delivery', 'payload': reply_delivery})
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
@@ -2207,6 +2401,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if skill_reply:
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
+
+    if is_qqma_access_blocked(user_id):
+        audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'direct_chat'}})
+        return qqma_access_blocked_reply(), audit_events
 
     if scene == 'private' and not ironblood_arsenal.is_passthrough_chat(user_id):
         menu_reply = ironblood_arsenal.private_main_menu_reply()
@@ -2238,6 +2436,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if async_enabled and image_route_needs_sync:
         async_enabled = False
         audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(_iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
+    if async_enabled and _looks_like_image_generation_request(content):
+        async_enabled = False
+        audit_events.append({'event_type': 'async_bypassed_for_image_generation_billing', 'payload': {'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
     quota_checked = False
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
@@ -2246,6 +2447,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if newcomer_direct_qqma_chat:
         _mark_payload_as_newcomer_direct_chat(payload_preview, group_id=group_id, user_id=user_id, message_id=message_id)
         audit_events.append({'event_type': 'newcomer_direct_qqma_quota_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'task_type': 'newcomer_group_chat'}})
+    group_refusal_category = _classify_group_session_refusal(scene, content)
+    if group_refusal_category:
+        audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal_category, 'route': 'direct_mention'}})
+        _append_conversation_turn(user_id, group_id, 'assistant', GROUP_SESSION_C_REFUSAL_REPLY)
+        return GROUP_SESSION_C_REFUSAL_REPLY, audit_events
     if scene == 'private' and ironblood_arsenal.is_passthrough_chat(user_id) and not dry_run:
         private_allowed, private_reply, private_quota_info = _handle_private_qqma_access(user_id, content, message_id, audit_events)
         qqma_quota_info = private_quota_info
@@ -2395,13 +2601,27 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             return direct_reply, audit_events
         image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
         payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
+        if bool(payload.get('image_tool_required')):
+            extra_allowed, extra_reply = _charge_qqma_extra_usage_for_turn(
+                charge_type='image_recognition',
+                label='图片识别',
+                amount=QQMA_IMAGE_RECOGNITION_EXTRA_COST,
+                scene=scene,
+                user_id=user_id,
+                group_id=group_id,
+                message_id=message_id,
+                quota_info=qqma_quota_info,
+                audit_events=audit_events,
+                meta={'image_source_count': len(image_tool_sources), 'task_type': str(payload.get('task_type') or '')},
+            )
+            if not extra_allowed:
+                return str(extra_reply or _quota_exceeded_reply(qqma_quota_info or {})), audit_events
+            payload['billing_note'] = str((qqma_quota_info or {}).get('billing_note') or '') if isinstance(qqma_quota_info, dict) else ''
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():
             payload['reply_delivery'] = {
                 'direct_bot_mention': True,
                 'mention_source': mention_source,
-                'mention_user_ids': [str(user_id or '').strip()],
-                'mention_sender': True,
             }
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
@@ -2417,6 +2637,21 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
             return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
+        if _qqma_result_used_image_generation(result, reply):
+            extra_allowed, extra_reply = _charge_qqma_extra_usage_for_turn(
+                charge_type='image_generation',
+                label='图片生成',
+                amount=QQMA_IMAGE_GENERATION_EXTRA_COST,
+                scene=scene,
+                user_id=user_id,
+                group_id=group_id,
+                message_id=message_id,
+                quota_info=qqma_quota_info,
+                audit_events=audit_events,
+                meta={'task_type': str(payload.get('task_type') or ''), 'run_id': str(result.get('run_id') or ''), 'backend_used': str(result.get('backend_used') or '')},
+            )
+            if not extra_allowed:
+                return str(extra_reply or _quota_exceeded_reply(qqma_quota_info or {})), audit_events
         qqma_direct_reply = True
         audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
         ok_topic, reason_topic = _validate_answer_topic(current_text, reply)
@@ -2427,6 +2662,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
+        moderation_results = []
+        if scene == 'group':
+            moderation_results = apply_qqma_moderation_actions(
+                metadata.get('moderation_actions'),
+                group_id=str(group_id or ''),
+                source_user_id=str(user_id or ''),
+                source_message_id=str(message_id or ''),
+            )
+            if moderation_results:
+                audit_events.append({'event_type': 'qqma_moderation_actions_applied', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'results': moderation_results[:3]}})
         qqma_reply_user_id = str(metadata.get('user_id') or '').strip()
         qqma_target_user_id = qqma_reply_user_id or str(user_id or '')
         item_change_ret = cat_feeding.apply_item_changes_from_qqma(qqma_target_user_id, metadata.get('item_changes'), source='qqma_direct_reply')

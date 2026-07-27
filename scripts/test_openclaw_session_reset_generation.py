@@ -20,6 +20,14 @@ def main() -> None:
             assert reset['local_session_mapping_replaced'] is True
             assert first != second, (first, second)
             assert second.startswith('agent:qqmanageragent:conv:')
+            stale = b.build_conversation_id('1072756612', '')
+            session_map.write_text(
+                '{"group:1072756612":{"session_key":"agent:qqmanageragent:conv:stale","qqma_session_contract_generation":"old"}}',
+                encoding='utf-8',
+            )
+            refreshed = b._session_key_for_conversation(stale, '1072756612', '')
+            assert refreshed != 'agent:qqmanageragent:conv:stale'
+            assert refreshed == b._session_key_for_conversation(stale, '1072756612', '')
     print('OK: OpenClaw session reset creates a fresh session key')
 
 

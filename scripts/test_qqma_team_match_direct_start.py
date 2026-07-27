@@ -182,8 +182,10 @@ def test_qqma_prompt_advertises_direct_start_interface() -> None:
         'group': {'group_id': 'g1'},
         'user': {'user_id': 'u1'},
     })
-    assert 'action="start_matching"' in prompt
-    assert 'do not tell the user to resend a trigger phrase' in prompt
+    assert prompt == ''
+    agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
+    assert 'action:"start_matching"' in agent_prompt
+    assert 'do not tell the user to resend the trigger phrase' in agent_prompt
 
 
 if __name__ == '__main__':

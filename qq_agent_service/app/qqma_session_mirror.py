@@ -4,6 +4,7 @@ import ast
 import concurrent.futures
 import hashlib
 import json
+import re
 import threading
 import time
 import urllib.request
@@ -15,9 +16,12 @@ from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.group_recent_context_service import get_group_recent_context
+from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_actions
+from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
+from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, apply_user_impression_delta, load_user_profile
-from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_typing_activity, claim_route_delivery_signature, release_route_delivery_signature
+from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature
 
 STOP = threading.Event()
 POLL_WAKE = threading.Event()
@@ -25,6 +29,7 @@ THREAD: threading.Thread | None = None
 POLLING_AUDIT_RETENTION_SECONDS = 86_400
 POLLING_AUDIT_EVENTS = {'qqma_mirror_no_active_routes'}
 PRIVATE_TYPING_STATUS_MIN_INTERVAL_MS = 8_000
+ACTIVE_ROUTE_FAST_POLL_SECONDS = 0.2
 _TYPING_STATUS_LOCK = threading.Lock()
 _TYPING_STATUS_LAST_SENT_MS: dict[str, int] = {}
 
@@ -33,10 +38,14 @@ MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES = {
     'join_request_review',
     'qqma_recharge_dispatch',
 }
+INTERIM_OUTPUT_SUPPRESSED_TYPES = {
+    'group_proactive_topic',
+}
 JOIN_REQUEST_REVIEW_DECISIONS = {'approve', 'manual_review', 'reject'}
 INTERNAL_DELIVERY_STATUS_PREFIXES = (
     'no further action needed',
     'already delivered',
+    'queued visible reply to the current source conversation via internal-ui',
 )
 GATEWAY_INJECTED_RUNTIME_ERROR_MARKERS = (
     'auth refresh request timed out after',
@@ -47,7 +56,7 @@ def _is_internal_delivery_status(text: str) -> bool:
     clean = ' '.join(str(text or '').strip().lower().split())
     if not clean:
         return False
-    return any(clean.startswith(prefix) for prefix in INTERNAL_DELIVERY_STATUS_PREFIXES) and 'delivered' in clean
+    return any(clean.startswith(prefix) for prefix in INTERNAL_DELIVERY_STATUS_PREFIXES)
 
 
 def _looks_like_gateway_injected_runtime_error(output: dict[str, Any], text: str) -> bool:
@@ -64,11 +73,26 @@ def _looks_like_gateway_injected_runtime_error(output: dict[str, Any], text: str
 
 
 def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> dict[str, Any]:
+    started_at = time.time()
+    monotonic_started = time.perf_counter()
     body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
     with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
         data = json.loads(resp.read().decode('utf-8', errors='replace'))
-    return data if isinstance(data, dict) else {}
+    elapsed_ms = round((time.perf_counter() - monotonic_started) * 1000.0, 1)
+    result = data if isinstance(data, dict) else {}
+    if '/session-outputs' in str(url):
+        outputs = result.get('outputs') if isinstance(result.get('outputs'), list) else []
+        audit(
+            'qqma_recharge_session_outputs_http_finished',
+            started_at=started_at,
+            elapsed_ms=elapsed_ms,
+            timeout_seconds=int(timeout_seconds or 0),
+            outputs_count=len(outputs),
+            first_output_id=str((outputs[0] or {}).get('id') or '').strip() if outputs else '',
+            last_output_id=str((outputs[-1] or {}).get('id') or '').strip() if outputs else '',
+        )
+    return result
 
 
 
@@ -148,6 +172,13 @@ def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return text, metadata
 
 
+def _plain_interim_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    text = str(output.get('text') or output.get('reply') or '').strip()
+    if text in SILENCE_TOKENS or _is_internal_delivery_status(text) or _looks_like_gateway_injected_runtime_error(output, text):
+        return '', {}
+    return text, {}
+
+
 def _jsonish_object(text: str) -> dict[str, Any] | None:
     value = str(text or '').strip()
     if not (value.startswith('{') and value.endswith('}')):
@@ -160,6 +191,34 @@ def _jsonish_object(text: str) -> dict[str, Any] | None:
         except Exception:
             return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _looks_like_qqma_json_final(text: str) -> bool:
+    value = str(text or '').strip()
+    if not value:
+        return False
+    payload = _jsonish_object(value)
+    if payload is not None:
+        return any(key in payload for key in ('reply', 'user_id', 'safety', 'affinity', 'impression', 'item_changes'))
+    brace_index = value.find('{')
+    if brace_index < 0:
+        return False
+    shell = value[brace_index:].strip()
+    return shell.startswith('{') and '"reply"' in shell and any(key in shell for key in ('"safety"', '"reason"', '"affinity"', '"impression"', '"item_changes"'))
+
+
+def _is_visible_interim_output(output_type: str, *, route_is_pending: bool, active_run_ids: list[str], output_run_id: str, raw_text: str) -> bool:
+    if output_type == 'assistant_interim':
+        return True
+    if output_type or not route_is_pending or not raw_text:
+        return False
+    if output_run_id and output_run_id not in active_run_ids:
+        return False
+    return not _looks_like_qqma_json_final(raw_text)
+
+
+def _is_recharge_action_output(raw_text: str) -> bool:
+    return isinstance(parse_recharge_action_output(raw_text), dict)
 
 
 def _looks_like_join_request_review_machine_output(text: str) -> bool:
@@ -275,6 +334,60 @@ def _turn_context_for_output(output: dict[str, Any], session_id: str = '') -> di
     return {}
 
 
+def _active_run_contexts(active_run_ids: list[str]) -> list[dict[str, Any]]:
+    contexts: list[dict[str, Any]] = []
+    for run_id in active_run_ids[:20]:
+        turn = turn_for_run(run_id)
+        if not isinstance(turn, dict):
+            continue
+        contexts.append({
+            'run_id': str(turn.get('run_id') or run_id).strip(),
+            'speaker_user_id': str(turn.get('speaker_user_id') or '').strip(),
+            'group_id': str(turn.get('group_id') or '').strip(),
+            'submitted_at': str(turn.get('submitted_at') or '').strip(),
+        })
+    return contexts
+
+
+def _is_recharge_route(route: dict[str, Any]) -> bool:
+    route_key = str(route.get('route_key') or '').strip().lower()
+    session_id = str(route.get('session_id') or '').strip().lower()
+    lane = str(route.get('lane') or '').strip().lower()
+    return (
+        lane == 'recharge'
+        or route_key.endswith(':recharge')
+        or ':recharge:' in session_id
+        or session_id.endswith(':recharge')
+    )
+
+
+def _is_recharge_turn_context(turn_context: dict[str, Any] | None) -> bool:
+    if not isinstance(turn_context, dict):
+        return False
+    task_type = str(turn_context.get('task_type') or '').strip().lower()
+    lane = str(turn_context.get('lane') or '').strip().lower()
+    return task_type == 'qqma_recharge_dispatch' or lane == 'recharge'
+
+
+def _audit_recharge_session_event(event_type: str, route: dict[str, Any], **payload: Any) -> None:
+    if not _is_recharge_route(route) and not _is_recharge_turn_context(payload.get('turn_context') if isinstance(payload.get('turn_context'), dict) else None):
+        return
+    data = dict(payload)
+    turn_context = data.pop('turn_context', None)
+    if isinstance(turn_context, dict):
+        data.setdefault('task_type', str(turn_context.get('task_type') or '').strip())
+        data.setdefault('lane', str(turn_context.get('lane') or '').strip())
+        data.setdefault('turn_run_id', str(turn_context.get('run_id') or '').strip())
+    data.setdefault('route_key', str(route.get('route_key') or '').strip())
+    data.setdefault('session_id', str(route.get('session_id') or '').strip())
+    data.setdefault('active_run_ids', [
+        str(item).strip()
+        for item in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else [])
+        if str(item).strip()
+    ])
+    audit(event_type, **data)
+
+
 def _is_observed_non_at_output(output: dict[str, Any], turn: dict[str, Any] | None = None) -> bool:
     data = turn if isinstance(turn, dict) else _turn_context_for_output(output)
     return str((data or {}).get('task_type') or '').strip() == 'observed_group_chat'
@@ -287,48 +400,54 @@ def _inferred_terminal_run_id(active_run_ids: list[str], output_run_id: str, tur
     return turn_run_id if turn_run_id and turn_run_id in active_run_ids else ''
 
 
+def _inferred_interim_run_id(active_run_ids: list[str], output_run_id: str, turn_context: dict[str, Any] | None) -> str:
+    if output_run_id:
+        return output_run_id if not active_run_ids or output_run_id in active_run_ids else ''
+    turn_run_id = str((turn_context or {}).get('run_id') or '').strip()
+    if turn_run_id:
+        return turn_run_id if not active_run_ids or turn_run_id in active_run_ids else ''
+    return active_run_ids[0] if len(active_run_ids) == 1 else ''
+
+
+def _turn_requires_final_reply_only(turn_context: dict[str, Any] | None) -> bool:
+    task_type = str((turn_context or {}).get('task_type') or '').strip()
+    if task_type in INTERIM_OUTPUT_SUPPRESSED_TYPES:
+        return True
+    delivery = (turn_context or {}).get('reply_delivery') if isinstance((turn_context or {}).get('reply_delivery'), dict) else {}
+    return bool(delivery.get('final_reply_only'))
+
+
+def _visible_terminal_run_ids_in_output_batch(outputs: list[Any], active_run_ids: list[str], session_id: str) -> set[str]:
+    terminal: set[str] = set()
+    for output in outputs:
+        if not isinstance(output, dict):
+            continue
+        output_type = str(output.get('output_type') or '').strip()
+        if output_type in {'assistant_interim', 'tool_activity'}:
+            continue
+        raw_text = str(output.get('text') or output.get('reply') or '').strip()
+        if not raw_text or not _looks_like_qqma_json_final(raw_text):
+            continue
+        text, _metadata = _normalized_output(output)
+        if not text:
+            continue
+        output_run_id = str(output.get('run_id') or '').strip()
+        turn_context = _turn_context_for_output(output, session_id)
+        run_id = _inferred_terminal_run_id(active_run_ids, output_run_id, turn_context)
+        if run_id:
+            terminal.add(run_id)
+    return terminal
+
+
 def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> list[str]:
-    if _is_observed_non_at_output(output, turn):
+    raw = output.get('text') or output.get('reply') or ''
+    reply_text = str(normalize_model_reply_with_metadata(raw).get('reply') or '').strip()
+    if has_qq_at(reply_text):
         return []
-    delivery = (turn or {}).get('reply_delivery') if isinstance((turn or {}).get('reply_delivery'), dict) else {}
-    if bool(delivery.get('quote_from_metadata_user_id')) or str((turn or {}).get('task_type') or '').strip() == 'group_proactive_topic':
-        return []
-    metadata_uid = str((metadata or {}).get('user_id') or '').strip()
-    if metadata_uid:
-        return [metadata_uid]
-    out: list[str] = []
-    for uid in delivery.get('mention_user_ids') if isinstance(delivery.get('mention_user_ids'), list) else []:
-        value = str(uid or '').strip()
-        if value and value not in out:
-            out.append(value)
-    if out:
-        return out
-    uid = _speaker_user_id(output, route, metadata, turn)
-    return [uid] if uid else []
-
-
-def _latest_user_message_id(group_id: str, user_id: str) -> str:
-    gid = str(group_id or '').strip()
-    uid = str(user_id or '').strip()
-    if not gid or not uid:
-        return ''
-    try:
-        recent = get_group_recent_context(gid, limit=120)
-    except Exception as exc:
-        audit('qqma_mirror_quote_lookup_failed', group_id=safe_group_id(gid), user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
-        return ''
-    entries = recent.get('entries') if isinstance(recent.get('entries'), list) else []
-    for item in reversed(entries):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('role') or '').strip() != 'user':
-            continue
-        if str(item.get('user_id') or '').strip() != uid:
-            continue
-        mid = str(item.get('message_id') or item.get('inbound_message_id') or '').strip()
-        if mid.isdigit():
-            return mid
-    return ''
+    uid = str((metadata or {}).get('user_id') or '').strip()
+    if re.fullmatch(r'[1-9]\d{4,19}', uid):
+        return [uid]
+    return []
 
 
 def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
@@ -390,7 +509,18 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         'session_key': session_id,
         'after_timestamp_ms': after_ts,
         'limit': 20,
+        'active_run_ids': active_run_ids,
+        'active_run_contexts': _active_run_contexts(active_run_ids),
     }
+    _audit_recharge_session_event(
+        'qqma_recharge_session_outputs_poll_started',
+        route,
+        after_timestamp_ms=after_ts,
+        route_is_pending=route_is_pending,
+        worker_url=worker_url,
+        dry_run=bool(dry_run),
+    )
+    outputs_http_started_at = time.time()
     try:
         payload = _post_json(
             f"{worker_url.rstrip('/')}/session-outputs",
@@ -398,10 +528,32 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             timeout_seconds=20,
         )
         outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
+        _audit_recharge_session_event(
+            'qqma_recharge_session_outputs_polled',
+            route,
+            after_timestamp_ms=after_ts,
+            outputs_count=len(outputs),
+            outputs_http_started_at=outputs_http_started_at,
+            outputs_http_elapsed_ms=round((time.time() - outputs_http_started_at) * 1000.0, 1),
+            first_output_id=str((outputs[0] or {}).get('id') or '').strip() if outputs else '',
+            first_output_ts=int((outputs[0] or {}).get('timestamp_ms') or 0) if outputs else 0,
+            last_output_id=str((outputs[-1] or {}).get('id') or '').strip() if outputs else '',
+            last_output_ts=int((outputs[-1] or {}).get('timestamp_ms') or 0) if outputs else 0,
+        )
     except Exception as exc:
+        _audit_recharge_session_event(
+            'qqma_recharge_session_outputs_poll_failed',
+            route,
+            after_timestamp_ms=after_ts,
+            outputs_http_started_at=outputs_http_started_at,
+            outputs_http_elapsed_ms=round((time.time() - outputs_http_started_at) * 1000.0, 1),
+            error_type=exc.__class__.__name__,
+            error_message=str(exc)[:240],
+        )
         audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return 0
     terminal_run_ids: set[str] = set()
+    visible_terminal_run_ids_in_batch = _visible_terminal_run_ids_in_output_batch(outputs, active_run_ids, session_id)
     for output in outputs:
         if not isinstance(output, dict):
             continue
@@ -412,6 +564,16 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         output_type = str(output.get('output_type') or '').strip()
         output_run_id = str(output.get('run_id') or '').strip()
         if output_type == 'tool_activity':
+            _audit_recharge_session_event(
+                'qqma_recharge_session_output_observed',
+                route,
+                output_id=output_id,
+                output_type=output_type,
+                output_run_id=output_run_id,
+                timestamp_ms=ts,
+                route_is_pending=route_is_pending,
+                text_preview=preview_text(str(output.get('text') or output.get('reply') or ''), 120),
+            )
             terminal_run_id = output_run_id if output_run_id in active_run_ids else ''
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=0)
             mark_route_typing_activity(route_key)
@@ -425,14 +587,85 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         turn_context = _turn_context_for_output(output, session_id)
         if not turn_context and session_id:
             turn_context = latest_turn_for_session_before(session_id, 0)
+        task_type = str((turn_context or {}).get('task_type') or '').strip()
+        raw_text = str(output.get('text') or output.get('reply') or '').strip()
+        recharge_action_output = task_type == 'qqma_recharge_dispatch' and _is_recharge_action_output(raw_text)
+        output_is_interim = False if recharge_action_output else _is_visible_interim_output(
+            output_type,
+            route_is_pending=route_is_pending,
+            active_run_ids=active_run_ids,
+            output_run_id=output_run_id,
+            raw_text=raw_text,
+        )
         # Main path: prefer upstream run_id. Some OpenClaw final assistant
         # outputs currently arrive without run_id, so fall back to the turn
         # correlation recorded at submit time. This fallback is used only below
         # for terminal outputs that are actually handled/suppressed, not for
         # tool activity or arbitrary interim text.
-        terminal_run_id = _inferred_terminal_run_id(active_run_ids, output_run_id, turn_context)
-        task_type = str((turn_context or {}).get('task_type') or '').strip()
-        raw_text = str(output.get('text') or output.get('reply') or '').strip()
+        terminal_run_id = '' if output_is_interim else _inferred_terminal_run_id(active_run_ids, output_run_id, turn_context)
+        interim_run_id = _inferred_interim_run_id(active_run_ids, output_run_id, turn_context) if output_is_interim else ''
+        _audit_recharge_session_event(
+            'qqma_recharge_session_output_observed',
+            route,
+            turn_context=turn_context,
+            output_id=output_id,
+            output_type=output_type,
+            output_run_id=output_run_id,
+            timestamp_ms=ts,
+            route_is_pending=route_is_pending,
+            output_is_interim=bool(output_is_interim),
+            interim_run_id=interim_run_id,
+            terminal_run_id=terminal_run_id,
+            text_preview=preview_text(raw_text, 120),
+        )
+        if task_type == 'qqma_recharge_dispatch' and (recharge_action_output or not output_is_interim):
+            action_ret = handle_recharge_action_output(raw_text, route=route, turn_context=turn_context)
+            if bool(action_ret.get('handled', False)):
+                update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+                if terminal_run_id:
+                    terminal_run_ids.add(terminal_run_id)
+                    complete_route_runs(route_key, [terminal_run_id])
+                extend_route_observe_window(route_key)
+                delivered += 1
+                _audit_recharge_session_event(
+                    'qqma_recharge_action_wrapper_handled',
+                    route,
+                    turn_context=turn_context,
+                    output_id=output_id,
+                    output_run_id=output_run_id,
+                    timestamp_ms=ts,
+                    submitted_followup=bool(action_ret.get('submitted_followup', False)),
+                    terminal=bool(action_ret.get('terminal', False)),
+                    action=str(action_ret.get('action') or ''),
+                    reason=str(action_ret.get('reason') or ''),
+                )
+                continue
+        if output_is_interim and _turn_requires_final_reply_only(turn_context):
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            audit(
+                'qqma_mirror_interim_output_suppressed',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                timestamp_ms=ts,
+                run_id=interim_run_id,
+                task_type=task_type,
+                final_reply_only=bool(((turn_context or {}).get('reply_delivery') if isinstance((turn_context or {}).get('reply_delivery'), dict) else {}).get('final_reply_only')),
+                reply_preview=preview_text(raw_text, 120),
+            )
+            continue
+        if output_is_interim and interim_run_id and interim_run_id in visible_terminal_run_ids_in_batch:
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            audit(
+                'qqma_mirror_stale_interim_suppressed_terminal_in_batch',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                timestamp_ms=ts,
+                run_id=interim_run_id,
+                reply_preview=preview_text(raw_text, 120),
+            )
+            continue
         if task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
             if terminal_run_id:
@@ -440,7 +673,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 complete_route_runs(route_key, [terminal_run_id])
             audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='turn_task_type', reply_preview=preview_text(raw_text, 120))
             continue
-        text, metadata = _normalized_output(output)
+        text, metadata = _plain_interim_output(output) if output_is_interim else _normalized_output(output)
         if _looks_like_join_request_review_machine_output(text):
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
             if terminal_run_id:
@@ -451,6 +684,18 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         if not text:
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context) or str(route.get('user_id') or '').strip()
             metadata_ret = _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
+            moderation_results = []
+            if scene == 'group' and not output_is_interim:
+                group_id = str(route.get('group_id') or '').strip()
+                moderation_results = apply_qqma_moderation_actions(
+                    metadata.get('moderation_actions'),
+                    group_id=group_id,
+                    source_user_id=speaker_user_id,
+                    source_message_id=str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
+                    dry_run=dry_run,
+                )
+                if moderation_results:
+                    audit('qqma_mirror_silence_moderation_actions_applied', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), results=moderation_results[:3])
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
             if terminal_run_id:
                 terminal_run_ids.add(terminal_run_id)
@@ -463,8 +708,20 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 output_id=output_id,
                 timestamp_ms=ts,
                 run_id=terminal_run_id,
-                metadata_applied=bool(metadata_ret.get('affinity', {}).get('updated') or metadata_ret.get('impression', {}).get('updated')),
+                metadata_applied=bool(metadata_ret.get('affinity', {}).get('updated') or metadata_ret.get('impression', {}).get('updated') or moderation_results),
                 impression_reason=str(metadata_ret.get('impression', {}).get('reason') or ''),
+            )
+            continue
+        if output_is_interim and not claim_route_interim_delivery(route_key, interim_run_id, output_id, max_count=2):
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            audit(
+                'qqma_mirror_interim_limit_suppressed',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                timestamp_ms=ts,
+                run_id=interim_run_id,
+                reply_preview=preview_text(text, 120),
             )
             continue
         if dry_run:
@@ -472,7 +729,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
             poke_decision = _proactive_poke_decision(text, metadata, turn_context)
-            if bool(poke_decision.get('requested')):
+            if not output_is_interim and bool(poke_decision.get('requested')):
                 poke_user_id = str(poke_decision.get('user_id') or '').strip()
                 if poke_user_id:
                     sent = _send_group_poke(group_id, poke_user_id, route_key=route_key, session_id=session_id, output_id=output_id, dry_run=dry_run)
@@ -503,7 +760,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     dry_run=bool(dry_run),
                 )
                 continue
-            text = _append_billing_note(text, turn_context, metadata)
+            if not output_is_interim:
+                text = _append_billing_note(text, turn_context, metadata)
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context)
             mention_ids = _mention_user_ids(output, route, metadata, turn_context)
             delivery_signature = _group_media_delivery_signature(group_id, output_id, text)
@@ -516,26 +774,37 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 delivered += 1
                 audit('qqma_group_media_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
                 continue
-            item_change_ret = cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+            item_change_ret = {'changes': []} if output_is_interim else cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
             if item_change_ret.get('changes'):
                 audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
                 if not bool(item_change_ret.get('applied')):
                     text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
-            _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
+            if not output_is_interim:
+                _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
+                moderation_results = apply_qqma_moderation_actions(
+                    metadata.get('moderation_actions'),
+                    group_id=group_id,
+                    source_user_id=speaker_user_id,
+                    source_message_id=str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
+                    dry_run=dry_run,
+                )
+                if moderation_results:
+                    audit('qqma_mirror_moderation_actions_applied', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), results=moderation_results[:3])
             observed_non_at = _is_observed_non_at_output(output, turn_context)
             delivery = (turn_context or {}).get('reply_delivery') if isinstance((turn_context or {}).get('reply_delivery'), dict) else {}
             proactive_group_topic = str((turn_context or {}).get('task_type') or '').strip() == 'group_proactive_topic'
-            quote_from_metadata_user_id = (bool(delivery.get('quote_from_metadata_user_id')) or proactive_group_topic) and bool(str(metadata.get('user_id') or '').strip())
+            metadata_message_id = str(metadata.get('message_id') or '').strip()
+            quote_from_metadata_message_id = bool(metadata_message_id) and not output_is_interim
             quote_message_id = ''
             if observed_non_at:
                 quote_message_id = str(delivery.get('quote_message_id') or (turn_context or {}).get('inbound_message_id') or '').strip()
-            elif quote_from_metadata_user_id:
-                quote_message_id = _latest_user_message_id(group_id, str(metadata.get('user_id') or '').strip())
-            quote_no_at = observed_non_at or quote_from_metadata_user_id
+            elif quote_from_metadata_message_id:
+                quote_message_id = metadata_message_id
+            quote_no_at = observed_non_at or quote_from_metadata_message_id
             if quote_no_at:
                 mention_ids = []
-            mention_source = 'observed_non_at_no_mention' if observed_non_at else ('metadata_user_id_quote_no_at' if quote_from_metadata_user_id else ('qqma_json_user_id' if str(metadata.get('user_id') or '').strip() else 'turn_speaker_user_id'))
+            mention_source = 'observed_non_at_no_mention' if observed_non_at else ('metadata_message_id_quote_no_at' if quote_from_metadata_message_id else 'reply_text_at_digits_only')
             audit('qqma_mirror_reply_mentions_resolved', route_key=route_key, session_id=session_id, output_id=output_id, speaker_user_id=safe_user_id(speaker_user_id), mention_user_ids=[safe_user_id(x) for x in mention_ids[:8]], mention_sender=bool(mention_ids), source=mention_source, quote_message_id=quote_message_id)
             sent = send_group_reply(
                 group_id,
@@ -567,7 +836,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 release_route_delivery_signature(route_key, delivery_signature)
         else:
             user_id = str(route.get('user_id') or '').strip()
-            text = _append_billing_note(text, turn_context, metadata)
+            if not output_is_interim:
+                text = _append_billing_note(text, turn_context, metadata)
             delivery_signature = _private_delivery_signature(user_id, text)
             if delivery_signature and not claim_route_delivery_signature(route_key, delivery_signature, ttl_ms=3_600_000):
                 update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
@@ -578,13 +848,14 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 delivered += 1
                 audit('qqma_private_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
                 continue
-            item_change_ret = cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+            item_change_ret = {'changes': []} if output_is_interim else cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
             if item_change_ret.get('changes'):
                 audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
                 if not bool(item_change_ret.get('applied')):
                     text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
-            _apply_output_profile_metadata(metadata, route, output, user_id)
+            if not output_is_interim:
+                _apply_output_profile_metadata(metadata, route, output, user_id)
             sent = send_private_reply(
                 user_id,
                 text,
@@ -665,7 +936,6 @@ def cleanup_polling_audit_logs(*, retention_seconds: int = POLLING_AUDIT_RETENTI
 
 
 def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
-    notified = 0
     for route in expire_pending_routes_without_final():
         route_key = str(route.get('route_key') or '').strip()
         scene = str(route.get('scene') or '').strip()
@@ -681,29 +951,7 @@ def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
             active_run_ids=run_ids[:8],
             dry_run=bool(dry_run),
         )
-        if scene != 'private' or not user_id:
-            continue
-        if dry_run:
-            notified += 1
-            continue
-        sent = send_private_reply(
-            user_id,
-            'QQMA 这次没有产出可发送回复，已停止等待；我会继续接收下一条。',
-            source='qqma_session_mirror_timeout',
-            context={'session_id': session_id, 'route_key': route_key, 'expired_run_ids': run_ids},
-            dedupe_ttl_seconds=300,
-        )
-        audit(
-            'qqma_mirror_pending_run_expiry_notice_sent',
-            route_key=route_key,
-            user_id=safe_user_id(user_id),
-            session_id=session_id,
-            active_run_ids=run_ids[:8],
-            send_success=bool(sent.get('success', False)),
-            delivery_status=str(sent.get('delivery_status') or ''),
-        )
-        notified += 1 if bool(sent.get('success', False)) or _delivery_status_unknown(sent) else 0
-    return notified
+    return 0
 
 
 def scan_once(*, worker_url: str, dry_run: bool = False, max_workers: int | None = None, routes: list[dict[str, Any]] | None = None) -> int:
@@ -727,11 +975,13 @@ def scan_once(*, worker_url: str, dry_run: bool = False, max_workers: int | None
 
 def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: int = 1) -> None:
     poll_interval_seconds = max(0.5, float(interval_seconds or 0.5))
+    fast_poll_seconds = min(poll_interval_seconds, ACTIVE_ROUTE_FAST_POLL_SECONDS)
     mirror_workers = max(1, int(max_workers or 1))
-    audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=poll_interval_seconds, dry_run=bool(dry_run), polling_mode='active_route_windows_60m', max_workers=mirror_workers)
+    audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=poll_interval_seconds, fast_poll_seconds=fast_poll_seconds, dry_run=bool(dry_run), polling_mode='active_route_windows_60m', max_workers=mirror_workers)
     next_cleanup_ms = 0
     while not STOP.is_set():
         try:
+            POLL_WAKE.clear()
             now_ms = int(time.time() * 1000)
             if now_ms >= next_cleanup_ms:
                 cleanup_polling_audit_logs()
@@ -739,7 +989,8 @@ def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: 
             scan_once(worker_url=worker_url, dry_run=dry_run, max_workers=mirror_workers)
         except Exception as exc:
             audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        STOP.wait(poll_interval_seconds)
+        wait_seconds = fast_poll_seconds if active_routes() else poll_interval_seconds
+        POLL_WAKE.wait(wait_seconds)
     audit('qqma_mirror_listener_stopped')
 
 
@@ -751,6 +1002,26 @@ def start_listener(*, worker_url: str, interval_seconds: float = 2.0, dry_run: b
     POLL_WAKE.clear()
     THREAD = threading.Thread(target=_loop, args=(worker_url, interval_seconds, dry_run, max_workers), name='qqma-session-mirror', daemon=True)
     THREAD.start()
+    audit('qqma_mirror_listener_thread_started', worker_url=worker_url, interval_seconds=float(interval_seconds or 0), dry_run=bool(dry_run), max_workers=int(max_workers or 1))
+
+
+def listener_status() -> dict[str, Any]:
+    alive = bool(THREAD and THREAD.is_alive())
+    return {
+        'alive': alive,
+        'stop_set': bool(STOP.is_set()),
+        'thread_name': THREAD.name if THREAD else '',
+    }
+
+
+def ensure_listener(*, worker_url: str, interval_seconds: float = 2.0, dry_run: bool = False, max_workers: int = 1) -> dict[str, Any]:
+    before = listener_status()
+    if not before['alive']:
+        start_listener(worker_url=worker_url, interval_seconds=interval_seconds, dry_run=dry_run, max_workers=max_workers)
+    after = listener_status()
+    if not before['alive'] and after['alive']:
+        audit('qqma_mirror_listener_recovered', worker_url=worker_url, interval_seconds=float(interval_seconds or 0), dry_run=bool(dry_run), max_workers=int(max_workers or 1))
+    return {'before': before, 'after': after, 'recovered': bool((not before['alive']) and after['alive'])}
 
 
 def stop_listener() -> None:

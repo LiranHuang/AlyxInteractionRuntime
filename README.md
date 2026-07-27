@@ -115,16 +115,18 @@ journalctl --user -u qqagent.service -n 200 --no-pager
 
 当前按下面这条链路固定：
 
-1. QQ 群内分团截图先由 `QQAgent weekly_report` 入库
-2. `QQAgent weekly_report` 只保留 `progress` 作为结构化结果，不再把 `top_member` 写入正式周报结果
-3. 生成周报时先拼接 `weekly_report_collage.jpg`
-4. 再把长图附件交给 `QQMA` 直接看图总结
-5. 最终通过 `QQAgent -> NapCat` 以 `mixed(text + image)` 形式发回 QQ 群
+1. QQ 群内分团截图先由 `QQAgent weekly_report` 入库，QQAgent 负责收图、下载、截图校验、进度/贡献榜结构化。
+2. QQAgent 收到每周汇报请求后，唤起 `QQManagerAgent` 专用周报 session。
+3. QQMA 使用工具读取上周群记忆、用户画像、热点话题、高能发言、周报结构事实，并生成 Alyx 点评。
+4. QQMA 只返回严格 JSON，契约见 `qq_agent_service/assets/weekly_report_plugin/weekly_report_content_schema.json`，不直接生成最终实时长图。
+5. QQAgent 调用周报组装程序，读取 `qq_agent_service/assets/weekly_report_plugin` 中的视觉资产，按 QQMA JSON 的内容数量动态计算版式、板块高度、卡片数量、条状图长度和整图高度。
+6. 每期周报必须生成一张全新的 Alyx 插图作为当期视觉资产；贴纸、气泡、标题牌、分隔条等可从插件库复用。
+7. QQAgent 将组装好的最终周报长图发送到主群。
 
 也就是说：
-- `QQA / weekly_report` 负责收图、进度识别、长图生成、回群发送
-- `QQMA` 负责对长图做视觉总结
-- 群内长图回发链路已验证可用
+- `QQA / weekly_report` 负责收图、进度识别、动态版式组装、回群发送
+- `QQMA` 负责工具收集、热点/画像/高能发言提炼、Alyx 点评 JSON
+- `image2` 负责视觉资产库和每期全新 Alyx 插图，不负责实时文字/数字/图表的最终准确渲染
 
 ## 当前指令补充
 

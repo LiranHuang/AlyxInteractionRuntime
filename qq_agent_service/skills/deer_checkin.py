@@ -53,8 +53,8 @@ MAX_HELP_CHECKIN_PER_DAY = 5
 LEADERBOARD_LIMIT = 10
 MAX_CANCEL_PER_DAY = 1
 MERIT_BASE_REWARD = 1
-MERIT_STREAK_BONUS_7 = 7
-MAKEUP_MERIT_COST = 5
+MERIT_MONTHLY_FULL_ATTENDANCE_REWARD = 5
+MAKEUP_MERIT_COST = 10
 ALYX_SIGNED_TIPS = [
     '今天也有好好鹿呢，哼。',
     '明天也要加油鹿哦，臭杂鱼。',
@@ -187,6 +187,14 @@ def _merge_user_state(dst: dict[str, Any], src: dict[str, Any]) -> None:
         stamp = str(value or '').strip() or _iso()
         old_stamp = str(merit_granted.get(date_key) or '')
         merit_granted[date_key] = max(old_stamp, stamp) if old_stamp else stamp
+    full_attendance = dst.setdefault('monthly_full_attendance_granted', {})
+    for key, value in (src.get('monthly_full_attendance_granted') or {}).items():
+        month_key = str(key or '').strip()
+        if not month_key:
+            continue
+        stamp = str(value or '').strip() or _iso()
+        old_stamp = str(full_attendance.get(month_key) or '')
+        full_attendance[month_key] = max(old_stamp, stamp) if old_stamp else stamp
     _recount_user(dst)
 
 
@@ -202,6 +210,7 @@ def _normalize_user_row(user_id: str, name: str = '') -> dict[str, Any]:
         'help_given': {},
         'cancel_used': {},
         'merit_granted': {},
+        'monthly_full_attendance_granted': {},
     }
 
 
@@ -254,6 +263,7 @@ def _user(data: dict[str, Any], user_id: str, name: str = '') -> dict[str, Any]:
     user.setdefault('help_given', {})
     user.setdefault('cancel_used', {})
     user.setdefault('merit_granted', {})
+    user.setdefault('monthly_full_attendance_granted', {})
     return user
 
 
@@ -318,18 +328,30 @@ def _daily_checkin_order(data: dict[str, Any], month_key: str, day_key: str) -> 
     return order
 
 
-def _merit_reward_for_streak(streak: int) -> tuple[int, int]:
-    bonus = MERIT_STREAK_BONUS_7 if streak > 0 and streak % 7 == 0 else 0
-    return MERIT_BASE_REWARD + bonus, bonus
+def _month_day_count(month_key: str) -> int:
+    try:
+        year, month = [int(x) for x in str(month_key or '').split('-', 1)]
+        return calendar.monthrange(year, month)[1]
+    except Exception:
+        return 0
 
 
-def _grant_deer_merit(user_id: str, streak: int) -> tuple[int, int, int | None]:
-    amount, bonus = _merit_reward_for_streak(streak)
+def _has_month_full_attendance(user: dict[str, Any], month_key: str) -> bool:
+    total_days = _month_day_count(month_key)
+    if total_days <= 0:
+        return False
+    days = _signed_days(user, month_key)
+    return all(days.get(day, 0) > 0 for day in range(1, total_days + 1))
+
+
+def _grant_deer_merit(user_id: str, streak: int, *, monthly_full_attendance: bool = False) -> tuple[int, int, int | None]:
+    monthly_bonus = MERIT_MONTHLY_FULL_ATTENDANCE_REWARD if monthly_full_attendance else 0
+    amount = MERIT_BASE_REWARD + monthly_bonus
     reason = f'鹿管每日签到：连续 {streak} 天'
-    if bonus:
-        reason += f'，含连续签到额外奖励 {bonus} 功勋'
+    if monthly_bonus:
+        reason += f'；每月全勤额外 +{monthly_bonus}'
     wallet, _tx = fund_grant_user(user_id, amount, reason, user_id, tx_type='checkin')
-    return amount, bonus, int(wallet.get('available', 0) or 0)
+    return MERIT_BASE_REWARD, monthly_bonus, int(wallet.get('available', 0) or 0)
 
 
 def _asset_has_deer_merit_grant(user_id: str, date_key: str) -> bool:
@@ -357,15 +379,43 @@ def _asset_has_deer_merit_grant(user_id: str, date_key: str) -> bool:
     return False
 
 
-def _mark_deer_merit_granted(user_id: str, name: str, date_key: str) -> None:
+def _asset_has_deer_monthly_full_attendance_grant(user_id: str, month_key: str) -> bool:
+    uid = str(user_id or '').strip()
+    month = str(month_key or '').strip()
+    if not uid or not month:
+        return False
+    try:
+        with asset_service.AssetLock():
+            data = asset_service.load_unlocked()
+            txs = data.get('transactions') if isinstance(data.get('transactions'), list) else []
+            for row in txs:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get('user_id') or '') != uid:
+                    continue
+                if str(row.get('type') or '') != 'checkin':
+                    continue
+                if not str(row.get('created_at') or '').startswith(month):
+                    continue
+                if '每月全勤' in str(row.get('reason') or ''):
+                    return True
+    except Exception as exc:
+        audit('deer_monthly_full_attendance_existing_check_failed', target_id=safe_user_id(uid), month_key=month, reason=type(exc).__name__)
+    return False
+
+
+def _mark_deer_merit_granted(user_id: str, name: str, date_key: str, *, monthly_full_attendance_key: str = '') -> None:
     uid = str(user_id or '').strip()
     day = str(date_key or '').strip()
     if not uid or not day:
         return
+    month = str(monthly_full_attendance_key or '').strip()
     with _StateLock():
         data = _load_unlocked()
         user = _user(data, uid, name)
         user.setdefault('merit_granted', {})[day] = _iso()
+        if month:
+            user.setdefault('monthly_full_attendance_granted', {})[month] = _iso()
         _save_unlocked(data)
 
 
@@ -795,12 +845,27 @@ def _mention(user_id: str, fallback: str = '') -> str:
     return f'@{uid}' if uid else (str(fallback or '').strip() or '你')
 
 
-def _build_duplicate_deer_niuniu_text(group_id: str, target_id: str, name: str) -> str:
+def _build_duplicate_deer_niuniu_text(
+    group_id: str,
+    target_id: str,
+    name: str,
+    *,
+    actor_id: str = '',
+    actor_name: str = '',
+    target_prefix: str = '',
+) -> str:
     if str(group_id or '').strip() != GLOBAL_PRIVATE_SCOPE_ID and not is_feature_enabled(group_id, 'niuniu_duel'):
         return ''
     try:
         from qq_agent_service.skills.niuniu_duel import build_deer_checkin_niuniu_text
-        text = build_deer_checkin_niuniu_text(group_id, target_id, name)
+        text = build_deer_checkin_niuniu_text(
+            group_id,
+            target_id,
+            name,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            subject_prefix=target_prefix,
+        )
         audit('deer_duplicate_niuniu_exercise_success', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id))
         return text
     except Exception as exc:
@@ -852,21 +917,55 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
             checkin_order = _daily_checkin_order(data, month_key, day_key)
             merit_date_key = today_date.isoformat()
             merit_already_granted = bool(target.setdefault('merit_granted', {}).get(merit_date_key))
+            monthly_full_attendance_already_granted = bool(
+                target.setdefault('monthly_full_attendance_granted', {}).get(month_key)
+            )
+            monthly_full_attendance_due = (
+                _has_month_full_attendance(target, month_key)
+                and not monthly_full_attendance_already_granted
+            )
             _save_unlocked(data)
     if duplicate_prefix:
-        niuniu_text = _build_duplicate_deer_niuniu_text(group_id, target_id, niuniu_name)
+        target_prefix = _mention(target_id, target_name) if is_help else ''
+        niuniu_text = _build_duplicate_deer_niuniu_text(
+            group_id,
+            target_id,
+            niuniu_name,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            target_prefix=target_prefix,
+        )
         if niuniu_text:
             return niuniu_text
         return duplicate_prefix
     audit('deer_checkin_success', group_id=safe_group_id(group_id), actor_id=safe_user_id(actor_id), target_id=safe_user_id(target_id), is_help=bool(is_help))
+    monthly_full_attendance_asset_granted = _asset_has_deer_monthly_full_attendance_grant(target_id, month_key) if monthly_full_attendance_due else False
+    monthly_full_attendance_pending = monthly_full_attendance_due and not monthly_full_attendance_asset_granted
     if merit_already_granted or _asset_has_deer_merit_grant(target_id, merit_date_key):
-        _mark_deer_merit_granted(target_id, target_name, merit_date_key)
+        _mark_deer_merit_granted(
+            target_id,
+            target_name,
+            merit_date_key,
+            monthly_full_attendance_key=month_key if monthly_full_attendance_asset_granted else '',
+        )
         merit_text = '今日鹿管功勋已发放过，本次不重复发放。'
     else:
         try:
-            merit_amount, merit_bonus, merit_available = _grant_deer_merit(target_id, streak)
-            _mark_deer_merit_granted(target_id, target_name, merit_date_key)
-            merit_text = f'功勋 +{merit_amount}' + (f'（含连签奖励 +{merit_bonus}）' if merit_bonus else '') + f'，当前可用 {merit_available}。'
+            merit_amount, monthly_bonus, merit_available = _grant_deer_merit(
+                target_id,
+                streak,
+                monthly_full_attendance=monthly_full_attendance_pending,
+            )
+            _mark_deer_merit_granted(
+                target_id,
+                target_name,
+                merit_date_key,
+                monthly_full_attendance_key=month_key if monthly_full_attendance_pending else '',
+            )
+            merit_text = f'功勋 +{merit_amount}'
+            if monthly_bonus:
+                merit_text += f'，每月全勤 +{monthly_bonus}'
+            merit_text += f'，当前可用 {merit_available}。'
         except (MeritError, EconomyError) as exc:
             audit('deer_merit_grant_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
             merit_text = '功勋发放暂时失败，已记录待查。'
@@ -1075,7 +1174,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         target_gate = _require_wotb_binding(group_id, target['user_id'], context=ctx, content=text, target_label='对方')
         if target_gate:
             return target_gate
-        return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, target['user_id'], target.get('name') or target['user_id'], is_help=True)}
+        return {
+            'handled': True,
+            'reply': _sign(group_id, user_id, actor_name, target['user_id'], target.get('name') or target['user_id'], is_help=True),
+            'reply_delivery': {'suppress_quote': True},
+        }
     if kind == 'sign':
         gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
         if gate:

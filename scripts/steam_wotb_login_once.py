@@ -23,8 +23,6 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from steam_wotb_window_placement import ensure_window_on_target_monitor
-
 
 DEFAULT_WM_CHAR_DELAY_SECONDS = 0.015
 DEFAULT_KEY_DELAY_SECONDS = 0.002
@@ -103,7 +101,6 @@ def focus_window(title_keyword: str):
         raise RuntimeError(f"window not found: {title_keyword}")
     hwnd = matches[0]
     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    ensure_window_on_target_monitor(hwnd)
     win32gui.BringWindowToTop(hwnd)
     win32gui.SetWindowPos(
         hwnd,
@@ -1296,7 +1293,7 @@ def has_top_right_green_shop_cart(image) -> bool:
     return green_pixels > 1500
 
 
-def has_top_left_close_x(image) -> bool:
+def _top_left_bright_points(image) -> tuple[object, set[tuple[int, int]]]:
     crop = image.convert("RGB").crop((0, 0, min(image.size[0], 220), min(image.size[1], 220)))
     pixels = crop.load()
     bright: set[tuple[int, int]] = set()
@@ -1305,20 +1302,79 @@ def has_top_left_close_x(image) -> bool:
             red, green, blue = pixels[x, y]
             if red >= 210 and green >= 210 and blue >= 210 and max(red, green, blue) - min(red, green, blue) <= 35:
                 bright.add((x, y))
+    return crop, bright
+
+
+def _top_left_close_x_detected(crop, bright: set[tuple[int, int]]) -> bool:
     if len(bright) < 25:
         return False
     for center_x in range(45, min(145, crop.width - 15)):
         for center_y in range(55, min(155, crop.height - 15)):
             diag_a = 0
             diag_b = 0
+            diag_a_left = 0
+            diag_a_right = 0
+            diag_b_left = 0
+            diag_b_right = 0
             for offset in range(-18, 19):
                 if (center_x + offset, center_y + offset) in bright:
                     diag_a += 1
+                    if offset < 0:
+                        diag_a_left += 1
+                    elif offset > 0:
+                        diag_a_right += 1
                 if (center_x + offset, center_y - offset) in bright:
                     diag_b += 1
-            if diag_a >= 10 and diag_b >= 10:
+                    if offset < 0:
+                        diag_b_left += 1
+                    elif offset > 0:
+                        diag_b_right += 1
+            if (
+                diag_a >= 10
+                and diag_b >= 10
+                and min(diag_a_left, diag_a_right, diag_b_left, diag_b_right) >= 4
+            ):
                 return True
     return False
+
+
+def _top_left_back_arrow_detected(crop, bright: set[tuple[int, int]]) -> bool:
+    if len(bright) < 20:
+        return False
+    for center_x in range(45, min(125, crop.width - 20)):
+        for center_y in range(45, min(130, crop.height - 20)):
+            shaft = 0
+            diag_up = 0
+            diag_down = 0
+            for offset in range(0, 26):
+                if (center_x + offset, center_y) in bright:
+                    shaft += 1
+                if (center_x - offset, center_y - offset) in bright:
+                    diag_up += 1
+                if (center_x - offset, center_y + offset) in bright:
+                    diag_down += 1
+            if shaft >= 12 and diag_up >= 6 and diag_down >= 6:
+                return True
+    return False
+
+
+def top_left_glyph(image) -> str:
+    crop, bright = _top_left_bright_points(image)
+    close_x = _top_left_close_x_detected(crop, bright)
+    back_arrow = _top_left_back_arrow_detected(crop, bright)
+    if close_x:
+        return "close_x"
+    if back_arrow:
+        return "back_arrow"
+    return "none"
+
+
+def has_top_left_close_x(image) -> bool:
+    return top_left_glyph(image) == "close_x"
+
+
+def has_top_left_back_arrow(image) -> bool:
+    return top_left_glyph(image) == "back_arrow"
 
 
 def looks_like_login_form_shell(image) -> bool:
@@ -1510,6 +1566,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--email-point", help="Agent-confirmed email field point as x,y in window-relative pixels.")
     parser.add_argument("--password-point", help="Agent-confirmed password field point as x,y in window-relative pixels.")
     parser.add_argument("--login-button-point", help="Agent-confirmed login button point as x,y in window-relative pixels.")
+    parser.add_argument(
+        "--force-clear-fields",
+        action="store_true",
+        help="Force the same pre-input clear path even when agent-confirmed points are supplied.",
+    )
     parser.add_argument("--target-server", choices=["asia", "eu", "na"], help="Switch the visible login-page server before entering credentials.")
     parser.add_argument("--timing-output", help="Write a secret-free JSON timing report to this path.")
     parser.add_argument("--trace-dir", help="Write step screenshots for server-switch diagnostics.")
@@ -1670,7 +1731,7 @@ def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple
                 return hwnd, image, controls
             except Exception as detect_exc:
                 last_error = str(detect_exc)
-                if has_top_left_close_x(image) and not looks_like_login_form_shell(image):
+                if top_left_glyph(image) == "close_x" and not looks_like_login_form_shell(image):
                     return hwnd, image, None
             if time.perf_counter() >= deadline:
                 raise RuntimeError(f"login controls not ready within {timeout_seconds:.1f}s: {last_error}")
@@ -1680,7 +1741,7 @@ def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple
             try:
                 if "image" in locals() and has_top_right_green_shop_cart(image):
                     return hwnd, image, None
-                if "image" in locals() and has_top_left_close_x(image) and not looks_like_login_form_shell(image):
+                if "image" in locals() and top_left_glyph(image) == "close_x" and not looks_like_login_form_shell(image):
                     return hwnd, image, None
             except Exception:
                 pass
@@ -1811,7 +1872,7 @@ def main() -> int:
         direct_type=not use_clipboard,
         virtual_key_type=use_virtual_key,
         wm_char_type=use_wm_char,
-        clear_icon=controls.method != "agent_confirmed_points",
+        clear_icon=args.force_clear_fields or controls.method != "agent_confirmed_points",
         wm_char_delay=args.wm_char_delay,
     )
     timing.mark("fill_email", step)
@@ -1832,6 +1893,7 @@ def main() -> int:
         direct_type=not use_clipboard,
         virtual_key_type=use_virtual_key,
         wm_char_type=use_wm_char,
+        clear_icon=args.force_clear_fields,
         wm_char_delay=args.wm_char_delay,
         focus_settle_seconds=DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS,
     )
@@ -1846,6 +1908,15 @@ def main() -> int:
         write_timing_report(
             args.timing_output,
             timing.as_report(controls=controls, input_mode=input_mode, submitted=False, server_match=server_match),
+        )
+        write_agent_review_packet(
+            args.agent_review_output,
+            image=capture_window_image(hwnd),
+            reason="filled_fields_pre_submit_review_requested",
+            timing=timing,
+            controls=controls,
+            input_mode=input_mode,
+            submitted=False,
         )
         print("login fields filled via detected controls")
         return 0

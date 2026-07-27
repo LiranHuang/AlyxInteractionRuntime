@@ -35,6 +35,10 @@ def test_farm_sell_trigger_is_unified_to_sell_command() -> None:
     assert ironblood_farm._sell_request('农场出售 小麦 1') == ('农场出售 小麦', 1, '')
     assert ironblood_farm._sell_request('出售 精品') == ('精品', None, 'quality')
     assert ironblood_farm._sell_request('出售收成 极品') == ('极品', None, 'quality')
+    assert ironblood_farm._sell_request('出售 作物') == ('', None, 'crop')
+    assert ironblood_farm._sell_request('出售 渔获') == ('', None, 'fish')
+    assert ironblood_farm._sell_request('出售 鱼获') == ('', None, 'fish')
+    assert ironblood_farm._sell_request('出售 杂物') == ('', None, 'junk')
 
 
 def test_process_with_quantity_uses_total_materials_and_energy() -> None:
@@ -138,6 +142,33 @@ def test_quality_sell_can_remove_all_items_of_requested_quality() -> None:
     assert user['farm_coins'] > 0
 
 
+def test_spaced_fish_category_sell_removes_fish_items() -> None:
+    original_get = ironblood_farm.warehouse_get
+    original_apply = ironblood_farm.warehouse_apply_changes
+    removed = {}
+    try:
+        ironblood_farm.warehouse_get = lambda _uid: {
+            'items': {
+                'farm:fish:鲫鱼': {'name': '鲫鱼', 'category': '农场仓库', 'count': 2},
+                'farm:junk:螺丝': {'name': '螺丝', 'category': '农场仓库', 'count': 5},
+            }
+        }
+        def fake_apply_changes(_uid, *, removes=None, **_kwargs):
+            removed.update(removes or {})
+            return {}
+        ironblood_farm.warehouse_apply_changes = fake_apply_changes
+        user = {'farm_coins': 0, 'stats': {}, 'dex': {}}
+        reply = ironblood_farm._sell('test-user', user, '出售 鱼获')
+    finally:
+        ironblood_farm.warehouse_get = original_get
+        ironblood_farm.warehouse_apply_changes = original_apply
+    assert '出售成功' in reply
+    assert '鲫鱼×2' in reply
+    assert '螺丝' not in reply
+    assert removed == {'farm:fish:鲫鱼': 2}
+    assert user['farm_coins'] == 14
+
+
 if __name__ == '__main__':
     test_buy_seed_alias_with_quantity()
     test_farm_buy_trigger_is_unified_to_buy_command()
@@ -145,4 +176,6 @@ if __name__ == '__main__':
     test_process_with_quantity_uses_total_materials_and_energy()
     test_scarecrow_uses_high_value_progressive_price()
     test_process_quantity_checks_total_materials_before_changing()
+    test_quality_sell_can_remove_all_items_of_requested_quality()
+    test_spaced_fish_category_sell_removes_fish_items()
     print('OK: farm operation quantities verified')

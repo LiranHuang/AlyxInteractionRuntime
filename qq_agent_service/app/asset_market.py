@@ -12,15 +12,16 @@ NIUNIU_ITEM_PRICES: dict[str, int] = {
     'guard': 2,
     'steal': 3,
     'lock': 3,
-    'reflect': 4,
+    'reflect': 5,
 }
+NIUNIU_ITEM_CAP = 3
 
 NIUNIU_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
     'viagra': ('伟哥',),
     'guard': ('护裆', '护裆卡'),
     'steal': ('偷牛卡',),
     'lock': ('锁长卡', '锁牛卡', '锁长', '锁牛'),
-    'reflect': ('反弹卡',),
+    'reflect': ('反转卡',),
 }
 
 
@@ -106,6 +107,15 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
     qty = max(1, min(99, int(count or 1)))
     if not product:
         raise asset_service.AssetError('unknown purchase item')
+    requested_qty = qty
+    if str(product.get('kind') or '') == 'niuniu':
+        row = asset_service.get_items(user_id, label_fn=item_label, category_fn=item_category)
+        rec = (row.get('items') or {}).get(str(product.get('item_id') or ''))
+        current = int((rec or {}).get('count', 0) or 0) if isinstance(rec, dict) else 0
+        remaining = max(0, NIUNIU_ITEM_CAP - current)
+        if remaining <= 0:
+            raise asset_service.AssetError('niuniu item cap reached')
+        qty = min(qty, remaining)
     price = int(product['price']) * qty
     reason = f"商店购买：{product['store']} {product['name']}×{qty}"
     wallet, tx = fund_receive_user(user_id, price, reason, operator_user_id='asset_market', tx_type='store_purchase')
@@ -118,6 +128,8 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
         label_fn=item_label,
         category_fn=item_category,
     )
+    product['purchased_count'] = qty
+    product['requested_count'] = requested_qty
     return wallet, tx, product
 
 

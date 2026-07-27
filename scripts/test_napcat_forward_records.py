@@ -35,6 +35,20 @@ class FakeClient:
 
     def get_forward_msg(self, forward_id: str):
         self.calls.append(str(forward_id))
+        if str(forward_id) == 'nested-def':
+            return {
+                'ok': True,
+                'status_code': 200,
+                'body': {
+                    'retcode': 0,
+                    'data': {
+                        'messages': [
+                            {'sender': {'nickname': '内层甲'}, 'message': [{'type': 'text', 'data': {'text': '第二层内容'}}]},
+                            {'sender': {'nickname': '内层乙'}, 'message': [{'type': 'image', 'data': {'url': 'nested-image'}}]},
+                        ],
+                    },
+                },
+            }
         return {
             'ok': True,
             'status_code': 200,
@@ -45,6 +59,10 @@ class FakeClient:
                         {'sender': {'nickname': '甲'}, 'message': [{'type': 'text', 'data': {'text': '第一条'}}]},
                         {'sender': {'nickname': '乙'}, 'message': [{'type': 'image', 'data': {'url': 'x'}}]},
                         {'sender': {'nickname': '丙'}, 'message': [{'type': 'at', 'data': {'qq': '123', 'name': '丁'}}, {'type': 'text', 'data': {'text': ' 第二条'}}]},
+                        {'sender': {'nickname': '套娃'}, 'message': [{'type': 'forward', 'data': {'id': 'nested-def', 'content': [
+                            {'sender': {'nickname': '内层甲'}, 'message': [{'type': 'text', 'data': {'text': '第二层内容'}}]},
+                            {'sender': {'nickname': '内层乙'}, 'message': [{'type': 'image', 'data': {'url': 'nested-image'}}]},
+                        ]}}]},
                     ],
                 },
             },
@@ -66,11 +84,11 @@ def main() -> None:
         result = fr.fetch_forward_records_from_segments(segments, limit_per_forward=2)
     assert client.calls == ['forward-abc']
     assert result[0]['ok'] is True
-    assert result[0]['node_count'] == 3
+    assert result[0]['node_count'] == 4
     assert result[0]['truncated'] is True
     assert result[0]['records'] == [
-        {'sender': '甲', 'user_id': '', 'time': '', 'text': '第一条'},
-        {'sender': '乙', 'user_id': '', 'time': '', 'text': '[图片]'},
+        {'sender': '甲', 'user_id': '', 'time': '', 'text': '第一条', 'nested_forward_ids': []},
+        {'sender': '乙', 'user_id': '', 'time': '', 'text': '[图片]', 'nested_forward_ids': []},
     ]
     assert result[0]['image_count'] == 1
     assert fr.image_segments_from_forward_results(result, limit=3) == [{'type': 'image', 'data': {'url': 'x'}}]
@@ -79,6 +97,26 @@ def main() -> None:
     assert '1. 甲: 第一条' in observed_text
     assert '2. 乙: [图片]' in observed_text
     assert '后续记录已截断' in observed_text
+
+    client.calls.clear()
+    with Patch(fr, 'get_napcat_client', lambda: client):
+        nested_result = fr.fetch_forward_records_from_segments(segments, limit_per_forward=10, max_depth=2)
+    assert client.calls == ['forward-abc']
+    nested_record = nested_result[0]['records'][3]
+    assert nested_record['nested_forward_ids'] == ['nested-def']
+    assert nested_record['nested_forward_records'][0]['records'][0]['text'] == '第二层内容'
+    assert {'type': 'image', 'data': {'url': 'nested-image'}} in fr.image_segments_from_forward_results(nested_result, limit=10)
+    nested_text = fr.format_forward_records_for_observed(nested_result)
+    assert '4. 套娃: [合并转发聊天记录卡片:id=nested-def]' in nested_text
+    assert '  【合并转发聊天记录内容】nested-def' in nested_text
+    assert '  1. 内层甲: 第二层内容' in nested_text
+
+    client.calls.clear()
+    with Patch(fr, 'get_napcat_client', lambda: client):
+        shallow_result = fr.fetch_forward_records_from_segments(segments, limit_per_forward=10, max_depth=0)
+    assert client.calls == ['forward-abc']
+    assert shallow_result[0]['records'][3]['nested_forward_ids'] == ['nested-def']
+    assert 'nested_forward_records' not in shallow_result[0]['records'][3]
 
     calls: list[tuple[str, dict]] = []
     svc = object.__new__(NapCatClientService)

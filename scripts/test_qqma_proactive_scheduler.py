@@ -65,9 +65,9 @@ def _recent_one_user_message(group_id: str = '1072756612', *, now: float = 10_00
     }
 
 
-def test_topic_probe_interval_is_5_to_15_minutes_and_recent_window_stays_30_minutes() -> None:
-    assert scheduler.TOPIC_PROBE_MIN_SECONDS == 300
-    assert scheduler.TOPIC_PROBE_MAX_SECONDS == 900
+def test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes() -> None:
+    assert scheduler.TOPIC_PROBE_MIN_SECONDS == 900
+    assert scheduler.TOPIC_PROBE_MAX_SECONDS == 1800
     assert scheduler.TOPIC_RECENT_WINDOW_SECONDS == 1800
 
 
@@ -87,6 +87,7 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         result = scheduler.run_once()
         data = state_path.read_text(encoding='utf-8')
 
@@ -114,6 +115,7 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         result = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
@@ -122,7 +124,8 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     payload = calls[0]['payload']
     assert payload['task_type'] == 'group_proactive_topic'
     assert payload['reply_delivery']['mention_from_metadata_user_id'] is False
-    assert payload['reply_delivery']['quote_from_metadata_user_id'] is True
+    assert payload['reply_delivery']['quote_from_metadata_message_id'] is True
+    assert 'quote_from_metadata_user_id' not in payload['reply_delivery']
     assert payload['reply_delivery']['allow_poke'] is True
     assert sorted(payload['reply_delivery']['poke_user_ids']) == ['1001', '1002']
     assert payload['group_proactive_topic']['action_weights'] == {
@@ -140,11 +143,15 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert 'POKE' in payload['current_user_message']
     assert '一级三选一：话题动作 / POKE / NO_REPLY' in payload['current_user_message']
     assert '若选话题动作，再二选一' in payload['current_user_message']
-    assert '接旧话题时 user_id 必须填对应 QQ user_id' in payload['current_user_message']
-    assert '开新话题 user_id 留空' in payload['current_user_message']
-    assert '对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，必须回复' in payload['current_user_message']
-    assert '不得选择 NO_REPLY 或 POKE' in payload['current_user_message']
-    assert 'sharp-tongue 嘴炮语气' in payload['current_user_message']
+    assert '接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id' in payload['current_user_message']
+    assert '不要默认填最近一条附和/补充消息' in payload['current_user_message']
+    assert '开新话题 user_id 和 message_id 留空' in payload['current_user_message']
+    assert '运行层引用该 message_id 发送' not in payload['current_user_message']
+    assert '运行层只发送 NapCat 拍一拍' not in payload['current_user_message']
+    assert '对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，如果还没有回复过则必须回复' not in payload['current_user_message']
+    assert '不得选择 NO_REPLY 或 POKE' not in payload['current_user_message']
+    assert 'sharp-tongue 嘴炮语气' not in payload['current_user_message']
+    assert '恶意嘲讽，必须回复' not in payload['current_user_message']
     assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in payload['current_user_message']
     assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in payload['current_user_message']
     assert 'POKE 优先于 NO_REPLY' not in payload['current_user_message']
@@ -152,17 +159,22 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '不要优先偏向 POKE' not in payload['current_user_message']
     assert '更高权重动作' not in payload['current_user_message']
     assert '优先随机轻拍' not in payload['current_user_message']
-    assert payload['current_user_message'].count('action_weights:') == 1
+    assert 'action_weights:' not in payload['current_user_message']
     assert 'preferred_poke_user_id:' in payload['current_user_message']
-    assert '{sticker}' in openclaw_persistent_backend._message_text_for_payload(payload)
+    message_text_for_payload = openclaw_persistent_backend._message_text_for_payload(payload)
+    assert '{sticker}' in message_text_for_payload
+    assert message_text_for_payload.count('【QQMA群管上下文】') == 1
+    assert '主动协作 tick 中，若近期群上下文或目标用户最后一条发言包含对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽' in message_text_for_payload
+    assert '旁听规则:' not in message_text_for_payload
     prompt = payload['current_user_message']
     assert 'QQA 主动找话题 tick' in prompt
     assert '每次只能选择一个动作' in prompt
     assert 'reply 必须精确写 POKE' in prompt
     assert '一级三选一：话题动作 / POKE / NO_REPLY' in prompt
     assert '若选话题动作，再二选一' in prompt
-    assert '接旧话题时 user_id 必须填对应 QQ user_id' in prompt
-    assert '开新话题 user_id 留空' in prompt
+    assert '接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id' in prompt
+    assert '不要默认填最近一条附和/补充消息' in prompt
+    assert '开新话题 user_id 和 message_id 留空' in prompt
     assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in prompt
     assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in prompt
     assert 'POKE 优先于 NO_REPLY' not in prompt
@@ -172,8 +184,11 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '30 分钟内的群消息' in payload['current_user_message']
     assert '1 小时内的群消息' not in payload['current_user_message']
     assert 'user_id 必须填' in prompt
-    assert '引用该用户最新群消息发送' in prompt
-    assert '不会 @ 用户' in prompt
+    assert '优先静默只观察群动态，非必要不回复，reply 必须是 NO_REPLY' in prompt
+    assert '无合适插话、无可拍候选' not in prompt
+    assert '运行层引用该 message_id 发送' not in prompt
+    assert '引用该用户最新群消息发送' not in prompt
+    assert '不会 @ 用户' not in prompt
     assert '真实 @ segment' not in prompt
     message_text = openclaw_persistent_backend._message_text_for_payload(payload)
     assert message_text.count('【群聊上下文】') == 1
@@ -184,6 +199,8 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert message_text.rstrip().endswith(openclaw_persistent_backend.CATGIRL_SPEECH_REMINDER_BLOCK)
     assert 'group_recent_turns' in message_text
     assert '近期群上下文：' not in message_text
+    assert 'message_id=9001' in message_text
+    assert 'message_id=9002' in message_text
 
 
 def test_topic_probe_submits_with_one_recent_user_message() -> None:
@@ -199,6 +216,7 @@ def test_topic_probe_submits_with_one_recent_user_message() -> None:
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['894271601']))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         result = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
@@ -229,6 +247,7 @@ def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_with_latest_message(latest_message['value'], gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
         stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
 
         first = scheduler.run_once()
         second = scheduler.run_once()
@@ -257,6 +276,7 @@ def test_topic_probe_skips_when_only_old_context_exists() -> None:
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'], old=True)))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         result = scheduler.run_once()
 
     assert result['topic_probes_submitted'] == 0
@@ -276,28 +296,51 @@ def test_topic_probe_skips_context_older_than_30_minutes() -> None:
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'], age_seconds=1860)))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         result = scheduler.run_once()
 
     assert result['topic_probes_submitted'] == 0
     assert calls == []
 
 
-def test_mirror_mentions_reply_delivery_before_fallback_speaker() -> None:
+def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None:
+    calls: list[str] = []
+
+    class FakeEconomy:
+        @staticmethod
+        def current_user_asset_tax_week_id():
+            return '2026-W28'
+
+        @staticmethod
+        def settle_weekly_user_asset_tax(week_id):
+            calls.append(week_id)
+            return {'ok': True, 'week_id': week_id, 'taxed_count': 2, 'skipped_count': 0, 'total_tax': 15}
+
+    with Patch(scheduler, 'merit_economy', FakeEconomy):
+        data = scheduler._process_weekly_user_asset_tax({})
+        data = scheduler._process_weekly_user_asset_tax(data)
+
+    assert calls == ['2026-W28']
+    assert data['weekly_user_asset_tax']['last_completed_week_id'] == '2026-W28'
+    assert data['weekly_user_asset_tax']['last_result']['total_tax'] == 15
+
+
+def test_mirror_ignores_reply_delivery_mentions_without_json_user() -> None:
     mention_ids = qqma_session_mirror._mention_user_ids(
         {'id': 'out1'},
         {'group_id': '1072756612'},
         {},
         {'speaker_user_id': 'speaker-should-not-win', 'reply_delivery': {'mention_user_ids': ['534612161'], 'mention_sender': True}},
     )
-    assert mention_ids == ['534612161']
+    assert mention_ids == []
 
     metadata_ids = qqma_session_mirror._mention_user_ids(
         {'id': 'out2'},
         {'group_id': '1072756612'},
-        {'user_id': '1002'},
+        {'user_id': '10002'},
         {'speaker_user_id': '', 'reply_delivery': {'mention_from_metadata_user_id': True}},
     )
-    assert metadata_ids == ['1002']
+    assert metadata_ids == ['10002']
 
 
 def test_mirror_accepts_only_allowed_proactive_poke_candidate() -> None:
@@ -332,14 +375,15 @@ def test_preferred_poke_user_weights_latest_speaker() -> None:
 
 
 if __name__ == '__main__':
-    test_topic_probe_interval_is_5_to_15_minutes_and_recent_window_stays_30_minutes()
+    test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes()
     test_obsolete_user_followup_state_is_purged_without_submit()
     test_topic_probe_uses_group_recent_context_and_allows_metadata_mention()
     test_topic_probe_submits_with_one_recent_user_message()
     test_topic_probe_waits_for_new_group_message_after_one_tick()
     test_topic_probe_skips_when_only_old_context_exists()
     test_topic_probe_skips_context_older_than_30_minutes()
-    test_mirror_mentions_reply_delivery_before_fallback_speaker()
+    test_weekly_user_asset_tax_runs_once_per_week_without_model_submit()
+    test_mirror_ignores_reply_delivery_mentions_without_json_user()
     test_mirror_accepts_only_allowed_proactive_poke_candidate()
     test_preferred_poke_user_weights_latest_speaker()
     print('OK: QQMA proactive scheduler verified')

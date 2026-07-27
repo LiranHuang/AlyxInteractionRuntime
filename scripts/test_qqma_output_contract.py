@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_actions, normalize_moderation_actions
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
 
 
@@ -11,9 +12,10 @@ EMPTY_IMPRESSION = {'profile_ops': [], 'confidence': 0.5, 'reason': ''}
 
 
 def test_metadata_defaults_are_structured() -> None:
-    normalized = normalize_model_reply_with_metadata('{"user_id":"534612161","reply":"收到喵","safety":"ok","reason":""}')
+    normalized = normalize_model_reply_with_metadata('{"user_id":"534612161","message_id":"msg-9002","reply":"收到喵","safety":"ok","reason":""}')
     assert normalized['reply'] == '收到喵'
     assert normalized['metadata']['user_id'] == '534612161'
+    assert normalized['metadata']['message_id'] == 'msg-9002'
     assert normalized['metadata']['message_confidence'] == {'score': 0.5, 'stance': 'uncertain', 'reason': ''}
     assert normalized['metadata']['affinity']['event_type'] == 'casual'
     assert normalized['metadata']['affinity']['delta_affinity'] == 0
@@ -23,6 +25,7 @@ def test_metadata_defaults_are_structured() -> None:
     assert normalized['metadata']['affinity']['key_memories'] == []
     assert normalized['metadata']['impression'] == EMPTY_IMPRESSION
     assert normalized['metadata']['item_changes'] == []
+    assert normalized['metadata']['moderation_actions'] == []
 
 
 def test_chapter_progress_is_not_a_writable_affinity_parameter() -> None:
@@ -32,6 +35,8 @@ def test_chapter_progress_is_not_a_writable_affinity_parameter() -> None:
 def test_stringified_affinity_impression_and_item_changes_are_parsed() -> None:
     raw = {
         'user_id': '534612161',
+        'message_id': 'group-msg-001',
+        'mention_user_ids': ['1677023143'],
         'reply': '吃掉了喵',
         'message_confidence': '{"score":0.82,"stance":"believe","reason":"符合用户长期发言风格和上下文"}',
         'safety': 'ok',
@@ -42,6 +47,8 @@ def test_stringified_affinity_impression_and_item_changes_are_parsed() -> None:
     }
     normalized = normalize_model_reply_with_metadata(raw)
     meta = normalized['metadata']
+    assert meta['message_id'] == 'group-msg-001'
+    assert 'mention_user_ids' not in meta
     assert meta['message_confidence']['score'] == 0.82
     assert meta['message_confidence']['stance'] == 'believe'
     assert meta['message_confidence']['reason'] == '符合用户长期发言风格和上下文'
@@ -58,11 +65,76 @@ def test_stringified_affinity_impression_and_item_changes_are_parsed() -> None:
     assert meta['item_changes'][0]['delta'] == -1
 
 
+def test_moderation_actions_are_structured_metadata() -> None:
+    raw = {
+        'user_id': '534612161',
+        'message_id': 'group-msg-002',
+        'reply': '已按群规处理。',
+        'safety': 'ok',
+        'reason': '',
+        'moderation_actions': [
+            {
+                'action': 'mute',
+                'target_user_id': '1094950020',
+                'duration_seconds': 600,
+                'evidence_message_id': '913196933',
+                'reason': '重复辱骂刷屏',
+            },
+            {
+                'action': 'delete',
+                'message_id': '913196933',
+                'reason': '清理违规消息',
+            },
+        ],
+    }
+    normalized = normalize_model_reply_with_metadata(raw)
+    actions = normalized['metadata']['moderation_actions']
+    assert actions == [
+        {
+            'action': 'mute',
+            'reason': '重复辱骂刷屏',
+            'category': '',
+            'target_user_id': '1094950020',
+            'evidence_message_id': '913196933',
+            'duration_seconds': 600,
+        },
+        {
+            'action': 'recall',
+            'reason': '清理违规消息',
+            'category': '',
+            'evidence_message_id': '913196933',
+        },
+    ]
+
+
+def test_mention_user_ids_are_ignored_metadata() -> None:
+    raw = '{"user_id":"534612161","mention_user_ids":["1677023143","not-a-qq","1677023143"],"reply":"你好呀喵","safety":"ok","reason":""}'
+    normalized = normalize_model_reply_with_metadata(raw)
+    assert normalized['reply'] == '你好呀喵'
+    assert normalized['metadata']['user_id'] == '534612161'
+    assert 'mention_user_ids' not in normalized['metadata']
+
+
+def test_moderation_action_executor_dry_run_and_missing_target() -> None:
+    actions = normalize_moderation_actions([
+        {'action': 'mute', 'target_user_id': '1094950020', 'duration_seconds': 600, 'evidence_message_id': '913196933', 'reason': '重复辱骂刷屏'},
+        {'action': 'mute', 'duration_seconds': 600, 'evidence_message_id': '913196934', 'reason': '缺目标'},
+    ])
+    results = apply_qqma_moderation_actions(actions, group_id='1072756612', source_user_id='534612161', source_message_id='913196933', dry_run=True)
+    assert results[0]['ok'] is True
+    assert results[0]['skipped'] is True
+    assert results[0]['reason'] == 'dry_run'
+    assert results[1]['ok'] is False
+    assert results[1]['skipped'] is True
+    assert results[1]['reason'] == 'missing_target_user_id'
+
+
 def test_empty_reply_keeps_structured_metadata() -> None:
-    raw = '{"user_id":"534612161","reply":"","message_confidence":0.2,"safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}'
+    raw = '{"user_id":"534612161","message_id":"msg-quiet","reply":"","message_confidence":0.2,"safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}'
     normalized = normalize_model_reply_with_metadata(raw)
     assert normalized['reply'] == 'NO_REPLY'
     assert normalized['metadata']['message_confidence'] == {'score': 0.2, 'stance': 'uncertain', 'reason': ''}
+    assert normalized['metadata']['message_id'] == 'msg-quiet'
     assert normalized['metadata']['affinity']['event_type'] == 'casual'
     assert normalized['metadata']['impression'] == EMPTY_IMPRESSION
     assert normalized['metadata']['item_changes'] == []
@@ -72,5 +144,8 @@ if __name__ == '__main__':
     test_metadata_defaults_are_structured()
     test_chapter_progress_is_not_a_writable_affinity_parameter()
     test_stringified_affinity_impression_and_item_changes_are_parsed()
+    test_moderation_actions_are_structured_metadata()
+    test_mention_user_ids_are_ignored_metadata()
+    test_moderation_action_executor_dry_run_and_missing_target()
     test_empty_reply_keeps_structured_metadata()
     print('OK: QQMA output contract metadata verified')

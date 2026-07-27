@@ -14,9 +14,12 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import get_bot_identity
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
 from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
 from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
 from qq_agent_service.app.group_recent_context_service import record_group_recent_context
+from qq_agent_service.app.state import append_turn
+from qq_agent_service.app.user_recent_context_service import record_user_recent_context
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
@@ -26,11 +29,10 @@ _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
-INLINE_QQ_AT_RE = re.compile(r'(?<!\S)@([1-9]\d{4,11})(?=\s|$)')
-CQ_QQ_AT_RE = re.compile(r'\[CQ:at\s*,\s*qq=([1-9]\d{4,11})\s*\]', re.IGNORECASE)
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
 )
+PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -108,6 +110,18 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
     raw = resolved.read_bytes()
     audit(
         'outbound_local_media_base64_encoded',
+        source=str(source or ''),
+        original_path=preview_text(str(resolved), 200),
+        file_size=len(raw),
+    )
+    return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
+
+
+def _base64_private_file_for_upload(candidate: Path, *, source: str = '') -> tuple[str, int]:
+    resolved = candidate.resolve()
+    raw = resolved.read_bytes()
+    audit(
+        'outbound_private_file_base64_encoded',
         source=str(source or ''),
         original_path=preview_text(str(resolved), 200),
         file_size=len(raw),
@@ -339,7 +353,7 @@ def strip_leading_plain_at_prefix(text: str, display_names: list[str] | None = N
             if dn and s.startswith(f'@{dn} '):
                 return s[len(dn) + 2:].lstrip(), True
     # strip only leading plain @xxx prefix; keep body @ mentions untouched
-    m = re.match(r'^@[^\s]{1,40}\s+', s)
+    m = re.match(r'^@(?![1-9]\d{4,11}(?:\s|$))[^\s]{1,40}\s+', s)
     if m:
         return s[m.end():].lstrip(), True
     return s, False
@@ -367,10 +381,7 @@ def _append_text_with_group_at_directives(
     value = str(text or '')
     text_mentions: list[str] = []
     pos = 0
-    matches = sorted(
-        list(CQ_QQ_AT_RE.finditer(value)) + list(INLINE_QQ_AT_RE.finditer(value)),
-        key=lambda m: m.start(),
-    )
+    matches = sorted(list(QQ_AT_RE.finditer(value)), key=lambda m: m.start())
     for match in matches:
         if match.start() < pos:
             continue
@@ -468,6 +479,8 @@ def _segments_text(segments: list[dict[str, Any]]) -> str:
 
 def _quote_message_id_from_context(context: dict[str, Any] | None) -> str:
     ctx = context or {}
+    if bool(ctx.get('suppress_quote')):
+        return ''
     for value in (
         ctx.get('quote_message_id'),
         ctx.get('inbound_message_id'),
@@ -523,6 +536,27 @@ def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, An
         audit('group_recent_context_outbound_written', source=str(source or ''), group_id=safe_group_id(gid), bot_user_id=safe_user_id(bot_user_id), message_preview=preview_text(clean, 120))
     except Exception as exc:
         audit('group_recent_context_outbound_write_failed', source=str(source or ''), group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
+
+
+def _write_private_outbound_context(user_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
+    uid = str(user_id or '').strip()
+    clean = ' '.join(str(text or '').split()).strip()
+    if not uid or not clean:
+        return
+    lowered = clean.lower()
+    if any(marker.lower() in lowered for marker in PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS):
+        audit('private_outbound_context_write_skipped_sensitive', source=str(source or ''), user_id=safe_user_id(uid), message_preview=preview_text(clean, 120))
+        return
+    message_id = _outbound_message_id(body)
+    try:
+        append_turn(uid, '', 'assistant', clean)
+    except Exception as exc:
+        audit('private_conversation_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
+    try:
+        record_user_recent_context(uid, group_id='', scene='private', role='assistant', text=clean, message_id=message_id)
+        audit('private_recent_context_outbound_written', source=str(source or ''), user_id=safe_user_id(uid), message_preview=preview_text(clean, 120), message_id=message_id)
+    except Exception as exc:
+        audit('private_recent_context_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
 
 
 def build_image_segment(
@@ -640,13 +674,23 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
         media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(group_id or ''), is_group=True)
         segments = []
         if text_body:
-            segments.append({'type': 'text', 'data': {'text': text_body}})
+            segments.extend(
+                build_reply_segments(
+                    text_body,
+                    source=source or 'group_media_reply_mixed',
+                    context=context,
+                    mention_user_ids=mention_user_ids,
+                    mention_sender=mention_sender,
+                    target_id=str(group_id or ''),
+                    is_group=True,
+                )
+            )
         segments.extend({'type': 'image', 'data': {'file': path}} for path in media_paths)
         if not segments:
             _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-        if mention_user_ids or mention_sender:
+        if (mention_user_ids or mention_sender) and not text_body:
             prefix_segments = build_reply_segments(
                 '',
                 source=source or 'group_media_reply_mixed',
@@ -708,6 +752,8 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context))
     ok = bool(payload.get('success'))
     audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
+    if ok:
+        _write_private_outbound_context(user_id, _segments_text(normalized), body=body, source=source, context=context)
     return payload
 
 
@@ -721,8 +767,8 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
         return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
     upload_name = str(name or candidate.name).strip() or candidate.name
-    file_ref = candidate.as_uri()
-    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(candidate.stat().st_size), file_payload_type='file_uri')
+    file_ref, file_size = _base64_private_file_for_upload(candidate, source=source)
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type='base64')
     res = get_napcat_client().upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
@@ -932,6 +978,7 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
+        _write_private_outbound_context(user_id, prepared, body=body, source=source, context=context)
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(user_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     return payload

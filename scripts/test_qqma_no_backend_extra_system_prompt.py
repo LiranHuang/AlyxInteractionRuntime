@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import tempfile
+import base64
+from pathlib import Path
+
 from qq_agent_service.app import openclaw_persistent_backend as backend
 
 
@@ -32,9 +36,23 @@ def test_normal_qqma_turn_uses_only_minimal_autonomous_interim_system_prompt() -
     assert req['source_reply_delivery_mode'] == 'message_tool_only'
     assert 'QQMA dual-output contract' in prompt
     assert 'message(action="send")' in prompt
+    assert 'explicitly asks to test or use segmented replies' in prompt
     assert 'not fixed canned phrases' in prompt
     assert 'Sticker contract for QQMA' not in prompt
     assert backend._extra_system_prompt_for_payload(payload) == backend.QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
+
+
+def test_segmented_reply_test_request_keeps_message_tool_interim_contract() -> None:
+    payload = {
+        'task_type': 'chat',
+        'current_user_message': '测试一下，你现在分段回复我消息，包括两个短回复+一个final answer',
+        'current_speaker': {'user_id': '534612161'},
+    }
+    req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    prompt = req['extra_system_prompt']
+    assert req['source_reply_delivery_mode'] == 'message_tool_only'
+    assert 'explicitly asks to test or use segmented replies' in prompt
+    assert 'call message(action="send") for the requested short replies even when no other tool is needed' in prompt
 
 
 def test_machine_tasks_keep_narrow_system_prompt() -> None:
@@ -42,18 +60,18 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     runner_prompt = backend._extra_system_prompt_for_payload({'task_type': 'qqma_recharge_dispatch'})
     main_control_prompt = backend._extra_system_prompt_for_payload({
         'task_type': 'qqma_recharge_dispatch',
-        'recharge_prompt_mode': 'qqma_main_control_runner_ocr_v1',
+        'recharge_prompt_mode': 'qqma_main_control_runner_vision_v1',
     })
     assert 'join-request review helper' in join_prompt
     assert 'Recharge tool-loop only' in runner_prompt
     assert 'Runner local OCR/vision owns the normal purchase flow' in runner_prompt
     assert 'status=needs_qqma_intervention' in runner_prompt
-    assert 'QQMA is the main controller for this recharge flow inside one session.' in main_control_prompt
-    assert 'QQMA must not write or invent bash/python/shell code' in main_control_prompt
-    assert 'advance_runner is a single-return tool' in main_control_prompt
-    assert 'must auto-return a fresh OCR/page-truth follow-up in the same tool response' in main_control_prompt
-    assert 'A macro execution acknowledgement is never a completion signal.' in main_control_prompt
-    assert 'Only finish with NO_REPLY after a tool result explicitly says terminal=true' in main_control_prompt
+    assert 'QQMA decides the next action in this session' in main_control_prompt
+    assert 'Only tool: qqma_recharge_action' in main_control_prompt
+    assert 'call qqma_recharge_action directly' in main_control_prompt
+    assert 'No image tool, action JSON, shell, or command_path.' in main_control_prompt
+    assert 'runner executes and returns fresh screenshots/tool guidance' in main_control_prompt
+    assert len(main_control_prompt) < 420
 
 
 def test_recharge_payload_bypasses_normal_context_wrapping() -> None:
@@ -72,9 +90,79 @@ def test_recharge_payload_bypasses_normal_context_wrapping() -> None:
     assert 'Recharge tool-loop only' in req['extra_system_prompt']
 
 
+def test_recharge_main_control_worker_request_uses_real_internal_tool_allowlist() -> None:
+    payload = {
+        'task_type': 'qqma_recharge_dispatch',
+        'recharge_prompt_mode': 'qqma_main_control_runner_vision_v1',
+        'current_user_message': '【QQMA recharge main-control task v1】',
+        'current_speaker': {'user_id': '534612161'},
+    }
+    req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:recharge', False, 'test', {'timeout_seconds': 45})
+    assert req['agent_id'] == backend.QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID
+    assert 'tools_allow' not in req
+
+
+def test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachment_on_first_submit() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'first.png'
+        image.write_bytes(b'png')
+        payload = {
+            'task_type': 'qqma_recharge_dispatch',
+            'recharge_prompt_mode': 'qqma_main_control_runner_vision_v1',
+            'current_user_message': '【QQMA recharge main-control task v1】',
+            'current_speaker': {'user_id': '534612161'},
+            'source_facts': [{'type': 'qq_chat_image_path', 'path': str(image), 'name': image.name, 'mimeType': 'image/png'}],
+        }
+        req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:recharge:first-submit', False, 'test', {'timeout_seconds': 45})
+
+    assert req['image_input_mode'] == 'model_direct'
+    assert len(req.get('attachments') or []) == 1
+    assert req['attachments'][0]['type'] == 'image'
+    assert req['attachments'][0]['mimeType'] == 'image/png'
+    assert req['attachments'][0]['fileName'] == 'first.png'
+    assert req['attachments'][0]['content'] == 'cG5n'
+    assert 'images' not in req
+    assert 'image_tool_sources' not in req
+
+
+def test_recharge_direct_image_attachment_compresses_large_grid_for_inline_delivery() -> None:
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'grid.png'
+        img = Image.new('RGB', (96, 96))
+        pixels = img.load()
+        for y in range(96):
+            for x in range(96):
+                pixels[x, y] = ((x * 13 + y * 7) % 256, (x * 3 + y * 17) % 256, (x * 29 + y * 5) % 256)
+        img.save(image, 'PNG')
+        original_bytes = image.read_bytes()
+        original_limit = backend._DIRECT_IMAGE_INLINE_MAX_BYTES
+        try:
+            backend._DIRECT_IMAGE_INLINE_MAX_BYTES = 256
+            payload = {
+                'task_type': 'qqma_recharge_dispatch',
+                'recharge_prompt_mode': 'qqma_main_control_runner_vision_v1',
+                'current_user_message': '【QQMA recharge main-control task v1】',
+                'source_facts': [{'type': 'qq_chat_image_path', 'path': str(image), 'name': image.name, 'mimeType': 'image/png'}],
+            }
+            req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:recharge:grid-inline', False, 'test', {'timeout_seconds': 45})
+        finally:
+            backend._DIRECT_IMAGE_INLINE_MAX_BYTES = original_limit
+
+    attachment = req['attachments'][0]
+    assert attachment['mimeType'] == 'image/jpeg'
+    assert attachment['fileName'] == 'grid.inline.jpg'
+    assert base64.b64decode(attachment['content']) != original_bytes
+
+
 if __name__ == '__main__':
     test_image_qqma_turn_is_final_reply_only()
     test_normal_qqma_turn_uses_only_minimal_autonomous_interim_system_prompt()
+    test_segmented_reply_test_request_keeps_message_tool_interim_contract()
     test_machine_tasks_keep_narrow_system_prompt()
     test_recharge_payload_bypasses_normal_context_wrapping()
+    test_recharge_main_control_worker_request_uses_real_internal_tool_allowlist()
+    test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachment_on_first_submit()
+    test_recharge_direct_image_attachment_compresses_large_grid_for_inline_delivery()
     print('ok')

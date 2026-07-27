@@ -111,7 +111,41 @@ def test_group_reply_numeric_inline_at_becomes_napcat_at_segment():
     _with_fake(run)
 
 
-def test_group_reply_cq_at_becomes_napcat_at_segment():
+def test_group_reply_numeric_at_after_punctuation_becomes_napcat_at_segment():
+    def run(fake, _td):
+        text = '收到喵；@2493579363 也先别拿 Buldspider 做这种压力会话。'
+        res = outbound.send_group_reply(
+            '1072756612',
+            text,
+            source='test_numeric_at_after_punctuation',
+            context={'sender_user_id': '534612161', 'qqma_reply': True},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == []
+        assert len(fake.group_segments) == 1
+        segments = fake.group_segments[0][1]
+        assert _segment_ats(segments) == ['2493579363']
+        assert '@2493579363' not in _segment_text(segments)
+        assert '收到喵；' in _segment_text(segments)
+        assert '也先别拿 Buldspider 做这种压力会话。' in _segment_text(segments)
+    _with_fake(run)
+
+
+def test_group_reply_embedded_word_at_digits_stays_plain_text():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            'debug email a@2493579363 不应转 at',
+            source='test_embedded_word_at_digits',
+            context={'sender_user_id': '534612161', 'qqma_reply': True},
+        )
+        assert res['success'] is True
+        assert fake.group_segments == []
+        assert fake.group_msgs == [('1072756612', 'debug email a@2493579363 不应转 at')]
+    _with_fake(run)
+
+
+def test_group_reply_cq_at_stays_plain_text():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
@@ -120,17 +154,13 @@ def test_group_reply_cq_at_becomes_napcat_at_segment():
             context={'sender_user_id': '534612161', 'qqma_reply': True},
         )
         assert res['success'] is True
-        assert fake.group_msgs == []
-        assert len(fake.group_segments) == 1
-        segments = fake.group_segments[0][1]
-        assert _segment_ats(segments) == ['1149413828']
-        text = _segment_text(segments)
-        assert '[CQ:at' not in text
-        assert 'YK 找你喵。' in text
+        assert fake.group_segments == []
+        assert len(fake.group_msgs) == 1
+        assert '[CQ:at,qq=1149413828]' in fake.group_msgs[0][1]
     _with_fake(run)
 
 
-def test_group_reply_plain_name_at_stays_text_not_segment():
+def test_group_reply_plain_name_at_prefix_is_not_at_segment():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
@@ -140,7 +170,7 @@ def test_group_reply_plain_name_at_stays_text_not_segment():
         )
         assert res['success'] is True
         assert fake.group_segments == []
-        assert fake.group_msgs == [('1072756612', '@R团 Kv2smasher R团长 KousakaRe1na，有人找你喵。')]
+        assert fake.group_msgs == [('1072756612', 'Kv2smasher R团长 KousakaRe1na，有人找你喵。')]
     _with_fake(run)
 
 
@@ -183,7 +213,7 @@ def test_qqma_media_reply_sends_image_only_without_affinity_caption():
         assert res['success'] is True
         assert len(fake.group_segments) == 1
         text = _segment_text(fake.group_segments[0][1])
-        assert text == ''
+        assert text == '图来了'
         assert any(seg.get('type') == 'image' for seg in fake.group_segments[0][1])
     _with_fake(run)
 
@@ -274,6 +304,11 @@ if __name__ == '__main__':
     test_private_qqa_reply_does_not_get_affinity_suffix()
     test_private_master_qqma_reply_does_not_get_affinity_suffix()
     test_group_qqma_reply_strips_affinity_suffix()
+    test_group_reply_numeric_inline_at_becomes_napcat_at_segment()
+    test_group_reply_numeric_at_after_punctuation_becomes_napcat_at_segment()
+    test_group_reply_embedded_word_at_digits_stays_plain_text()
+    test_group_reply_cq_at_stays_plain_text()
+    test_group_reply_plain_name_at_prefix_is_not_at_segment()
     test_group_qqa_reply_does_not_get_affinity_suffix()
     test_group_master_qqma_reply_does_not_get_affinity_suffix()
     test_qqma_media_reply_sends_image_only_without_affinity_caption()

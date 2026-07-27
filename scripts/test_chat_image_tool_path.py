@@ -54,6 +54,8 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
     assert '图片内容审核要求' not in payload['current_user_message']
     assert '广告诈骗' not in payload['current_user_message']
     assert '用户自己发送了图片' in payload['current_user_message']
+    assert '不要要求用户重发' in payload['current_user_message']
+    assert '请调用 image 工具读取这些本地图片路径' in payload['current_user_message']
     assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
     assert any(e.get('event_type') == 'persistent_direct_dispatch' and e.get('payload', {}).get('image_source_count') == 1 for e in events)
 
@@ -194,14 +196,15 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
     system_prompt = backend._extra_system_prompt_for_payload(payload)
     assert 'attachments' not in req
     assert req['source_facts'][0]['path'] == '/tmp/a.jpg'
-    assert 'extra_system_prompt' in req
-    assert 'Output contract for QQMA' in system_prompt
+    assert 'source_reply_delivery_mode' not in req
+    assert 'extra_system_prompt' not in req
+    assert system_prompt == ''
     assert 'QQMA image content moderation requirement' not in system_prompt
     assert 'MUST use the image tool' not in system_prompt
     assert '【QQMA运行提示】' not in req['message']
 
 
-def test_observed_non_at_image_without_text_waits_for_pairing() -> None:
+def test_observed_non_at_image_without_text_ignores_image_branch() -> None:
     original_submit = router._submit_observed_non_at_to_qqma
     called: dict = {'count': 0}
 
@@ -230,7 +233,8 @@ def test_observed_non_at_image_without_text_waits_for_pairing() -> None:
 
     assert reply == '__NO_REPLY__'
     assert called['count'] == 0
-    assert any(e.get('event_type') == 'observed_non_at_image_waiting_for_same_user_text' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_skipped_empty' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_image_listening_path_archived' for e in events)
 
 
 if __name__ == '__main__':
@@ -238,5 +242,5 @@ if __name__ == '__main__':
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
-    test_observed_non_at_image_without_text_waits_for_pairing()
+    test_observed_non_at_image_without_text_ignores_image_branch()
     print('OK: chat image tool path verified')

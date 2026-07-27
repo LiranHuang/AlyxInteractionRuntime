@@ -6,6 +6,7 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
 from qq_agent_service.app.cat_feeding import canonicalize_cat_store_terms, normalize_item_changes
+from qq_agent_service.app.qqma_moderation_actions import normalize_moderation_actions
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
@@ -121,6 +122,9 @@ def _normalize_reply_user_id(value: Any) -> str:
     return uid if re.fullmatch(r'\d{5,20}', uid) else ''
 
 
+def _normalize_reply_message_id(value: Any) -> str:
+    mid = str(value or '').strip()
+    return mid[:80] if re.fullmatch(r'[A-Za-z0-9_.:-]{1,120}', mid) else ''
 
 
 def _normalize_string_list(value: Any, *, limit: int = 8, item_limit: int = 48) -> list[str]:
@@ -326,6 +330,10 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 uid = _normalize_reply_user_id(current.get('user_id'))
                 if uid:
                     found['user_id'] = uid
+            if 'message_id' in current and not found.get('message_id'):
+                mid = _normalize_reply_message_id(current.get('message_id'))
+                if mid:
+                    found['message_id'] = mid
             if 'message_confidence' in current and not isinstance(found.get('message_confidence'), dict):
                 message_confidence = _normalize_message_confidence_meta(current.get('message_confidence'))
                 if message_confidence:
@@ -338,6 +346,10 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 raw_changes = _jsonish_to_value(current.get('item_changes'))
                 item_changes = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
                 found['item_changes'] = item_changes
+            if 'moderation_actions' in current and not isinstance(found.get('moderation_actions'), list):
+                raw_actions = _jsonish_to_value(current.get('moderation_actions'))
+                moderation_actions = normalize_moderation_actions(raw_actions) if isinstance(raw_actions, list) else []
+                found['moderation_actions'] = moderation_actions
             if 'impression' in current and not isinstance(found.get('impression'), dict):
                 impression = _normalize_impression_meta(current.get('impression'))
                 if impression:
@@ -433,6 +445,11 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
         uid = _normalize_reply_user_id(m.group(2))
         if uid:
             found['user_id'] = uid
+    m = re.search(r'(?is)["\']message_id["\']\s*[:：]\s*(["\'])([A-Za-z0-9_.:-]{1,120})\1', s)
+    if m:
+        mid = _normalize_reply_message_id(m.group(2))
+        if mid:
+            found['message_id'] = mid
     m = re.search(r'(?is)["\']message_confidence["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
     if m:
         try:
@@ -480,6 +497,21 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
             item_changes = []
         if item_changes:
             found['item_changes'] = item_changes
+    m = re.search(r'(?is)["\']moderation_actions["\']\s*[:：]\s*(["\'])(\[.*?\])\1\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            moderation_actions = normalize_moderation_actions(json.loads(m.group(2)))
+        except Exception:
+            moderation_actions = []
+        found['moderation_actions'] = moderation_actions
+    m = re.search(r'(?is)["\']moderation_actions["\']\s*[:：]\s*(\[.*?\])\s*(?:[,}]|$)', s)
+    if m:
+        try:
+            moderation_actions = normalize_moderation_actions(json.loads(m.group(1)))
+        except Exception:
+            moderation_actions = []
+        if moderation_actions:
+            found['moderation_actions'] = moderation_actions
     m = re.search(r'(?is)["\'](?:impression|impression_delta)["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
     if m:
         try:
@@ -569,6 +601,8 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if raw.get('user_id'):
         out['user_id'] = str(raw.get('user_id') or '')
+    if raw.get('message_id'):
+        out['message_id'] = str(raw.get('message_id') or '')
     message_confidence = _normalize_message_confidence_meta(raw.get('message_confidence')) if 'message_confidence' in raw else None
     out['message_confidence'] = message_confidence if isinstance(message_confidence, dict) else _default_message_confidence_meta()
     affinity = _normalize_affinity_meta(raw.get('affinity')) if 'affinity' in raw else None
@@ -577,6 +611,8 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     out['impression'] = impression if isinstance(impression, dict) else _default_impression_meta()
     raw_changes = _jsonish_to_value(raw.get('item_changes')) if 'item_changes' in raw else []
     out['item_changes'] = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
+    raw_moderation_actions = _jsonish_to_value(raw.get('moderation_actions')) if 'moderation_actions' in raw else []
+    out['moderation_actions'] = normalize_moderation_actions(raw_moderation_actions) if isinstance(raw_moderation_actions, list) else []
     return out
 
 

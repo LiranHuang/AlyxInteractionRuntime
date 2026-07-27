@@ -14,6 +14,8 @@ from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.group_recent_context_service import get_group_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app import qqma_recharge_watchdog
+from qq_agent_service.app import merit_economy
+from qq_agent_service.app import memory_offline_organizer
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -22,8 +24,8 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 
-TOPIC_PROBE_MIN_SECONDS = 300
-TOPIC_PROBE_MAX_SECONDS = 900
+TOPIC_PROBE_MIN_SECONDS = 900
+TOPIC_PROBE_MAX_SECONDS = 1800
 TICK_SECONDS = 15
 TOPIC_RECENT_WINDOW_SECONDS = 1800
 PROACTIVE_TOPIC_ACTION_WEIGHTS = {
@@ -32,11 +34,6 @@ PROACTIVE_TOPIC_ACTION_WEIGHTS = {
     'poke': 1,
     'no_reply': 1,
 }
-ATTACK_REPLY_RULE = (
-    '若近期群上下文或目标用户最后一条发言包含对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，如果还没有回复过则必须回复，'
-    '不得选择 NO_REPLY 或 POKE；回复应按比例使用 sharp-tongue 嘴炮语气，若同时构成秩序问题则遵守群管规则。'
-)
-
 _TOPIC_TASK = 'group_proactive_topic'
 
 
@@ -223,10 +220,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     message = (
         'QQA 主动找话题 tick：仅基于 30 分钟内的群消息/上下文选择一个动作。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
-        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填对应群消息 message_id；开新话题 user_id 和 message_id 留空。'
+        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题 user_id 和 message_id 留空。'
         '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
         'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
-        f'{ATTACK_REPLY_RULE}'
         '每次只能选择一个动作；优先静默只观察群动态，非必要不回复，reply 必须是 NO_REPLY。'
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
@@ -248,7 +244,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
             'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only NapCat send_poke, no text',
-            'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact prior group message_id and user_id to that QQ user_id so QQA can quote that message without an at segment',
+            'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact source group message_id that the reply actually answers, not merely the newest follow-up/echo in the same topic; set user_id to that QQ user_id so QQA can quote that message without an at segment',
             'silence_token': 'NO_REPLY',
         },
         'reply_delivery': {
@@ -312,6 +308,33 @@ def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[st
     return data, submitted
 
 
+def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
+    state = data.setdefault('weekly_user_asset_tax', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['weekly_user_asset_tax'] = state
+    week_id = merit_economy.current_user_asset_tax_week_id()
+    if str(state.get('last_completed_week_id') or '') == week_id:
+        return data
+    try:
+        result = merit_economy.settle_weekly_user_asset_tax(week_id)
+        if result.get('ok'):
+            state['last_completed_week_id'] = week_id
+            state['last_result'] = {
+                'week_id': week_id,
+                'already_settled': bool(result.get('already_settled')),
+                'taxed_count': int(result.get('taxed_count') or 0),
+                'skipped_count': int(result.get('skipped_count') or 0),
+                'total_tax': int(result.get('total_tax') or 0),
+            }
+        else:
+            state['last_error'] = str(result.get('reason') or 'unknown')[:200]
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        audit('weekly_user_asset_tax_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+    return data
+
+
 def run_once() -> dict[str, Any]:
     now = _now()
     with _LOCK:
@@ -320,9 +343,11 @@ def run_once() -> dict[str, Any]:
         data.pop('activity', None)
         data, topics = _process_due_topic_probes(data, now)
         recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
+        memory_offline = memory_offline_organizer.run_once(now=now)
+        data = _process_weekly_user_asset_tax(data)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
         _write_state(data)
-    return {'topic_probes_submitted': topics, **recharge_watchdog}
+    return {'topic_probes_submitted': topics, 'memory_offline': memory_offline, **recharge_watchdog}
 
 
 def _loop() -> None:

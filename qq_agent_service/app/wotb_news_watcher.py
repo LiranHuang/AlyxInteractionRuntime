@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,7 @@ DEFAULT_FEED_URL = 'https://wotblitz.com/en/news/'
 DEFAULT_BASE_URL = 'https://wotblitz.com'
 DEFAULT_COMMUNITY_SOURCES = [
     {'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'},
+    {'id': 'wotblitzgoose_youtube', 'url': 'https://www.youtube.com/@WotBlitzGoose/posts', 'label': 'WoTBlitzGoose YouTube 社区动态'},
 ]
 DEFAULT_TARGET_GROUPS = ['111840729', '894271601']
 DEFAULT_WORKER_ENDPOINT = 'http://127.0.0.1:18916/generate'
@@ -144,7 +145,7 @@ def _community_sources(raw: Any) -> list[dict[str, str]]:
 
 
 def _fetch_url(url: str, *, timeout: int = 20) -> str:
-    req = urllib.request.Request(str(url), headers={'User-Agent': USER_AGENT})
+    req = urllib.request.Request(str(url), headers={'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en;q=0.9'})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode('utf-8', 'ignore')
 
@@ -290,7 +291,7 @@ def _community_message_title(body: str) -> str:
 
 def _is_wotb_community_text(text: str) -> bool:
     haystack = str(text or '').casefold()
-    return any(token in haystack for token in ('wot_blitz', 'wot blitz', 'world of tanks blitz', 'tanks blitz', 'type 5 heavy', 'o-ho', 'reforged'))
+    return any(token in haystack for token in ('wot_blitz', 'wot blitz', 'world of tanks blitz', 'tanks blitz', 'type 5 heavy', 'o-ho', 'reforged', 'xm-66f', 'obj 777', 'alpha predator', 'free xp'))
 
 
 def _extract_community_items(page_html: str, source: dict[str, str]) -> list[dict[str, Any]]:
@@ -333,6 +334,214 @@ def _extract_community_items(page_html: str, source: dict[str, str]) -> list[dic
     return out
 
 
+def _decode_json_string(raw: str) -> str:
+    try:
+        value = json.loads(f'"{raw}"')
+    except Exception:
+        return html.unescape(str(raw or ''))
+    return str(value)
+
+
+def _extract_yt_initial_data(page_html: str) -> dict[str, Any]:
+    text = str(page_html or '')
+    marker = 'ytInitialData'
+    start = text.find(marker)
+    if start < 0:
+        return {}
+    idx = text.find('{', start + len(marker))
+    if idx < 0:
+        return {}
+    depth = 0
+    in_string = False
+    escape = False
+    for pos in range(idx, len(text)):
+        ch = text[pos]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                try:
+                    data = json.loads(text[idx:pos + 1])
+                    return data if isinstance(data, dict) else {}
+                except Exception:
+                    return {}
+    return {}
+
+
+def _runs_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        return ''
+    if isinstance(value.get('simpleText'), str):
+        return str(value.get('simpleText') or '')
+    runs = value.get('runs') if isinstance(value.get('runs'), list) else []
+    return ''.join(str(run.get('text') or '') for run in runs if isinstance(run, dict)).strip()
+
+
+def _walk_dicts(value: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    stack = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            out.append(cur)
+            stack.extend(reversed(list(cur.values())))
+        elif isinstance(cur, list):
+            stack.extend(reversed(cur))
+    return out
+
+
+def _youtube_relative_published_at(raw: str) -> str:
+    text = str(raw or '').strip().casefold()
+    now = _now_dt()
+    match = re.search(r'(\d+)\s+(second|minute|hour|day|week)s?\s+ago', text)
+    if not match:
+        match = re.search(r'vor\s+(\d+)\s+(sekunde|minute|stunde|tag|woche)n?', text)
+    if match:
+        amount = int(match.group(1))
+        unit = match.group(2)
+        if unit in {'second', 'sekunde'}:
+            dt = now - timedelta(seconds=amount)
+        elif unit == 'minute':
+            dt = now - timedelta(minutes=amount)
+        elif unit in {'hour', 'stunde'}:
+            dt = now - timedelta(hours=amount)
+        elif unit in {'day', 'tag'}:
+            dt = now - timedelta(days=amount)
+        else:
+            dt = now - timedelta(weeks=amount)
+        return dt.isoformat()
+    if 'yesterday' in text or 'gestern' in text:
+        return (now - timedelta(days=1)).isoformat()
+    return str(raw or '').strip()
+
+
+def _youtube_post_item_from_renderer(renderer: dict[str, Any], source: dict[str, str]) -> dict[str, Any]:
+    post_id = str(renderer.get('postId') or '').strip()
+    body = _runs_text(renderer.get('contentText')).strip()
+    if not post_id or not body or not _is_wotb_community_text(body):
+        return {}
+    source_id = str(source.get('id') or 'youtube').strip()
+    source_label = str(source.get('label') or source.get('url') or 'YouTube 社区动态').strip()
+    author = _runs_text(renderer.get('authorText'))
+    published_text = _runs_text(renderer.get('publishedTimeText'))
+    endpoint = renderer.get('publishedTimeText') if isinstance(renderer.get('publishedTimeText'), dict) else {}
+    url = ''
+    runs = endpoint.get('runs') if isinstance(endpoint.get('runs'), list) else []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        nav = run.get('navigationEndpoint') if isinstance(run.get('navigationEndpoint'), dict) else {}
+        meta = nav.get('commandMetadata') if isinstance(nav.get('commandMetadata'), dict) else {}
+        web = meta.get('webCommandMetadata') if isinstance(meta.get('webCommandMetadata'), dict) else {}
+        path = str(web.get('url') or '').strip()
+        if path.startswith('/post/'):
+            url = f'https://www.youtube.com{path}'
+            break
+    if not url:
+        url = f'https://www.youtube.com/post/{post_id}'
+    title = _community_message_title(body)
+    return {
+        'id': f'community:{source_id}:{post_id}',
+        'source': 'community_bulletin',
+        'source_label': source_label,
+        'url': url,
+        'title': title,
+        'description': body[:500],
+        'category': 'Community Bulletin',
+        'category_slug': source_id,
+        'published_at': _youtube_relative_published_at(published_text),
+        'image': '',
+        'body': body[:6000],
+        'links': [url],
+        'community_source_id': source_id,
+        'community_post': post_id,
+        'community_author': author,
+        'dedupe_key': f'url:{url.rstrip("/").lower()}',
+    }
+
+
+def _extract_youtube_posts_items(page_html: str, source: dict[str, str]) -> list[dict[str, Any]]:
+    data = _extract_yt_initial_data(page_html)
+    out: list[dict[str, Any]] = []
+    for node in _walk_dicts(data):
+        renderer = node.get('backstagePostRenderer')
+        if not isinstance(renderer, dict):
+            continue
+        item = _youtube_post_item_from_renderer(renderer, source)
+        if item:
+            out.append(item)
+    return out
+
+
+def _extract_youtube_post_microformat_item(page_html: str, source: dict[str, str]) -> dict[str, Any]:
+    text = str(page_html or '')
+    post_id_match = re.search(r'"externalPostId":"([^"]+)"', text)
+    post_id = html.unescape(post_id_match.group(1)).strip() if post_id_match else ''
+    if not post_id:
+        url_match = re.search(r'https://www\.youtube\.com/post/([0-9A-Za-z_-]+)', text)
+        post_id = html.unescape(url_match.group(1)).strip() if url_match else ''
+    body_match = re.search(r'"discussionForumPosting"\s*:\s*\{.*?"text":"((?:\\.|[^"\\])*)"', text, flags=re.S)
+    body = _decode_json_string(body_match.group(1)).strip() if body_match else ''
+    if not post_id or not body or not _is_wotb_community_text(body):
+        return {}
+    source_id = str(source.get('id') or 'youtube').strip()
+    source_label = str(source.get('label') or source.get('url') or 'YouTube 社区动态').strip()
+    date_match = re.search(r'"datePublished":"([^"]+)"', text)
+    url_match = re.search(r'"urlCanonical":"([^"]+)"', text)
+    author_match = re.search(r'"pageOwnerDetails"\s*:\s*\{\s*"name":"((?:\\.|[^"\\])*)"', text)
+    url = html.unescape(url_match.group(1)).strip() if url_match else f'https://www.youtube.com/post/{post_id}'
+    author = _decode_json_string(author_match.group(1)).strip() if author_match else ''
+    title = _community_message_title(body)
+    return {
+        'id': f'community:{source_id}:{post_id}',
+        'source': 'community_bulletin',
+        'source_label': source_label,
+        'url': url,
+        'title': title,
+        'description': body[:500],
+        'category': 'Community Bulletin',
+        'category_slug': source_id,
+        'published_at': html.unescape(date_match.group(1)).strip() if date_match else '',
+        'image': '',
+        'body': body[:6000],
+        'links': [url],
+        'community_source_id': source_id,
+        'community_post': post_id,
+        'community_author': author,
+        'dedupe_key': f'url:{url.rstrip("/").lower()}',
+    }
+
+
+def _extract_youtube_community_items(page_html: str, source: dict[str, str]) -> list[dict[str, Any]]:
+    items = _extract_youtube_posts_items(page_html, source)
+    if items:
+        return items
+    item = _extract_youtube_post_microformat_item(page_html, source)
+    if not item:
+        return []
+    return [item]
+
+
+def _extract_source_community_items(page_html: str, source: dict[str, str]) -> list[dict[str, Any]]:
+    url = str(source.get('url') or '').casefold()
+    if 'youtube.com/' in url or 'youtu.be/' in url:
+        return _extract_youtube_community_items(page_html, source)
+    return _extract_community_items(page_html, source)
+
+
 def _collect_items(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     feed_html = _fetch_url(str(cfg.get('feed_url') or DEFAULT_FEED_URL))
@@ -348,7 +557,7 @@ def _collect_items(cfg: dict[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(source, dict):
                 continue
             page_html = _fetch_url(str(source.get('url') or ''))
-            items.extend(_extract_community_items(page_html, {str(k): str(v) for k, v in source.items()}))
+            items.extend(_extract_source_community_items(page_html, {str(k): str(v) for k, v in source.items()}))
     return _dedupe_items(items)
 
 
@@ -359,7 +568,24 @@ def _normalize_key_text(raw: Any) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
+def _event_dedupe_key(item: dict[str, Any]) -> str:
+    haystack = ' '.join(
+        str(item.get(field) or '')
+        for field in ('id', 'title', 'description', 'category', 'category_slug', 'body')
+    ).casefold()
+    normalized = _normalize_key_text(haystack)
+    if 'football festival' in normalized or ('футбольн' in haystack and 'фестивал' in haystack):
+        return 'event:football-festival'
+    return ''
+
+
 def _item_dedupe_key(item: dict[str, Any]) -> str:
+    event_key = _event_dedupe_key(item)
+    if event_key:
+        return event_key
+    explicit = str(item.get('dedupe_key') or '').strip().lower()
+    if explicit:
+        return explicit
     title_key = _normalize_key_text(item.get('title'))
     if title_key:
         return f"title:{title_key}"
@@ -399,8 +625,12 @@ def _item_publish_date(item: dict[str, Any]) -> str:
     return dt.date().isoformat()
 
 
+def _now_dt() -> datetime:
+    return datetime.now().astimezone()
+
+
 def _today_date_key() -> str:
-    return datetime.now().astimezone().date().isoformat()
+    return _now_dt().date().isoformat()
 
 
 def _is_today_item(item: dict[str, Any], *, today: str | None = None) -> bool:
@@ -415,6 +645,18 @@ def _mark_seen_item(state: dict[str, Any], seen: set[str], seen_keys: set[str], 
     seen_keys.add(str(item.get('dedupe_key') or _item_dedupe_key(item)))
     if reason:
         state.setdefault('items', {})[iid] = {'item': item, 'skipped_reason': reason, 'ts': int(time.time())}
+
+
+def _rebuild_seen_keys_from_state(state: dict[str, Any], seen_keys: set[str]) -> None:
+    items = state.get('items') if isinstance(state.get('items'), dict) else {}
+    for row in items.values():
+        if not isinstance(row, dict):
+            continue
+        item = row.get('item') if isinstance(row.get('item'), dict) else row
+        if isinstance(item, dict):
+            key = _item_dedupe_key(item)
+            if key:
+                seen_keys.add(key)
 
 
 def _extract_article(item: dict[str, Any]) -> dict[str, Any]:
@@ -588,6 +830,7 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
         state = _read_json(state_path, {'seen_ids': [], 'sent_ids': [], 'items': {}})
         seen = set(str(x) for x in (state.get('seen_ids') if isinstance(state.get('seen_ids'), list) else []))
         seen_keys = set(str(x) for x in (state.get('seen_keys') if isinstance(state.get('seen_keys'), list) else []))
+        _rebuild_seen_keys_from_state(state, seen_keys)
         items = _collect_items(cfg)
         new_items = [item for item in items if str(item.get('id') or '') not in seen and str(item.get('dedupe_key') or _item_dedupe_key(item)) not in seen_keys]
         if bootstrap:

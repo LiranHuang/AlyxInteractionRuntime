@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import tempfile
 from pathlib import Path
 
 from qq_agent_service.app import router
@@ -48,23 +49,20 @@ def _base_patches(calls: list[dict]):
 def test_observed_non_at_uses_short_lived_isolated_group_session():
     normal_route = route_key_for('group', '1072756612', '')
     observed_route = route_key_for('group', '1072756612', '', 'observed_chat_abc123')
-    observed_media_route = route_key_for('group', '1072756612', '', 'observed_media')
     assert normal_route == 'group:1072756612'
     assert observed_route == 'group:1072756612:observed_chat_abc123'
-    assert observed_media_route == 'group:1072756612:observed_media'
     assert session_key_for_route(normal_route) != session_key_for_route(observed_route)
-    assert session_key_for_route(normal_route) != session_key_for_route(observed_media_route)
 
     normal_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1')
     observed_lane = openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat', 'message_id': 'observed-msg-1'})
-    observed_media_lane = openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat', 'message_id': 'observed-img-1', 'image_tool_required': True})
+    archived_image_lane = openclaw_persistent_backend._conversation_lane_for_payload({'task_type': 'observed_group_chat', 'message_id': 'observed-img-1', 'image_tool_required': True})
     observed_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', observed_lane)
-    observed_media_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', observed_media_lane)
+    archived_image_conversation = openclaw_persistent_backend.build_conversation_id('1072756612', 'u1', archived_image_lane)
     assert normal_conversation == normal_route
     assert observed_lane.startswith('observed_chat_')
-    assert observed_media_lane.startswith('observed_media_')
+    assert archived_image_lane.startswith('observed_chat_')
     assert observed_conversation.startswith('group:1072756612:observed_chat_')
-    assert observed_media_conversation.startswith('group:1072756612:observed_media_')
+    assert archived_image_conversation.startswith('group:1072756612:observed_chat_')
 
 
 def test_qqma_recharge_dispatch_uses_isolated_private_lane():
@@ -89,6 +87,42 @@ def test_group_non_at_text_is_tick_owned_and_not_submitted_to_qqma():
     skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
     assert skipped['payload']['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
     assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
+
+
+def test_system_master_arsenal_maintenance_observed_non_at_stays_tick_owned():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    text = '下架删除SPHT集装箱系列，The perfect offer，保证获得一辆高级坦克礼包'
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '534612161', '1072756612', text,
+            message_id='observed-arsenal-maintenance', display_name='Leon', raw_text=text,
+        )
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
+    assert skipped['payload']['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
+    assert not any(e.get('event_type') == 'observed_non_at_system_master_arsenal_maintenance_selected' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_selected' for e in events)
+
+
+def test_non_master_arsenal_maintenance_observed_non_at_stays_tick_owned():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    text = '下架删除SPHT集装箱系列，The perfect offer，保证获得一辆高级坦克礼包'
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group', '3864642045', '1072756612', text,
+            message_id='observed-arsenal-maintenance-non-master', display_name='member', raw_text=text,
+        )
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
+    assert skipped['payload']['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
 
 
 def test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane():
@@ -320,7 +354,7 @@ def test_group_non_at_low_value_game_troubleshooting_is_tick_owned():
     assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
-def test_group_non_at_pure_image_waits_for_same_user_text():
+def test_group_non_at_pure_image_is_ignored_without_image_branch():
     image = Path('/tmp/qqagent-observed-pure-image.jpg')
     image.write_bytes(b'fake image bytes')
     calls: list[dict] = []
@@ -342,10 +376,11 @@ def test_group_non_at_pure_image_waits_for_same_user_text():
         image.unlink(missing_ok=True)
     assert reply == '__NO_REPLY__'
     assert len(calls) == 0
-    assert any(e.get('event_type') == 'observed_non_at_image_waiting_for_same_user_text' for e in events)
+    assert any(e.get('event_type') == 'observed_non_at_skipped_empty' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_image_listening_path_archived' for e in events)
 
 
-def test_observed_non_at_current_image_uses_image_tool_injection():
+def test_observed_non_at_current_image_is_tick_owned_without_image_branch():
     image = Path('/tmp/qqagent-observed-current-image.jpg')
     image.write_bytes(b'fake image bytes')
     calls: list[dict] = []
@@ -365,17 +400,13 @@ def test_observed_non_at_current_image_uses_image_tool_injection():
         router._download_inbound_image = old_download
         image.unlink(missing_ok=True)
     assert reply == '__NO_REPLY__'
-    payload = calls[0]['payload']
-    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
-    assert len(image_facts) == 1
-    assert image_facts[0]['image_context'] == 'current_user_message'
-    assert payload['image_tool_required'] is True
-    assert '用户自己发送了图片' in payload['current_user_message']
-    assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_image_listening_path_archived' for e in events)
 
 
 
-def test_observed_non_at_current_image_uses_observed_media_lane():
+def test_observed_non_at_current_image_does_not_use_observed_media_lane():
     image = Path('/tmp/qqagent-observed-media-lane.jpg')
     image.write_bytes(b'fake image bytes')
     calls: list[dict] = []
@@ -395,12 +426,10 @@ def test_observed_non_at_current_image_uses_observed_media_lane():
         router._download_inbound_image = old_download
         image.unlink(missing_ok=True)
     assert reply == '__NO_REPLY__'
-    assert len(calls) == 1
-    payload = calls[0]['payload']
-    assert payload['image_tool_required'] is True
-    assert openclaw_persistent_backend._conversation_lane_for_payload(payload).startswith('observed_media_')
-    assert openclaw_persistent_backend.build_conversation_id('1072756612', '534612161', openclaw_persistent_backend._conversation_lane_for_payload(payload)).startswith('group:1072756612:observed_media_')
-    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+    assert calls == []
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_image_listening_path_archived' for e in events)
+    assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
 def test_observed_non_at_quoted_image_is_not_a_standalone_trigger():
     image = Path('/tmp/qqagent-observed-quoted-image.jpg')
@@ -432,7 +461,7 @@ def test_observed_non_at_quoted_image_is_not_a_standalone_trigger():
 
 
 
-def test_router_attaches_only_first_three_forward_record_images():
+def test_router_attaches_first_four_forward_record_images():
     calls: list[dict] = []
     patches = _base_patches(calls)
     image_paths = [Path(f'/tmp/qqagent-current-forward-image-{idx}.jpg') for idx in range(4)]
@@ -460,10 +489,57 @@ def test_router_attaches_only_first_three_forward_record_images():
     assert reply == '__NO_REPLY__'
     payload = calls[0]['payload']
     image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
-    assert len(image_facts) == 3
+    assert len(image_facts) == 4
     assert all(x.get('is_forward_record_image') is True for x in image_facts)
+    assert payload['image_tool_required'] is True
+    assert payload['forward_record_image_tool_available'] is True
     assert 'forward_record_image_0' in payload['current_user_message']
-    assert '合并转发聊天记录中包含图片；这里只附前 3 张代表图片' in payload['current_user_message']
+    assert '合并转发聊天记录中包含图片；这里只附前 4 张代表图片' in payload['current_user_message']
+    assert '请调用 image 工具读取这些本地图片路径，并结合合并转发文字作答' in payload['current_user_message']
+
+def test_router_keeps_forward_record_animated_image_when_url_is_available():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    image_path = Path('/tmp/qqagent-forward-animated-image-test.jpg')
+    image_path.write_bytes(b'fake forward animated image bytes')
+    forward_result = [{
+        'ok': True,
+        'forward_id': '7643185700378512830',
+        'records': [{'sender': '甲', 'user_id': '10001', 'time': '', 'text': '[图片]'}],
+        'image_segments': [{'type': 'image', 'data': {'url': 'https://example.invalid/animated.jpg', 'summary': '[动画表情]', 'emoji_id': '123'}}],
+        'image_count': 1,
+        'truncated': False,
+    }]
+
+    original_download = router._download_inbound_image
+    download_calls: list[str] = []
+
+    def fake_download(url: str, message_id: str, idx: int) -> tuple[str, str]:
+        download_calls.append(url)
+        return str(image_path), image_path.name
+
+    try:
+        router._download_inbound_image = fake_download
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []))
+            stack.enter_context(Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): [图片]'))
+            reply, events = router.handle_message(
+                'group', '534612161', '1072756612', '[合并转发聊天记录卡片:id=7643185700378512830]',
+                message_id='observed-forward-animated-image', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
+            )
+    finally:
+        router._download_inbound_image = original_download
+        image_path.unlink(missing_ok=True)
+
+    assert reply == '__NO_REPLY__'
+    assert download_calls == ['https://example.invalid/animated.jpg']
+    payload = calls[0]['payload']
+    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert len(image_facts) == 1
+    assert image_facts[0].get('is_forward_record_image') is True
+    assert 'forward_record_image_0' in payload['current_user_message']
 
 def test_observed_non_at_quoted_forward_records_are_not_a_standalone_trigger():
     calls: list[dict] = []
@@ -675,6 +751,188 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
     assert queue_calls and queue_calls[0]['kwargs']['group_memory_recorded'] is True
 
 
+def test_napcat_non_at_image_feeds_later_mentioned_text():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_mentioned_image_hold_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    main.MENTIONED_IMAGE_TEXT_HOLD.clear()
+
+    dispatched: list[dict] = []
+
+    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at):
+        dispatched.append({
+            'envelope': envelope,
+            'raw_text': raw_text,
+            'clean_content': clean_content,
+            'message_segments': message_segments,
+            'scene': scene,
+            'user_id': user_id,
+            'group_id': group_id,
+        })
+
+    class FakeThread:
+        def __init__(self, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            self.target(*self.args)
+
+    events: list[tuple[str, dict]] = []
+    patches = [
+        Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
+        Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main.threading, 'Thread', FakeThread),
+        Patch(main, '_process_napcat_message_async', fake_process),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        client = TestClient(main.app)
+        image_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10001,
+            'self_id': 2267236706,
+            'message_id': 15989100,
+            'message_format': 'array',
+            'raw_message': '[图片]',
+            'message': [{'type': 'image', 'data': {'url': 'https://example.invalid/non-at.jpg'}}],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+        second_image_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10001,
+            'self_id': 2267236706,
+            'message_id': 15989102,
+            'message_format': 'array',
+            'raw_message': '[图片]',
+            'message': [{'type': 'image', 'data': {'url': 'https://example.invalid/non-at-2.jpg'}}],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+        text_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10001,
+            'self_id': 2267236706,
+            'message_id': 15989103,
+            'message_format': 'array',
+            'raw_message': '[CQ:at,qq=2267236706] 看图',
+            'message': [
+                {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+                {'type': 'text', 'data': {'text': ' 看图'}},
+            ],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+
+    assert image_response.status_code == 200, image_response.text
+    assert image_response.json().get('reason') == 'image_waiting_mentioned_text'
+    assert second_image_response.status_code == 200, second_image_response.text
+    assert second_image_response.json().get('reason') == 'image_waiting_mentioned_text'
+    assert text_response.status_code == 200, text_response.text
+    assert len(dispatched) == 1
+    media = dispatched[0]['envelope'].get('media')
+    assert media == {
+        'images': [
+            {'url': 'https://example.invalid/non-at.jpg'},
+            {'url': 'https://example.invalid/non-at-2.jpg'},
+        ],
+        'audio': [],
+        'files': [],
+    }
+    assert len([seg for seg in dispatched[0]['message_segments'] if seg.get('type') == 'image']) == 2
+    assert any(name == 'mentioned_image_paired_with_text' for name, _ in events)
+    assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _ in events)
+
+
+def test_napcat_non_at_sticker_does_not_feed_later_mentioned_text():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_mentioned_sticker_hold_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    main.MENTIONED_IMAGE_TEXT_HOLD.clear()
+
+    dispatched: list[dict] = []
+
+    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at):
+        dispatched.append({'envelope': envelope, 'message_segments': message_segments})
+
+    class FakeThread:
+        def __init__(self, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            self.target(*self.args)
+
+    events: list[tuple[str, dict]] = []
+    patches = [
+        Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
+        Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main.threading, 'Thread', FakeThread),
+        Patch(main, '_process_napcat_message_async', fake_process),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        client = TestClient(main.app)
+        sticker_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10002,
+            'self_id': 2267236706,
+            'message_id': 15989110,
+            'message_format': 'array',
+            'raw_message': '[动画表情]',
+            'message': [{'type': 'image', 'data': {'summary': '[动画表情]', 'sub_type': 1, 'url': 'https://example.invalid/sticker.jpg'}}],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+        text_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 10002,
+            'self_id': 2267236706,
+            'message_id': 15989111,
+            'message_format': 'array',
+            'raw_message': '[CQ:at,qq=2267236706] 看图',
+            'message': [
+                {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+                {'type': 'text', 'data': {'text': ' 看图'}},
+            ],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+
+    assert sticker_response.status_code == 200, sticker_response.text
+    assert sticker_response.json().get('reason') == 'not_mentioned'
+    assert text_response.status_code == 200, text_response.text
+    assert len(dispatched) == 1
+    assert dispatched[0]['envelope'].get('media') == {'images': [], 'audio': [], 'files': []}
+    assert not any(name == 'mentioned_image_paired_with_text' for name, _ in events)
+
+
 def test_main_group_target_user_image_is_recalled_before_downstream_routes():
     from fastapi.testclient import TestClient
 
@@ -720,6 +978,154 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
     assert payload.get('reason') == 'main_group_target_image_recall'
     assert payload.get('target_image_recall', {}).get('ok') is True
     assert delete_calls == ['2742375406001']
+
+
+def test_target_user_group_message_is_recalled_before_downstream_routes():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_message_recall_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    delete_calls: list[str] = []
+    state_dir = tempfile.TemporaryDirectory()
+
+    class FakeNapCat:
+        def delete_msg(self, message_id):
+            delete_calls.append(str(message_id))
+            return {'ok': True, 'status_code': 200}
+
+    patches = [
+        Patch(main, 'audit', lambda *args, **kwargs: None),
+        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'staging_outbound_dry_run', lambda: False),
+        Patch(main, 'GROUP_MESSAGE_RECALL_STATE_PATH', Path(state_dir.name) / 'group_message_recall_restrictions.json'),
+        Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: (_ for _ in ()).throw(AssertionError('spam guard should not run after target group recall'))),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('group memory should not run after target group recall'))),
+        Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('observed queue should not run after target group recall'))),
+    ]
+    with state_dir:
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+                'post_type': 'message',
+                'message_type': 'group',
+                'group_id': 111840729,
+                'user_id': 1736651719,
+                'self_id': 2267236706,
+                'message_id': 1736651719001,
+                'message_format': 'array',
+                'raw_message': '这条会被前置撤回',
+                'message': [{'type': 'text', 'data': {'text': '这条会被前置撤回'}}],
+                'sender': {'nickname': 'Target', 'card': 'TargetCard', 'role': 'member'},
+            })
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload.get('reason') == 'target_group_message_recall'
+    assert payload.get('target_group_recall', {}).get('ok') is True
+    assert delete_calls == ['1736651719001']
+
+
+def test_target_user_group_message_recall_retries_napcat_timeout():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_message_recall_retry_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    delete_calls: list[str] = []
+    events: list[tuple[str, dict]] = []
+    results = [
+        {'ok': False, 'status_code': 200, 'error': 'napcat_api_failed', 'body': {'message': 'Timeout: recallMsg'}},
+        {'ok': True, 'status_code': 200},
+    ]
+
+    class FakeNapCat:
+        def delete_msg(self, message_id):
+            delete_calls.append(str(message_id))
+            return results.pop(0)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        patches = [
+            Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
+            Patch(main, 'GROUP_MESSAGE_RECALL_STATE_PATH', Path(tmpdir) / 'group_message_recall_restrictions.json'),
+            Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+            Patch(main.time, 'sleep', lambda _seconds: None),
+        ]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            result = main._recall_target_group_message(
+                group_id='111840729',
+                user_id='1736651719',
+                message_id='1736651719003',
+                dry_run=False,
+            )
+
+    assert result == {'handled': True, 'action': 'delete_msg', 'reason': 'target_group_message_recall', 'ok': True}
+    assert delete_calls == ['1736651719003', '1736651719003']
+    assert any(event == 'recall_delete_retry_scheduled' for event, _payload in events)
+    recalled = [payload for event, payload in events if event == 'target_group_message_recalled'][-1]
+    assert recalled['ok'] is True
+    assert recalled['attempts'] == 2
+
+
+def test_target_user_group_recall_unlock_requires_private_hhc_story_confession():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_recall_unlock_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    events: list[tuple[str, dict]] = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state_path = Path(tmpdir) / 'group_message_recall_restrictions.json'
+        patches = [
+            Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
+            Patch(main, 'GROUP_MESSAGE_RECALL_STATE_PATH', state_path),
+        ]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+
+            assert main._is_group_message_recall_restricted('1736651719') is True
+            group_attempt = main._maybe_unlock_target_group_message_recall(
+                scene='group',
+                user_id='1736651719',
+                text='我忏悔自己不该乱编HHC野史故事',
+            )
+            assert group_attempt == {'handled': False, 'reason': 'not_target_private'}
+            assert main._is_group_message_recall_restricted('1736651719') is True
+
+            weak_private_attempt = main._maybe_unlock_target_group_message_recall(
+                scene='private',
+                user_id='1736651719',
+                text='我以后不乱说了',
+            )
+            assert weak_private_attempt == {'handled': False, 'reason': 'confession_not_matched'}
+            assert main._is_group_message_recall_restricted('1736651719') is True
+
+            other_user_attempt = main._maybe_unlock_target_group_message_recall(
+                scene='private',
+                user_id='10001',
+                text='我忏悔自己不该乱编HHC野史故事',
+            )
+            assert other_user_attempt == {'handled': False, 'reason': 'not_target_private'}
+            assert main._is_group_message_recall_restricted('1736651719') is True
+
+            unlock = main._maybe_unlock_target_group_message_recall(
+                scene='private',
+                user_id='1736651719',
+                text='我忏悔自己不该乱编HHC野史故事',
+            )
+            assert unlock == {'handled': True, 'unlocked': True, 'reason': 'private_hhc_story_confession'}
+            assert main._is_group_message_recall_restricted('1736651719') is False
+            assert main._recall_target_group_message(group_id='111840729', user_id='1736651719', message_id='1736651719002', dry_run=True) == {'handled': False, 'reason': 'not_target'}
+            saved = state_path.read_text(encoding='utf-8')
+            assert '"restricted_user_ids": []' in saved
+            assert any(event == 'target_group_message_recall_unlocked' for event, _payload in events)
 
 
 def test_main_group_target_user_text_is_not_recalled():
@@ -877,7 +1283,7 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
 
 
 
-def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
+def test_napcat_non_at_group_path_ignores_pure_image_without_image_branch():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_image_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -906,10 +1312,13 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
             'group', 'u', '894271601', 'd', '', '', '', '', 0.0,
             group_memory_recorded=False,
         )
-        assert queued is True
+        assert queued is False
         assert len(started) == 0
-        held_event = next(payload for name, payload in events if name == 'observed_non_at_image_held_for_text')
-        assert held_event['message_id'] == 'pure-image'
+        skipped_event = next(payload for name, payload in events if name == 'non_at_group_observed_queue_skipped_empty')
+        assert skipped_event['message_id'] == 'pure-image'
+        assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _payload in events)
+        held = main._pop_mentioned_image_for_text('894271601', 'u')
+        assert held is None
 
         queued_other = main._queue_observed_non_at_group_message(
             {'message_id': 'other-text'}, {}, False,
@@ -919,6 +1328,7 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
         )
         assert queued_other is False
         assert len(started) == 0
+        assert main._pop_mentioned_image_for_text('894271601', 'other-user') is None
 
         queued_text = main._queue_observed_non_at_group_message(
             {'message_id': 'same-user-text'}, {}, False,
@@ -926,17 +1336,9 @@ def test_napcat_non_at_group_path_holds_pure_image_until_same_user_text():
             'group', 'u', '894271601', 'd', '', '', '', '', 0.0,
             group_memory_recorded=True,
         )
-        assert queued_text is True
-        assert len(started) == 1
-        assert started[0]['target'] is main._process_napcat_message_async
-        assert started[0]['args'][3] == '这是同一个用户补充的配图说明文字'
-        assert started[0]['args'][4] == '这是同一个用户补充的配图说明文字'
-        assert main._has_observed_image(started[0]['args'][0].get('media'), started[0]['args'][5])
-        paired_event = next(payload for name, payload in events if name == 'observed_non_at_image_paired_with_text')
-        assert paired_event['image_message_id'] == 'pure-image'
-        queued_event = [payload for name, payload in events if name == 'non_at_group_observed_queued'][-1]
-        assert queued_event['reason'] == 'observed_non_at_text_with_image'
-        assert queued_event['has_image'] is True
+        assert queued_text is False
+        assert len(started) == 0
+        assert not any(name == 'mentioned_image_paired_with_text' for name, _payload in events)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
@@ -1075,7 +1477,7 @@ def test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick():
     assert len(started) == 0
 
 
-def test_observed_image_text_queues_immediately():
+def test_observed_image_text_is_tick_owned_without_image_branch():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_image_idle_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1112,10 +1514,11 @@ def test_observed_image_text_queues_immediately():
         main.threading.Thread = old_thread
         main.audit = old_audit
         main.active_newcomer_followup = old_active
-    assert queued is True
-    assert len(started) == 1
-    queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
-    assert queued_event['reason'] == 'observed_non_at_text_with_image'
+    assert queued is False
+    assert len(started) == 0
+    assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _payload in events)
+    assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _payload in events)
+    assert not any(name == 'non_at_group_observed_queued' for name, _payload in events)
 
 
 
@@ -1266,11 +1669,13 @@ def test_arsenal_recharge_keyword_short_text_stays_tick_owned():
 
 def test_qqma_prompt_knows_arsenal_auto_recharge_capability():
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload({})
-    assert prompt.count('automated QQMA recharge runner') == 1
-    assert 'Never say Alyx cannot auto-recharge' in prompt
-    assert '铁血军火库/军火库/充值' in prompt
-    assert 'master payment confirmation is required' in prompt
-    assert 'final Steam authorization remains a gated runner/QQMA verification boundary' in prompt
+    assert prompt == ''
+    agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
+    assert 'automated QQMA recharge runner' in agent_prompt
+    assert 'Never say Alyx cannot auto-recharge' in agent_prompt
+    assert '铁血军火库/军火库/充值' in agent_prompt
+    assert 'master payment confirmation is required' in agent_prompt
+    assert 'final Steam authorization remains a gated runner/QQMA verification boundary' in agent_prompt
 
 
 def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record():
@@ -1354,6 +1759,8 @@ def test_napcat_arsenal_recharge_keyword_short_text_stays_tick_owned_without_mem
 if __name__ == '__main__':
     test_observed_non_at_uses_short_lived_isolated_group_session()
     test_group_non_at_text_is_tick_owned_and_not_submitted_to_qqma()
+    test_system_master_arsenal_maintenance_observed_non_at_stays_tick_owned()
+    test_non_master_arsenal_maintenance_observed_non_at_stays_tick_owned()
     test_group_non_at_text_does_not_hit_acl_denial_before_observed_lane()
     test_group_message_at_other_user_stays_observed_not_acl()
     test_current_message_preserves_non_bot_mentions_for_qqma()
@@ -1363,22 +1770,32 @@ if __name__ == '__main__':
     test_non_at_wotb_command_still_keeps_identity_gate()
     test_group_non_at_ten_chars_is_tick_owned_and_not_submitted_to_qqma()
     test_group_non_at_forward_card_short_text_is_submitted_to_qqma()
-    test_group_non_at_pure_image_waits_for_same_user_text()
-    test_observed_non_at_current_image_uses_image_tool_injection()
-    test_observed_non_at_current_image_uses_observed_media_lane()
+    test_group_non_at_pure_image_is_ignored_without_image_branch()
+    test_observed_non_at_current_image_is_tick_owned_without_image_branch()
+    test_observed_non_at_current_image_does_not_use_observed_media_lane()
     test_observed_non_at_quoted_image_is_not_a_standalone_trigger()
     test_observed_non_at_quoted_forward_records_are_not_a_standalone_trigger()
     test_group_non_at_eleven_chars_is_tick_owned_and_not_submitted_to_qqma()
+    test_router_attaches_first_four_forward_record_images()
+    test_router_keeps_forward_record_animated_image_when_url_is_available()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
     test_napcat_non_at_group_path_skips_ordinary_text_for_tick()
     test_napcat_non_at_webhook_records_group_memory_before_observed_queue()
+    test_main_group_target_user_image_is_recalled_before_downstream_routes()
+    test_target_user_group_message_is_recalled_before_downstream_routes()
+    test_target_user_group_message_recall_retries_napcat_timeout()
+    test_target_user_group_recall_unlock_requires_private_hhc_story_confession()
+    test_main_group_target_user_text_is_not_recalled()
     test_napcat_at_bot_message_is_not_queued_as_observed_non_at()
-    test_napcat_non_at_group_path_holds_pure_image_until_same_user_text()
+    test_napcat_non_at_group_path_ignores_pure_image_without_image_branch()
+    test_observed_image_text_is_tick_owned_without_image_branch()
     test_napcat_non_at_group_path_skips_ten_chars_text_for_tick()
     test_napcat_non_at_group_path_queues_forward_card_short_text()
     test_napcat_non_at_group_path_skips_reply_only_short_text()
     test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick()
+    test_napcat_non_at_image_feeds_later_mentioned_text()
+    test_napcat_non_at_sticker_does_not_feed_later_mentioned_text()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_napcat_newcomer_non_at_group_path_queues_short_text()
     test_napcat_non_at_group_path_skips_ordinary_text_before_memory_gate()

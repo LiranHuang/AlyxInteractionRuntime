@@ -14,11 +14,12 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.asset_market import NIUNIU_ITEM_PRICES
+from qq_agent_service.app.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICES
+from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
 from qq_agent_service.app.napcat_client import get_napcat_client
-from qq_agent_service.app.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
+from qq_agent_service.app.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get_warehouse, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
 from qq_agent_service.app.time_service import beijing_now
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +40,6 @@ FATIGUE_HEAVY_EFFECTIVE_RATE = 0.50
 FATIGUE_SHRINK_BASE_CHANCE = 0.12
 FATIGUE_SHRINK_STEP_CHANCE = 0.04
 FATIGUE_SHRINK_MAX_CHANCE = 0.45
-MAX_TARGETED_BY_SAME_ACTOR_PER_DAY = 10
 NIUNIU_USER_COOLDOWN_SECONDS = 5
 NIUNIU_SEASON_POWER_RESET_BRACKETS = (
     (160, 160),
@@ -47,23 +47,22 @@ NIUNIU_SEASON_POWER_RESET_BRACKETS = (
     (105, 105),
     (0, NIUNIU_INITIAL_POWER),
 )
-DUEL_WIN_RATE_FACTORS = (
-    (0, 10, 100),
-    (10, 50, 80),
-    (50, 100, 60),
-    (100, 300, 40),
-    (300, 1000, 20),
-    (1000, 999999999999, 0),
-)
-DUEL_LONGER_BONUS = 5
-DUEL_NOT_LONGER_PENALTY = 5
+DUEL_CLOSE_DIFF_MAX = 9
+DUEL_BASE_WIN_RATE = 50.0
+DUEL_ADVANTAGE_RATE_PER_LENGTH = 0.2
+DUEL_ADVANTAGE_CAP = 20.0
 INJECT_BASE_ML = 10.0
 INJECT_VARIANCE_PERCENT = 100.0
 INJECT_POWER_SCALE_PER_100 = 1.0
 TARGETED_INJECTION_MERIT_COST = 1
+BLOWOUT_RECOVERY_MERIT_COST = 10
+DUEL_MERIT_DELTA = 1
+DUEL_DAILY_MERIT_NET_MAX = 10
+DUEL_DAILY_MERIT_NET_MIN = -10
 
 HELP_COMMANDS = {'牛牛帮助', '牛子帮助', '牛牛决斗帮助', '牛牛菜单'}
 PROFILE_COMMANDS = {'我的牛牛', '牛牛', '牛子', '查看牛牛'}
+TARGET_PROFILE_COMMANDS = {'他的牛牛', '她的牛牛', 'ta的牛牛'}
 RANK_COMMANDS = {'牛牛榜', '牛牛排行', '牛子榜', '牛子排行'}
 INJECT_COMMANDS = {'注入'}
 INJECT_RANK_COMMANDS = {'注入排行榜', '今日注入排行榜', '注入排行'}
@@ -78,9 +77,12 @@ INVENTORY_COMMANDS = {'牛牛道具', '牛子道具'}
 USE_ITEM_PREFIXES = ('使用道具', '使用')
 SHOP_COMMANDS = {'牛牛商店', '牛子商店'}
 TITLE_COMMANDS = {'牛牛称号', '牛子称号'}
+BLOWOUT_RECOVERY_COMMANDS = {'牛牛补缸', '牛子补缸', '补缸', '补牛牛', '补回牛牛', '补回牛子', '修复爆缸', '爆缸补回'}
 BOND_PREFIXES = ('牛牛贴贴', '牛子贴贴', '贴贴', '牛牛合体', '牛子合体')
 DUEL_PREFIXES = ('牛牛决斗', '牛子决斗', '牛牛对决', '牛子对决', '牛牛battle', '牛牛 Battle', '决斗', '对决', 'battle')
-BOUNTY_PREFIXES = ('牛牛通缉', '牛子通缉')
+BOUNTY_PREFIXES = ('悬赏', '牛牛悬赏', '牛子悬赏', '牛牛通缉', '牛子通缉')
+CANCEL_BOUNTY_PREFIXES = ('撤回悬赏', '取消悬赏', '撤销悬赏', '撤回牛牛悬赏', '取消牛牛悬赏', '撤销牛牛悬赏', '撤回牛子悬赏', '取消牛子悬赏', '撤销牛子悬赏')
+CUT_PREFIXES = ('剪牛牛', '剪牛子', '剪注射器')
 
 ITEM_NAMES = {
     item_id.split(':', 1)[1]: warehouse_item_label(item_id)
@@ -90,7 +92,10 @@ ITEM_NAMES = {
 ITEM_POOL = tuple(ITEM_NAMES.keys())
 LEGACY_ITEM_SLUGS = {'magnifier': 'viagra'}
 SHOP_ITEM_PRICES = dict(NIUNIU_ITEM_PRICES)
-BOUNTY_CREATE_MERIT_COST = 1
+BOUNTY_MIN_MERIT = 2
+BOUNTY_MAX_MERIT = 10
+BOUNTY_RECYCLE_MERIT = 1
+BOUNTY_DEFEATED_LOSS_RATE = 0.10
 SHOP_ITEM_ALIASES = {
     '伟哥': 'viagra',
     '护裆': 'guard',
@@ -100,28 +105,27 @@ SHOP_ITEM_ALIASES = {
     '锁长': 'lock',
     '锁牛卡': 'lock',
     '锁牛': 'lock',
-    '反弹卡': 'reflect',
-    '反弹': 'reflect',
+    '反转卡': 'reflect',
+    '反转': 'reflect',
 }
 PENDING_EFFECT_NAMES = {**ITEM_NAMES, 'lock_gain_block': '锁牛封增'}
-EXERCISE_DELTA_MIN = 1
-EXERCISE_DELTA_MAX = 10
+EXERCISE_DELTA_MIN = -1
+EXERCISE_DELTA_POWER_DIVISOR = 1000
 EXERCISE_FATIGUE_SHRINK_CHANCE_MULTIPLIER = 2.0
 EXERCISE_FATIGUE_SHRINK_MIN = 1
 EXERCISE_FATIGUE_SHRINK_MAX = 5
-NIUNIU_BLOWOUT_CHANCE_PER_POWER = 0.0002
+NIUNIU_BLOWOUT_CHANCE_PER_POWER = 0.0001
 NIUNIU_BLOWOUT_MAX_CHANCE = 1.0
-NIUNIU_BLOWOUT_SAFE_POWER = 100
-DUEL_WIN_GAIN_MIN = 1
-DUEL_WIN_GAIN_MAX = 10
-DUEL_LOSS_DELTA_MIN = -5
-DUEL_LOSS_DELTA_MAX = -1
+DUEL_ACTOR_WIN_GAIN_RATE = 0.05
+DUEL_ACTOR_LOSS_RATE = 0.05
+DUEL_TARGET_WIN_GAIN_RATE = 0.02
+DUEL_TARGET_LOSS_RATE = 0.02
 BOND_SUCCESS_DELTA = 5
 BOND_CRASH_DELTA = -5
 VIAGRA_EFFECTIVE_BONUS = 15
 GUARD_LOSS_REDUCTION = 5
 STEAL_EXTRA_POINTS = 3
-ITEM_EFFECT_DUEL_ROUNDS = 3
+ITEM_EFFECT_DUEL_ROUNDS = 5
 
 
 def _now() -> datetime:
@@ -420,6 +424,11 @@ def _matches_command_prefix(compact: str, prefixes: tuple[str, ...]) -> bool:
     return any(normalized.startswith(_normalized_command_text(prefix)) for prefix in prefixes)
 
 
+def _parse_bounty_merit_amount(text: str) -> int | None:
+    match = re.search(r'([1-9]\d*)\s*(?:功勋|勋)?', str(text or ''))
+    return int(match.group(1)) if match else None
+
+
 def _use_item_text_from_body(body: str) -> str:
     raw = str(body or '').strip()
     if _shop_item_id(raw):
@@ -439,6 +448,8 @@ def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
     if compact in HELP_COMMANDS:
         return {'kind': 'help', 'mentions': mentions}
     if compact in PROFILE_COMMANDS:
+        return {'kind': 'profile', 'mentions': mentions}
+    if mentions and compact in TARGET_PROFILE_COMMANDS:
         return {'kind': 'profile', 'mentions': mentions}
     if compact in RANK_COMMANDS:
         return {'kind': 'rank', 'mentions': mentions}
@@ -469,12 +480,18 @@ def _parse(text: str, ctx: dict[str, Any]) -> dict[str, Any] | None:
         return {'kind': 'shop', 'mentions': mentions}
     if compact in TITLE_COMMANDS:
         return {'kind': 'title', 'mentions': mentions}
+    if compact in BLOWOUT_RECOVERY_COMMANDS:
+        return {'kind': 'blowout_recovery', 'mentions': mentions}
     if compact in RESET_COMMANDS:
         return {'kind': 'reset', 'mentions': mentions}
     if mentions and _matches_command_prefix(compact, BOND_PREFIXES):
         return {'kind': 'bond', 'mentions': mentions}
+    if mentions and _matches_command_prefix(compact, CANCEL_BOUNTY_PREFIXES):
+        return {'kind': 'cancel_bounty', 'mentions': mentions}
     if mentions and _matches_command_prefix(compact, BOUNTY_PREFIXES):
-        return {'kind': 'bounty', 'mentions': mentions}
+        return {'kind': 'bounty', 'mentions': mentions, 'amount': _parse_bounty_merit_amount(clean)}
+    if mentions and _matches_command_prefix(compact, CUT_PREFIXES):
+        return {'kind': 'cut', 'mentions': mentions}
     if mentions and _matches_command_prefix(compact, DUEL_PREFIXES):
         return {'kind': 'duel', 'mentions': mentions}
     return None
@@ -520,6 +537,56 @@ def _resolve_group_member_display_name(group_id: str, user_id: str, fallback: st
     except Exception as exc:
         audit('niuniu_target_name_resolve_failed', group_id=safe_group_id(gid), user_id=safe_user_id(uid), error=preview_text(str(exc), 120))
     return fallback_name
+
+
+def _extract_group_member_list(response: dict[str, Any]) -> list[dict[str, Any]]:
+    body = response.get('body') if isinstance(response, dict) else {}
+    if isinstance(body, dict):
+        data = body.get('data')
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+    if isinstance(body, list):
+        return [x for x in body if isinstance(x, dict)]
+    data = response.get('data') if isinstance(response, dict) else None
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    return []
+
+
+def _member_list_user_id(member: dict[str, Any]) -> str:
+    for key in ('user_id', 'qq', 'uin'):
+        value = str(member.get(key) or '').strip()
+        if value:
+            return value
+    return ''
+
+
+def _member_list_display_name(member: dict[str, Any], user_id: str) -> str:
+    for key in ('card', 'card_name', 'nickname', 'nick', 'user_name'):
+        value = str(member.get(key) or '').strip()
+        if value and value != user_id:
+            return value[:40]
+    return user_id
+
+
+def _current_group_members_by_id(group_id: str) -> dict[str, dict[str, Any]]:
+    gid = str(group_id or '').strip()
+    if not gid or gid == GLOBAL_GROUP_ID or not gid.isdigit():
+        return {}
+    try:
+        res = get_napcat_client().get_group_member_list(gid)
+    except Exception as exc:
+        audit('niuniu_group_member_list_failed', group_id=safe_group_id(gid), error=preview_text(str(exc), 120))
+        return {}
+    if not bool(res.get('ok')):
+        audit('niuniu_group_member_list_failed', group_id=safe_group_id(gid), error=preview_text(str((res or {}).get('error') or ''), 120))
+        return {}
+    members: dict[str, dict[str, Any]] = {}
+    for member in _extract_group_member_list(res):
+        uid = _member_list_user_id(member)
+        if uid:
+            members[uid] = member
+    return members
 
 
 def _leading_sender_name(user_id: str, fallback: str = '') -> str:
@@ -630,7 +697,7 @@ def _fatigue_empty_reply(user_id: str, name: str, user: dict[str, Any]) -> str:
 
 def _fatigue_level(user: dict[str, Any], today: str | None = None) -> int:
     value = _fatigue_value(user)
-    if value < FATIGUE_HEAVY_THRESHOLD:
+    if value <= FATIGUE_HEAVY_THRESHOLD:
         return 2
     if value <= FATIGUE_LIGHT_THRESHOLD:
         return 1
@@ -689,14 +756,32 @@ def _apply_fatigue_to_win_probability(base_actor_probability: float, actor_fatig
 
 def _niuniu_blowout_chance(power: int) -> float:
     length = max(1, int(power or 0))
-    if length <= NIUNIU_BLOWOUT_SAFE_POWER:
-        return 0.0
     chance = length * NIUNIU_BLOWOUT_CHANCE_PER_POWER
     return min(NIUNIU_BLOWOUT_MAX_CHANCE, chance)
 
 
-def _apply_length_blowout(user: dict[str, Any], basis_power: int, rng: Any, notes: list[str] | None = None, label: str = '') -> bool:
-    if rng.random() >= _niuniu_blowout_chance(basis_power):
+def _fatigue_blowout_multiplier(level: int) -> float:
+    if level >= 2:
+        return 5.0
+    if level == 1:
+        return 2.0
+    return 1.0
+
+
+def _blowout_recovery_hint() -> str:
+    return f'发送“牛牛补缸”可花费 {BLOWOUT_RECOVERY_MERIT_COST} 功勋补回本次损失。'
+
+
+def _apply_length_blowout(
+    user: dict[str, Any],
+    basis_power: int,
+    rng: Any,
+    notes: list[str] | None = None,
+    label: str = '',
+    fatigue_level: int = 0,
+) -> bool:
+    chance = min(NIUNIU_BLOWOUT_MAX_CHANCE, _niuniu_blowout_chance(basis_power) * _fatigue_blowout_multiplier(fatigue_level))
+    if rng.random() >= chance:
         return False
     current_power = max(1, int(user.get('power') or basis_power))
     next_power = max(1, current_power // 2)
@@ -704,6 +789,13 @@ def _apply_length_blowout(user: dict[str, Any], basis_power: int, rng: Any, note
         notes.append(f'{label} 的锁牛卡触发，爆缸减长无效。')
         return True
     user['power'] = next_power
+    if next_power < current_power:
+        user['pending_blowout_recovery'] = {
+            'loss': current_power - next_power,
+            'before_power': current_power,
+            'after_power': next_power,
+            'at': _iso(),
+        }
     return True
 
 
@@ -714,6 +806,135 @@ def _bump_daily_counter(user: dict[str, Any], key: str, today: str, amount: int 
         user[key] = values
     values[today] = int(values.get(today) or 0) + int(amount or 1)
     return int(values[today])
+
+
+def _duel_merit_count(user: dict[str, Any], key: str, today: str) -> int:
+    values = user.get(key) if isinstance(user.get(key), dict) else {}
+    try:
+        return max(0, int(values.get(today) or 0))
+    except Exception:
+        return 0
+
+
+def _duel_merit_net(user: dict[str, Any], today: str) -> int:
+    values = user.get('daily_duel_merit_net') if isinstance(user.get('daily_duel_merit_net'), dict) else {}
+    if today in values:
+        try:
+            return int(values.get(today) or 0)
+        except Exception:
+            return 0
+    return _duel_merit_count(user, 'daily_duel_merit_gained', today) - _duel_merit_count(user, 'daily_duel_merit_lost', today)
+
+
+def _record_duel_merit_net(user: dict[str, Any], today: str, delta: int) -> int:
+    values = user.setdefault('daily_duel_merit_net', {})
+    if not isinstance(values, dict):
+        values = {}
+        user['daily_duel_merit_net'] = values
+    values[today] = _duel_merit_net(user, today) + int(delta or 0)
+    return int(values[today])
+
+
+def _apply_duel_merit_result(
+    *,
+    winner: dict[str, Any],
+    winner_id: str,
+    winner_label: str,
+    loser: dict[str, Any],
+    loser_id: str,
+    loser_label: str,
+    today: str,
+    notes: list[str],
+) -> dict[str, int]:
+    if not (str(winner_id or '').isdigit() and str(loser_id or '').isdigit()):
+        return {}
+    deltas: dict[str, int] = {}
+    loser_charged = False
+    if _has_item_effect(loser, 'guard'):
+        notes.append(f'{loser_label} 的护裆触发，本次失败不扣功勋。')
+    elif (loser_net := _duel_merit_net(loser, today)) <= DUEL_DAILY_MERIT_NET_MIN:
+        notes.append(f'{loser_label} 今日牛牛决斗功勋净值已达 {DUEL_DAILY_MERIT_NET_MIN} 下限，本次失败不再扣功勋。')
+    else:
+        try:
+            deduct_merit(loser_id, DUEL_MERIT_DELTA, f'牛牛决斗失败：{winner_label}', loser_id, tx_type='niuniu_duel_loss')
+            loser_charged = True
+            loser_net = _record_duel_merit_net(loser, today, -DUEL_MERIT_DELTA)
+            deltas['loser'] = -DUEL_MERIT_DELTA
+            deltas['loser_net'] = loser_net
+        except MeritError:
+            notes.append(f'{loser_label} 功勋不足，本次失败不扣功勋。')
+
+    if not loser_charged:
+        notes.append(f'因{loser_label}本次未扣功勋，{winner_label}本次不获得功勋。')
+        return deltas
+
+    winner_net = _duel_merit_net(winner, today)
+    if winner_net >= DUEL_DAILY_MERIT_NET_MAX:
+        notes.append(f'{winner_label} 今日牛牛决斗功勋净值已达 +{DUEL_DAILY_MERIT_NET_MAX} 上限，本次获胜不再增加。')
+        return deltas
+    try:
+        fund_grant_user(winner_id, DUEL_MERIT_DELTA, f'牛牛决斗获胜：{loser_label}', 'niuniu_duel', tx_type='niuniu_duel_win')
+        winner_net = _record_duel_merit_net(winner, today, DUEL_MERIT_DELTA)
+        deltas['winner'] = DUEL_MERIT_DELTA
+        deltas['winner_net'] = winner_net
+    except (EconomyError, MeritError) as exc:
+        audit('niuniu_duel_merit_grant_failed', user_id=safe_user_id(winner_id), reason=preview_text(str(exc), 120))
+        notes.append(f'{winner_label} 获胜功勋发放失败，稍后可找管理核对。')
+    return deltas
+
+
+def _bounty_payout_amount(amount: int) -> int:
+    return max(1, int(amount or 0) - BOUNTY_RECYCLE_MERIT)
+
+
+def _bounty_recycled_amount(amount: int) -> int:
+    return max(0, int(amount or 0) - _bounty_payout_amount(amount))
+
+
+def _active_bounty(bounties: dict[str, Any], user_id: str) -> dict[str, Any] | None:
+    bounty = bounties.get(user_id)
+    if not isinstance(bounty, dict):
+        return None
+    amount = int(bounty.get('amount_merit') or 0)
+    return bounty if amount > 0 else None
+
+
+def _bounty_defeated_loss_delta(bounties: dict[str, Any], defeated_id: str, defeated_power: int) -> int:
+    if not _active_bounty(bounties, defeated_id):
+        return 0
+    return _duel_scaled_delta(defeated_power, BOUNTY_DEFEATED_LOSS_RATE)
+
+
+def _apply_bounty_result(
+    *,
+    bounties: dict[str, Any],
+    defeated_id: str,
+    defeated_label: str,
+    winner_id: str,
+    winner_label: str,
+    notes: list[str],
+) -> str:
+    bounty = _active_bounty(bounties, defeated_id)
+    if not bounty:
+        if defeated_id in bounties:
+            bounties.pop(defeated_id, None)
+        return ''
+    amount = int(bounty.get('amount_merit') or 0)
+    payout = _bounty_payout_amount(amount)
+    recycled = _bounty_recycled_amount(amount)
+    issuer_label = _plain_name(str(bounty.get('by') or ''), str(bounty.get('by_name') or ''))
+    bounties.pop(defeated_id, None)
+    if not str(winner_id or '').isdigit():
+        notes.append(f'悬赏达成：{defeated_label} 被击败，但胜者不是有效功勋账户，{amount} 功勋留在军团基金。')
+        return ''
+    try:
+        fund_grant_user(winner_id, payout, f'牛牛悬赏达成：击败 {defeated_label}', 'niuniu_bounty', tx_type='niuniu_bounty_payout')
+    except (EconomyError, MeritError) as exc:
+        audit('niuniu_bounty_payout_failed', user_id=safe_user_id(winner_id), target_user_id=safe_user_id(defeated_id), amount_merit=amount, payout_merit=payout, reason=preview_text(str(exc), 120))
+        notes.append(f'悬赏达成：{defeated_label} 被击败，但赏金发放失败，稍后可找管理核对。')
+        return ''
+    audit('niuniu_bounty_completed', target_user_id=safe_user_id(defeated_id), user_id=safe_user_id(winner_id), amount_merit=amount, payout_merit=payout, recycled_merit=recycled)
+    return f'\n悬赏达成：{defeated_label} 被击败，{winner_label} 获得 {payout} 功勋赏金；{recycled} 功勋回收至军团基金。发布者：{issuer_label}。'
 
 
 def _effective_power(group_id: str, user_id: str, user: dict[str, Any], *, today: str | None = None) -> int:
@@ -727,14 +948,20 @@ def _effective_power(group_id: str, user_id: str, user: dict[str, Any], *, today
 def _koishi_duel_win_probability(actor_power: int, target_power: int) -> float:
     diff = int(actor_power or 0) - int(target_power or 0)
     abs_diff = abs(diff)
-    base = 50
-    for min_length, max_length, rate in DUEL_WIN_RATE_FACTORS:
-        if abs_diff >= min_length and abs_diff < max_length:
-            base = rate
-            break
-    actor_longer = diff > 0
-    probability = base + DUEL_LONGER_BONUS if actor_longer else base - DUEL_NOT_LONGER_PENALTY
+    if abs_diff <= DUEL_CLOSE_DIFF_MAX:
+        return DUEL_BASE_WIN_RATE
+    advantage = min(DUEL_ADVANTAGE_CAP, abs_diff * DUEL_ADVANTAGE_RATE_PER_LENGTH)
+    probability = DUEL_BASE_WIN_RATE + advantage if diff > 0 else DUEL_BASE_WIN_RATE - advantage
     return max(0.0, min(100.0, float(probability)))
+
+
+def _duel_scaled_delta(power: int, rate: float) -> int:
+    return max(1, int(round(max(1, int(power or 0)) * float(rate))))
+
+
+def _exercise_delta(power: int, rng: Any) -> int:
+    upper = max(EXERCISE_DELTA_MIN, int(EXERCISE_DELTA_POWER_DIVISOR / max(1, int(power or 0))))
+    return int(rng.randint(EXERCISE_DELTA_MIN, upper))
 
 
 def _duel_result_from_probability(actor_win_probability: float, roll: float, forced_result: str = '') -> str:
@@ -759,6 +986,39 @@ def _warehouse_item_id(item: str) -> str:
     return f'niuniu:{_canonical_item_slug(item)}'
 
 
+def _clamp_niuniu_item_cap(user_id: str) -> dict[str, int]:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return {}
+    try:
+        row = warehouse_get_warehouse(uid)
+    except WarehouseError:
+        return {}
+    items = row.get('items') if isinstance(row.get('items'), dict) else {}
+    removes: dict[str, int] = {}
+    for item in ITEM_NAMES:
+        item_id = _warehouse_item_id(item)
+        rec = items.get(item_id)
+        count = int((rec or {}).get('count', 0) or 0) if isinstance(rec, dict) else 0
+        if count > NIUNIU_ITEM_CAP:
+            removes[item_id] = count - NIUNIU_ITEM_CAP
+    if not removes:
+        return {}
+    try:
+        warehouse_apply_changes(uid, removes=removes, reason='niuniu_item_cap_reclaim')
+    except WarehouseError:
+        return {}
+    return removes
+
+
+def _format_reclaimed_niuniu_items(removes: dict[str, int]) -> str:
+    parts = []
+    for item_id, amount in sorted((removes or {}).items(), key=lambda kv: warehouse_item_label(kv[0])):
+        if int(amount or 0) > 0:
+            parts.append(f'{warehouse_item_label(item_id)}×{int(amount)}')
+    return '、'.join(parts)
+
+
 def _add_item(user: dict[str, Any], item: str, amount: int = 1) -> None:
     item = _canonical_item_slug(item)
     if item not in ITEM_NAMES:
@@ -768,6 +1028,7 @@ def _add_item(user: dict[str, Any], item: str, amount: int = 1) -> None:
         return
     try:
         warehouse_add_item(uid, _warehouse_item_id(item), int(amount or 1), source='niuniu')
+        _clamp_niuniu_item_cap(uid)
     except WarehouseError:
         pass
 
@@ -790,17 +1051,26 @@ def _has_item_effect(user: dict[str, Any], item: str) -> bool:
     return int(pending.get(item) or 0) > 0
 
 
+def _item_effect_remaining(user: dict[str, Any], item: str) -> int:
+    item = _canonical_item_slug(item)
+    pending = _pending_items(user)
+    return max(0, int(pending.get(item) or 0))
+
+
 def _add_item_effect_rounds(user: dict[str, Any], item: str, rounds: int = ITEM_EFFECT_DUEL_ROUNDS) -> int:
     item = _canonical_item_slug(item)
     pending = _pending_items(user)
-    pending[item] = int(pending.get(item) or 0) + max(1, int(rounds or 1))
+    pending[item] = max(1, int(rounds or 1))
     return int(pending[item])
 
 
-def _advance_duel_item_effects(user: dict[str, Any]) -> None:
+def _advance_duel_item_effects(user: dict[str, Any], *, exclude_items: set[str] | None = None) -> None:
+    excluded = {_canonical_item_slug(item) for item in (exclude_items or set())}
     pending = _pending_items(user)
     for item in tuple(pending):
         if item not in PENDING_EFFECT_NAMES:
+            continue
+        if item in excluded:
             continue
         remaining = int(pending.get(item) or 0) - 1
         if remaining > 0:
@@ -898,10 +1168,12 @@ def _help_text() -> str:
         '• 牛牛道具：查看道具和已装备道具\n'
         '• 牛牛商店：查看可购买道具\n'
         '• 购买 伟哥：购买道具到“我的资产”\n'
-        f'• 使用道具 护裆：装备到之后 {ITEM_EFFECT_DUEL_ROUNDS} 局决斗\n'
+        f'• 使用道具 护裆：装备到之后 {ITEM_EFFECT_DUEL_ROUNDS} 局决斗，失败减长并免扣功勋\n'
         '• 牛牛战绩 / 牛牛记录：查看最近战报\n'
         '• 牛牛榜 / 牛牛月榜 / 牛牛赛季：查看榜单\n'
-        f'• 牛牛通缉 @用户：花费 {BOUNTY_CREATE_MERIT_COST} 功勋挂通缉\n'
+        f'• 悬赏 @用户 5功勋：挂悬赏，赏金 {BOUNTY_MIN_MERIT}-{BOUNTY_MAX_MERIT} 功勋；目标被击败后胜者获得赏金\n'
+        '• 撤回悬赏 @用户：撤回自己发布的悬赏并退回赏金\n'
+        f'• 牛牛补缸：爆缸后花费 {BLOWOUT_RECOVERY_MERIT_COST} 功勋补回本次损失长度\n'
         '• 牛牛贴贴 @用户 / 牛牛合体 @用户：双人互动\n'
         '• 重开牛牛：重置长度和战绩\n\n'
         '示例\n'
@@ -919,6 +1191,7 @@ def _profile_reply(group_id: str, user_id: str, name: str, *, viewer_id: str = '
         data = _load_unlocked()
         group = _group(data, group_id)
         user = _user(group, group_id, user_id, name)
+        pending = _pending_summary(user)
         _save_unlocked(data)
     wins = int(user.get('wins') or 0)
     losses = int(user.get('losses') or 0)
@@ -938,6 +1211,7 @@ def _profile_reply(group_id: str, user_id: str, name: str, *, viewer_id: str = '
         f'{_leading_sender_name(prefix_id, prefix_name)} {title}长度：{int(user.get("power") or 0)}（今日 {sign}{modifier}，实战 {effective}，{fortune}）\n'
         f'称号：{_title_for_user(user)}\n'
         f'疲劳：{_fatigue_label(fatigue)}（疲劳值 {fatigue_value}/{FATIGUE_MAX_VALUE}，每 {FATIGUE_RECOVERY_SECONDS // 60} 分钟恢复 1）\n'
+        f'正在使用道具：{pending}\n'
         f'战绩：{wins}胜 / {losses}负 / {draws}平，共 {total} 场，胜率 {rate}\n'
         f'当前连胜：{int(user.get("streak") or 0)}，最高连胜：{int(user.get("best_streak") or 0)}\n'
         f'最大胜差：{int(user.get("biggest_win_margin") or 0)}，最大败差：{int(user.get("biggest_loss_margin") or 0)}\n'
@@ -945,58 +1219,79 @@ def _profile_reply(group_id: str, user_id: str, name: str, *, viewer_id: str = '
     )[:1200]
 
 
-def build_deer_checkin_niuniu_text(group_id: str, user_id: str, name: str) -> str:
+def build_deer_checkin_niuniu_text(
+    group_id: str,
+    user_id: str,
+    name: str,
+    *,
+    actor_id: str = '',
+    actor_name: str = '',
+    subject_prefix: str = '',
+) -> str:
     today = _date_key()
     rng = random.SystemRandom()
+    actor_id = str(actor_id or '').strip()
+    actor_name = str(actor_name or '').strip()
     with _StateLock():
         data = _load_unlocked()
         group = _group(data, group_id)
         user = _user(group, group_id, user_id, name)
-        cooldown_left = _seconds_until_user_action_ready(user)
+        fatigue_user = user
+        fatigue_user_id = user_id
+        fatigue_user_name = name
+        helped_by_other = bool(actor_id and actor_id != user_id)
+        if helped_by_other:
+            fatigue_user = _user(group, group_id, actor_id, actor_name or actor_id)
+            fatigue_user_id = actor_id
+            fatigue_user_name = actor_name or actor_id
+        cooldown_left = _seconds_until_user_action_ready(fatigue_user)
         if cooldown_left > 0:
             _save_unlocked(data)
             return _cooldown_reply(cooldown_left)
-        if _fatigue_value(user) <= 0:
-            reply = _fatigue_empty_reply(user_id, name, user)
+        if _fatigue_value(fatigue_user) <= 0:
+            reply = _fatigue_empty_reply(fatigue_user_id, fatigue_user_name, fatigue_user)
             _save_unlocked(data)
             return reply
         before = int(user.get('power') or _base_power(group_id, user_id))
-        _bump_daily_counter(user, 'daily_exercises', today, 1)
-        fatigue_value = _consume_fatigue(user, 1)
-        fatigue = _fatigue_level(user, today)
+        _bump_daily_counter(fatigue_user, 'daily_exercises', today, 1)
+        fatigue_value = _consume_fatigue(fatigue_user, 1)
+        fatigue = _fatigue_level(fatigue_user, today)
         gain_blocked = _has_item_effect(user, 'lock_gain_block')
-        if _apply_length_blowout(user, before, rng):
-            result_text = f'小概率事件：爆缸！牛牛长度直接变成一半。'
+        if _apply_length_blowout(user, before, rng, fatigue_level=fatigue):
+            result_text = f'小概率事件：爆缸！牛牛长度直接变成一半。{_blowout_recovery_hint()}'
         elif fatigue > 0 and rng.random() < _exercise_fatigue_shrink_chance(fatigue):
             shrink = min(before - 1, _exercise_fatigue_shrink_amount(rng, fatigue))
             user['power'] = max(1, before - max(0, shrink))
             result_text = f'疲劳反噬，长度 {-max(0, shrink):+d}。'
         else:
-            delta = rng.randint(EXERCISE_DELTA_MIN, EXERCISE_DELTA_MAX)
-            if gain_blocked:
+            delta = _exercise_delta(before, rng)
+            if delta > 0 and gain_blocked:
                 result_text = f'锻炼完成，但被锁牛卡压制，本次增长无效。'
                 user['power'] = before
             else:
-                result_text = f'锻炼完成，增长 {delta:+d}。'
+                result_text = f'锻炼完成，长度变化 {delta:+d}。'
                 user['power'] = max(1, before + delta)
         if gain_blocked:
             _advance_item_effect(user, 'lock_gain_block')
         user['longest_ever'] = max(int(user.get('longest_ever') or 0), int(user.get('power') or 0))
         _award_daily_item(user, group_id, user_id, today)
-        actions = _fatigue_actions(user, today)
-        fatigue_value = _fatigue_value(user)
-        fatigue = _fatigue_level(user, today)
-        _mark_user_action(user)
+        actions = _fatigue_actions(fatigue_user, today)
+        fatigue_value = _fatigue_value(fatigue_user)
+        fatigue = _fatigue_level(fatigue_user, today)
+        _mark_user_action(fatigue_user)
         base = int(user.get('power') or 0)
         _save_unlocked(data)
     fatigue_text = f'{_fatigue_label(fatigue)}（疲劳值 {fatigue_value}/{FATIGUE_MAX_VALUE}，今日行动 {actions}，{_fatigue_effect_text(fatigue)}）'
+    fatigue_label = '帮鹿者疲劳' if helped_by_other else '疲劳'
+    subject = str(subject_prefix or '').strip() or _leading_sender_name(user_id, name)
     return (
-        f'【牛牛锻炼】{_leading_sender_name(user_id, name)} {result_text}当前长度 {base}（{before}->{base}）\n'
-        f'疲劳：{fatigue_text}'
+        f'【牛牛锻炼】{subject} {result_text}当前长度 {base}（{before}->{base}）\n'
+        f'{fatigue_label}：{fatigue_text}'
     )[:800]
 
 
 def _inventory_reply(group_id: str, user_id: str, name: str) -> str:
+    reclaimed = _clamp_niuniu_item_cap(user_id)
     with _StateLock():
         data = _load_unlocked()
         group = _group(data, group_id)
@@ -1004,7 +1299,8 @@ def _inventory_reply(group_id: str, user_id: str, name: str) -> str:
         pending = _pending_summary(user)
         _save_unlocked(data)
     summary = _item_summary_for_user_id(user_id)
-    return f'{_leading_sender_name(user_id, name)} 你的牛牛道具：{summary}\n当前决斗效果：{pending}\n使用：使用道具 伟哥 / 护裆 / 偷牛卡 / 锁长卡 / 反弹卡。'
+    reclaimed_text = f'\n已收回超出上限的牛牛道具：{_format_reclaimed_niuniu_items(reclaimed)}。' if reclaimed else ''
+    return f'{_leading_sender_name(user_id, name)} 你的牛牛道具：{summary}\n当前决斗效果：{pending}{reclaimed_text}\n使用：使用道具 伟哥 / 护裆 / 偷牛卡 / 锁长卡 / 反转卡。'
 
 
 def _shop_lines() -> list[str]:
@@ -1012,14 +1308,15 @@ def _shop_lines() -> list[str]:
     order = ['viagra', 'guard', 'steal', 'lock', 'reflect']
     effects = {
         'viagra': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内决斗临场 +{VIAGRA_EFFECTIVE_BONUS}',
-        'guard': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内失败减伤 {GUARD_LOSS_REDUCTION}',
+        'guard': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内失败减伤 {GUARD_LOSS_REDUCTION}，并免扣失败功勋',
         'steal': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内胜利额外偷取 {STEAL_EXTRA_POINTS} 点',
         'lock': f'对自己使用防 {ITEM_EFFECT_DUEL_ROUNDS} 局减长；@用户使用封对方 {ITEM_EFFECT_DUEL_ROUNDS} 轮内长度增长无效',
-        'reflect': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内失败时反杀',
+        'reflect': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内反转双方决斗结果',
     }
     for item in order:
         rows.append(f'- {ITEM_NAMES[item]}：{SHOP_ITEM_PRICES[item]} 功勋（{effects[item]}）')
-    rows.append('购买：购买 伟哥 / 购买 护裆 / 购买 偷牛卡 / 购买 锁长卡 / 购买 反弹卡')
+    rows.append(f'持有上限：每种牛牛道具每人最多 {NIUNIU_ITEM_CAP} 个，多出的会收回')
+    rows.append('购买：购买 伟哥 / 购买 护裆 / 购买 偷牛卡 / 购买 锁长卡 / 购买 反转卡')
     return rows
 
 
@@ -1042,23 +1339,34 @@ def _shop_item_id(item_text: str) -> str:
 def _use_item_reply(group_id: str, user_id: str, name: str, item_text: str, *, target_id: str = '', target_name: str = '') -> str:
     item = _shop_item_id(item_text)
     if not item:
-        return '格式：使用道具 伟哥 / 护裆 / 偷牛卡 / 锁牛卡 / 反弹卡'
+        return '格式：使用道具 伟哥 / 护裆 / 偷牛卡 / 锁牛卡 / 反转卡'
     if target_id and item != 'lock':
         return f'{_leading_sender_name(user_id, name)} 只有锁牛卡支持 @用户 使用喵。'
+    _clamp_niuniu_item_cap(user_id)
     item_name = ITEM_NAMES[item]
-    try:
-        warehouse_remove_item(user_id, _warehouse_item_id(item), 1, reason='use_next_niuniu_duel')
-    except WarehouseError:
-        return f'{_leading_sender_name(user_id, name)} 资产里没有 {item_name} 喵。发送“牛牛商店”可以购买。'
     with _StateLock():
         data = _load_unlocked()
         group = _group(data, group_id)
         user = _user(group, group_id, user_id, name)
         if target_id:
             target = _user(group, group_id, target_id, target_name or target_id)
+            remaining = _item_effect_remaining(target, 'lock_gain_block')
+            if remaining > 0:
+                return f'{_leading_sender_name(user_id, name)} {_plain_name(target_id, target_name)} 已有 {item_name} 效果生效中，剩余 {remaining} 轮；同一个道具当前只能生效一个喵。'
+            try:
+                warehouse_remove_item(user_id, _warehouse_item_id(item), 1, reason='use_next_niuniu_duel')
+            except WarehouseError:
+                return f'{_leading_sender_name(user_id, name)} 资产里没有 {item_name} 喵。发送“牛牛商店”可以购买。'
             _add_item_effect_rounds(target, 'lock_gain_block')
             pending_text = _pending_summary(target)
         else:
+            remaining = _item_effect_remaining(user, item)
+            if remaining > 0:
+                return f'{_leading_sender_name(user_id, name)} {item_name} 已在生效中，剩余 {remaining} 局；同一个道具当前只能生效一个喵。'
+            try:
+                warehouse_remove_item(user_id, _warehouse_item_id(item), 1, reason='use_next_niuniu_duel')
+            except WarehouseError:
+                return f'{_leading_sender_name(user_id, name)} 资产里没有 {item_name} 喵。发送“牛牛商店”可以购买。'
             _add_item_effect_rounds(user, item)
             pending_text = _pending_summary(user)
         _save_unlocked(data)
@@ -1133,6 +1441,7 @@ def _rank_reply(group_id: str, *, season_key: str = '', title: str = '全局牛�
         data = _load_unlocked()
         group = _group(data, group_id)
         rows = _rank_rows(group_id, group, season_key=season_key)
+        bounties = group.get('bounties') if isinstance(group.get('bounties'), dict) else {}
     if not rows:
         return '全局还没有牛牛记录喵。'
     lines = [f'【{title}】']
@@ -1141,10 +1450,13 @@ def _rank_reply(group_id: str, *, season_key: str = '', title: str = '全局牛�
     for idx, (score, wins, neg_losses, total, uid, name) in enumerate(rows[:10], 1):
         losses = -neg_losses
         prefix = medals[idx - 1] if idx <= 3 else circled.get(idx, f'{idx}.')
+        bounty = _active_bounty(bounties, uid)
+        bounty_suffix = f'（悬赏{int(bounty.get("amount_merit") or 0)}功勋）' if bounty else ''
+        display_name = f'{_plain_name(uid, name)}{bounty_suffix}'
         if season_key:
-            lines.append(f'{prefix} {_plain_name(uid, name)}：赛季积分 {score}，{wins}胜{losses}负，共{total}场')
+            lines.append(f'{prefix} {display_name}：赛季积分 {score}，{wins}胜{losses}负，共{total}场')
         else:
-            lines.append(f'{prefix} {_plain_name(uid, name)}：长度 {score}，称号 {_title_for_user({"power": score, "wins": wins, "losses": losses})}，{wins}胜{losses}负，共{total}场')
+            lines.append(f'{prefix} {display_name}：长度 {score}，称号 {_title_for_user({"power": score, "wins": wins, "losses": losses})}，{wins}胜{losses}负，共{total}场')
     return '\n'.join(lines)[:1200]
 
 
@@ -1201,6 +1513,42 @@ def _reset_reply(group_id: str, user_id: str, name: str) -> str:
         _save_unlocked(data)
     return f'{_leading_sender_name(user_id, name)} 已重开牛牛：新长度 {new_power}，战绩、赛季、已装备道具和今日次数已清零喵；我的资产不会清空，今日道具领取记录也不会重置。'
 
+
+def _can_cut_niuniu(actor_id: str, ctx: dict[str, Any]) -> bool:
+    return str(actor_id or '').strip() in BOT_QQ_IDS
+
+
+def _cut_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str, ctx: dict[str, Any] | None = None) -> str:
+    if not _can_cut_niuniu(actor_id, ctx or {}):
+        return f'{_leading_sender_name(actor_id, actor_name)} 剪刀现在归 Alyx 保管，不能给群友手动用喵。'
+    if actor_id == target_id:
+        return f'{_leading_sender_name(actor_id, actor_name)} 猫猫不能剪自己喵。'
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        _user(group, group_id, actor_id, actor_name)
+        target = _user(group, group_id, target_id, target_name)
+        before = max(1, int(target.get('power') or _base_power(group_id, target_id)))
+        after = max(1, before // 2)
+        target['power'] = after
+        target['longest_ever'] = max(int(target.get('longest_ever') or 0), before)
+        cuts = group.setdefault('cuts', [])
+        if isinstance(cuts, list):
+            cuts.append({
+                'at': _iso(),
+                'actor_id': actor_id,
+                'actor_name': _plain_name(actor_id, actor_name),
+                'target_id': target_id,
+                'target_name': _plain_name(target_id, target_name),
+                'before_power': before,
+                'after_power': after,
+            })
+            del cuts[:-200]
+        _save_unlocked(data)
+    audit('niuniu_cut_done', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(target_id), before_power=before, after_power=after)
+    return f'{_leading_sender_name(actor_id, actor_name)}【剪牛牛】✂️\n已把 {_plain_name(target_id, target_name)} 的注射器剪掉喵。\n长度 {before}->{after}。'
+
+
 def _apply_loss_power(user: dict[str, Any], old_power: int, delta: int, notes: list[str], label: str) -> int:
     if _has_item_effect(user, 'lock'):
         notes.append(f'{label} 的锁牛卡触发，本次减长无效。')
@@ -1234,9 +1582,17 @@ def _is_self_duel(actor_id: str, actor_name: str, target_id: str, target_name: s
     return bool(actor_identity and target_identity and actor_identity == target_identity)
 
 
-def _duel_stats_text(*, actor_label: str, target_label: str, actor_power: int, target_power: int, actor_final_power: int, target_final_power: int, actor_judgement: int, target_judgement: int, result: str) -> str:
+def _duel_merit_line(delta: int | None, net: int | None = None) -> str:
+    if delta is None or int(delta) == 0:
+        return ''
+    net_text = '' if net is None else f'(今日净值{int(net):+d})'
+    return f'\n功勋 {int(delta):+d}{net_text}'
+
+
+def _duel_stats_text(*, actor_label: str, target_label: str, actor_power: int, target_power: int, actor_final_power: int, target_final_power: int, actor_judgement: int, target_judgement: int, result: str, merit_deltas: dict[str, int] | None = None, pre_result_note: str = '') -> str:
     actor_delta = int(actor_final_power) - int(actor_power)
     target_delta = int(target_final_power) - int(target_power)
+    merit_deltas = merit_deltas if isinstance(merit_deltas, dict) else {}
     if result == 'actor_win':
         winner_label, winner_power, winner_delta = actor_label, int(actor_final_power), actor_delta
         loser_label, loser_power, loser_delta = target_label, int(target_final_power), target_delta
@@ -1245,15 +1601,19 @@ def _duel_stats_text(*, actor_label: str, target_label: str, actor_power: int, t
         winner_label, winner_power, winner_delta = target_label, int(target_final_power), target_delta
         loser_label, loser_power, loser_delta = actor_label, int(actor_final_power), actor_delta
         result_text = f'(胜方)🎉{winner_label}反杀成功！'
+    note_line = f'{str(pre_result_note).strip()}\n' if str(pre_result_note).strip() else ''
     return (
         f'{actor_label}(本轮判定{int(actor_judgement)})\n'
         '⚔️\n'
         f'{target_label}(本轮判定{int(target_judgement)})\n'
         '————————————\n'
+        f'{note_line}'
         f'{result_text}\n'
-        f'长度 {winner_power} ({winner_delta:+d})\n'
+        f'长度 {winner_power} ({winner_delta:+d})'
+        f'{_duel_merit_line(merit_deltas.get("winner"), merit_deltas.get("winner_net"))}\n'
         f'(败方)🐷{loser_label}\n'
         f'长度 {loser_power} ({loser_delta:+d})'
+        f'{_duel_merit_line(merit_deltas.get("loser"), merit_deltas.get("loser_net"))}'
     )
 
 
@@ -1305,16 +1665,12 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
         if _fatigue_level(target, today) >= 2:
             _save_unlocked(data)
             return f'{actor_prefix} {_plain_name(target_id, target_name)} 已经重度疲劳，不能被挑战喵。让 TA 歇一会儿。'
-        daily_targets = actor.setdefault('daily_targets', {})
-        target_key = f'{today}:{target_id}'
-        if int(daily_targets.get(target_key) or 0) >= MAX_TARGETED_BY_SAME_ACTOR_PER_DAY:
-            return f'{actor_prefix} 今天已经挑战 TA 太多次了，换个人欺负喵。'
-
         actor_power = int(actor.get('power') or _base_power(group_id, actor_id))
         target_power = int(target.get('power') or _base_power(group_id, target_id))
         actor_fatigue = _fatigue_level(actor, today)
         target_fatigue = _fatigue_level(target, today)
         notes: list[str] = []
+        bounties = group.setdefault('bounties', {})
         actor_duel_power = actor_power
         target_duel_power = target_power
         if _has_item_effect(actor, 'viagra'):
@@ -1326,28 +1682,33 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
         base_actor_win_probability = _koishi_duel_win_probability(actor_duel_power, target_duel_power)
         actor_win_probability = _apply_fatigue_to_win_probability(base_actor_win_probability, actor_fatigue, target_fatigue)
         probability_roll = rng.random() * 100
+        original_result = _duel_result_from_probability(actor_win_probability, probability_roll)
         forced_result = ''
         event = ''
-        if probability_roll >= actor_win_probability and _has_item_effect(actor, 'reflect'):
-            event = '反弹'
-            forced_result = 'actor_win'
-            notes.append(f'{actor_label} 的反弹卡触发，硬是反杀了。')
-        elif probability_roll < actor_win_probability and _has_item_effect(target, 'reflect'):
-            event = '反弹'
-            forced_result = 'target_win'
-            notes.append(f'{target_label} 的反弹卡触发，硬是反杀了。')
+        pre_result_note = ''
+        actor_reflect_active = _has_item_effect(actor, 'reflect')
+        target_reflect_active = _has_item_effect(target, 'reflect')
+        if actor_reflect_active and target_reflect_active:
+            event = '反转抵消'
+            pre_result_note = f'{actor_label} 和 {target_label} 的反转卡同时触发，效果互相抵消。'
+        elif actor_reflect_active:
+            event = '反转'
+            forced_result = 'target_win' if original_result == 'actor_win' else 'actor_win'
+            pre_result_note = f'{actor_label} 的反转卡触发，双方决斗结果反转。'
+        elif target_reflect_active:
+            event = '反转'
+            forced_result = 'target_win' if original_result == 'actor_win' else 'actor_win'
+            pre_result_note = f'{target_label} 的反转卡触发，双方决斗结果反转。'
 
-        win_gain = rng.randint(DUEL_WIN_GAIN_MIN, DUEL_WIN_GAIN_MAX)
-        loss_magnitude = rng.randint(abs(DUEL_LOSS_DELTA_MAX), abs(DUEL_LOSS_DELTA_MIN))
         _bump_daily_counter(actor, 'daily_duels', today, 1)
-        _bump_daily_counter(target, 'daily_duels', today, 1)
         actor_fatigue_after = _consume_fatigue(actor, 1)
-        target_fatigue_after = _consume_fatigue(target, 1)
-        daily_targets[target_key] = int(daily_targets.get(target_key) or 0) + 1
-
         margin = abs(actor_duel_power - target_duel_power)
         result = _duel_result_from_probability(actor_win_probability, probability_roll, forced_result)
+        merit_deltas: dict[str, int] = {}
+        actor_guard_triggered = False
+        target_guard_triggered = False
         if result == 'actor_win':
+            target_guard_triggered = _has_item_effect(target, 'guard')
             actor['wins'] = int(actor.get('wins') or 0) + 1
             target['losses'] = int(target.get('losses') or 0) + 1
             actor['streak'] = int(actor.get('streak') or 0) + 1
@@ -1355,15 +1716,30 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
             actor['best_streak'] = max(int(actor.get('best_streak') or 0), int(actor.get('streak') or 0))
             actor['biggest_win_margin'] = max(int(actor.get('biggest_win_margin') or 0), margin)
             target['biggest_loss_margin'] = max(int(target.get('biggest_loss_margin') or 0), margin)
-            actor_gain = win_gain
-            target_loss = loss_magnitude
+            actor_gain = _duel_scaled_delta(target_power, DUEL_ACTOR_WIN_GAIN_RATE)
+            target_loss = _duel_scaled_delta(target_power, DUEL_TARGET_LOSS_RATE)
+            bounty_loss = _bounty_defeated_loss_delta(bounties, target_id, target_power)
+            if bounty_loss > 0:
+                target_loss += bounty_loss
+                notes.append(f'{target_label} 身上有悬赏，被击败额外减长 {bounty_loss}。')
             if _has_item_effect(actor, 'steal'):
                 actor_gain += STEAL_EXTRA_POINTS
                 target_loss += STEAL_EXTRA_POINTS
                 notes.append(f'{actor_label} 的偷牛卡触发，额外偷取 {STEAL_EXTRA_POINTS} 点。')
             actor['power'] = _apply_gain_power(actor, actor_power, actor_gain, notes, actor_label)
             target['power'] = _apply_loss_power(target, target_power, target_loss, notes, target_label)
+            merit_deltas = _apply_duel_merit_result(
+                winner=actor,
+                winner_id=actor_id,
+                winner_label=actor_label,
+                loser=target,
+                loser_id=target_id,
+                loser_label=target_label,
+                today=today,
+                notes=notes,
+            )
         else:
+            actor_guard_triggered = _has_item_effect(actor, 'guard')
             actor['losses'] = int(actor.get('losses') or 0) + 1
             target['wins'] = int(target.get('wins') or 0) + 1
             actor['streak'] = 0
@@ -1371,14 +1747,28 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
             target['best_streak'] = max(int(target.get('best_streak') or 0), int(target.get('streak') or 0))
             target['biggest_win_margin'] = max(int(target.get('biggest_win_margin') or 0), margin)
             actor['biggest_loss_margin'] = max(int(actor.get('biggest_loss_margin') or 0), margin)
-            target_gain = win_gain
-            actor_loss = loss_magnitude
+            target_gain = _duel_scaled_delta(actor_power, DUEL_TARGET_WIN_GAIN_RATE)
+            actor_loss = _duel_scaled_delta(actor_power, DUEL_ACTOR_LOSS_RATE)
+            bounty_loss = _bounty_defeated_loss_delta(bounties, actor_id, actor_power)
+            if bounty_loss > 0:
+                actor_loss += bounty_loss
+                notes.append(f'{actor_label} 身上有悬赏，被击败额外减长 {bounty_loss}。')
             if _has_item_effect(target, 'steal'):
                 target_gain += STEAL_EXTRA_POINTS
                 actor_loss += STEAL_EXTRA_POINTS
                 notes.append(f'{target_label} 的偷牛卡触发，额外偷取 {STEAL_EXTRA_POINTS} 点。')
             actor['power'] = _apply_loss_power(actor, actor_power, actor_loss, notes, actor_label)
             target['power'] = _apply_gain_power(target, target_power, target_gain, notes, target_label)
+            merit_deltas = _apply_duel_merit_result(
+                winner=target,
+                winner_id=target_id,
+                winner_label=target_label,
+                loser=actor,
+                loser_id=actor_id,
+                loser_label=actor_label,
+                today=today,
+                notes=notes,
+            )
 
         for user_obj, label, before_power in ((actor, actor_label, actor_power), (target, target_label, target_power)):
             level = _fatigue_level(user_obj, today)
@@ -1389,17 +1779,19 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
                     user_obj['power'] = max(1, current_power - shrink)
                     notes.append(f'{label} 疲劳反噬，赛后长度额外 -{shrink}。')
             before_blowout_power = int(user_obj.get('power') or before_power)
-            if _apply_length_blowout(user_obj, before_power, rng, notes, label):
+            if _apply_length_blowout(user_obj, before_power, rng, notes, label, level):
                 after_blowout_power = int(user_obj.get('power') or before_blowout_power)
                 if after_blowout_power < before_blowout_power:
-                    notes.append(f'{label} 爆缸！赛后长度直接变成一半。')
+                    notes.append(f'{label} 爆缸！赛后长度直接变成一半。{_blowout_recovery_hint()}')
         for u in (actor, target):
             u['longest_ever'] = max(int(u.get('longest_ever') or 0), int(u.get('power') or 0))
-            _advance_duel_item_effects(u)
+        _advance_duel_item_effects(actor, exclude_items=set() if actor_guard_triggered else {'guard'})
+        _advance_duel_item_effects(target, exclude_items=set() if target_guard_triggered else {'guard'})
         _record_season_result(actor, target, result)
         actor_final_power = int(actor.get('power') or actor_power)
         target_final_power = int(target.get('power') or target_power)
-        actor_judgement, target_judgement = _duel_judgement_values(actor_win_probability, probability_roll, result)
+        judgement_result = original_result if event == '反转' else result
+        actor_judgement, target_judgement = _duel_judgement_values(actor_win_probability, probability_roll, judgement_result)
         stats_text = _duel_stats_text(
             actor_label=actor_label,
             target_label=target_label,
@@ -1410,19 +1802,17 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
             actor_judgement=actor_judgement,
             target_judgement=target_judgement,
             result=result,
+            merit_deltas=merit_deltas,
+            pre_result_note=pre_result_note,
         )
-        notes.append(f'疲劳值：{actor_label} {actor_fatigue_after}/{FATIGUE_MAX_VALUE}；{target_label} {target_fatigue_after}/{FATIGUE_MAX_VALUE}。')
-
-        bounty_text = ''
-        bounties = group.setdefault('bounties', {})
-        bounty = bounties.get(target_id) if result == 'actor_win' else bounties.get(actor_id) if result == 'target_win' else None
-        if isinstance(bounty, dict):
-            winner = actor if result == 'actor_win' else target
-            prize = _canonical_item_slug(str(bounty.get('prize') or 'viagra'))
-            _add_item(winner, prize, 1)
-            caught = target_label if result == 'actor_win' else actor_label
-            bounty_text = f'\n通缉达成：{caught} 被击败，胜者获得 {ITEM_NAMES.get(prize, prize)}×1。'
-            bounties.pop(target_id if result == 'actor_win' else actor_id, None)
+        bounty_text = _apply_bounty_result(
+            bounties=bounties,
+            defeated_id=target_id if result == 'actor_win' else actor_id,
+            defeated_label=target_label if result == 'actor_win' else actor_label,
+            winner_id=actor_id if result == 'actor_win' else target_id,
+            winner_label=actor_label if result == 'actor_win' else target_label,
+            notes=notes,
+        )
 
         duel_at = _iso()
         _mark_user_action(actor, duel_at)
@@ -1471,18 +1861,21 @@ def _injection_amount_ml(actor_power: int, *, roll: float | None = None) -> floa
     return round(max(0.01, base * scale), 2)
 
 
-def _inject_candidates(users: dict[str, Any], *, actor_id: str, group_id: str) -> list[tuple[str, dict[str, Any]]]:
-    gid = str(group_id or '').strip()
-    candidates: list[tuple[str, dict[str, Any]]] = []
-    for uid, user in users.items():
+def _inject_candidates(users: dict[str, Any], *, actor_id: str, current_members: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    candidates: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for uid, member in current_members.items():
         uid = str(uid or '').strip()
-        if not uid or uid == str(actor_id or '').strip() or uid in BOT_QQ_IDS or not isinstance(user, dict):
+        if not uid or uid == str(actor_id or '').strip() or uid in BOT_QQ_IDS:
             continue
-        seen_groups = user.get('seen_group_ids') if isinstance(user.get('seen_group_ids'), list) else []
-        if gid and gid != GLOBAL_GROUP_ID and seen_groups and gid not in [str(x) for x in seen_groups]:
-            continue
-        candidates.append((uid, user))
+        user = users.get(uid) if isinstance(users.get(uid), dict) else {}
+        candidates.append((uid, user, member))
     return candidates
+
+
+def _choose_inject_candidate(candidates: list[tuple[str, dict[str, Any], dict[str, Any]]], *, rng: random.Random) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+    shuffled = list(candidates)
+    rng.shuffle(shuffled)
+    return shuffled[0] if shuffled else None
 
 
 def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str = '', target_name: str = '', *, rng: random.Random | None = None) -> dict[str, Any]:
@@ -1505,23 +1898,30 @@ def _inject_reply(group_id: str, actor_id: str, actor_name: str, target_id: str 
         users = group.setdefault('users', {})
         resolved_target_id = str(target_id or '').strip()
         target: dict[str, Any] | None = None
+        current_members = _current_group_members_by_id(group_id)
         if resolved_target_id:
             if resolved_target_id == str(actor_id or '').strip():
                 _save_unlocked(data)
                 return {'reply': f'{_leading_sender_name(actor_id, actor_name)} 不允许自己注入自己哦，换一个群友吧。'}
-            resolved_target_name = _plain_name(resolved_target_id, target_name or resolved_target_id)
-        else:
-            candidates = _inject_candidates(users, actor_id=actor_id, group_id=group_id)
-            if not candidates:
+            if resolved_target_id not in current_members:
                 _save_unlocked(data)
-                return {'reply': f'{_leading_sender_name(actor_id, actor_name)} 暂时没有可随机注入的牛牛记录喵；可以先让群友发送“我的牛牛”，或使用“注入 @用户”。'}
-            resolved_target_id, target = rand.choice(candidates)
-            resolved_target_name = _plain_name(resolved_target_id, str(target.get('name') or target_name or resolved_target_id))
+                return {'reply': f'{_leading_sender_name(actor_id, actor_name)} 这个目标现在不在本群，换一个群友吧。'}
+            member = current_members.get(resolved_target_id, {})
+            resolved_target_name = _plain_name(resolved_target_id, _member_list_display_name(member, resolved_target_id))
+        else:
+            candidates = _inject_candidates(users, actor_id=actor_id, current_members=current_members)
+            chosen = _choose_inject_candidate(candidates, rng=rand)
+            if not chosen:
+                _save_unlocked(data)
+                return {'reply': f'{_leading_sender_name(actor_id, actor_name)} 暂时没有可随机注入的群友喵。'}
+            resolved_target_id, _target_state, member = chosen
+            resolved_target_name = _plain_name(resolved_target_id, _member_list_display_name(member, resolved_target_id))
+            target = _user(group, group_id, resolved_target_id, resolved_target_name)
         if is_targeted:
             try:
-                wallet, _tx = deduct_merit(actor_id, TARGETED_INJECTION_MERIT_COST, f'牛牛指定注入：{resolved_target_name}', actor_id, tx_type='niuniu_targeted_injection')
+                wallet, _tx = fund_receive_user(actor_id, TARGETED_INJECTION_MERIT_COST, f'牛牛指定注入：{resolved_target_name}', actor_id, tx_type='niuniu_targeted_injection')
                 merit_wallet_after = int(wallet.get('available', 0) or 0)
-            except MeritError:
+            except (EconomyError, MeritError):
                 try:
                     available = int(get_wallet(actor_id).get('available', 0) or 0)
                 except MeritError:
@@ -1621,28 +2021,100 @@ def _inject_rank_reply(group_id: str) -> str:
         lines.append(f'{idx}. {_plain_name(uid, name)}{title}：{amount:.2f} mL')
     return '\n'.join(lines)[:1000]
 
-def _bounty_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
+def _bounty_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str, amount: int | None = None) -> str:
     if actor_id == target_id:
-        return f'{_leading_sender_name(actor_id, actor_name)} 不能通缉自己喵。'
-    cost = BOUNTY_CREATE_MERIT_COST
+        return f'{_leading_sender_name(actor_id, actor_name)} 不能悬赏自己喵。'
+    if amount is None:
+        return f'{_leading_sender_name(actor_id, actor_name)} 格式：悬赏 @用户 5功勋，赏金范围 {BOUNTY_MIN_MERIT}-{BOUNTY_MAX_MERIT} 功勋。'
+    cost = int(amount)
+    if cost < BOUNTY_MIN_MERIT or cost > BOUNTY_MAX_MERIT:
+        return f'{_leading_sender_name(actor_id, actor_name)} 悬赏金额只能是 {BOUNTY_MIN_MERIT}-{BOUNTY_MAX_MERIT} 功勋喵。'
+    payout = _bounty_payout_amount(cost)
+    recycled = _bounty_recycled_amount(cost)
     try:
-        wallet, _tx = deduct_merit(actor_id, cost, f'牛牛通缉：{_plain_name(target_id, target_name)}', actor_id, tx_type='niuniu_bounty_create')
-    except MeritError:
+        wallet, _tx = fund_receive_user(actor_id, cost, f'牛牛悬赏：{_plain_name(target_id, target_name)}', actor_id, tx_type='niuniu_bounty_create')
+    except (EconomyError, MeritError):
         try:
             available = int(get_wallet(actor_id).get('available', 0) or 0)
         except MeritError:
             available = 0
-        return append_merit_balance_hint(f'{_leading_sender_name(actor_id, actor_name)} 功勋不够喵。牛牛通缉需要 {cost} 功勋，你当前可用 {available}。')
-    prize = random.SystemRandom().choice(ITEM_POOL)
+        return append_merit_balance_hint(f'{_leading_sender_name(actor_id, actor_name)} 功勋不够喵。悬赏需要 {cost} 功勋，你当前可用 {available}。')
     with _StateLock():
         data = _load_unlocked()
         group = _group(data, group_id)
         _user(group, group_id, actor_id, actor_name)
         _user(group, group_id, target_id, target_name)
-        group.setdefault('bounties', {})[target_id] = {'by': actor_id, 'by_name': actor_name, 'target_name': target_name, 'prize': prize, 'cost_merit': cost, 'at': _iso()}
+        group.setdefault('bounties', {})[target_id] = {
+            'by': actor_id,
+            'by_name': actor_name,
+            'target_name': target_name,
+            'amount_merit': cost,
+            'payout_merit': payout,
+            'recycled_merit': recycled,
+            'at': _iso(),
+        }
         _save_unlocked(data)
-    audit('niuniu_bounty_created', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(target_id), cost_merit=cost, prize=prize)
-    return f'{_leading_sender_name(actor_id, actor_name)} 已花费 {cost} 功勋通缉 {_plain_name(target_id, target_name)}：下一位在牛牛决斗中击败 TA 的人获得 {ITEM_NAMES[prize]}×1。剩余功勋 {int(wallet.get("available", 0) or 0)}。'
+    audit('niuniu_bounty_created', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(target_id), cost_merit=cost, payout_merit=payout, recycled_merit=recycled)
+    return f'{_leading_sender_name(actor_id, actor_name)} 已悬赏 {_plain_name(target_id, target_name)}：赏金 {cost} 功勋已进入军团基金。下一位在牛牛决斗中击败 TA 的人将获得赏金。剩余功勋 {int(wallet.get("available", 0) or 0)}。'
+
+
+def _cancel_bounty_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
+    prefix = _leading_sender_name(actor_id, actor_name)
+    target_label = _plain_name(target_id, target_name)
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        bounties = group.setdefault('bounties', {})
+        bounty = _active_bounty(bounties, target_id)
+        if not bounty:
+            _save_unlocked(data)
+            return f'{prefix} {target_label} 身上没有可撤回的悬赏喵。'
+        issuer_id = str(bounty.get('by') or '').strip()
+        if issuer_id != actor_id:
+            issuer_label = _plain_name(issuer_id, str(bounty.get('by_name') or ''))
+            _save_unlocked(data)
+            return f'{prefix} 这条悬赏是 {issuer_label} 发布的，只能由发布者撤回喵。'
+        amount = int(bounty.get('amount_merit') or 0)
+        try:
+            wallet, _tx = fund_grant_user(actor_id, amount, f'牛牛撤回悬赏：{target_label}', 'niuniu_bounty', tx_type='niuniu_bounty_cancel')
+        except (EconomyError, MeritError) as exc:
+            audit('niuniu_bounty_cancel_refund_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(target_id), amount_merit=amount, reason=preview_text(str(exc), 120))
+            return f'{prefix} 撤回悬赏失败，赏金退回没完成，稍后找管理核对喵。'
+        bounties.pop(target_id, None)
+        _save_unlocked(data)
+    audit('niuniu_bounty_cancelled', group_id=safe_group_id(group_id), user_id=safe_user_id(actor_id), target_user_id=safe_user_id(target_id), amount_merit=amount)
+    return f'{prefix} 已撤回对 {target_label} 的悬赏，退回 {amount} 功勋。剩余功勋 {int(wallet.get("available", 0) or 0)}。'
+
+
+def _blowout_recovery_reply(group_id: str, user_id: str, name: str) -> str:
+    prefix = _leading_sender_name(user_id, name)
+    with _StateLock():
+        data = _load_unlocked()
+        group = _group(data, group_id)
+        user = _user(group, group_id, user_id, name)
+        pending = user.get('pending_blowout_recovery') if isinstance(user.get('pending_blowout_recovery'), dict) else {}
+        loss = int((pending or {}).get('loss') or 0)
+        if loss <= 0:
+            _save_unlocked(data)
+            return f'{prefix} 现在没有可补回的爆缸损失喵。'
+        try:
+            wallet, _tx = fund_receive_user(user_id, BLOWOUT_RECOVERY_MERIT_COST, '牛牛爆缸补回', user_id, tx_type='niuniu_blowout_recovery')
+            wallet_after = int(wallet.get('available', 0) or 0)
+        except (EconomyError, MeritError):
+            try:
+                available = int(get_wallet(user_id).get('available', 0) or 0)
+            except MeritError:
+                available = 0
+            _save_unlocked(data)
+            return append_merit_balance_hint(f'{prefix} 功勋不够喵。爆缸补回需要 {BLOWOUT_RECOVERY_MERIT_COST} 功勋，你当前可用 {available}。')
+        before = max(1, int(user.get('power') or _base_power(group_id, user_id)))
+        after = before + loss
+        user['power'] = after
+        user['longest_ever'] = max(int(user.get('longest_ever') or 0), after)
+        user.pop('pending_blowout_recovery', None)
+        _save_unlocked(data)
+    audit('niuniu_blowout_recovered', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), cost_merit=BLOWOUT_RECOVERY_MERIT_COST, recovered_length=loss, before_power=before, after_power=after)
+    return f'{prefix} 已花费 {BLOWOUT_RECOVERY_MERIT_COST} 功勋补回本次爆缸损失 {loss} 点，长度 {before}->{after}。剩余功勋 {wallet_after}。'
 
 
 def _bond_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str) -> str:
@@ -1741,19 +2213,25 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
         return {'handled': True, 'reply': reply, 'mentions': [uid for uid in (user_id, target_id) if uid]}
     if kind == 'title':
         return {'handled': True, 'reply': _profile_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
+    if kind == 'blowout_recovery':
+        return {'handled': True, 'reply': _blowout_recovery_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
     if kind == 'records':
         return {'handled': True, 'reply': _records_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
     if kind == 'reset':
         return {'handled': True, 'reply': _reset_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
-    if kind in {'duel', 'bounty', 'bond'}:
+    if kind in {'duel', 'bounty', 'cancel_bounty', 'bond', 'cut'}:
         if len(mentions) != 1:
             return {'handled': True, 'reply': '这个牛牛指令需要 @一个成员喵。'}
         target = mentions[0]
         target_id = str(target.get('user_id') or '').strip()
         target_name = _resolve_group_member_display_name(group_id, target_id, str(target.get('name') or target_id))
         if kind == 'bounty':
-            return {'handled': True, 'reply': _bounty_reply(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
+            return {'handled': True, 'reply': _bounty_reply(group_id, user_id, actor_name, target_id, target_name or target_id, parsed.get('amount')), 'mentions': [user_id, target_id]}
+        if kind == 'cancel_bounty':
+            return {'handled': True, 'reply': _cancel_bounty_reply(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
         if kind == 'bond':
             return {'handled': True, 'reply': _bond_reply(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
+        if kind == 'cut':
+            return {'handled': True, 'reply': _cut_reply(group_id, user_id, actor_name, target_id, target_name or target_id, ctx), 'mentions': [user_id, target_id]}
         return {'handled': True, 'reply': _duel(group_id, user_id, actor_name, target_id, target_name or target_id), 'mentions': [user_id, target_id]}
     return None

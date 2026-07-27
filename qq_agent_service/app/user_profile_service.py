@@ -210,6 +210,7 @@ PROFILE_ITEM_STORE_LIMIT = 120
 PROFILE_ITEM_PROMPT_LIMIT = 18
 PROFILE_ITEM_TEXT_LIMIT = 160
 PROFILE_ITEM_ALIAS_LIMIT = 12
+PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL = 'gpt5.4mini'
 PROFILE_MAINTENANCE_MIN_INTERVAL_DAYS = 7
 PROFILE_ITEM_POLARITIES = {'neutral', 'positive', 'negative'}
 AFFINITY_KEY_MEMORY_LIMIT = 30
@@ -258,9 +259,20 @@ def _ensure_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
         norm = _profile_item_norm(text)
         semantic_key = str(raw.get('semantic_key') or _profile_item_semantic_key(category, text))
         item_id = str(raw.get('id') or _profile_item_id(category, semantic_key or text)).strip()
+        status = str(raw.get('status') or 'active').strip() or 'active'
         duplicate = None
         for existing in cleaned:
-            if str(existing.get('id') or '') == item_id or (semantic_key and str(existing.get('semantic_key') or '') == semantic_key):
+            same_identity = str(existing.get('id') or '') == item_id or (semantic_key and str(existing.get('semantic_key') or '') == semantic_key)
+            if not same_identity:
+                continue
+            existing_polarity = _profile_item_polarity(existing.get('polarity') or 'neutral')
+            if (
+                str(existing.get('status') or 'active') in PROFILE_ITEM_CONFLICT_STATUSES
+                or status in PROFILE_ITEM_CONFLICT_STATUSES
+                or (existing_polarity in {'positive', 'negative'} and polarity in {'positive', 'negative'} and existing_polarity != polarity)
+            ):
+                continue
+            if same_identity:
                 duplicate = existing
                 break
         if duplicate is not None:
@@ -276,9 +288,11 @@ def _ensure_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         seen_ids.add(item_id)
         aliases = _merge_aliases([], raw.get('aliases') if isinstance(raw.get('aliases'), list) else [])
-        status = str(raw.get('status') or 'active').strip() or 'active'
+        evidence_rows = list(raw.get('evidence') or []) if isinstance(raw.get('evidence'), list) else []
+        latest_evidence = evidence_rows[-1] if evidence_rows and isinstance(evidence_rows[-1], dict) else {}
         cleaned.append({
             'id': item_id,
+            'source': str(raw.get('source') or latest_evidence.get('source') or 'legacy_profile'),
             'category': category,
             'polarity': polarity,
             'text': text,
@@ -290,10 +304,11 @@ def _ensure_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
             'stability': str(raw.get('stability') or 'long_term'),
             'status': status,
             'evidence_count': int(raw.get('evidence_count', 1) or 1),
+            'update_count': int(raw.get('update_count', raw.get('evidence_count', 1)) or 1),
             'created_at': str(raw.get('created_at') or raw.get('updated_at') or _now_iso()),
             'updated_at': str(raw.get('updated_at') or raw.get('created_at') or _now_iso()),
             'last_seen': str(raw.get('last_seen') or raw.get('updated_at') or ''),
-            'evidence': list(raw.get('evidence') or [])[-8:] if isinstance(raw.get('evidence'), list) else [],
+            'evidence': evidence_rows[-8:],
             'supersedes': list(raw.get('supersedes') or [])[-20:] if isinstance(raw.get('supersedes'), list) else [],
         })
     profile['profile_items'] = cleaned[-PROFILE_ITEM_STORE_LIMIT:]
@@ -457,6 +472,11 @@ def _append_profile_item_evidence(item: dict[str, Any], evidence: dict[str, Any]
     ev.append(evidence)
     item['evidence'] = ev[-8:]
     item['evidence_count'] = int(item.get('evidence_count', 0) or 0) + 1
+    item['update_count'] = max(
+        int(item.get('update_count', 0) or 0),
+        int(item.get('evidence_count', 0) or 0) - 1,
+    ) + 1
+    item['source'] = str(evidence.get('source') or item.get('source') or '')
     item['last_seen'] = now
     item['updated_at'] = now
 
@@ -635,6 +655,32 @@ def _upsert_profile_item(
     for search_category in candidate_categories:
         for item in items:
             if _item_similarity_match(norm, clean, item, category=search_category):
+                if _profile_item_has_polarity_conflict(item, polarity, incoming_explicit=polarity_explicit):
+                    conflict_item = _new_profile_item(
+                        category=category,
+                        text=clean,
+                        polarity=polarity,
+                        confidence=confidence,
+                        now=now,
+                        source=source,
+                        importance=importance,
+                        stability=stability,
+                        aliases=aliases,
+                        evidence=evidence,
+                        status='conflict',
+                        conflict_with=[str(item.get('id') or '')],
+                        conflict_reason='polarity_conflict',
+                    )
+                    item['status'] = 'conflict'
+                    item['conflict_with'] = list(dict.fromkeys([*list(item.get('conflict_with') or []), conflict_item['id']]))[:8]
+                    item['conflict_reason'] = 'polarity_conflict'
+                    item['updated_at'] = now
+                    items.append(conflict_item)
+                    profile['profile_items'] = _rank_profile_items(items)[:PROFILE_ITEM_STORE_LIMIT] + [
+                        x for x in items
+                        if isinstance(x, dict) and str(x.get('status') or 'active') != 'active'
+                    ][-20:]
+                    return True
                 old_text = str(item.get('text') or '')
                 if category != 'tag_index' and str(item.get('category') or '') in {'tag_index', 'general'} and category != 'general':
                     item['category'] = category
@@ -650,6 +696,11 @@ def _upsert_profile_item(
                 item['confidence'] = max(float(item.get('confidence', 0.0) or 0.0), float(confidence))
                 item['importance'] = max(int(item.get('importance', 0) or 0), int(importance))
                 item['evidence_count'] = int(item.get('evidence_count', 0) or 0) + 1
+                item['update_count'] = max(
+                    int(item.get('update_count', 0) or 0),
+                    int(item.get('evidence_count', 0) or 0) - 1,
+                ) + 1
+                item['source'] = source
                 item['last_seen'] = now
                 item['updated_at'] = now
                 ev = list(item.get('evidence') or [])
@@ -658,25 +709,18 @@ def _upsert_profile_item(
                 item['status'] = 'active'
                 return False
 
-    item = {
-        'id': _profile_item_id(category, semantic_key or clean),
-        'category': category,
-        'polarity': polarity,
-        'text': clean,
-        'aliases': _merge_aliases([], list(aliases or [])),
-        'norm': norm,
-        'semantic_key': semantic_key,
-        'confidence': float(confidence),
-        'importance': int(importance),
-        'stability': stability,
-        'status': 'active',
-        'evidence_count': 1,
-        'created_at': now,
-        'updated_at': now,
-        'last_seen': now,
-        'evidence': [evidence],
-        'supersedes': [],
-    }
+    item = _new_profile_item(
+        category=category,
+        text=clean,
+        polarity=polarity,
+        confidence=confidence,
+        now=now,
+        source=source,
+        importance=importance,
+        stability=stability,
+        aliases=aliases,
+        evidence=evidence,
+    )
     items.append(item)
     active = _rank_profile_items(items)[:PROFILE_ITEM_STORE_LIMIT]
     archived = [x for x in items if isinstance(x, dict) and str(x.get('status') or 'active') != 'active']
@@ -741,13 +785,29 @@ def maintain_profile_items(profile: dict[str, Any], *, force: bool = False, now:
         norm = _profile_item_norm(text)
         match = None
         for existing in canonical:
-            if _item_similarity_match(norm, text, existing, category=category):
+            item_key = str(item.get('semantic_key') or _profile_item_semantic_key(category, text))
+            existing_key = str(existing.get('semantic_key') or _profile_item_semantic_key(str(existing.get('category') or category), existing.get('text')))
+            if (item_key and existing_key and item_key == existing_key) or _item_similarity_match(norm, text, existing, category=category):
                 match = existing
                 break
         if match is None:
             item['category'] = category
-            item['semantic_key'] = _profile_item_semantic_key(category, text)
+            item['semantic_key'] = str(item.get('semantic_key') or _profile_item_semantic_key(category, text))
             canonical.append(item)
+            continue
+        match_polarity = _profile_item_polarity(match.get('polarity') or 'neutral')
+        item_polarity = _profile_item_polarity(item.get('polarity') or 'neutral')
+        if match_polarity in {'positive', 'negative'} and item_polarity in {'positive', 'negative'} and match_polarity != item_polarity:
+            match['status'] = 'conflict'
+            item['status'] = 'conflict'
+            match['conflict_with'] = list(dict.fromkeys([*list(match.get('conflict_with') or []), str(item.get('id') or '')]))[:8]
+            item['conflict_with'] = list(dict.fromkeys([*list(item.get('conflict_with') or []), str(match.get('id') or '')]))[:8]
+            match['conflict_reason'] = 'polarity_conflict'
+            item['conflict_reason'] = 'polarity_conflict'
+            match['updated_at'] = run_at
+            item['updated_at'] = run_at
+            archived_ids.extend([str(match.get('id') or ''), str(item.get('id') or '')])
+            profile_patch.append({'op': 'conflict', 'target_id': str(match.get('id') or ''), 'conflicts_with': [str(item.get('id') or '')], 'category': category, 'reason': 'polarity_conflict'})
             continue
         old_text = str(match.get('text') or '')
         if len(text) > len(old_text) and float(item.get('confidence', 0) or 0) >= float(match.get('confidence', 0) or 0):
@@ -772,6 +832,33 @@ def maintain_profile_items(profile: dict[str, Any], *, force: bool = False, now:
     consolidation['last_profile_patch'] = profile_patch[-20:]
     profile['consolidation'] = consolidation
     return {'updated': bool(archived_ids) or premerged_count > 0, 'reason': 'maintained', 'archived_ids': archived_ids, 'premerged_count': premerged_count, 'profile_patch': profile_patch[-20:]}
+
+
+def profile_items_audit_summary(profile: dict[str, Any]) -> dict[str, Any]:
+    """Return prompt-safe governance counters for the canonical profile_items path."""
+    items = _ensure_profile_items(profile)
+    active = [item for item in items if str(item.get('status') or 'active') == 'active']
+    conflicts = [item for item in items if str(item.get('status') or 'active') in PROFILE_ITEM_CONFLICT_STATUSES]
+    seen_semantic: dict[str, str] = {}
+    duplicate_keys: set[str] = set()
+    for item in active:
+        category = _profile_item_category(str(item.get('category') or 'general'))
+        text = _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+        key = str(item.get('semantic_key') or _profile_item_semantic_key(category, text))
+        if not key:
+            continue
+        if key in seen_semantic:
+            duplicate_keys.add(key)
+        else:
+            seen_semantic[key] = str(item.get('id') or '')
+    return {
+        'owner': 'profile_items[]',
+        'active_count': len(active),
+        'conflict_count': len(conflicts),
+        'duplicate_semantic_count': len(duplicate_keys),
+        'conflict_item_ids': [str(item.get('id') or '') for item in conflicts[:8]],
+        'duplicate_semantic_keys': sorted(duplicate_keys)[:8],
+    }
 
 
 PROFILE_ITEM_CATEGORY_LABELS = {
@@ -801,6 +888,65 @@ PROFILE_ITEM_CATEGORY_PROMPT_LIMITS = {
 PROFILE_ITEM_PROMPT_CORE_LIMIT = 10
 PROFILE_ITEM_PROMPT_RELEVANT_LIMIT = 8
 PROFILE_ITEM_RELEVANCE_MIN_SCORE = 8
+PROFILE_ITEM_PROMPT_REQUIRED_POLARITIES = ('positive', 'negative')
+PROFILE_ITEM_CONFLICT_STATUSES = {'conflict'}
+
+
+def _profile_item_has_polarity_conflict(existing: dict[str, Any], incoming_polarity: str, *, incoming_explicit: bool) -> bool:
+    if not incoming_explicit:
+        return False
+    current = _profile_item_polarity(existing.get('polarity') or 'neutral')
+    incoming = _profile_item_polarity(incoming_polarity or 'neutral')
+    return current in {'positive', 'negative'} and incoming in {'positive', 'negative'} and current != incoming
+
+
+def _new_profile_item(
+    *,
+    category: str,
+    text: str,
+    polarity: str,
+    confidence: float,
+    now: str,
+    source: str,
+    importance: int,
+    stability: str,
+    aliases: list[Any] | None = None,
+    evidence: dict[str, Any] | None = None,
+    status: str = 'active',
+    conflict_with: list[str] | None = None,
+    conflict_reason: str = '',
+) -> dict[str, Any]:
+    clean = _sanitize_impression_text(text, PROFILE_ITEM_TEXT_LIMIT)
+    semantic_key = _profile_item_semantic_key(category, clean)
+    identity_text = semantic_key or clean
+    if status in PROFILE_ITEM_CONFLICT_STATUSES:
+        identity_text = f'{identity_text}:conflict:{_profile_item_polarity(polarity)}:{clean}'
+    item = {
+        'id': _profile_item_id(category, identity_text),
+        'source': source,
+        'category': category,
+        'polarity': _profile_item_polarity(polarity),
+        'text': clean,
+        'aliases': _merge_aliases([], list(aliases or [])),
+        'norm': _profile_item_norm(clean),
+        'semantic_key': semantic_key,
+        'confidence': float(confidence),
+        'importance': int(importance),
+        'stability': stability,
+        'status': status,
+        'evidence_count': 1,
+        'update_count': 1,
+        'created_at': now,
+        'updated_at': now,
+        'last_seen': now,
+        'evidence': [evidence] if evidence else [],
+        'supersedes': [],
+    }
+    if conflict_with:
+        item['conflict_with'] = list(dict.fromkeys([str(x) for x in conflict_with if str(x).strip()]))[:8]
+    if conflict_reason:
+        item['conflict_reason'] = conflict_reason
+    return item
 
 
 def _profile_query_tokens(*values: Any) -> list[str]:
@@ -877,6 +1023,19 @@ def select_profile_items_for_prompt(
     core_categories = {'identity', 'communication_preference', 'ops_rule'}
     core: list[dict[str, Any]] = []
     selected_ids: set[str] = set()
+    for required_category in ('identity', 'communication_preference', 'ops_rule'):
+        if len(core) >= min(max_total, max(0, int(core_limit or 0))):
+            break
+        for item in active:
+            category = _profile_item_category(str(item.get('category') or 'general'))
+            if category != required_category:
+                continue
+            item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+            if not item_id or item_id in selected_ids:
+                continue
+            core.append(item)
+            selected_ids.add(item_id)
+            break
     for item in active:
         category = _profile_item_category(str(item.get('category') or 'general'))
         if category not in core_categories:
@@ -920,17 +1079,55 @@ def select_profile_items_for_prompt(
         selected_ids.add(item_id)
 
     if not core and not relevant:
-        return active[:max_total]
-    if len(core) + len(relevant) < max_total:
-        for item in active:
-            if len(core) + len(relevant) >= max_total:
-                break
-            item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
-            if not item_id or item_id in selected_ids:
-                continue
-            relevant.append(item)
-            selected_ids.add(item_id)
-    return (core + relevant)[:max_total]
+        selected = active[:max_total]
+        selected_ids = {
+            str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+            for item in selected
+        }
+        core_count = 0
+    else:
+        if len(core) + len(relevant) < max_total:
+            for item in active:
+                if len(core) + len(relevant) >= max_total:
+                    break
+                item_id = str(item.get('id') or item.get('semantic_key') or item.get('text') or '')
+                if not item_id or item_id in selected_ids:
+                    continue
+                relevant.append(item)
+                selected_ids.add(item_id)
+        selected = (core + relevant)[:max_total]
+        core_count = len(core[:max_total])
+
+    prompt_bucket_categories = {'communication_preference', 'tag_index'}
+    for required_polarity in PROFILE_ITEM_PROMPT_REQUIRED_POLARITIES:
+        if any(
+            _profile_item_polarity(item.get('polarity') or 'neutral') == required_polarity
+            and _profile_item_category(str(item.get('category') or 'general')) not in prompt_bucket_categories
+            for item in selected
+        ):
+            continue
+        replacement = next(
+            (
+                item for item in active
+                if _profile_item_polarity(item.get('polarity') or 'neutral') == required_polarity
+                and _profile_item_category(str(item.get('category') or 'general')) not in prompt_bucket_categories
+                and str(item.get('id') or item.get('semantic_key') or item.get('text') or '') not in selected_ids
+            ),
+            None,
+        )
+        if replacement is None:
+            continue
+        if len(selected) < max_total:
+            selected.append(replacement)
+            selected_ids.add(str(replacement.get('id') or replacement.get('semantic_key') or replacement.get('text') or ''))
+            continue
+        if len(selected) > core_count:
+            removed = selected.pop()
+            removed_id = str(removed.get('id') or removed.get('semantic_key') or removed.get('text') or '')
+            selected_ids.discard(removed_id)
+            selected.append(replacement)
+            selected_ids.add(str(replacement.get('id') or replacement.get('semantic_key') or replacement.get('text') or ''))
+    return selected[:max_total]
 
 
 def profile_item_prompt_lines(items: list[dict[str, Any]], *, limit: int = PROFILE_ITEM_PROMPT_LIMIT, preserve_order: bool = False) -> list[str]:
@@ -1337,8 +1534,8 @@ def _story_stage_from_scores(affinity_score: int, trust_score: int, *, soulmate:
 
 
 _LEVEL_DISPLAY = {
-    'hostile': {'stage': '疏远', 'mood': '戒备', 'route': '关系修复线'},
-    'distant': {'stage': '冷淡', 'mood': '保持距离', 'route': '观察线'},
+    'hostile': {'stage': '疏远', 'mood': '拒绝互动', 'route': '关系修复线'},
+    'distant': {'stage': '冷淡', 'mood': '拒绝互动', 'route': '观察线'},
     'neutral': {'stage': '普通', 'mood': '平稳', 'route': '共通线'},
     'friendly': {'stage': '熟悉', 'mood': '有点放松', 'route': '友好线'},
     'close': {'stage': '信赖', 'mood': '愿意靠近', 'route': '信赖线'},
@@ -1920,8 +2117,8 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     relationship = _relationship_state(aff)
     profile_tags = _profile_item_status_tags(profile)
     summaries = {
-        'hostile': '该用户与 Alyx 关系紧张。保持克制、礼貌、冷静与清晰边界；不要主动撒娇、贴贴、抱抱、摸头、蹭蹭或接受亲密投喂。若用户主动友好互动，可简短温和回应但不升级亲密度。优先事实准确、风险控制和任务完成。',
-        'distant': '该用户与 Alyx 关系偏冷淡。保持专业、简洁与边界感；可轻微使用猫娘语气词，但不主动索要摸头、抱抱、投喂或亲密互动。用户主动表达善意时可以礼貌接受。',
+        'hostile': '该用户与 Alyx 关系紧张。保持克制、礼貌、冷静与清晰边界；拒绝撒娇、贴贴、抱抱、摸头、蹭蹭、投喂等亲密互动，也不把用户的主动示好升级为亲密关系。优先事实准确、风险控制和任务完成。',
+        'distant': '该用户与 Alyx 关系偏冷淡。保持专业、简洁与边界感；拒绝摸头、抱抱、投喂、贴贴等亲密互动。用户主动表达善意时只做礼貌、简短、任务优先的回应，不接受亲密推进。',
         'neutral': '该用户与 Alyx 关系普通。使用自然稳妥的默认语气；允许接受低强度友好互动并温和回应。可以偶尔描述猫耳、尾巴等轻微反应，但不主动制造强亲密关系感。',
         'friendly': '该用户与 Alyx 关系较友好。可使用自然、轻松、略带亲近的猫娘语气；允许适度回应摸头、递食物、夸奖、安抚等友好互动。仍需任务优先、事实准确和边界清晰。',
         'close': '该用户与 Alyx 关系较亲近。可更熟悉自然地使用猫娘风格；允许较自然地接受摸头、抱抱、贴贴、递食物、陪伴、安慰等亲近行为。可以适度主动撒娇，但不能影响正常任务执行。',

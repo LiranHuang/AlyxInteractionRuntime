@@ -12,7 +12,7 @@ from typing import Any
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit
 from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_wallet import grant_merit
-from qq_agent_service.app.time_service import beijing_iso
+from qq_agent_service.app.time_service import beijing_iso, beijing_now
 
 ECONOMY_PATH = STATE_DIR / 'economy_accounts.json'
 LOCK_PATH = STATE_DIR / 'economy_accounts.lock'
@@ -20,10 +20,13 @@ INITIAL_LEGION_FUND = 500
 TASK_REWARD_PER_PROGRESS = 5
 TASK_WEEKLY_PRODUCTION_CAP_PER_SUBGROUP = 50
 LEGION_TAX_RATE = 0.20
-LEADER_WEEKLY_SALARY = 10
-DEPUTY_WEEKLY_SALARY = 5
-CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE = 30
-CONTRIBUTION_REWARD_AMOUNTS_BY_RANK = {1: 5, 2: 3, 3: 1}
+USER_ASSET_WEEKLY_TAX_RATE = 0.05
+USER_ASSET_WEEKLY_TAX_THRESHOLD = 100
+USER_ASSET_WEEKLY_TAX_OPERATOR = 'weekly_user_asset_tax'
+LEADER_WEEKLY_SALARY = 5
+DEPUTY_WEEKLY_SALARY = 3
+CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE = 99
+CONTRIBUTION_REWARD_AMOUNTS_BY_RANK = {1: 3, 2: 2, 3: 1}
 WEEKLY_ECONOMY_VERSION = 'weekly_economy_v1'
 WOTB_BINDINGS_PATH = STATE_DIR.parent / 'wotb' / 'bindings.json'
 
@@ -83,6 +86,8 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
         data['subgroups'] = {}
     if not isinstance(data.get('weeks'), dict):
         data['weeks'] = {}
+    if not isinstance(data.get('weekly_user_asset_tax'), dict):
+        data['weekly_user_asset_tax'] = {}
     if not isinstance(data.get('transactions'), list):
         data['transactions'] = []
     return data
@@ -445,6 +450,141 @@ def fund_grant_user(user_id: str, amount: int, reason: str, operator_user_id: st
         raise
     append_audit('merit_fund_grant', {'user_id': uid, 'amount': amt, 'reason': reason, 'operator_user_id': operator_user_id, 'economy_tx_id': econ_tx.get('tx_id'), 'merit_tx_id': merit_tx.get('tx_id')})
     return wallet, merit_tx
+
+
+def current_user_asset_tax_week_id(now: Any | None = None) -> str:
+    dt = now or beijing_now()
+    if hasattr(dt, 'astimezone'):
+        dt = dt.astimezone(beijing_now().tzinfo)
+    iso = dt.isocalendar()
+    return f'{int(iso.year):04d}-W{int(iso.week):02d}'
+
+
+def _weekly_asset_tax_amount(available: int) -> int:
+    balance = max(0, int(available or 0))
+    if balance < USER_ASSET_WEEKLY_TAX_THRESHOLD:
+        return 0
+    return int(math.floor(balance * USER_ASSET_WEEKLY_TAX_RATE))
+
+
+def _weekly_asset_tax_record_unlocked(data: dict[str, Any], week_id: str) -> dict[str, Any]:
+    records = data.setdefault('weekly_user_asset_tax', {})
+    if not isinstance(records, dict):
+        records = {}
+        data['weekly_user_asset_tax'] = records
+    record = records.get(week_id)
+    if not isinstance(record, dict):
+        record = {
+            'week_id': week_id,
+            'status': 'running',
+            'started_at': beijing_iso(),
+            'completed_at': '',
+            'rate': USER_ASSET_WEEKLY_TAX_RATE,
+            'threshold': USER_ASSET_WEEKLY_TAX_THRESHOLD,
+            'processed_user_ids': [],
+            'rows': [],
+            'skipped_rows': [],
+            'total_tax': 0,
+        }
+        records[week_id] = record
+    record.setdefault('week_id', week_id)
+    record.setdefault('status', 'running')
+    record.setdefault('started_at', beijing_iso())
+    record.setdefault('completed_at', '')
+    record.setdefault('rate', USER_ASSET_WEEKLY_TAX_RATE)
+    record.setdefault('threshold', USER_ASSET_WEEKLY_TAX_THRESHOLD)
+    if not isinstance(record.get('processed_user_ids'), list):
+        record['processed_user_ids'] = []
+    if not isinstance(record.get('rows'), list):
+        record['rows'] = []
+    if not isinstance(record.get('skipped_rows'), list):
+        record['skipped_rows'] = []
+    record.setdefault('total_tax', 0)
+    return record
+
+
+def settle_weekly_user_asset_tax(week_id: str | None = None, *, now: Any | None = None) -> dict[str, Any]:
+    wid = str(week_id or current_user_asset_tax_week_id(now)).strip()
+    if not wid:
+        raise EconomyError('missing week_id')
+    with EconomyLock():
+        data = load_economy_unlocked()
+        record = _weekly_asset_tax_record_unlocked(data, wid)
+        if str(record.get('status') or '') == 'complete':
+            save_economy_unlocked(data)
+            return {'ok': True, 'week_id': wid, 'already_settled': True, 'taxed_count': len(record.get('rows') or []), 'total_tax': int(record.get('total_tax') or 0)}
+        save_economy_unlocked(data)
+
+    wallets = asset_service.list_wallets()
+    candidates = []
+    for wallet in wallets:
+        if not isinstance(wallet, dict):
+            continue
+        uid = str(wallet.get('user_id') or '').strip()
+        available = _fmt_amount(wallet.get('available'))
+        tax = _weekly_asset_tax_amount(available)
+        if uid and tax > 0:
+            candidates.append({'user_id': uid, 'available_before': available, 'tax': tax})
+
+    for candidate in candidates:
+        uid = candidate['user_id']
+        with EconomyLock():
+            data = load_economy_unlocked()
+            record = _weekly_asset_tax_record_unlocked(data, wid)
+            processed = {str(x) for x in record.get('processed_user_ids', [])}
+            if uid in processed:
+                save_economy_unlocked(data)
+                continue
+            save_economy_unlocked(data)
+
+        tax = int(candidate.get('tax') or 0)
+        reason = f'{wid} 功勋资产5%周税'
+        row: dict[str, Any]
+        try:
+            wallet_after, merit_tx = fund_receive_user(uid, tax, reason, USER_ASSET_WEEKLY_TAX_OPERATOR, tx_type='weekly_user_asset_tax')
+            row = {
+                'user_id': uid,
+                'available_before': int(candidate.get('available_before') or 0),
+                'tax': tax,
+                'available_after': int(wallet_after.get('available') or 0),
+                'merit_tx_id': str(merit_tx.get('tx_id') or ''),
+            }
+            row_key = 'rows'
+        except Exception as exc:
+            row = {
+                'user_id': uid,
+                'available_before': int(candidate.get('available_before') or 0),
+                'tax': tax,
+                'reason': str(exc)[:160],
+            }
+            row_key = 'skipped_rows'
+
+        with EconomyLock():
+            data = load_economy_unlocked()
+            record = _weekly_asset_tax_record_unlocked(data, wid)
+            processed = [str(x) for x in record.get('processed_user_ids', [])]
+            if uid not in processed:
+                processed.append(uid)
+            record['processed_user_ids'] = processed
+            rows = record.setdefault(row_key, [])
+            if isinstance(rows, list):
+                rows.append(row)
+            if row_key == 'rows':
+                record['total_tax'] = int(record.get('total_tax') or 0) + tax
+            save_economy_unlocked(data)
+
+    with EconomyLock():
+        data = load_economy_unlocked()
+        record = _weekly_asset_tax_record_unlocked(data, wid)
+        record['status'] = 'complete'
+        record['completed_at'] = beijing_iso()
+        record['candidate_count'] = len(candidates)
+        save_economy_unlocked(data)
+        final_total = int(record.get('total_tax') or 0)
+        final_taxed = len(record.get('rows') or [])
+        final_skipped = len(record.get('skipped_rows') or [])
+    append_audit('weekly_user_asset_tax_settled', {'week_id': wid, 'taxed_count': final_taxed, 'skipped_count': final_skipped, 'total_tax': final_total})
+    return {'ok': True, 'week_id': wid, 'already_settled': False, 'taxed_count': final_taxed, 'skipped_count': final_skipped, 'total_tax': final_total}
 
 
 def _load_wotb_global_bindings() -> dict[str, Any]:
