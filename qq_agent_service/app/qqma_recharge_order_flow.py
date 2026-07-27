@@ -19,8 +19,10 @@ SHOP_CATEGORY_LABELS = (
     "资源",
     "坦克",
     "金币",
+    "电竞",
     "高级账号",
     "集装箱",
+    "涂装",
 )
 
 SESSION_LAUNCH_POLICY = {
@@ -158,7 +160,7 @@ SCREEN_VISUAL_ANCHORS: dict[str, dict[str, list[str] | str]] = {
     },
     "shop_page": {
         "primary": ["left vertical category rail", "shop header/tabs", "product card grid with USD prices"],
-        "ocr": ["当红爆款", "优惠", "资源", "坦克", "金币", "高级账号", "集装箱"],
+        "ocr": ["当红爆款", "优惠", "单人优惠", "资源", "坦克", "金币", "电竞", "高级账号", "集装箱", "涂装"],
         "exclude": ["Steam checkout toolbar", "login credential fields"],
         "safe_tools": SCREEN_MACROS["shop_page"],
     },

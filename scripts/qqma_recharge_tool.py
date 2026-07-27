@@ -135,6 +135,7 @@ CATEGORY_KEY_TO_LABEL = {
     'resource': '资源',
     'tank': '坦克',
     'gold': '金币',
+    'esports': '电竞',
     'premium': '高级账号',
     'container': '集装箱',
     'paint': '涂装',
@@ -143,10 +144,11 @@ CATEGORY_LABEL_TO_KEY = {label: key for key, label in CATEGORY_KEY_TO_LABEL.item
 QQMA_WRITABLE_PAGE_TYPE_SET = set(QQMA_WRITABLE_PAGE_TYPES)
 
 SHOP_CATEGORY_RAIL_GUIDE = (
-    'rail_rule=orange highlight marks the current shop category; regular left rail has 7/8/9 visible category cases: '
+    'rail_rule=orange highlight marks the current shop category; regular left rail has 7/8/9/10 visible category cases: '
     '7=当红爆款, 优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
     '8=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
-    '9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装'
+    '9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装; '
+    '10=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 电竞, 高级账号, 集装箱, 涂装'
 )
 
 

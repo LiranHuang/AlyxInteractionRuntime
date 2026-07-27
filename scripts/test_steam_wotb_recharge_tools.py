@@ -86,12 +86,15 @@ def test_store_runner_left_category_order_matches_live_shop() -> None:
         ("resource", "资源"),
         ("tank", "坦克"),
         ("gold", "金币"),
+        ("esports", "电竞"),
         ("premium", "高级账号"),
         ("container", "集装箱"),
+        ("paint", "涂装"),
     ]
     assert list(runner.SHOP_CATEGORY_SLOTS)[-1] == ("paint", "涂装")
+    assert runner.category_slot_index("电竞") == 6
     assert runner.category_slot_index("单人优惠") == 2
-    assert runner.category_slot_index("container") == 7
+    assert runner.category_slot_index("container") == 8
 
 
 def test_store_runner_fallback_category_points_match_live_left_rail_centers() -> None:
@@ -6796,8 +6799,10 @@ def test_recharge_runner_control_contract_exposes_named_parallel_flows() -> None
         "资源",
         "坦克",
         "金币",
+        "电竞",
         "高级账号",
         "集装箱",
+        "涂装",
     ]
     assert autonomous_flow["shop_category_candidate_policy"]["search_categories_field"] == "shop_category_candidates"
     assert autonomous_flow["shop_category_candidate_policy"]["search_categories_legacy_inputs"] == ["ingame_shop_category_hint", "category"]
@@ -11015,6 +11020,48 @@ def test_store_page_runner_container_slot_stays_above_paint_slot() -> None:
     assert container["relative_point"][1] < live_centers[-1] - 40
 
 
+def test_store_page_runner_supports_ten_slot_esports_rail_after_gold() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "store_frame.png"
+        image = Image.new("RGB", (1200, 1007), (20, 24, 28))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([0, 0, 1200, 110], fill=(18, 22, 24))
+        draw.rectangle([180, 95, 1190, 210], fill=(80, 88, 96))
+        draw.rectangle([0, 110, 165, 1007], fill=(68, 72, 72))
+        live_centers = (186, 276, 368, 455, 547, 638, 684, 725, 814, 906)
+        for center_y in live_centers:
+            draw.ellipse([45, center_y - 16, 90, center_y + 17], fill=(230, 232, 234))
+        image.save(image_path)
+
+        esports = runner.category_point_from_metadata(
+            {"page_type": "shop_page", "image_path": str(image_path), "window_rect": [0, 0, 1200, 1007]},
+            "电竞",
+        )
+        premium = runner.category_point_from_metadata(
+            {"page_type": "shop_page", "image_path": str(image_path), "window_rect": [0, 0, 1200, 1007]},
+            "premium",
+        )
+        container = runner.category_point_from_metadata(
+            {"page_type": "shop_page", "image_path": str(image_path), "window_rect": [0, 0, 1200, 1007]},
+            "container",
+        )
+
+    assert esports["ok"] is True
+    assert esports["category"] == "esports"
+    assert esports["label"] == "电竞"
+    assert esports["relative_point"] == [68, 685]
+    assert premium["category"] == "premium"
+    assert premium["relative_point"] == [68, 725]
+    assert container["category"] == "container"
+    assert container["relative_point"] == [68, 815]
+
+
 def test_store_page_runner_main_control_ignores_legacy_category_switch_fields() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
@@ -12027,6 +12074,7 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "7=当红爆款, 优惠, 资源, 坦克, 金币, 高级账号, 集装箱" in prompt
     assert "8=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱" in prompt
     assert "9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装" in prompt
+    assert "10=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 电竞, 高级账号, 集装箱, 涂装" in prompt
     assert "runner_post_click_flow=steam_authorization" not in prompt
     assert "qqma_page_type=shop_page" in prompt
     assert "current_category=discount" in prompt

@@ -22,7 +22,7 @@ SCREEN_KEYWORDS = {
     "lobby_page": ("battle", "garage", "play", "车辆", "车库", "战斗", "大厅"),
     "profile_page": ("profile", "player profile", "资料", "军团资料", "联赛历史", "场均经验", "精准度", "战斗嘉奖", "平均伤害", "拥有王牌勋章", "更改头像", "更改名称"),
     "training_room_page": ("training room", "训练房", "训练室", "队伍 a", "队伍 b", "队伍A", "队伍B", "随机地图", "战斗类型", "邀请至房间"),
-    "shop_page": ("当红爆款", "优惠", "单人优惠", "资源", "坦克", "金币", "高级账号", "集装箱", "涂装"),
+    "shop_page": ("当红爆款", "优惠", "单人优惠", "资源", "坦克", "金币", "电竞", "高级账号", "集装箱", "涂装"),
     "product_detail_page": ("可能包含", "保底奖励", "每个", "集装箱", "售罄", "打开", "buy", "purchase", "price", "usd", "us$", "$", "dollar", "购买", "商品", "价格", "美元", "现金", "special offer", "limited offer", "bundle offer", "限时优惠", "特惠", "礼包详情", "立即购买"),
     "news_popup": ("news", "announcement", "公告", "新闻", "活动公告", "更新公告"),
     "task_popup": (

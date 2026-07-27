@@ -18,7 +18,7 @@ OBSOLETE_CATALOG_PATH = ARSENAL_DIR / 'catalog.json'
 # Compatibility alias for tests and older tooling; no separate catalog file exists anymore.
 CATALOG_PATH = SHOP_FRONT_PATH
 
-CATEGORY_ORDER = ('hot', 'discount', 'push', 'resource', 'tank', 'gold', 'premium', 'container', 'limited_bundle')
+CATEGORY_ORDER = ('hot', 'discount', 'push', 'resource', 'tank', 'gold', 'esports', 'premium', 'container', 'limited_bundle')
 CATEGORY_LABELS = {
     'hot': '当红爆款',
     'discount': '优惠',
@@ -26,6 +26,7 @@ CATEGORY_LABELS = {
     'resource': '资源',
     'tank': '坦克',
     'gold': '金币/金券',
+    'esports': '电竞',
     'premium': '高级账号',
     'container': '集装箱',
     'limited_bundle': '限时礼包',

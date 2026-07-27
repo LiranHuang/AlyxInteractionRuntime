@@ -83,6 +83,7 @@ INGAME_SHOP_RAIL_CATEGORIES = {
     'resource',
     'tank',
     'gold',
+    'esports',
     'premium',
     'container',
 }

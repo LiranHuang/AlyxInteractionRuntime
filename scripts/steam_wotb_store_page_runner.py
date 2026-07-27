@@ -85,15 +85,15 @@ SHOP_CATEGORY_SLOTS = (
     ("resource", "资源"),
     ("tank", "坦克"),
     ("gold", "金币"),
+    ("esports", "电竞"),
     ("premium", "高级账号"),
     ("container", "集装箱"),
     ("paint", "涂装"),
 )
 # Fallback visual centers for the left shop rail on current live UI captures.
 # These are used only when dynamic rail-point detection fails.
-SHOP_CATEGORY_Y_FRACTIONS = (0.238, 0.314, 0.390, 0.466, 0.542, 0.618, 0.694, 0.770, 0.846)
+SHOP_CATEGORY_Y_FRACTIONS = (0.238, 0.314, 0.390, 0.466, 0.542, 0.618, 0.656, 0.694, 0.770, 0.846)
 SHOP_CATEGORY_X_FRACTION = 0.040
-PRIMARY_SHOP_CATEGORY_SLOTS = SHOP_CATEGORY_SLOTS[:-1]
 SEVEN_SLOT_SHOP_CATEGORY_SLOTS = (
     ("hot", "当红爆款"),
     ("discount", "优惠"),
@@ -103,10 +103,33 @@ SEVEN_SLOT_SHOP_CATEGORY_SLOTS = (
     ("premium", "高级账号"),
     ("container", "集装箱"),
 )
+EIGHT_SLOT_SHOP_CATEGORY_SLOTS = (
+    ("hot", "当红爆款"),
+    ("discount", "优惠"),
+    ("single_discount", "单人优惠"),
+    ("resource", "资源"),
+    ("tank", "坦克"),
+    ("gold", "金币"),
+    ("premium", "高级账号"),
+    ("container", "集装箱"),
+)
+NINE_SLOT_SHOP_CATEGORY_SLOTS = (
+    ("hot", "当红爆款"),
+    ("discount", "优惠"),
+    ("single_discount", "单人优惠"),
+    ("resource", "资源"),
+    ("tank", "坦克"),
+    ("gold", "金币"),
+    ("premium", "高级账号"),
+    ("container", "集装箱"),
+    ("paint", "涂装"),
+)
+PRIMARY_SHOP_CATEGORY_SLOTS = SHOP_CATEGORY_SLOTS
 VISIBLE_SHOP_CATEGORY_SLOTS_BY_COUNT = {
     7: SEVEN_SLOT_SHOP_CATEGORY_SLOTS,
-    8: PRIMARY_SHOP_CATEGORY_SLOTS,
-    9: SHOP_CATEGORY_SLOTS,
+    8: EIGHT_SLOT_SHOP_CATEGORY_SLOTS,
+    9: NINE_SLOT_SHOP_CATEGORY_SLOTS,
+    10: SHOP_CATEGORY_SLOTS,
 }
 
 
@@ -160,6 +183,10 @@ SHOP_CATEGORY_ALIASES = {
     "坦克": "tank",
     "gold": "gold",
     "金币": "gold",
+    "esports": "esports",
+    "esport": "esports",
+    "e_sports": "esports",
+    "电竞": "esports",
     "premium": "premium",
     "premium_account": "premium",
     "高级账号": "premium",
@@ -1162,11 +1189,11 @@ def consolidate_shop_category_rail_points(points: list[list[int]]) -> list[list[
     if len(sorted_points) < 2:
         return sorted_points
     gaps = [sorted_points[idx + 1][1] - sorted_points[idx][1] for idx in range(len(sorted_points) - 1)]
-    large_gaps = [gap for gap in gaps if gap >= 45]
+    large_gaps = [gap for gap in gaps if gap >= 36]
     if large_gaps:
-        min_slot_gap = max(45, int(min(large_gaps) * 0.5))
+        min_slot_gap = max(34, int(min(large_gaps) * 0.5))
     else:
-        min_slot_gap = 45
+        min_slot_gap = 34
     merged: list[list[int]] = []
     current_cluster: list[list[int]] = [sorted_points[0]]
     for point in sorted_points[1:]:
@@ -2983,7 +3010,7 @@ def metadata_has_shop_category_title(metadata: dict[str, Any]) -> bool:
     if str(metadata.get("shop_column") or "").strip() or str(metadata.get("selected_column") or "").strip():
         return True
     text = " ".join(str(metadata.get(key) or "") for key in ("ocr_text", "note", "product_name", "price_text")).lower()
-    return any(token in text for token in ("当红爆款", "优惠", "单人优惠", "资源", "坦克", "金币", "高级账号", "集装箱", "涂装"))
+    return any(token in text for token in ("当红爆款", "优惠", "单人优惠", "资源", "坦克", "金币", "电竞", "高级账号", "集装箱", "涂装"))
 
 
 def metadata_has_weak_page_fallback(metadata: dict[str, Any]) -> bool:

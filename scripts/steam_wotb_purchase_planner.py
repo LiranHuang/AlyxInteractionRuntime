@@ -24,8 +24,10 @@ SHOP_COLUMNS = (
     '资源',
     '坦克',
     '金币',
+    '电竞',
     '高级账号',
     '集装箱',
+    '涂装',
 )
 SKIPPED_SHOP_COLUMNS = {'联赛'}
 PAYMENT_HOLD_ACTION = 'logout_account'
