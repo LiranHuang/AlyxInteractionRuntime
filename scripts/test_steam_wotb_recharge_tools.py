@@ -1567,6 +1567,28 @@ def sample_qqa_order() -> dict:
     }
 
 
+def sample_catalog_update_dispatch() -> dict:
+    return {
+        "schema_version": "arsenal_catalog_update_qqma_task_v1",
+        "task_type": "arsenal_catalog_update_dispatch",
+        "task_id": "qqma-recharge-arsenal-catalog-update-test",
+        "source_order_id": "arsenal-catalog-update-test",
+        "user_id": "534612161",
+        "account_label": "ASIA / catalog_update",
+        "username_secret_ref": "arsenal_catalog_update:test:login_account",
+        "password_secret_ref": "arsenal_catalog_update:test:password_ciphertext",
+        "target_product_name": "军火库商品自动更新扫描",
+        "product_category": "catalog_update",
+        "final_purchase_execution": {"skip_click_execution": True},
+        "catalog_update": {
+            "run_id": "arsenal-catalog-update-test",
+            "target_categories": ["hot", "discount", "tank", "container"],
+            "recording_tool": "recording_product",
+            "updater": "arsenal_catalog_update_recording.apply_recorded_run",
+        },
+    }
+
+
 def test_qqa_dispatch_gate_requires_exact_master_payment_confirmation() -> None:
     gate = load_script("steam_wotb_qqa_dispatch_gate.py")
     result = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001")
@@ -1616,6 +1638,29 @@ def test_qqma_task_schema_rejects_missing_payment_confirmation() -> None:
     assert result.ok is False
     assert result.status == "qqma_task_rejected"
     assert "payment_confirmation is required" in result.blockers
+
+
+def test_qqma_task_schema_accepts_catalog_update_dispatch_without_payment_fields() -> None:
+    schema = load_script("steam_wotb_qqma_task_schema.py")
+
+    result = schema.validate_task(sample_catalog_update_dispatch(), now=datetime(2026, 6, 5, tzinfo=timezone.utc))
+
+    assert result.ok is True
+    assert result.status == "qqma_task_ready"
+    assert result.normalized_task is not None
+    assert result.normalized_task["schema_version"] == "arsenal_catalog_update_qqma_task_v1"
+    assert result.normalized_task["qqma_recharge_session_ready"] is True
+
+
+def test_qqma_task_schema_rejects_catalog_update_without_recording_product() -> None:
+    schema = load_script("steam_wotb_qqma_task_schema.py")
+    task = sample_catalog_update_dispatch()
+    task["catalog_update"]["recording_tool"] = "qqma_recharge_action"
+
+    result = schema.validate_task(task, now=datetime(2026, 6, 5, tzinfo=timezone.utc))
+
+    assert result.ok is False
+    assert "catalog_update.recording_tool must be recording_product" in result.blockers
 
 
 def test_qqma_task_schema_rejects_expired_order_authorization() -> None:
