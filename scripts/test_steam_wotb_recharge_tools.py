@@ -12195,7 +12195,7 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     assert "与 ATAC 商品卡点击共用同一套 raw coordinate_click 能力" not in content
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in content
     assert "R02C24" in content
-    assert "活动/轮播/促销 popup 必须优先用左上角 X 关闭" in content
+    assert "活动/轮播/促销 popup 必须优先用 close_page 关闭" in content
     assert "左侧竖栏箱子图标" in content
 
 
@@ -15250,7 +15250,7 @@ def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
 
     assert text.count("右上角绿色底白色购物车按钮") == 1
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in text
-    assert "活动/轮播/促销 popup 必须优先用左上角 X 关闭" in text
+    assert "活动/轮播/促销 popup 必须优先用 close_page 关闭" in text
     assert "popup 绿色 CTA" in text
     assert "左侧竖栏箱子图标" in text
     assert "右侧活动卡、新闻卡、抽奖卡或推送商品卡" in text
