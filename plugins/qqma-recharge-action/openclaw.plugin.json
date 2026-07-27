@@ -12,6 +12,10 @@
         "type": "string",
         "default": "http://127.0.0.1:18910/internal/qqma-recharge-action"
       },
+      "arsenalCatalogActionUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18910/internal/arsenal-catalog-action"
+      },
       "recordingProductUrl": {
         "type": "string",
         "default": "http://127.0.0.1:18910/internal/recording-product"
@@ -37,11 +41,15 @@
   "contracts": {
     "tools": [
       "qqma_recharge_action",
+      "arsenal_catalog_action",
       "recording_product"
     ]
   },
   "toolMetadata": {
     "qqma_recharge_action": {
+      "optional": true
+    },
+    "arsenal_catalog_action": {
       "optional": true
     },
     "recording_product": {

@@ -1,10 +1,12 @@
 import { Type } from "typebox";
 export declare const PLUGIN_ID = "qqma-recharge-action";
 export declare const TOOL_NAME = "qqma_recharge_action";
+export declare const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
 export declare const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export declare const TARGET_TYPE_VALUES: readonly ["shop_entry", "close_button", "shop_category", "target_product", "buy_button", "authorize_button", "verified_steam_authorization_skip_logout"];
 export declare const configSchema: Type.TObject<{
     qqagentActionUrl: Type.TOptional<Type.TString>;
+    arsenalCatalogActionUrl: Type.TOptional<Type.TString>;
     recordingProductUrl: Type.TOptional<Type.TString>;
     timeoutMs: Type.TOptional<Type.TNumber>;
     logoutTimeoutMs: Type.TOptional<Type.TNumber>;
@@ -36,6 +38,20 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
     family_members: Type.TArray<Type.TString>;
     remaining_delist_time: Type.TString;
     source_category: Type.TString;
+}>;
+export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
+    action: Type.TString;
+    run_id: Type.TOptional<Type.TString>;
+    page_type: Type.TOptional<Type.TString>;
+    grid_json: Type.TOptional<Type.TString>;
+    visual_grid_json: Type.TOptional<Type.TString>;
+    grid_cell: Type.TOptional<Type.TString>;
+    wheel_delta: Type.TOptional<Type.TNumber>;
+    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"close_button">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
+    source_category: Type.TOptional<Type.TString>;
+    completed_categories: Type.TOptional<Type.TArray<Type.TString>>;
+    reason: Type.TOptional<Type.TString>;
+    waiting: Type.TOptional<Type.TBoolean>;
 }>;
 declare const _default: import("openclaw/plugin-sdk/tool-plugin").DefinedToolPluginEntry;
 export default _default;

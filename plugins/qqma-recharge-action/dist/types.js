@@ -7,4 +7,13 @@ export const RECHARGE_ACTIONS = [
     "finalize_purchase_success",
     "abort_with_report",
 ];
+export const ARSENAL_CATALOG_ACTIONS = [
+    "waiting",
+    "close_page",
+    "coordinate_click",
+    "scroll_store",
+    "back_to_shop",
+    "logout_account",
+    "abort_scan",
+];
 //# sourceMappingURL=types.js.map

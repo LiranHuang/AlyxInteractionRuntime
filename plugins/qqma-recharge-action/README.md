@@ -1,10 +1,10 @@
 # QQMA Recharge Action
 
-OpenClaw tool plugin exposing QQAgent's stable `qqma_recharge_action` agent tool and the fact-only `recording_product` tool for QQMA-controlled arsenal catalog scans.
+OpenClaw tool plugin exposing QQAgent's stable `qqma_recharge_action` agent tool, independent `arsenal_catalog_action` scan tool, and the fact-only `recording_product` tool for QQMA-controlled arsenal catalog scans.
 
 This package uses the public OpenClaw Plugin SDK entrypoint `openclaw/plugin-sdk/tool-plugin`. It does not import OpenClaw internal `dist` files.
 
-`qqma_recharge_action` forwards one bounded action to QQAgent's local `/internal/qqma-recharge-action` endpoint and returns the JSON `result` object from QQAgent. `recording_product` forwards one product detail fact record to `/internal/recording-product`; it never clicks or buys. Tests mock all network calls; no real recharge is performed by the test suite.
+`qqma_recharge_action` forwards one bounded action to QQAgent's local `/internal/qqma-recharge-action` endpoint and returns the JSON `result` object from QQAgent. `arsenal_catalog_action` forwards catalog scan movement to `/internal/arsenal-catalog-action`. `recording_product` forwards one product detail fact record to `/internal/recording-product`; it never clicks. Tests mock all network calls.
 
 ## Release Runbook
 
@@ -37,4 +37,4 @@ openclaw plugins inspect qqma-recharge-action --runtime
 openclaw agent --agent qqmanageragent "tool injection probe: reply NO_REPLY"
 ```
 
-The compiled tool list for `qqmanageragent` must include `qqma_recharge_action` and `recording_product`.
+The compiled tool list for `qqmanageragent` must include `qqma_recharge_action`, `arsenal_catalog_action`, and `recording_product`.

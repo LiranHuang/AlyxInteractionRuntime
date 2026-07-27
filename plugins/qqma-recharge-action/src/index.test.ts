@@ -4,9 +4,9 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import plugin, { ACTION_PARAMETERS, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, RECORDING_PRODUCT_TOOL_NAME, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
+import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, RECORDING_PRODUCT_TOOL_NAME, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
 import { DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
-import { runRechargeTool, runRecordingProductTool, sanitizeErrorMessage } from "./recharge-client.js";
+import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool, sanitizeErrorMessage } from "./recharge-client.js";
 
 function response(status: number, body: unknown): Response {
   return {
@@ -25,9 +25,10 @@ describe("qqma recharge plugin metadata", () => {
 
   it("keeps the old tool name and parameter schema", () => {
     const metadata = getToolPluginMetadata(plugin);
-    expect(metadata?.tools.map((tool) => tool.name)).toEqual([TOOL_NAME, RECORDING_PRODUCT_TOOL_NAME]);
+    expect(metadata?.tools.map((tool) => tool.name)).toEqual([TOOL_NAME, ARSENAL_CATALOG_TOOL_NAME, RECORDING_PRODUCT_TOOL_NAME]);
     expect(metadata?.tools[0]?.optional).toBe(true);
     expect(metadata?.tools[1]?.optional).toBe(true);
+    expect(metadata?.tools[2]?.optional).toBe(true);
     expect(TOOL_NAME).toBe("qqma_recharge_action");
     expect((ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("action");
@@ -86,9 +87,34 @@ describe("qqma recharge plugin metadata", () => {
     ]);
   });
 
+  it("exposes arsenal_catalog_action without recharge purchase fields", () => {
+    expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
+    expect((ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
+    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).toEqual([
+      "action",
+      "run_id",
+      "page_type",
+      "grid_json",
+      "visual_grid_json",
+      "grid_cell",
+      "wheel_delta",
+      "target_type",
+      "source_category",
+      "completed_categories",
+      "reason",
+      "waiting",
+    ]);
+    const action = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.action as unknown as { enum?: string[]; description?: string };
+    expect(action.enum).toEqual(["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "logout_account", "abort_scan"]);
+    expect(action.description).not.toContain("purchase");
+    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("product_name");
+    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
+  });
+
   it("accepts the existing empty production config", () => {
     expect((configSchema as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(resolveRechargeConfig({}).qqagentActionUrl).toBe("http://127.0.0.1:18910/internal/qqma-recharge-action");
+    expect(resolveRechargeConfig({}).arsenalCatalogActionUrl).toBe("http://127.0.0.1:18910/internal/arsenal-catalog-action");
     expect(resolveRechargeConfig({}).recordingProductUrl).toBe("http://127.0.0.1:18910/internal/recording-product");
     expect(resolveRechargeConfig({}).logoutTimeoutMs).toBe(DEFAULT_LOGOUT_TIMEOUT_MS);
   });
@@ -114,6 +140,15 @@ describe("qqma recharge plugin metadata", () => {
     expect(result).toEqual({ ok: true, recorded: true, run_id: "run-1" });
     const requestInit = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
     expect(JSON.parse(String(requestInit.body))).toMatchObject({ product_title: "测试礼包", price_text: "US$5.99" });
+  });
+
+  it("executes arsenal catalog actions through the independent catalog endpoint", async () => {
+    const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true, status: "observed" } }));
+    const result = await runArsenalCatalogTool("scroll_store", { run_id: "run-1", wheel_delta: -1800 }, {}, { fetchImpl });
+    expect(result).toEqual({ ok: true, status: "observed" });
+    const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
+    expect(calls[0][0]).toBe("http://127.0.0.1:18910/internal/arsenal-catalog-action");
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ action: "scroll_store", run_id: "run-1", wheel_delta: -1800 });
   });
 });
 

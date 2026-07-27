@@ -1052,10 +1052,10 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
     if task_type == 'arsenal_catalog_update_dispatch':
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
-            'Allowed tools: qqma_recharge_action and recording_product. '
-            'Use qqma_recharge_action only for close_page, coordinate_click, scroll_store, waiting, logout_account, and abort_with_report. '
+            'Allowed tools: arsenal_catalog_action and recording_product. '
+            'Use arsenal_catalog_action only for close_page, coordinate_click, scroll_store, back_to_shop, waiting, logout_account, and abort_scan. '
             'Use recording_product only after opening a product detail page and reading visible facts. '
-            'Never buy, never authorize payment, and output exactly NO_REPLY when terminal.'
+            'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
         )
     if _requires_final_reply_only(payload):
         return ''

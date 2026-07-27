@@ -1,10 +1,11 @@
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { imageResultFromFile, payloadTextResult } from "openclaw/plugin-sdk/agent-runtime";
 import { Type } from "typebox";
-import { DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_RECORDING_PRODUCT_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
-import { runRechargeTool, runRecordingProductTool } from "./recharge-client.js";
+import { DEFAULT_ARSENAL_CATALOG_ACTION_URL, DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_RECORDING_PRODUCT_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
+import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool } from "./recharge-client.js";
 export const PLUGIN_ID = "qqma-recharge-action";
 export const TOOL_NAME = "qqma_recharge_action";
+export const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
 export const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export const TARGET_TYPE_VALUES = [
     "shop_entry",
@@ -28,6 +29,7 @@ const TARGET_TYPE_PARAMETER = Type.Union([
 });
 export const configSchema = Type.Object({
     qqagentActionUrl: Type.Optional(Type.String({ default: DEFAULT_QQAGENT_ACTION_URL })),
+    arsenalCatalogActionUrl: Type.Optional(Type.String({ default: DEFAULT_ARSENAL_CATALOG_ACTION_URL })),
     recordingProductUrl: Type.Optional(Type.String({ default: DEFAULT_RECORDING_PRODUCT_URL })),
     timeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_TIMEOUT_MS })),
     logoutTimeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_LOGOUT_TIMEOUT_MS })),
@@ -92,6 +94,52 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
         description: "Category where this product was observed.",
     }),
 }, { additionalProperties: false });
+const ARSENAL_CATALOG_TARGET_TYPE_PARAMETER = Type.Union([
+    Type.Literal("shop_entry"),
+    Type.Literal("close_button"),
+    Type.Literal("confirm_button"),
+    Type.Literal("shop_category"),
+    Type.Literal("product_card"),
+    Type.Literal("back_button"),
+    Type.Literal("logout_button"),
+], {
+    description: "Catalog scan target type for page movement and product-detail inspection.",
+});
+export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
+    action: Type.String({
+        enum: [
+            "waiting",
+            "close_page",
+            "coordinate_click",
+            "scroll_store",
+            "back_to_shop",
+            "logout_account",
+            "abort_scan",
+        ],
+        description: "Action for catalog scanning only: move through pages, inspect product cards/details, record separately.",
+    }),
+    run_id: Type.Optional(Type.String({
+        description: "Catalog update run id. Omit only when the QQAgent server has one active catalog update run.",
+    })),
+    page_type: Type.Optional(Type.String()),
+    grid_json: Type.Optional(Type.String()),
+    visual_grid_json: Type.Optional(Type.String()),
+    grid_cell: Type.Optional(Type.String({
+        description: "Same-frame grid cell id from current_grid_source.",
+    })),
+    wheel_delta: Type.Optional(Type.Number({
+        description: "scroll_store wheel delta, normally -1800 on shop pages.",
+    })),
+    target_type: Type.Optional(ARSENAL_CATALOG_TARGET_TYPE_PARAMETER),
+    source_category: Type.Optional(Type.String({
+        enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
+    })),
+    completed_categories: Type.Optional(Type.Array(Type.String({
+        enum: ["当红爆款", "优惠", "坦克", "集装箱", "hot", "discount", "tank", "container"],
+    }))),
+    reason: Type.Optional(Type.String()),
+    waiting: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
 function jsonObject(value) {
     return value && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
@@ -102,32 +150,39 @@ function bridgeTextPayload(result) {
         return textPayload;
     return result;
 }
-function firstBridgeImage(result) {
+function bridgeImages(result) {
     const bridge = jsonObject(result._openclaw_tool_result_bridge);
     const images = Array.isArray(bridge?.images) ? bridge.images : [];
+    const out = [];
     for (const image of images) {
         const item = jsonObject(image);
         const path = String(item?.path ?? "").trim();
         if (item && path)
-            return item;
+            out.push(item);
     }
-    return null;
+    return out;
 }
 async function buildRechargeToolResult(result) {
-    const image = firstBridgeImage(result);
-    const imagePath = String(image?.path ?? "").trim();
-    if (!imagePath)
+    const images = bridgeImages(result);
+    if (!images.length)
         return payloadTextResult(bridgeTextPayload(result));
-    return imageResultFromFile({
-        label: "qqma_recharge_grid",
-        path: imagePath,
-        extraText: JSON.stringify(bridgeTextPayload(result), null, 2),
-        details: result,
-        imageSanitization: {
-            maxBytes: 1_900_000,
-            maxDimensionPx: 2000,
-        },
-    });
+    const content = [];
+    for (const [index, image] of images.entries()) {
+        const imagePath = String(image.path ?? "").trim();
+        const label = String(image.label ?? image.role ?? (index === 0 ? "qqma_recharge_image" : `qqma_recharge_image_${index + 1}`));
+        const item = await imageResultFromFile({
+            label,
+            path: imagePath,
+            extraText: index === 0 ? JSON.stringify(bridgeTextPayload(result), null, 2) : "",
+            details: result,
+            imageSanitization: {
+                maxBytes: 1_900_000,
+                maxDimensionPx: 2000,
+            },
+        });
+        content.push(...item.content);
+    }
+    return { content, details: result };
 }
 export default defineToolPlugin({
     id: PLUGIN_ID,
@@ -153,6 +208,31 @@ export default defineToolPlugin({
                         const result = await runRechargeTool(action, payload, config, {
                             signal,
                         });
+                        const toolResult = await buildRechargeToolResult(result);
+                        return {
+                            ...toolResult,
+                            terminate: Boolean(result.terminal),
+                        };
+                    },
+                };
+            },
+        }),
+        tool({
+            name: ARSENAL_CATALOG_TOOL_NAME,
+            label: "Arsenal Catalog Action",
+            description: "Execute one bounded WOTB arsenal catalog scan action and return a fresh screenshot for catalog enumeration.",
+            parameters: ARSENAL_CATALOG_ACTION_PARAMETERS,
+            optional: true,
+            factory: ({ config }) => {
+                return {
+                    name: ARSENAL_CATALOG_TOOL_NAME,
+                    label: "Arsenal Catalog Action",
+                    description: "Execute one bounded WOTB arsenal catalog scan action and return a fresh screenshot for catalog enumeration.",
+                    parameters: ARSENAL_CATALOG_ACTION_PARAMETERS,
+                    execute: async (_toolCallId, params, signal) => {
+                        signal?.throwIfAborted();
+                        const { action, ...payload } = params;
+                        const result = await runArsenalCatalogTool(action, payload, config, { signal });
                         const toolResult = await buildRechargeToolResult(result);
                         return {
                             ...toolResult,

@@ -26,7 +26,7 @@ from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app import qqma_proactive_scheduler
-from qq_agent_service.app import arsenal_catalog_update_recording
+from qq_agent_service.app import arsenal_catalog_update_recording, arsenal_catalog_update_runner
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action
 
@@ -251,6 +251,36 @@ async def internal_recording_product(request: Request):
         'run_id': str(result.get('run_id') or ''),
         'source_category': str(result.get('source_category') or ''),
         'reason': str(result.get('reason') or ''),
+    })
+    return {'ok': bool(result.get('ok')), 'result': result}
+
+
+@app.post('/internal/arsenal-catalog-action')
+async def internal_arsenal_catalog_action(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    action = str(body.get('action') or '').strip()
+    if not action:
+        raise HTTPException(status_code=400, detail='missing_action')
+    try:
+        result = arsenal_catalog_update_runner.run_catalog_action(action, body)
+    except Exception as exc:
+        log_event('internal_arsenal_catalog_action_failed', {
+            'action': action,
+            'exception_type': exc.__class__.__name__,
+            'error_preview': str(exc)[:300],
+        })
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    log_event('internal_arsenal_catalog_action_finished', {
+        'action': action,
+        'ok': bool(result.get('ok')),
+        'run_id': str(result.get('run_id') or ''),
+        'status': str(result.get('status') or ''),
+        'terminal': bool(result.get('terminal')),
     })
     return {'ok': bool(result.get('ok')), 'result': result}
 

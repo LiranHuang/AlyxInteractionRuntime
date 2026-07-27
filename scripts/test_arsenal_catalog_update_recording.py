@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
-from qq_agent_service.app import qqma_session_mirror as mirror
+from qq_agent_service.app import arsenal_catalog_update_flow
+from qq_agent_service.app import arsenal_catalog_update_runner as runner
 
 
 def test_recording_product_rejects_gold_price() -> None:
@@ -78,28 +79,40 @@ def test_apply_recorded_run_reconciles_only_scanned_categories() -> None:
             assert {item['sku'] for item in products} == {'keep_gold', 'wotb_auto_discount_新优惠礼包_usd'}
 
 
-def test_catalog_update_final_requires_logout_completion_before_apply() -> None:
+def test_catalog_update_logout_requires_completed_categories_before_apply() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        history = root / 'history'
-        history.mkdir()
-        (history / '001_recording.json').write_text('{"action":"coordinate_click"}', encoding='utf-8')
-        with patch.object(mirror, 'artifact_paths', lambda task_id: {'command_history': history}):
-            assert mirror._arsenal_catalog_update_completion_action('arsenal-catalog-update-test') == 'coordinate_click'
-            ret = mirror._handle_arsenal_catalog_update_final(
-                {'session_id': 'agent:qqmanageragent:recharge:arsenal-catalog-update-test'},
-                {'task_type': 'arsenal_catalog_update_dispatch'},
-            )
-        assert ret['applied'] is False
-        assert ret['reason'] == 'catalog_update_not_completed_by_logout'
+        paths = runner.artifact_paths('arsenal-catalog-update-test')
+        fake_paths = dict(paths)
+        fake_paths['task_root'] = root
+        fake_paths['scan_state'] = root / 'scan_state.json'
+        assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank']}, fake_paths) is False
+        assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank', 'container']}, fake_paths) is True
 
 
-def test_catalog_update_completion_allows_logout_completed_run() -> None:
+def test_catalog_update_runner_dispatch_has_no_recharge_contract() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        history = root / 'history'
-        history.mkdir()
-        (history / '001_recording.json').write_text('{"action":"coordinate_click"}', encoding='utf-8')
-        (history / '002_logout.json').write_text('{"action":"logout_account"}', encoding='utf-8')
-        with patch.object(mirror, 'artifact_paths', lambda task_id: {'command_history': history}):
-            assert mirror._arsenal_catalog_update_completion_action('arsenal-catalog-update-test') == 'logout_account'
+        _ = tmp
+        dispatch = runner.build_dispatch(
+            run_id='arsenal-catalog-update-test',
+            email='test@example.com',
+            password='dummy-password',
+        )
+        text = runner.dispatch_message(dispatch, {'screenshot_path': ''})[0]
+        assert dispatch['task_id'] == 'arsenal-catalog-update-test'
+        assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
+        assert 'arsenal_catalog_action, recording_product' in text
+        assert 'qqma_recharge_action' not in text
+        assert 'target_product' not in text
+        assert '购买' not in text
+        assert '授权' not in text
+
+
+def test_catalog_update_flow_delegates_to_independent_runner() -> None:
+    with patch.object(runner, 'start_catalog_update', lambda **kwargs: {'started': True, 'owner': 'independent_runner', 'kwargs': kwargs}):
+        result = arsenal_catalog_update_flow.start_catalog_update(run_id='arsenal-catalog-update-test', email='a@example.com', password='dummy')
+
+    assert result['owner'] == 'independent_runner'
+    source = Path(arsenal_catalog_update_flow.__file__).read_text(encoding='utf-8')
+    assert 'start_autonomous_login_runner' not in source
+    assert '_submit_to_recharge_session' not in source

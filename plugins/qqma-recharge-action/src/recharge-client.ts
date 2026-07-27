@@ -1,5 +1,5 @@
 import { resolveRechargeConfig, timeoutMsForRechargeAction, type ResolvedRechargeConfig } from "./config.js";
-import type { JsonObject, RechargeAction, RechargeClientOptions, RechargePluginConfig, RechargeToolPayload } from "./types.js";
+import type { ArsenalCatalogAction, ArsenalCatalogToolPayload, JsonObject, RechargeAction, RechargeClientOptions, RechargePluginConfig, RechargeToolPayload } from "./types.js";
 
 function jsonObject(value: unknown): JsonObject | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : null;
@@ -101,6 +101,44 @@ export async function runRecordingProductTool(
   const result = jsonObject(data?.result);
   if (!response.ok || !data || data.ok !== true || !result) {
     const detail = data?.detail ?? data?.error ?? `recording_product_http_${response.status}`;
+    throw new Error(sanitizeErrorMessage(detail));
+  }
+  return result;
+}
+
+export async function runArsenalCatalogTool(
+  action: ArsenalCatalogAction,
+  payload: ArsenalCatalogToolPayload,
+  config: RechargePluginConfig = {},
+  options: RechargeClientOptions = {},
+): Promise<JsonObject> {
+  const resolved: ResolvedRechargeConfig = resolveRechargeConfig(config);
+  if (resolved.dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      action,
+      tool: "arsenal_catalog_action",
+      payload,
+    };
+  }
+
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("arsenal_catalog_action_fetch_unavailable");
+  }
+
+  const response = await fetchImpl(resolved.arsenalCatalogActionUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ action, ...payload }),
+    signal: composeSignal(options.signal, timeoutMsForRechargeAction(action, resolved)),
+  });
+
+  const data = jsonObject(await response.json().catch(() => ({})));
+  const result = jsonObject(data?.result);
+  if (!response.ok || !data || data.ok !== true || !result) {
+    const detail = data?.detail ?? data?.error ?? `arsenal_catalog_action_http_${response.status}`;
     throw new Error(sanitizeErrorMessage(detail));
   }
   return result;

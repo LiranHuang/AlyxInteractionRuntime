@@ -1,5 +1,7 @@
 export declare const RECHARGE_ACTIONS: readonly ["waiting", "close_page", "coordinate_click", "scroll_store", "logout_account", "finalize_purchase_success", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
+export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "logout_account", "abort_scan"];
+export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 export type RechargeToolParams = {
     action: RechargeAction;
     page_type?: string;
@@ -18,8 +20,24 @@ export type RechargeToolParams = {
     waiting?: boolean;
 };
 export type RechargeToolPayload = Omit<RechargeToolParams, "action">;
+export type ArsenalCatalogToolParams = {
+    action: ArsenalCatalogAction;
+    run_id?: string;
+    page_type?: string;
+    grid_json?: string;
+    visual_grid_json?: string;
+    grid_cell?: string;
+    wheel_delta?: number;
+    target_type?: string;
+    source_category?: string;
+    completed_categories?: string[];
+    reason?: string;
+    waiting?: boolean;
+};
+export type ArsenalCatalogToolPayload = Omit<ArsenalCatalogToolParams, "action">;
 export type RechargePluginConfig = {
     qqagentActionUrl?: string;
+    arsenalCatalogActionUrl?: string;
     recordingProductUrl?: string;
     timeoutMs?: number;
     logoutTimeoutMs?: number;

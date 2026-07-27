@@ -1,4 +1,5 @@
 export const DEFAULT_QQAGENT_ACTION_URL = "http://127.0.0.1:18910/internal/qqma-recharge-action";
+export const DEFAULT_ARSENAL_CATALOG_ACTION_URL = "http://127.0.0.1:18910/internal/arsenal-catalog-action";
 export const DEFAULT_RECORDING_PRODUCT_URL = "http://127.0.0.1:18910/internal/recording-product";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_LOGOUT_TIMEOUT_MS = 130_000;
@@ -6,6 +7,10 @@ export function resolveRechargeConfig(config = {}) {
     const url = String(config.qqagentActionUrl || process.env.QQAGENT_RECHARGE_ACTION_URL || DEFAULT_QQAGENT_ACTION_URL).trim();
     if (!url) {
         throw new Error("qqma_recharge_action_missing_action_url");
+    }
+    const arsenalCatalogActionUrl = String(config.arsenalCatalogActionUrl || process.env.QQAGENT_ARSENAL_CATALOG_ACTION_URL || DEFAULT_ARSENAL_CATALOG_ACTION_URL).trim();
+    if (!arsenalCatalogActionUrl) {
+        throw new Error("arsenal_catalog_action_missing_action_url");
     }
     const recordingProductUrl = String(config.recordingProductUrl || process.env.QQAGENT_RECORDING_PRODUCT_URL || DEFAULT_RECORDING_PRODUCT_URL).trim();
     if (!recordingProductUrl) {
@@ -21,6 +26,7 @@ export function resolveRechargeConfig(config = {}) {
     }
     return {
         qqagentActionUrl: url,
+        arsenalCatalogActionUrl,
         recordingProductUrl,
         timeoutMs,
         logoutTimeoutMs,

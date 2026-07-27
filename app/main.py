@@ -53,7 +53,7 @@ from qq_agent_service.skills import weekly_legion_report  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app import qqma_proactive_scheduler  # type: ignore
-from qq_agent_service.app import arsenal_catalog  # type: ignore
+from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
 from qq_agent_service.app import memory_offline_organizer, memory_tool_api  # type: ignore
 from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news_once  # type: ignore
@@ -128,6 +128,64 @@ async def internal_qqma_recharge_action(request: Request):
         )
         raise HTTPException(status_code=500, detail=str(exc)[:300])
     return {'ok': True, 'result': result}
+
+
+@app.post('/internal/recording-product')
+async def internal_recording_product(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        result = arsenal_catalog_update_recording.record_product(body if isinstance(body, dict) else {})
+    except Exception as exc:
+        unified_audit(
+            'internal_recording_product_failed',
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    unified_audit(
+        'internal_recording_product_finished',
+        ok=bool(result.get('ok')),
+        recorded=bool(result.get('recorded')),
+        run_id=str(result.get('run_id') or ''),
+        source_category=str(result.get('source_category') or ''),
+        reason=str(result.get('reason') or ''),
+    )
+    return {'ok': bool(result.get('ok')), 'result': result}
+
+
+@app.post('/internal/arsenal-catalog-action')
+async def internal_arsenal_catalog_action(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    action = str(body.get('action') or '').strip()
+    if not action:
+        raise HTTPException(status_code=400, detail='missing_action')
+    try:
+        result = arsenal_catalog_update_runner.run_catalog_action(action, body)
+    except Exception as exc:
+        unified_audit(
+            'internal_arsenal_catalog_action_failed',
+            action=action,
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    unified_audit(
+        'internal_arsenal_catalog_action_finished',
+        action=action,
+        ok=bool(result.get('ok')),
+        run_id=str(result.get('run_id') or ''),
+        status=str(result.get('status') or ''),
+        terminal=bool(result.get('terminal')),
+    )
+    return {'ok': bool(result.get('ok')), 'result': result}
 
 
 def _wotb_news_cfg() -> dict[str, Any]:

@@ -23,19 +23,6 @@ REQUIRED_STRING_FIELDS = (
     "max_usd_price",
 )
 
-CATALOG_UPDATE_TASK_TYPE = "arsenal_catalog_update_dispatch"
-CATALOG_UPDATE_REQUIRED_STRING_FIELDS = (
-    "task_id",
-    "source_order_id",
-    "user_id",
-    "account_label",
-    "username_secret_ref",
-    "password_secret_ref",
-    "target_product_name",
-)
-CATALOG_UPDATE_CATEGORIES = {"hot", "discount", "tank", "container"}
-
-
 @dataclass
 class TaskValidationResult:
     ok: bool
@@ -124,59 +111,6 @@ def validate_order_authorization(
         blockers.append("order_authorization.expires_at must be in the future")
 
 
-def validate_catalog_update_task(task: dict[str, Any]) -> TaskValidationResult:
-    task_id = task.get("task_id") if isinstance(task.get("task_id"), str) else None
-    source_order_id = task.get("source_order_id") if isinstance(task.get("source_order_id"), str) else None
-    blockers: list[str] = []
-
-    missing = [
-        field
-        for field in CATALOG_UPDATE_REQUIRED_STRING_FIELDS
-        if not isinstance(task.get(field), str) or not task[field].strip()
-    ]
-    if missing:
-        blockers.append("missing required catalog update task fields: " + ", ".join(missing))
-
-    validate_secret_refs(task, blockers)
-
-    catalog_update = task.get("catalog_update")
-    if not isinstance(catalog_update, dict):
-        blockers.append("catalog_update is required")
-        catalog_update = {}
-    target_categories = catalog_update.get("target_categories")
-    if not isinstance(target_categories, list) or not target_categories:
-        blockers.append("catalog_update.target_categories is required")
-        category_values: set[str] = set()
-    else:
-        category_values = {str(item).strip() for item in target_categories if str(item).strip()}
-        unexpected = sorted(category_values - CATALOG_UPDATE_CATEGORIES)
-        missing_categories = sorted(CATALOG_UPDATE_CATEGORIES - category_values)
-        if unexpected:
-            blockers.append("catalog_update.target_categories has unsupported values: " + ", ".join(unexpected))
-        if missing_categories:
-            blockers.append("catalog_update.target_categories missing required values: " + ", ".join(missing_categories))
-    if str(catalog_update.get("recording_tool") or "").strip() != "recording_product":
-        blockers.append("catalog_update.recording_tool must be recording_product")
-
-    final_purchase = task.get("final_purchase_execution")
-    if not isinstance(final_purchase, dict) or final_purchase.get("skip_click_execution") is not True:
-        blockers.append("final_purchase_execution.skip_click_execution must be true")
-
-    ok = not blockers
-    normalized = dict(task) if ok else None
-    if normalized is not None:
-        normalized["qqma_recharge_session_ready"] = True
-        normalized["schema_version"] = "arsenal_catalog_update_qqma_task_v1"
-    return TaskValidationResult(
-        ok=ok,
-        status="qqma_task_ready" if ok else "qqma_task_rejected",
-        task_id=task_id,
-        source_order_id=source_order_id,
-        normalized_task=normalized,
-        blockers=blockers,
-    )
-
-
 def normalize_task(task: dict[str, Any], max_usd_price: Decimal, expected_usd_price: Decimal | None) -> dict[str, Any]:
     normalized = dict(task)
     normalized["max_usd_price"] = f"{max_usd_price:.2f}"
@@ -188,9 +122,6 @@ def normalize_task(task: dict[str, Any], max_usd_price: Decimal, expected_usd_pr
 
 
 def validate_task(task: dict[str, Any], *, now: datetime | None = None) -> TaskValidationResult:
-    if str(task.get("task_type") or "").strip() == CATALOG_UPDATE_TASK_TYPE:
-        return validate_catalog_update_task(task)
-
     checked_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     task_id = task.get("task_id") if isinstance(task.get("task_id"), str) else None
     source_order_id = task.get("source_order_id") if isinstance(task.get("source_order_id"), str) else None

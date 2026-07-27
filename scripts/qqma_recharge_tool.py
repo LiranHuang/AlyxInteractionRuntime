@@ -466,7 +466,7 @@ def _active_route_order_ids() -> list[str]:
     for route in routes:
         if not isinstance(route, dict):
             continue
-        if str(route.get('lane') or '').strip() not in {'recharge', 'arsenal_catalog_update'}:
+        if str(route.get('lane') or '').strip() != 'recharge':
             continue
         order_id = _order_id_from_session_id(str(route.get('session_id') or '').strip())
         if not order_id or order_id in seen:
