@@ -35,6 +35,10 @@ TARGET_CATEGORIES = ('hot', 'discount', 'tank', 'container')
 TARGET_CATEGORY_LABELS = ('当红爆款', '优惠', '坦克', '集装箱')
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
+CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
+CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
+CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
+CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
 
 
 def utc_run_id(now: float | None = None) -> str:
@@ -148,6 +152,7 @@ def active_run_id() -> str:
 
 
 def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:
+    path = _host_path_text(path)
     name = Path(path).name
     return {
         'type': 'qq_chat_image_path',
@@ -161,8 +166,18 @@ def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:
     }
 
 
+def _host_path_text(path: Any) -> str:
+    text = str(path or '').strip()
+    if not text:
+        return ''
+    normalized = text.replace('\\', '/')
+    if normalized.startswith('/home/'):
+        return normalized
+    return text
+
+
 def source_facts_for_capture(capture: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    screenshot_path = _host_path_text(capture.get('screenshot_path') or capture.get('image_path'))
     if not screenshot_path:
         return [], {}
     visual_grid = _visual_grid_for_screenshot(screenshot_path)
@@ -234,7 +249,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
 
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
-    session_key = f'arsenal_catalog_update:{run_id}'
+    session_key = f'{CATALOG_SESSION_KEY_PREFIX}:{safe_task_id(run_id)}' if run_id else CATALOG_SESSION_KEY_PREFIX
     payload = {
         'task_type': TASK_TYPE,
         'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
@@ -247,8 +262,19 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
         'user': {'user_id': str(dispatch.get('operator_user_id') or '')},
         'current_speaker': {'user_id': str(dispatch.get('operator_user_id') or '')},
     }
-    result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
-    submitted = bool(result.get('run_id') or result.get('reply_suppressed') or str(result.get('reason') or '') == 'submitted_to_qqma_session')
+    result: dict[str, Any] = {}
+    attempts_remaining = max(0, int(CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT))
+    while True:
+        result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
+        reason = str(result.get('reason') or '')
+        run_id_for_turn = str(result.get('run_id') or '')
+        submitted = bool(run_id_for_turn or reason == 'submitted_to_qqma_session' or (result.get('reply_suppressed') and reason != 'persistent_unavailable'))
+        if reason != 'persistent_unavailable' or submitted or attempts_remaining <= 0:
+            break
+        attempts_remaining -= 1
+        time.sleep(CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS)
+    if str(result.get('reason') or '') == 'persistent_unavailable':
+        submitted = False
     if submitted:
         _pin_recharge_session_direct_image_model(str(result.get('session_key') or session_key))
     return {
@@ -410,7 +436,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'wheel_delta', 'target_type', 'reason', 'waiting'}
+        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'wheel_delta', 'reason', 'waiting'}
     }
     if action == 'back_to_shop':
         runner_action = 'return_to_shop'
@@ -431,14 +457,30 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _completion_ready(payload: dict[str, Any], paths: dict[str, Path]) -> bool:
+def _completion_ready(payload: dict[str, Any], paths: dict[str, Path], *, run_id: str | None = None) -> bool:
+    return not _completion_blocker(payload, paths, run_id=run_id)
+
+
+def _completed_categories(payload: dict[str, Any], paths: dict[str, Path]) -> set[str]:
     categories = payload.get('completed_categories')
     if isinstance(categories, list):
-        completed = {_category_key(str(item)) for item in categories if str(item).strip()}
+        return {_category_key(str(item)) for item in categories if str(item).strip()}
     else:
         state = _load_scan_state(paths)
-        completed = set(state.get('completed_categories') or [])
-    return set(TARGET_CATEGORIES) <= completed
+        return set(state.get('completed_categories') or [])
+
+
+def _completion_blocker(payload: dict[str, Any], paths: dict[str, Path], *, run_id: str | None = None) -> str:
+    completed = _completed_categories(payload, paths)
+    missing_categories = sorted(set(TARGET_CATEGORIES) - completed)
+    if missing_categories:
+        return 'scan_incomplete'
+    recording_run_id = str(run_id or payload.get('run_id') or '').strip() or active_run_id()
+    recorded = set(arsenal_catalog_update_recording.recorded_source_categories(recording_run_id))
+    missing_records = sorted(set(TARGET_CATEGORIES) - recorded)
+    if missing_records:
+        return 'completed_category_without_recorded_usd_product'
+    return ''
 
 
 def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -492,11 +534,18 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     terminal = action == 'logout_account'
     apply_result: dict[str, Any] | None = None
     if terminal:
-        if _completion_ready(payload, paths):
-            apply_result = arsenal_catalog_update_recording.apply_recorded_run(run_id)
+        blocker = _completion_blocker(payload, paths, run_id=run_id)
+        if not blocker:
+            apply_result = arsenal_catalog_update_recording.apply_recorded_run(run_id, scanned_categories=list(TARGET_CATEGORIES))
             _write_json(paths['final_apply'], apply_result)
         else:
-            apply_result = {'ok': False, 'applied': False, 'reason': 'scan_incomplete'}
+            apply_result = {
+                'ok': False,
+                'applied': False,
+                'reason': blocker,
+                'completed_categories': sorted(_completed_categories(payload, paths)),
+                'recorded_categories': arsenal_catalog_update_recording.recorded_source_categories(run_id),
+            }
             _write_json(paths['final_apply'], apply_result)
     result = {
         'ok': proc.returncode == 0,

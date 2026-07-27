@@ -87,7 +87,43 @@ def test_catalog_update_logout_requires_completed_categories_before_apply() -> N
         fake_paths['task_root'] = root
         fake_paths['scan_state'] = root / 'scan_state.json'
         assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank']}, fake_paths) is False
-        assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank', 'container']}, fake_paths) is True
+        assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank', 'container']}, fake_paths) is False
+
+
+def test_catalog_update_logout_requires_recorded_products_for_every_completed_category() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paths = runner.artifact_paths('arsenal-catalog-update-test')
+        fake_paths = dict(paths)
+        fake_paths['task_root'] = root
+        fake_paths['scan_state'] = root / 'scan_state.json'
+        with patch.object(recording, 'RUNS_ROOT', root / 'runs'):
+            for category in ['hot', 'discount', 'tank']:
+                assert recording.record_product({
+                    'run_id': 'run-1',
+                    'product_title': f'{category} product',
+                    'labels': [],
+                    'price_text': '$1.99',
+                    'is_family_product': False,
+                    'family_members': [],
+                    'remaining_delist_time': '',
+                    'source_category': category,
+                })['ok'] is True
+            payload = {'completed_categories': ['hot', 'discount', 'tank', 'container']}
+            assert runner._completion_ready(payload, fake_paths, run_id='run-1') is False
+            assert runner._completion_blocker(payload, fake_paths, run_id='run-1') == 'completed_category_without_recorded_usd_product'
+
+            assert recording.record_product({
+                'run_id': 'run-1',
+                'product_title': 'container product',
+                'labels': [],
+                'price_text': '$2.99',
+                'is_family_product': False,
+                'family_members': [],
+                'remaining_delist_time': '',
+                'source_category': 'container',
+            })['ok'] is True
+            assert runner._completion_ready(payload, fake_paths, run_id='run-1') is True
 
 
 def test_catalog_update_runner_dispatch_has_no_recharge_contract() -> None:
@@ -106,6 +142,34 @@ def test_catalog_update_runner_dispatch_has_no_recharge_contract() -> None:
         assert 'target_product' not in text
         assert '购买' not in text
         assert '授权' not in text
+
+
+def test_catalog_update_submit_retries_persistent_unavailable() -> None:
+    calls = []
+
+    def fake_generate_reply(payload, *, timeout_seconds):
+        calls.append((payload, timeout_seconds))
+        if len(calls) == 1:
+            return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
+        return {
+            'reason': 'submitted_to_qqma_session',
+            'run_id': 'qqagent-test-run',
+            'session_key': 'agent:qqmanageragent:arsenal-catalog-update:test',
+        }
+
+    with (
+        patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply),
+        patch.object(runner, '_pin_recharge_session_direct_image_model', lambda session_key: None),
+        patch.object(runner, 'CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS', 0),
+    ):
+        result = runner.submit_catalog_session(
+            runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
+            {'screenshot_path': ''},
+        )
+
+    assert result['submitted'] is True
+    assert result['run_id'] == 'qqagent-test-run'
+    assert len(calls) == 2
 
 
 def test_catalog_update_flow_delegates_to_independent_runner() -> None:

@@ -152,6 +152,18 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def recorded_source_categories(run_id: str) -> list[str]:
+    path = _record_path(run_id)
+    data = _read_json(path, {})
+    records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
+    categories = {
+        _source_category(item.get('source_category'))
+        for item in records
+        if isinstance(item, dict) and _source_category(item.get('source_category')) in TARGET_SOURCE_CATEGORIES
+    }
+    return sorted(categories)
+
+
 def _product_from_record(record: dict[str, Any]) -> dict[str, Any]:
     title = str(record.get('product_title') or '').strip()
     source_category = str(record.get('source_category') or '').strip()
