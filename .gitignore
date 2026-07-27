@@ -5,6 +5,15 @@ logs/
 state/
 **/logs/
 **/state/
+artifacts/
+store_scans/
+tmp/
+windows_runner_host/
+qq_agent_service/assets/generated/
+qq_agent_service/assets/generated_images/
+qq_agent_service/assets/nfsw_image/
+*.log
+*.pid
 *.pyc
 *:Zone.Identifier
 node_modules/
