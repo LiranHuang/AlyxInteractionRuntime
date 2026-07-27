@@ -3982,11 +3982,18 @@ def decision_relative_point(decision: dict[str, Any], metadata: dict[str, Any] |
     return None
 
 
-def decision_screen_matches(decision: dict[str, Any], metadata: dict[str, Any], blockers: list[str]) -> None:
+def decision_screen_matches(
+    decision: dict[str, Any],
+    metadata: dict[str, Any],
+    blockers: list[str],
+    *,
+    require_page_type: bool = False,
+) -> None:
     expected_page_type = _page_type_value(decision, default="").strip()
     current_page_type = _page_type_value(metadata).strip()
     if not expected_page_type or expected_page_type == "unknown":
-        blockers.append("agent decision page_type missing")
+        if require_page_type:
+            blockers.append("agent decision page_type missing")
         return
     inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
     if expected_page_type != current_page_type:
@@ -4296,6 +4303,8 @@ def build_store_page_action(
         current_page_type = _page_type_value(metadata)
         verified_shop_entry = coordinate_click_is_verified_shop_entry(decision, metadata, relative_point)
         if not verified_shop_entry:
+            if str(decision.get("target_type") or "").strip() == "shop_entry":
+                blockers.append("shop_entry coordinate_click requires verified right-top green cart region")
             decision_screen_matches(decision, metadata, blockers)
             current_page_type = _page_type_value(metadata)
         if not relative_point:
@@ -4333,7 +4342,7 @@ def build_store_page_action(
         }
     elif action == "select_product":
         decision = normalize_select_product_decision(decision)
-        decision_screen_matches(decision, metadata, blockers)
+        decision_screen_matches(decision, metadata, blockers, require_page_type=True)
         current_page_type = _page_type_value(metadata)
         validate_command_target(dispatch, command, decision, blockers)
         relative_point = decision_relative_point(decision, metadata)
@@ -4355,7 +4364,7 @@ def build_store_page_action(
         }
         requires_post_action_screenshot = False
     elif action == "select_product_variant":
-        decision_screen_matches(decision, metadata, blockers)
+        decision_screen_matches(decision, metadata, blockers, require_page_type=True)
         current_page_type = _page_type_value(metadata)
         validate_variant_command_target(dispatch, command, decision, blockers)
         relative_point = decision_relative_point(decision, metadata)
@@ -4373,7 +4382,7 @@ def build_store_page_action(
             "reason": "some product-detail variant price controls open Steam checkout directly; runner reveals authorization if checkout appears",
         }
     elif action == "switch_purchase_page":
-        decision_screen_matches(decision, metadata, blockers)
+        decision_screen_matches(decision, metadata, blockers, require_page_type=True)
         current_page_type = _page_type_value(metadata)
         validate_command_target(dispatch, command, decision, blockers)
         direction = str(decision.get("direction") or "next").strip().lower()
@@ -4417,7 +4426,7 @@ def build_store_page_action(
             payload["window_activation"] = "shared_with_post_checkout_reveal"
             payload["cursor_recenter_policy"] = "move pointer to canonical payment-page scroll origin before follow-up scroll"
     elif action == "return_to_shop":
-        decision_screen_matches(decision, metadata, blockers)
+        decision_screen_matches(decision, metadata, blockers, require_page_type=True)
         current_page_type = _page_type_value(metadata)
         if current_page_type != "product_detail_page" and not metadata_rejected_visual_detail_without_usd(metadata):
             blockers.append("return_to_shop requires product_detail_page")

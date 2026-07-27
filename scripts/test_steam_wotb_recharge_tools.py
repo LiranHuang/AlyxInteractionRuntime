@@ -2789,7 +2789,8 @@ def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_adjacen
         runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
 
     assert report.ok is False
-    assert "agent decision page_type missing" in report.blockers
+    assert "shop_entry coordinate_click requires verified right-top green cart region" in report.blockers
+    assert "agent decision page_type missing" not in report.blockers
     assert "shop_entry_click" not in report.flow_state
 
 
@@ -2828,7 +2829,54 @@ def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_not_car
         runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
 
     assert report.ok is False
-    assert "agent decision page_type missing" in report.blockers
+    assert "shop_entry coordinate_click requires verified right-top green cart region" in report.blockers
+    assert "agent decision page_type missing" not in report.blockers
+
+
+def test_store_page_runner_allows_unknown_current_page_coordinate_click() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_image_size = runner.image_size
+    original_infer_page_type = runner.infer_page_type
+    original_enrich_metadata_with_ocr = runner.enrich_metadata_with_ocr
+    try:
+        runner.image_size = lambda _path: (1290, 960)
+        runner.infer_page_type = lambda metadata: metadata
+        runner.enrich_metadata_with_ocr = lambda metadata, **_kwargs: metadata
+        with tempfile.TemporaryDirectory() as td:
+            grid_path = Path(td) / "grid.json"
+            grid_path.write_text(
+                json.dumps({"cells": [{"id": "R10C15", "center": [784, 598]}]}),
+                encoding="utf-8",
+            )
+            report = runner.build_store_page_action(
+                {
+                    "target_product_name": "集装箱和金币订阅（7天）",
+                    "max_usd_price": "5.99",
+                    "recharge_flow_mode": "qqma_intervention_recharge_flow",
+                },
+                {
+                    "action": "coordinate_click",
+                    "agent_decision": {
+                        "grid_json": str(grid_path),
+                        "grid_cell": "R10C15",
+                    },
+                },
+                {
+                    "page_type": "unknown",
+                    "image_path": "dummy.png",
+                    "window_rect": [631, 216, 1298, 1007],
+                },
+                execute=False,
+            )
+    finally:
+        runner.image_size = original_image_size
+        runner.infer_page_type = original_infer_page_type
+        runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
+
+    assert report.ok is True
+    assert report.executed is False
+    assert report.relative_point == [784, 598]
+    assert "agent decision page_type missing" not in report.blockers
 
 
 def test_store_page_runner_uses_exact_scroll_steps_by_default() -> None:
