@@ -50,6 +50,12 @@ def main() -> None:
         assert report['writeback_policy'] == 'profile_items[] writeback only after approved review candidate'
         assert report['profile_item_candidates'], 'profile candidates should be reported as offline candidates'
         assert report['l3_graph_candidates'], 'L3 graph candidates should be reported as evidence candidates'
+        assert report['quality_enhancement']['llm_default_model'] == 'gpt-5.4-mini'
+        assert report['quality_enhancement']['engine'] == 'deterministic_quality_scoring_v1'
+        assert report['profile_item_candidates'][0]['quality_score'] > 0
+        assert report['profile_item_candidates'][0]['importance'] >= 1
+        assert report['profile_item_candidates'][0]['summary']
+        assert report['profile_item_candidates'][0]['llm_default_model'] == 'gpt-5.4-mini'
         assert report['profile_candidate_review_status']['pending'] >= 1
         assert report['l3_graph_status']['edges'] >= 1
         assert report['duplicate_text_hashes'], 'duplicate line hashes should be surfaced'

@@ -84,7 +84,9 @@ def main() -> None:
             assert recall['ok']
             assert recall['mode'] == 'hybrid'
             assert recall['audit']['l2']['retrieval_mode'] == 'hybrid_rrf'
+            assert recall['audit']['l2']['rerank_model'] == memory_semantic_index.RERANK_MODEL
             assert recall['results']['l2'][0]['inject_reason'] == 'sqlite_hybrid_rrf'
+            assert recall['results']['l2'][0]['rerank_model'] == memory_semantic_index.RERANK_MODEL
             eval_result = memory_tool_api.memory_eval(
                 cases=[{'query': '短回复 验证证据', 'expected_message_ids': ['m1']}],
                 user_id='534612161',

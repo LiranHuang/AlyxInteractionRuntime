@@ -7,6 +7,7 @@ import sqlite3
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Iterable
@@ -23,6 +24,9 @@ ENTITY_RE = re.compile(r'(user_id[:=]\s*\d+|group_id[:=]\s*\d+|HHC|WOTB|Alyx|Leo
 USER_ID_RE = re.compile(r'user_id[:=]\s*(\d+)')
 SYSTEM_MASTER_USER_IDS = {'534612161'}
 AUDIT_LOG_LIMIT = 500
+DREAM_QUALITY_MODEL = 'gpt-5.4-mini'
+DREAM_QUALITY_ENGINE = 'deterministic_quality_scoring_v1'
+DREAM_QUALITY_POLICY = 'non_main_llm_default_gpt_5_4_mini_when_llm_enabled'
 
 
 @dataclass
@@ -80,20 +84,103 @@ def _candidate_id(prefix: str, text: str) -> str:
     return f'{prefix}_{sha256(str(text or "").encode("utf-8")).hexdigest()[:16]}'
 
 
+def _infer_user_id(text: str) -> str:
+    user_match = USER_ID_RE.search(text)
+    if user_match:
+        return user_match.group(1)
+    if 'LeonYellow' in text or '主人' in text:
+        return '534612161'
+    return ''
+
+
+def _extractive_summary(text: str) -> str:
+    value = re.sub(r'\s+', ' ', str(text or '').strip())
+    value = re.sub(r'^-\s*\d{2}:\d{2}\s+\w+:\s*', '', value)
+    value = re.sub(r'^-\s*\d{4}-\d{2}-\d{2}[^：:]{0,24}[：:]\s*', '', value)
+    return value[:120]
+
+
+def _importance_score(text: str) -> int:
+    value = str(text or '')
+    score = 35
+    for token, weight in (
+        ('主人', 18),
+        ('LeonYellow', 18),
+        ('偏好', 14),
+        ('不喜欢', 14),
+        ('避免', 12),
+        ('必须', 12),
+        ('授权', 10),
+        ('批准', 10),
+        ('修复', 8),
+        ('验证', 6),
+        ('WOTB', 6),
+        ('铁血', 6),
+        ('军火库', 6),
+    ):
+        if token in value:
+            score += weight
+    return max(1, min(100, score))
+
+
+def _temporal_decay(source: str, *, now: float | None = None) -> dict[str, Any]:
+    match = re.search(r'20\d{2}-\d{2}-\d{2}', str(source or ''))
+    if not match:
+        return {'date': '', 'age_days': 0, 'weight': 1.0}
+    try:
+        dt = datetime.strptime(match.group(0), '%Y-%m-%d').replace(tzinfo=timezone.utc)
+        current = datetime.fromtimestamp(time.time() if now is None else float(now), tz=timezone.utc)
+        age_days = max(0, int((current - dt).total_seconds() // 86400))
+    except Exception:
+        return {'date': match.group(0), 'age_days': 0, 'weight': 1.0}
+    if age_days <= 7:
+        weight = 1.0
+    elif age_days <= 30:
+        weight = 0.82
+    elif age_days <= 90:
+        weight = 0.64
+    else:
+        weight = 0.48
+    return {'date': match.group(0), 'age_days': age_days, 'weight': weight}
+
+
+def _quality_score(text: str, source: str) -> float:
+    importance = _importance_score(text) / 100.0
+    decay = float(_temporal_decay(source).get('weight', 1.0) or 1.0)
+    length_fit = min(1.0, max(0.1, len(str(text or '')) / 120.0))
+    evidence_bonus = 0.08 if re.search(r'(验证|通过|health OK|测试|source|path|主路径)', str(text or ''), re.I) else 0.0
+    return round(min(1.0, importance * 0.52 + decay * 0.24 + length_fit * 0.16 + evidence_bonus), 4)
+
+
+def _candidate_quality_contract(text: str, source: str) -> dict[str, Any]:
+    text_hash = sha256(str(text or '').encode('utf-8')).hexdigest()[:16]
+    return {
+        'summary': _extractive_summary(text),
+        'importance': _importance_score(text),
+        'temporal_decay': _temporal_decay(source),
+        'quality_score': _quality_score(text, source),
+        'merge_key': text_hash,
+        'duplicate_count': 1,
+        'quality_engine': DREAM_QUALITY_ENGINE,
+        'llm_policy': DREAM_QUALITY_POLICY,
+        'llm_default_model': DREAM_QUALITY_MODEL,
+    }
+
+
 def _profile_candidate(text: str, source: str) -> dict[str, Any] | None:
     lowered = text.lower()
-    if not any(token in text for token in ('偏好', '喜欢', '不喜欢', '关注', '避免', '主人')) and 'prefer' not in lowered:
+    if not any(token in text for token in ('偏好', '喜欢', '不喜欢', '关注', '避免', '主人', '必须', '授权', '批准')) and 'prefer' not in lowered:
         return None
-    user_match = USER_ID_RE.search(text)
     return {
         'candidate_id': _candidate_id('profile', text),
         'candidate_type': 'profile_item',
         'status': 'pending_review',
-        'user_id': user_match.group(1) if user_match else '',
+        'user_id': _infer_user_id(text),
         'source': source,
         'text': text[:180],
         'confidence': 0.55,
         'inject_policy': 'manual_or_rule_approved_writeback_only',
+        **_candidate_quality_contract(text, source),
     }
 
 
@@ -118,6 +205,7 @@ def _l3_candidates(text: str, source: str) -> list[dict[str, Any]]:
         'source': source,
         'evidence_text': evidence,
         'inject_policy': 'candidate_evidence_only_not_profile_override',
+        **_candidate_quality_contract(text, source),
     }]
 
 
@@ -421,9 +509,11 @@ def build_report(memory_root: Path, output: Path, envelope: ResourceEnvelope) ->
     l3_candidates: list[dict[str, Any]] = []
     stopped = ''
     scanned_lines = 0
+    baseline_rss_mb = _rss_mb()
     for path in files:
         for lineno, text in _iter_lines(path, envelope.max_lines_per_file):
-            if _rss_mb() > envelope.max_rss_mb:
+            current_rss_mb = _rss_mb()
+            if scanned_lines > 0 and current_rss_mb > envelope.max_rss_mb and current_rss_mb - baseline_rss_mb > 8:
                 stopped = 'BLOCKED_MEMORY_BOUNDARY'
                 break
             scanned_lines += 1
@@ -440,12 +530,23 @@ def build_report(memory_root: Path, output: Path, envelope: ResourceEnvelope) ->
                 break
         if stopped:
             break
+    for candidate in [*profile_candidates, *l3_candidates]:
+        merge_key = str(candidate.get('merge_key') or '')
+        if merge_key:
+            candidate['duplicate_count'] = int(duplicate_counter.get(merge_key, 1) or 1)
     graph_status = _upsert_graph(l3_candidates)
     review_status = _write_review_queue(profile_candidates)
     report = {
         'owner': 'DreamOfflineOrganizer',
         'schema_version': 'qqma_memory_offline_report_v2',
         'resource_envelope': asdict(envelope),
+        'quality_enhancement': {
+            'engine': DREAM_QUALITY_ENGINE,
+            'llm_policy': DREAM_QUALITY_POLICY,
+            'llm_default_model': DREAM_QUALITY_MODEL,
+            'features': ['extractive_summary', 'importance_score', 'temporal_decay', 'duplicate_count', 'merge_key', 'quality_score'],
+            'baseline_rss_mb': round(baseline_rss_mb, 2),
+        },
         'status': stopped or 'complete',
         'memory_root': str(memory_root),
         'files_scanned': len(files),

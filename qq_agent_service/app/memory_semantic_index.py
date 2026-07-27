@@ -21,6 +21,8 @@ MAX_VECTOR_REBUILD_ENTRIES = 2000
 MAX_INDEXED_ENTRIES_PER_SOURCE = 40
 QUERY_SCAN_LIMIT = 160
 HYBRID_RRF_K = 60
+RERANK_MODEL = 'bounded_cross_feature_rerank_v1'
+RERANK_CANDIDATE_MULTIPLIER = 4
 
 
 def semantic_index_path() -> Path:
@@ -91,6 +93,73 @@ def _lexical_score(query_tokens: list[str], text: str) -> float:
 
 def _rrf(rank: int) -> float:
     return 1.0 / (HYBRID_RRF_K + max(1, int(rank)))
+
+
+def _coverage_score(query_tokens: list[str], text: str) -> float:
+    unique_query = set(query_tokens)
+    if not unique_query:
+        return 0.0
+    text_tokens = set(_tokens(text))
+    if not text_tokens:
+        return 0.0
+    return len(unique_query & text_tokens) / max(1, len(unique_query))
+
+
+def _density_score(query_tokens: list[str], text: str) -> float:
+    if not query_tokens:
+        return 0.0
+    text_tokens = _tokens(text)
+    if not text_tokens:
+        return 0.0
+    unique_query = set(query_tokens)
+    hits = sum(1 for token in text_tokens if token in unique_query)
+    return min(1.0, hits / max(1, min(len(text_tokens), len(unique_query))))
+
+
+def _rerank_candidates(
+    *,
+    query_text: str,
+    query_tokens: list[str],
+    fused: dict[str, float],
+    contracts: dict[str, dict[str, Any]],
+    raw_scores: dict[str, dict[str, float]],
+    top_k: int,
+) -> list[dict[str, Any]]:
+    """Second-stage bounded rerank over the first-stage hybrid shortlist."""
+    first_stage_keys = sorted(fused, key=lambda key: fused[key], reverse=True)
+    shortlist = first_stage_keys[:max(top_k, 1) * RERANK_CANDIDATE_MULTIPLIER]
+    ranked: list[tuple[float, int, dict[str, Any]]] = []
+    query_norm = _norm(query_text)
+    for rank, key in enumerate(shortlist, start=1):
+        item = dict(contracts[key])
+        text = str(item.get('text') or '')
+        vector_score = float(raw_scores.get(key, {}).get('vector', 0.0) or 0.0)
+        lexical_score = float(raw_scores.get(key, {}).get('lexical', 0.0) or 0.0)
+        coverage = _coverage_score(query_tokens, text)
+        density = _density_score(query_tokens, text)
+        exact_bonus = 0.08 if query_norm and query_norm in _norm(text) else 0.0
+        brevity_penalty = min(0.06, max(0, len(text) - 180) / 3000.0)
+        first_stage_score = float(fused.get(key, 0.0) or 0.0)
+        rerank_score = (
+            first_stage_score * 0.45
+            + vector_score * 0.30
+            + lexical_score * 0.14
+            + coverage * 0.07
+            + density * 0.04
+            + exact_bonus
+            - brevity_penalty
+        )
+        item['score'] = round(rerank_score, 4)
+        item['first_stage_score'] = round(first_stage_score, 4)
+        item['vector_score'] = round(vector_score, 4)
+        item['lexical_score'] = round(lexical_score, 4)
+        item['coverage_score'] = round(coverage, 4)
+        item['density_score'] = round(density, 4)
+        item['rerank_model'] = RERANK_MODEL
+        item['rerank_reason'] = 'bounded_vector_lexical_cross_features'
+        ranked.append((rerank_score, -rank, item))
+    ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return [item for _, _, item in ranked[:max(0, int(top_k or 0))]]
 
 
 def _meta_value(con: sqlite3.Connection, key: str) -> str:
@@ -396,6 +465,8 @@ def query_hybrid_topk(
         'backend': 'sqlite_numpy_vector',
         'vector_model': VECTOR_MODEL,
         'retrieval_mode': 'hybrid_rrf',
+        'rerank_model': RERANK_MODEL,
+        'rerank_candidate_multiplier': RERANK_CANDIDATE_MULTIPLIER,
         'index_path': str(path or semantic_index_path()),
         'top_k': max(0, int(top_k or 0)),
         'min_score': float(min_score),
@@ -475,14 +546,14 @@ def query_hybrid_topk(
                 if score <= 0:
                     continue
                 fused[key] = fused.get(key, 0.0) + _rrf(rank)
-        ranked_keys = sorted(fused, key=lambda key: fused[key], reverse=True)
-        results: list[dict[str, Any]] = []
-        for key in ranked_keys[:max(0, int(top_k or 0))]:
-            item = dict(contracts[key])
-            item['score'] = round(fused[key], 4)
-            item['vector_score'] = round(raw_scores.get(key, {}).get('vector', 0.0), 4)
-            item['lexical_score'] = round(raw_scores.get(key, {}).get('lexical', 0.0), 4)
-            results.append(item)
+        results = _rerank_candidates(
+            query_text=query_text,
+            query_tokens=query_tokens,
+            fused=fused,
+            contracts=contracts,
+            raw_scores=raw_scores,
+            top_k=max(0, int(top_k or 0)),
+        )
         audit['injected_candidates'] = len(results)
         audit['status'] = 'ok'
         audit['latency_ms'] = int((time.time() - started) * 1000)
@@ -544,7 +615,8 @@ def index_status(path: Path | None = None) -> dict[str, Any]:
             'vector_model': VECTOR_MODEL,
             'vector_dims': len(vocab) if isinstance(vocab, list) else 0,
             'stored_entries': int(row['count'] if row else 0),
-            'retrieval_modes': ['vector', 'hybrid_rrf'],
+            'retrieval_modes': ['vector', 'hybrid_rrf', 'hybrid_rrf_rerank'],
+            'rerank_model': RERANK_MODEL,
         }
     finally:
         con.close()

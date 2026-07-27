@@ -114,6 +114,8 @@ def main() -> None:
         assert hit['source_layer'] == 'L2'
         assert hit['inject_policy'] == 'candidate_only'
         assert hit['inject_reason'] == 'sqlite_hybrid_rrf'
+        assert hit['rerank_model'] == coordinator.memory_semantic_index.RERANK_MODEL
+        assert 'first_stage_score' in hit
         assert '【记忆包】' not in hit['text']
         assert '单一记忆包注入' in hit['text']
         assert all(item['message_id'] != 'self-current' for item in semantic_candidates), 'L2 candidates must not echo the current turn'
@@ -122,6 +124,7 @@ def main() -> None:
         assert semantic_recall_audit['engine'] == coordinator.memory_semantic_index.EMBEDDING_BACKEND
         assert semantic_recall_audit['backend'] == 'sqlite_numpy_vector'
         assert semantic_recall_audit['vector_model'] == coordinator.memory_semantic_index.VECTOR_MODEL
+        assert semantic_recall_audit['rerank_model'] == coordinator.memory_semantic_index.RERANK_MODEL
         assert semantic_recall_audit['resource_policy'] == 'hot_path_sqlite_hybrid_topk_bounded'
         assert semantic_recall_audit['top_k'] == coordinator.MEMORY_SEMANTIC_CANDIDATE_LIMIT
         assert semantic_recall_audit['scanned_entries'] >= 3
