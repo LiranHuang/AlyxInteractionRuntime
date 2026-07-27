@@ -14,6 +14,7 @@ qq_agent_service/assets/generated_images/
 qq_agent_service/assets/nfsw_image/
 *.log
 *.pid
+*.tmp
 *.pyc
 *:Zone.Identifier
 node_modules/
