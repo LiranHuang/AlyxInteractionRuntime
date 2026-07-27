@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
@@ -16,6 +17,7 @@ from qq_agent_service.app.model_backend import generate_reply as generate_model_
 from qq_agent_service.app import qqma_recharge_watchdog
 from qq_agent_service.app import merit_economy
 from qq_agent_service.app import memory_offline_organizer
+from qq_agent_service.app import arsenal_catalog_update_flow
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -28,6 +30,9 @@ TOPIC_PROBE_MIN_SECONDS = 900
 TOPIC_PROBE_MAX_SECONDS = 1800
 TICK_SECONDS = 15
 TOPIC_RECENT_WINDOW_SECONDS = 1800
+ARSENAL_CATALOG_UPDATE_HOUR = 17
+ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 2, 4}
+BEIJING_TZ = ZoneInfo('Asia/Shanghai')
 PROACTIVE_TOPIC_ACTION_WEIGHTS = {
     'continue_topic': 1,
     'new_topic': 1,
@@ -335,6 +340,35 @@ def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[str, Any]:
+    state = data.setdefault('arsenal_catalog_update', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['arsenal_catalog_update'] = state
+    dt = datetime.fromtimestamp(now, BEIJING_TZ)
+    if dt.weekday() not in ARSENAL_CATALOG_UPDATE_WEEKDAYS or dt.hour != ARSENAL_CATALOG_UPDATE_HOUR:
+        return data
+    run_key = dt.strftime('%Y-%m-%dT17')
+    if str(state.get('last_started_run_key') or '') == run_key:
+        return data
+    try:
+        result = arsenal_catalog_update_flow.start_catalog_update()
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        audit('arsenal_catalog_update_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return data
+    state['last_started_run_key'] = run_key
+    state['last_start_result'] = {
+        'run_id': str(result.get('run_id') or ''),
+        'task_id': str(result.get('task_id') or ''),
+        'started': bool(result.get('started')),
+        'submitted': bool(result.get('submitted')),
+        'reason': str(result.get('reason') or ''),
+    }
+    audit('arsenal_catalog_update_schedule_started', **state['last_start_result'])
+    return data
+
+
 def run_once() -> dict[str, Any]:
     now = _now()
     with _LOCK:
@@ -345,6 +379,7 @@ def run_once() -> dict[str, Any]:
         recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
         memory_offline = memory_offline_organizer.run_once(now=now)
         data = _process_weekly_user_asset_tax(data)
+        data = _process_arsenal_catalog_update(data, now)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
         _write_state(data)
     return {'topic_probes_submitted': topics, 'memory_offline': memory_offline, **recharge_watchdog}

@@ -1,9 +1,11 @@
 import { Type } from "typebox";
 export declare const PLUGIN_ID = "qqma-recharge-action";
 export declare const TOOL_NAME = "qqma_recharge_action";
+export declare const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export declare const TARGET_TYPE_VALUES: readonly ["shop_entry", "close_button", "shop_category", "target_product", "buy_button", "authorize_button", "verified_steam_authorization_skip_logout"];
 export declare const configSchema: Type.TObject<{
     qqagentActionUrl: Type.TOptional<Type.TString>;
+    recordingProductUrl: Type.TOptional<Type.TString>;
     timeoutMs: Type.TOptional<Type.TNumber>;
     logoutTimeoutMs: Type.TOptional<Type.TNumber>;
     dryRun: Type.TOptional<Type.TBoolean>;
@@ -24,6 +26,16 @@ export declare const ACTION_PARAMETERS: Type.TObject<{
     precise_scroll: Type.TOptional<Type.TBoolean>;
     reason: Type.TOptional<Type.TString>;
     waiting: Type.TOptional<Type.TBoolean>;
+}>;
+export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
+    run_id: Type.TString;
+    product_title: Type.TString;
+    labels: Type.TArray<Type.TString>;
+    price_text: Type.TString;
+    is_family_product: Type.TBoolean;
+    family_members: Type.TArray<Type.TString>;
+    remaining_delist_time: Type.TString;
+    source_category: Type.TString;
 }>;
 declare const _default: import("openclaw/plugin-sdk/tool-plugin").DefinedToolPluginEntry;
 export default _default;

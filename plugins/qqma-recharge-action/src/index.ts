@@ -2,12 +2,13 @@ import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { imageResultFromFile, payloadTextResult } from "openclaw/plugin-sdk/agent-runtime";
 import { Type } from "typebox";
 
-import { DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
-import { runRechargeTool } from "./recharge-client.js";
+import { DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_RECORDING_PRODUCT_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
+import { runRechargeTool, runRecordingProductTool } from "./recharge-client.js";
 import type { JsonObject, RechargeAction } from "./types.js";
 
 export const PLUGIN_ID = "qqma-recharge-action";
 export const TOOL_NAME = "qqma_recharge_action";
+export const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export const TARGET_TYPE_VALUES = [
   "shop_entry",
   "close_button",
@@ -32,6 +33,7 @@ const TARGET_TYPE_PARAMETER = Type.Union([
 
 export const configSchema = Type.Object({
   qqagentActionUrl: Type.Optional(Type.String({ default: DEFAULT_QQAGENT_ACTION_URL })),
+  recordingProductUrl: Type.Optional(Type.String({ default: DEFAULT_RECORDING_PRODUCT_URL })),
   timeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_TIMEOUT_MS })),
   logoutTimeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_LOGOUT_TIMEOUT_MS })),
   dryRun: Type.Optional(Type.Boolean({ default: false })),
@@ -68,6 +70,34 @@ export const ACTION_PARAMETERS = Type.Object({
   precise_scroll: Type.Optional(Type.Boolean()),
   reason: Type.Optional(Type.String()),
   waiting: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+
+export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
+  run_id: Type.String({
+    description: "Arsenal catalog update run id from the dispatch.",
+  }),
+  product_title: Type.String({
+    description: "Exact product title from the product detail page.",
+  }),
+  labels: Type.Array(Type.String(), {
+    description: "Visible labels/tags on the detail page.",
+  }),
+  price_text: Type.String({
+    description: "Visible USD price such as US$5.99 or $5.99. Gold/non-USD prices are rejected.",
+  }),
+  is_family_product: Type.Boolean({
+    description: "True only when the detail page clearly shows a family/series product.",
+  }),
+  family_members: Type.Array(Type.String(), {
+    description: "Visible same-family products; required when is_family_product is true.",
+  }),
+  remaining_delist_time: Type.String({
+    description: "Visible remaining delist time, or empty string if none is visible.",
+  }),
+  source_category: Type.String({
+    enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
+    description: "Category where this product was observed.",
+  }),
 }, { additionalProperties: false });
 
 function jsonObject(value: unknown): JsonObject | null {
@@ -140,6 +170,26 @@ export default defineToolPlugin({
               ...toolResult,
               terminate: Boolean(result.terminal),
             };
+          },
+        };
+      },
+    }),
+    tool({
+      name: RECORDING_PRODUCT_TOOL_NAME,
+      label: "Record Arsenal Product",
+      description: "Record one visible WOTB arsenal product from the current product detail page. This tool only records facts; it never clicks or buys.",
+      parameters: RECORDING_PRODUCT_PARAMETERS,
+      optional: true,
+      factory: ({ config }) => {
+        return {
+          name: RECORDING_PRODUCT_TOOL_NAME,
+          label: "Record Arsenal Product",
+          description: "Record one visible WOTB arsenal product from the current product detail page. This tool only records facts; it never clicks or buys.",
+          parameters: RECORDING_PRODUCT_PARAMETERS,
+          execute: async (_toolCallId, params, signal) => {
+            signal?.throwIfAborted();
+            const result = await runRecordingProductTool(params as JsonObject, config, { signal });
+            return payloadTextResult(result);
           },
         };
       },

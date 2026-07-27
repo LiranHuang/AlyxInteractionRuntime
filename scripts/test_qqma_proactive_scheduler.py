@@ -71,6 +71,28 @@ def test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_min
     assert scheduler.TOPIC_RECENT_WINDOW_SECONDS == 1800
 
 
+def test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_wednesday_friday() -> None:
+    calls: list[dict] = []
+    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    data: dict = {}
+    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}):
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj)
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj + 60)
+    assert len(calls) == 1
+    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27T17'
+    assert data['arsenal_catalog_update']['last_start_result']['submitted'] is True
+
+
+def test_arsenal_catalog_update_does_not_run_outside_beijing_17_target_days() -> None:
+    calls: list[dict] = []
+    monday_16_bj = datetime(2026, 7, 27, 8, 0, tzinfo=timezone.utc).timestamp()
+    saturday_17_bj = datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc).timestamp()
+    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'started': True}):
+        scheduler._process_arsenal_catalog_update({}, monday_16_bj)
+        scheduler._process_arsenal_catalog_update({}, saturday_17_bj)
+    assert calls == []
+
+
 def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
     calls: list[dict] = []
     now = {'value': 10_000.0}

@@ -26,6 +26,7 @@ from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app import qqma_proactive_scheduler
+from qq_agent_service.app import arsenal_catalog_update_recording
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action
 
@@ -228,6 +229,30 @@ async def internal_qqma_recharge_action(request: Request):
         })
         raise HTTPException(status_code=500, detail=str(exc)[:300])
     return {'ok': True, 'result': result}
+
+
+@app.post('/internal/recording-product')
+async def internal_recording_product(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        result = arsenal_catalog_update_recording.record_product(body if isinstance(body, dict) else {})
+    except Exception as exc:
+        log_event('internal_recording_product_failed', {
+            'exception_type': exc.__class__.__name__,
+            'error_preview': str(exc)[:300],
+        })
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    log_event('internal_recording_product_finished', {
+        'ok': bool(result.get('ok')),
+        'recorded': bool(result.get('recorded')),
+        'run_id': str(result.get('run_id') or ''),
+        'source_category': str(result.get('source_category') or ''),
+        'reason': str(result.get('reason') or ''),
+    })
+    return {'ok': bool(result.get('ok')), 'result': result}
 
 
 

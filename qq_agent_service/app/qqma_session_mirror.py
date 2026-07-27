@@ -11,6 +11,7 @@ import urllib.request
 from typing import Any
 
 from qq_agent_service.app import cat_feeding
+from qq_agent_service.app import arsenal_catalog_update_recording
 from qq_agent_service.app.audit_logger import audit, cleanup_audit_events, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
@@ -22,6 +23,7 @@ from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, apply_user_impression_delta, load_user_profile
 from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature
+from qq_agent_service.app.qqma_recharge_runner import artifact_paths
 
 STOP = threading.Event()
 POLL_WAKE = threading.Event()
@@ -369,6 +371,68 @@ def _is_recharge_turn_context(turn_context: dict[str, Any] | None) -> bool:
     return task_type == 'qqma_recharge_dispatch' or lane == 'recharge'
 
 
+def _arsenal_catalog_update_run_id(session_id: str, turn_context: dict[str, Any] | None) -> str:
+    for value in (
+        (turn_context or {}).get('source_order_id') if isinstance(turn_context, dict) else '',
+        (turn_context or {}).get('run_id') if isinstance(turn_context, dict) else '',
+    ):
+        text = str(value or '').strip()
+        if text.startswith('arsenal-catalog-update-'):
+            return text
+    marker = ':recharge:'
+    text = str(session_id or '').strip()
+    return text.split(marker, 1)[1].strip() if marker in text else ''
+
+
+def _handle_arsenal_catalog_update_final(route: dict[str, Any], turn_context: dict[str, Any] | None) -> dict[str, Any]:
+    run_id = _arsenal_catalog_update_run_id(str(route.get('session_id') or ''), turn_context)
+    if not run_id:
+        return {'handled': False, 'reason': 'missing_run_id'}
+    completion = _arsenal_catalog_update_completion_action(run_id)
+    if completion != 'logout_account':
+        audit(
+            'arsenal_catalog_update_final_skipped',
+            run_id=run_id,
+            reason='catalog_update_not_completed_by_logout',
+            completion_action=completion,
+        )
+        return {
+            'handled': True,
+            'run_id': run_id,
+            'applied': False,
+            'reason': 'catalog_update_not_completed_by_logout',
+            'completion_action': completion,
+        }
+    result = arsenal_catalog_update_recording.apply_recorded_run(run_id)
+    audit(
+        'arsenal_catalog_update_final_applied',
+        run_id=run_id,
+        ok=bool(result.get('ok')),
+        reason=str(result.get('reason') or ''),
+        removed_count=len(result.get('removed_skus') or []),
+        added_count=len(result.get('added_skus') or []),
+        updated_count=len(result.get('updated_skus') or []),
+    )
+    return {'handled': True, 'run_id': run_id, 'result': result}
+
+
+def _arsenal_catalog_update_completion_action(run_id: str) -> str:
+    task_id = f'qqma-recharge-{str(run_id or "").strip()}'
+    history_dir = artifact_paths(task_id)['command_history']
+    if not history_dir.exists():
+        return ''
+    latest_action = ''
+    for path in sorted(history_dir.glob('*.json')):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        action = str(data.get('action') or '').strip()
+        if action:
+            latest_action = action
+    return latest_action
+
+
 def _audit_recharge_session_event(event_type: str, route: dict[str, Any], **payload: Any) -> None:
     if not _is_recharge_route(route) and not _is_recharge_turn_context(payload.get('turn_context') if isinstance(payload.get('turn_context'), dict) else None):
         return
@@ -640,6 +704,23 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     reason=str(action_ret.get('reason') or ''),
                 )
                 continue
+        if task_type == 'arsenal_catalog_update_dispatch' and not output_is_interim:
+            apply_ret = _handle_arsenal_catalog_update_final(route, turn_context)
+            update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                complete_route_runs(route_key, [terminal_run_id])
+            delivered += 1
+            audit(
+                'arsenal_catalog_update_final_handled',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                output_run_id=output_run_id,
+                handled=bool(apply_ret.get('handled')),
+                reason=str(apply_ret.get('reason') or ''),
+            )
+            continue
         if output_is_interim and _turn_requires_final_reply_only(turn_context):
             update_route_cursor(route_key, output_id=output_id, timestamp_ms=ts)
             audit(

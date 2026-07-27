@@ -12,6 +12,10 @@
         "type": "string",
         "default": "http://127.0.0.1:18910/internal/qqma-recharge-action"
       },
+      "recordingProductUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18910/internal/recording-product"
+      },
       "timeoutMs": {
         "type": "number",
         "minimum": 1,
@@ -32,11 +36,15 @@
   "version": "1.0.0",
   "contracts": {
     "tools": [
-      "qqma_recharge_action"
+      "qqma_recharge_action",
+      "recording_product"
     ]
   },
   "toolMetadata": {
     "qqma_recharge_action": {
+      "optional": true
+    },
+    "recording_product": {
       "optional": true
     }
   }

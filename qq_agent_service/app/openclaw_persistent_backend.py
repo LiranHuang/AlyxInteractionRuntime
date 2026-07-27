@@ -675,6 +675,8 @@ def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
         return 'join_request_review'
     if task_type == 'qqma_recharge_dispatch':
         return 'recharge'
+    if task_type == 'arsenal_catalog_update_dispatch':
+        return 'arsenal_catalog_update'
     if task_type in {'observed_group_chat', 'newcomer_group_chat'}:
         if explicit_lane.startswith('observed_'):
             return explicit_lane
@@ -973,7 +975,7 @@ def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _should_force_direct_image_read(payload: dict[str, Any]) -> bool:
-    if str(payload.get('task_type') or '').strip() != 'qqma_recharge_dispatch':
+    if str(payload.get('task_type') or '').strip() not in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
         return False
     return bool(payload.get('source_facts'))
 
@@ -1047,6 +1049,14 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         if mode == 'qqma_main_control_runner_vision_v1':
             return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
+    if task_type == 'arsenal_catalog_update_dispatch':
+        return (
+            'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
+            'Allowed tools: qqma_recharge_action and recording_product. '
+            'Use qqma_recharge_action only for close_page, coordinate_click, scroll_store, waiting, logout_account, and abort_with_report. '
+            'Use recording_product only after opening a product detail page and reading visible facts. '
+            'Never buy, never authorize payment, and output exactly NO_REPLY when terminal.'
+        )
     if _requires_final_reply_only(payload):
         return ''
     # Normal QQMA chat rules live in QQManagerAgent/AGENTS.md plus the foreground
@@ -1187,7 +1197,7 @@ def _direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _agent_id_for_payload(payload: dict[str, Any]) -> str:
-    if str(payload.get('task_type', '') or '') != 'qqma_recharge_dispatch':
+    if str(payload.get('task_type', '') or '') not in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
         return ''
     if str(payload.get('recharge_prompt_mode', '') or '') != 'qqma_main_control_runner_vision_v1':
         return ''
@@ -1197,12 +1207,12 @@ def _agent_id_for_payload(payload: dict[str, Any]) -> str:
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
     image_facts = _image_facts_for_payload(payload)
     direct_image_read = bool(image_facts) and (
-        str(payload.get('task_type', '') or '') == 'qqma_recharge_dispatch'
+        str(payload.get('task_type', '') or '') in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}
         or _session_uses_direct_image_model(session_key)
         or _should_force_direct_image_read(payload)
     )
     prompt_payload = _direct_image_payload(payload) if direct_image_read else payload
-    if str(prompt_payload.get('task_type', '') or '') == 'qqma_recharge_dispatch':
+    if str(prompt_payload.get('task_type', '') or '') in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
         message_text = str(prompt_payload.get('current_user_message') or prompt_payload.get('content') or '')
     else:
         message_text = _message_text_for_payload(prompt_payload)

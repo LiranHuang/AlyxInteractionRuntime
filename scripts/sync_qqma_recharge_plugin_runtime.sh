@@ -31,12 +31,12 @@ systemctl --user restart openclaw-gateway.service
 
 for _ in $(seq 1 30); do
   if openclaw plugins inspect qqma-recharge-action --runtime --json \
-    | python3 -c 'import json,sys; data=json.load(sys.stdin); tools=((data.get("plugin") or {}).get("toolNames") or []); imported=bool((data.get("plugin") or {}).get("imported")); raise SystemExit(0 if imported and "qqma_recharge_action" in tools else 1)'; then
-    echo "qqma-recharge-action runtime import OK: qqma_recharge_action"
+    | python3 -c 'import json,sys; data=json.load(sys.stdin); tools=set(((data.get("plugin") or {}).get("toolNames") or [])); imported=bool((data.get("plugin") or {}).get("imported")); raise SystemExit(0 if imported and {"qqma_recharge_action","recording_product"} <= tools else 1)'; then
+    echo "qqma-recharge-action runtime import OK: qqma_recharge_action recording_product"
     exit 0
   fi
   sleep 1
 done
 
-echo "qqma-recharge-action runtime import did not recover after gateway restart" >&2
+echo "qqma-recharge-action runtime import did not recover both tools after gateway restart" >&2
 exit 1

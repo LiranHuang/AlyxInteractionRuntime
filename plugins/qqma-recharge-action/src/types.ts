@@ -32,6 +32,7 @@ export type RechargeToolPayload = Omit<RechargeToolParams, "action">;
 
 export type RechargePluginConfig = {
   qqagentActionUrl?: string;
+  recordingProductUrl?: string;
   timeoutMs?: number;
   logoutTimeoutMs?: number;
   dryRun?: boolean;

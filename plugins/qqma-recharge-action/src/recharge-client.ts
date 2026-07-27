@@ -69,3 +69,39 @@ export async function runRechargeTool(
   }
   return result;
 }
+
+export async function runRecordingProductTool(
+  payload: JsonObject,
+  config: RechargePluginConfig = {},
+  options: RechargeClientOptions = {},
+): Promise<JsonObject> {
+  const resolved: ResolvedRechargeConfig = resolveRechargeConfig(config);
+  if (resolved.dryRun) {
+    return {
+      ok: true,
+      dry_run: true,
+      tool: "recording_product",
+      payload,
+    };
+  }
+
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("recording_product_fetch_unavailable");
+  }
+
+  const response = await fetchImpl(resolved.recordingProductUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify(payload),
+    signal: composeSignal(options.signal, resolved.timeoutMs),
+  });
+
+  const data = jsonObject(await response.json().catch(() => ({})));
+  const result = jsonObject(data?.result);
+  if (!response.ok || !data || data.ok !== true || !result) {
+    const detail = data?.detail ?? data?.error ?? `recording_product_http_${response.status}`;
+    throw new Error(sanitizeErrorMessage(detail));
+  }
+  return result;
+}

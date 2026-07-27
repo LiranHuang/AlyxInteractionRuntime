@@ -57,12 +57,13 @@ def _submit_to_recharge_session(
     recharge_prompt_mode: str = AUTONOMOUS_PROMPT_MODE,
     timeout_seconds: int = RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS,
     source_facts: list[dict[str, Any]] | None = None,
+    task_type: str = 'qqma_recharge_dispatch',
 ) -> dict[str, Any]:
     from qq_agent_service.app import model_backend
 
     session_key = _recharge_session_key_for_order(source_order_id)
     payload = {
-        'task_type': 'qqma_recharge_dispatch',
+        'task_type': str(task_type or 'qqma_recharge_dispatch'),
         'recharge_prompt_mode': str(recharge_prompt_mode or AUTONOMOUS_PROMPT_MODE),
         'content': content,
         'raw_content': content,

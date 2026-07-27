@@ -4,9 +4,9 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import plugin, { ACTION_PARAMETERS, PLUGIN_ID, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
+import plugin, { ACTION_PARAMETERS, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, RECORDING_PRODUCT_TOOL_NAME, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
 import { DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
-import { runRechargeTool, sanitizeErrorMessage } from "./recharge-client.js";
+import { runRechargeTool, runRecordingProductTool, sanitizeErrorMessage } from "./recharge-client.js";
 
 function response(status: number, body: unknown): Response {
   return {
@@ -25,8 +25,9 @@ describe("qqma recharge plugin metadata", () => {
 
   it("keeps the old tool name and parameter schema", () => {
     const metadata = getToolPluginMetadata(plugin);
-    expect(metadata?.tools.map((tool) => tool.name)).toEqual([TOOL_NAME]);
+    expect(metadata?.tools.map((tool) => tool.name)).toEqual([TOOL_NAME, RECORDING_PRODUCT_TOOL_NAME]);
     expect(metadata?.tools[0]?.optional).toBe(true);
+    expect(metadata?.tools[1]?.optional).toBe(true);
     expect(TOOL_NAME).toBe("qqma_recharge_action");
     expect((ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("action");
@@ -70,9 +71,25 @@ describe("qqma recharge plugin metadata", () => {
     });
   });
 
+  it("exposes recording_product as a fact-only product recording tool", () => {
+    expect(RECORDING_PRODUCT_TOOL_NAME).toBe("recording_product");
+    expect((RECORDING_PRODUCT_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
+    expect(Object.keys(RECORDING_PRODUCT_PARAMETERS.properties)).toEqual([
+      "run_id",
+      "product_title",
+      "labels",
+      "price_text",
+      "is_family_product",
+      "family_members",
+      "remaining_delist_time",
+      "source_category",
+    ]);
+  });
+
   it("accepts the existing empty production config", () => {
     expect((configSchema as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(resolveRechargeConfig({}).qqagentActionUrl).toBe("http://127.0.0.1:18910/internal/qqma-recharge-action");
+    expect(resolveRechargeConfig({}).recordingProductUrl).toBe("http://127.0.0.1:18910/internal/recording-product");
     expect(resolveRechargeConfig({}).logoutTimeoutMs).toBe(DEFAULT_LOGOUT_TIMEOUT_MS);
   });
 
@@ -80,6 +97,23 @@ describe("qqma recharge plugin metadata", () => {
     expect(() => resolveRechargeConfig({ qqagentActionUrl: "  " })).toThrow("qqma_recharge_action_missing_action_url");
     expect(() => resolveRechargeConfig({ timeoutMs: 0 })).toThrow("qqma_recharge_action_invalid_timeout_ms");
     expect(() => resolveRechargeConfig({ logoutTimeoutMs: 0 })).toThrow("qqma_recharge_action_invalid_logout_timeout_ms");
+  });
+
+  it("records arsenal product facts through the recording endpoint", async () => {
+    const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true, recorded: true, run_id: "run-1" } }));
+    const result = await runRecordingProductTool({
+      run_id: "run-1",
+      product_title: "测试礼包",
+      labels: ["限时"],
+      price_text: "US$5.99",
+      is_family_product: false,
+      family_members: [],
+      remaining_delist_time: "23h",
+      source_category: "优惠",
+    }, {}, { fetchImpl });
+    expect(result).toEqual({ ok: true, recorded: true, run_id: "run-1" });
+    const requestInit = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+    expect(JSON.parse(String(requestInit.body))).toMatchObject({ product_title: "测试礼包", price_text: "US$5.99" });
   });
 });
 
@@ -190,11 +224,14 @@ describe("qqma recharge client", () => {
         pluginConfig: {},
         registerTool: (factory: unknown) => {
           if (typeof factory !== "function") return;
-          registeredTool = factory({
+          const candidate = factory({
             api: {},
             config: {},
             toolContext: {},
           });
+          if (candidate?.name === TOOL_NAME) {
+            registeredTool = candidate;
+          }
         },
       } as never);
 

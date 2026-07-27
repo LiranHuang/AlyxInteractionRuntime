@@ -1,10 +1,15 @@
 export const DEFAULT_QQAGENT_ACTION_URL = "http://127.0.0.1:18910/internal/qqma-recharge-action";
+export const DEFAULT_RECORDING_PRODUCT_URL = "http://127.0.0.1:18910/internal/recording-product";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_LOGOUT_TIMEOUT_MS = 130_000;
 export function resolveRechargeConfig(config = {}) {
     const url = String(config.qqagentActionUrl || process.env.QQAGENT_RECHARGE_ACTION_URL || DEFAULT_QQAGENT_ACTION_URL).trim();
     if (!url) {
         throw new Error("qqma_recharge_action_missing_action_url");
+    }
+    const recordingProductUrl = String(config.recordingProductUrl || process.env.QQAGENT_RECORDING_PRODUCT_URL || DEFAULT_RECORDING_PRODUCT_URL).trim();
+    if (!recordingProductUrl) {
+        throw new Error("recording_product_missing_action_url");
     }
     const timeoutMs = Number(config.timeoutMs ?? process.env.QQAGENT_RECHARGE_ACTION_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
@@ -16,6 +21,7 @@ export function resolveRechargeConfig(config = {}) {
     }
     return {
         qqagentActionUrl: url,
+        recordingProductUrl,
         timeoutMs,
         logoutTimeoutMs,
         dryRun: Boolean(config.dryRun),
