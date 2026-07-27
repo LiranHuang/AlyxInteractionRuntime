@@ -1,0 +1,40 @@
+import type { RechargePluginConfig } from "./types.js";
+
+export const DEFAULT_QQAGENT_ACTION_URL = "http://127.0.0.1:18910/internal/qqma-recharge-action";
+export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_LOGOUT_TIMEOUT_MS = 130_000;
+
+export type ResolvedRechargeConfig = {
+  qqagentActionUrl: string;
+  timeoutMs: number;
+  logoutTimeoutMs: number;
+  dryRun: boolean;
+};
+
+export function resolveRechargeConfig(config: RechargePluginConfig = {}): ResolvedRechargeConfig {
+  const url = String(config.qqagentActionUrl || process.env.QQAGENT_RECHARGE_ACTION_URL || DEFAULT_QQAGENT_ACTION_URL).trim();
+  if (!url) {
+    throw new Error("qqma_recharge_action_missing_action_url");
+  }
+  const timeoutMs = Number(config.timeoutMs ?? process.env.QQAGENT_RECHARGE_ACTION_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error("qqma_recharge_action_invalid_timeout_ms");
+  }
+  const logoutTimeoutMs = Number(config.logoutTimeoutMs ?? process.env.QQAGENT_RECHARGE_LOGOUT_ACTION_TIMEOUT_MS ?? DEFAULT_LOGOUT_TIMEOUT_MS);
+  if (!Number.isFinite(logoutTimeoutMs) || logoutTimeoutMs <= 0) {
+    throw new Error("qqma_recharge_action_invalid_logout_timeout_ms");
+  }
+  return {
+    qqagentActionUrl: url,
+    timeoutMs,
+    logoutTimeoutMs,
+    dryRun: Boolean(config.dryRun),
+  };
+}
+
+export function timeoutMsForRechargeAction(action: string, config: ResolvedRechargeConfig): number {
+  if (action === "logout_account") {
+    return Math.max(config.timeoutMs, config.logoutTimeoutMs);
+  }
+  return config.timeoutMs;
+}

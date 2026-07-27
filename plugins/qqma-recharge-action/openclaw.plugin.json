@@ -1,0 +1,43 @@
+{
+  "id": "qqma-recharge-action",
+  "name": "QQMA Recharge Action",
+  "description": "Real internal recharge action tool for QQMA main-control sessions.",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "qqagentActionUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18910/internal/qqma-recharge-action"
+      },
+      "timeoutMs": {
+        "type": "number",
+        "minimum": 1,
+        "default": 30000
+      },
+      "logoutTimeoutMs": {
+        "type": "number",
+        "minimum": 1,
+        "default": 130000
+      },
+      "dryRun": {
+        "type": "boolean",
+        "default": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "version": "1.0.0",
+  "contracts": {
+    "tools": [
+      "qqma_recharge_action"
+    ]
+  },
+  "toolMetadata": {
+    "qqma_recharge_action": {
+      "optional": true
+    }
+  }
+}

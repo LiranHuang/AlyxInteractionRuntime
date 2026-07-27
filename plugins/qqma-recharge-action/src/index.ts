@@ -1,0 +1,146 @@
+import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import { imageResultFromFile, payloadTextResult } from "openclaw/plugin-sdk/agent-runtime";
+import { Type } from "typebox";
+
+import { DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
+import { runRechargeTool } from "./recharge-client.js";
+import type { JsonObject, RechargeAction } from "./types.js";
+
+export const PLUGIN_ID = "qqma-recharge-action";
+export const TOOL_NAME = "qqma_recharge_action";
+export const TARGET_TYPE_VALUES = [
+  "shop_entry",
+  "close_button",
+  "shop_category",
+  "target_product",
+  "buy_button",
+  "authorize_button",
+  "verified_steam_authorization_skip_logout",
+] as const;
+
+const TARGET_TYPE_PARAMETER = Type.Union([
+  Type.Literal("shop_entry"),
+  Type.Literal("close_button"),
+  Type.Literal("shop_category"),
+  Type.Literal("target_product"),
+  Type.Literal("buy_button"),
+  Type.Literal("authorize_button"),
+  Type.Literal("verified_steam_authorization_skip_logout"),
+], {
+  description: "QQMA main-control target_type enum: shop_entry is only the right-top green cart, not popup CTA; close_button is the top-left X on activity/carousel/promo popups; shop_category, target_product, buy_button, authorize_button, verified_steam_authorization_skip_logout.",
+});
+
+export const configSchema = Type.Object({
+  qqagentActionUrl: Type.Optional(Type.String({ default: DEFAULT_QQAGENT_ACTION_URL })),
+  timeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_TIMEOUT_MS })),
+  logoutTimeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_LOGOUT_TIMEOUT_MS })),
+  dryRun: Type.Optional(Type.Boolean({ default: false })),
+}, { additionalProperties: false });
+
+export const ACTION_PARAMETERS = Type.Object({
+  action: Type.String({
+    enum: [
+      "waiting",
+      "coordinate_click",
+      "scroll_store",
+      "logout_account",
+      "finalize_purchase_success",
+      "abort_with_report",
+    ],
+  }),
+  page_type: Type.Optional(Type.String()),
+  relative_point: Type.Optional(Type.Array(Type.Number(), { minItems: 2, maxItems: 2 })),
+  grid_json: Type.Optional(Type.String()),
+  visual_grid_json: Type.Optional(Type.String()),
+  grid_cell: Type.Optional(Type.String({
+    description: "Same-frame grid cell id. Use RxxCyy for full-cell center, or RxxCyy:1..4 for quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.",
+  })),
+  wheel_delta: Type.Optional(Type.Number({
+    description: "scroll_store wheel delta. On shop_page use exactly -1800; on payment_page use default -360 and abs(wheel_delta)<=360.",
+  })),
+  product_name: Type.Optional(Type.String()),
+  variant_label: Type.Optional(Type.String()),
+  price_text: Type.Optional(Type.String()),
+  target_type: Type.Optional(TARGET_TYPE_PARAMETER),
+  metadata_json: Type.Optional(Type.String()),
+  precise_scroll: Type.Optional(Type.Boolean()),
+  reason: Type.Optional(Type.String()),
+  waiting: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+
+function jsonObject(value: unknown): JsonObject | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : null;
+}
+
+function bridgeTextPayload(result: JsonObject): JsonObject {
+  const bridge = jsonObject(result._openclaw_tool_result_bridge);
+  const textPayload = jsonObject(bridge?.text_payload);
+  if (textPayload) return textPayload;
+  return result;
+}
+
+function firstBridgeImage(result: JsonObject): JsonObject | null {
+  const bridge = jsonObject(result._openclaw_tool_result_bridge);
+  const images = Array.isArray(bridge?.images) ? bridge.images : [];
+  for (const image of images) {
+    const item = jsonObject(image);
+    const path = String(item?.path ?? "").trim();
+    if (item && path) return item;
+  }
+  return null;
+}
+
+async function buildRechargeToolResult(result: JsonObject): Promise<{
+  content: Awaited<ReturnType<typeof payloadTextResult>>["content"];
+  details: unknown;
+}> {
+  const image = firstBridgeImage(result);
+  const imagePath = String(image?.path ?? "").trim();
+  if (!imagePath) return payloadTextResult(bridgeTextPayload(result));
+  return imageResultFromFile({
+    label: "qqma_recharge_grid",
+    path: imagePath,
+    extraText: JSON.stringify(bridgeTextPayload(result), null, 2),
+    details: result,
+    imageSanitization: {
+      maxBytes: 1_900_000,
+      maxDimensionPx: 2000,
+    },
+  });
+}
+
+export default defineToolPlugin({
+  id: PLUGIN_ID,
+  name: "QQMA Recharge Action",
+  description: "Real internal recharge action tool for QQMA main-control sessions.",
+  configSchema,
+  tools: (tool) => [
+    tool({
+      name: TOOL_NAME,
+      label: "QQMA Recharge Action",
+      description: "Execute exactly one bounded QQAgent recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
+      parameters: ACTION_PARAMETERS,
+      optional: true,
+      factory: ({ config }) => {
+        return {
+          name: TOOL_NAME,
+          label: "QQMA Recharge Action",
+          description: "Execute exactly one bounded QQAgent recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
+          parameters: ACTION_PARAMETERS,
+          execute: async (_toolCallId, params, signal) => {
+            signal?.throwIfAborted();
+            const { action, ...payload } = params as { action: RechargeAction } & JsonObject;
+            const result = await runRechargeTool(action, payload, config, {
+              signal,
+            });
+            const toolResult = await buildRechargeToolResult(result);
+            return {
+              ...toolResult,
+              terminate: Boolean(result.terminal),
+            };
+          },
+        };
+      },
+    }),
+  ],
+});
