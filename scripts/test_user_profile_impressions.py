@@ -4,8 +4,10 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.openclaw_persistent_backend import _compact_profile_summary_for_injection, _profile_context_lines
+from qq_agent_service.app.openclaw_persistent_backend import _compact_profile_summary_for_injection, _message_text_for_payload, _profile_context_lines
 from qq_agent_service.app import user_profile_service as ups
+from qq_agent_service.app import memory_coordinator as mc
+from qq_agent_service.app.router import _merge_reference_user_context
 
 
 class ProfileTemp:
@@ -33,6 +35,248 @@ def test_reply_normalizer_converts_legacy_impression_to_profile_ops() -> None:
     assert '短回复' in texts
     assert '喜欢简洁结果导向' in texts
     assert 'summary_delta' not in impression and 'tags' not in impression and 'notes' not in impression
+
+
+def test_reply_normalizer_preserves_profile_op_target_user_id() -> None:
+    raw = '{"user_id":"10001","reply":"记住啦喵","safety":"ok","reason":"","affinity":{"delta_affinity":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[{"op":"add","category":"identity","text":"是医生","target_user_id":"20002","confidence":0.9}],"confidence":0.9,"reason":"A明确说B的职业"},"item_changes":[]}'
+    normalized = normalize_model_reply_with_metadata(raw)
+    ops = normalized['metadata']['impression']['profile_ops']
+    assert ops[0]['op'] == 'add'
+    assert ops[0]['category'] == 'identity'
+    assert ops[0]['text'] == '是医生'
+    assert ops[0]['confidence'] == 0.9
+    assert ops[0]['target_user_id'] == '20002'
+
+
+def test_profile_ops_split_by_target_user_keeps_default_owner_clean() -> None:
+    impression = {
+        'profile_ops': [
+            {'op': 'add', 'category': 'identity', 'text': '当前发言人是车长', 'confidence': 0.9},
+            {'op': 'add', 'category': 'identity', 'text': 'B是医生', 'target_user_id': '20002', 'confidence': 0.92},
+        ],
+        'confidence': 0.91,
+        'reason': '跨用户画像归属测试',
+    }
+    split = ups.split_impression_profile_ops_by_target_user(impression, default_user_id='10001')
+    assert sorted(split) == ['10001', '20002']
+    assert split['10001']['profile_ops'][0]['text'] == '当前发言人是车长'
+    assert split['20002']['profile_ops'][0]['text'] == 'B是医生'
+    assert 'target_user_id' not in split['10001']['profile_ops'][0]
+    assert 'target_user_id' not in split['20002']['profile_ops'][0]
+
+
+def test_prompt_renders_mentioned_user_profile_op_target_instruction_once() -> None:
+    prompt = _message_text_for_payload({
+        'current_user_message': '@B B是医生',
+        'current_speaker': {'user_id': '10001', 'nickname': 'A', 'roles': []},
+        'mentioned_users': [{'user_id': '20002', 'display': 'B'}],
+        'task_type': 'group_chat',
+    })
+    assert '【可引用用户】' in prompt
+    assert 'user_id=20002; display=B' in prompt
+    assert prompt.count('【可引用用户】') == 1
+    assert '不确定归属时不要写画像' in prompt
+
+
+def test_recent_group_memory_alias_becomes_reference_user_prompt_candidate() -> None:
+    old_loader = mc.load_group_memory_file
+    try:
+        mc.load_group_memory_file = lambda group_id: '''
+# group_memory
+
+### 2026-07-28 02:19
+[user_id: 20002]
+[sender_card: B医生]
+[nickname: Beta]
+[message_id: m-alias]
+[source: group_observed_chat]
+[confidence: 0.80]
+
+B医生刚刚聊过病例。
+
+---
+'''  # type: ignore[assignment]
+        candidates = mc._group_user_alias_candidates('123456', '10001', 'B医生是外科医生')
+    finally:
+        mc.load_group_memory_file = old_loader  # type: ignore[assignment]
+    assert candidates == [{
+        'user_id': '20002',
+        'display': 'B医生',
+        'matched_alias': 'B医生',
+        'source': 'group_memory_recent_alias',
+        'confidence': 0.82,
+    }]
+    prompt = _message_text_for_payload({
+        'current_user_message': 'B医生是外科医生',
+        'current_speaker': {'user_id': '10001', 'nickname': 'A', 'group_id': '123456', 'roles': []},
+        'mentioned_users': candidates,
+        'task_type': 'group_chat',
+    })
+    assert '【可引用用户】' in prompt
+    assert 'user_id=20002; display=B医生; source=group_memory_recent_alias; matched_alias=B医生; confidence=0.82' in prompt
+    assert prompt.count('【可引用用户】') == 1
+    assert '真实@或唯一别名解析命中' in prompt
+
+
+def test_profile_history_alias_becomes_reference_user_without_daily_group_memory() -> None:
+    with ProfileTemp():
+        profile = ups.load_user_profile('20002')
+        profile['groups_seen'] = {
+            '123456': {'first_seen_at': '2026-07-01T00:00:00+08:00', 'last_seen_at': '2026-07-20T00:00:00+08:00', 'last_card': 'B医生'},
+        }
+        profile['nickname_history'] = ['Beta']
+        profile['card_history'] = ['B医生']
+        profile['profile_items'] = [{
+            'id': 'identity_alias',
+            'category': 'identity',
+            'polarity': 'neutral',
+            'text': '是医疗相关成员',
+            'aliases': ['外科B'],
+            'semantic_key': 'identity:medical_member',
+            'confidence': 0.9,
+            'importance': 80,
+            'status': 'active',
+            'evidence_count': 1,
+            'updated_at': '2026-07-20T00:00:00+08:00',
+        }]
+        ups.save_user_profile(profile)
+        candidates = ups.resolve_user_alias_candidates(
+            group_id='123456',
+            current_user_id='10001',
+            current_text='外科B是医生',
+        )
+    assert candidates == [{
+        'user_id': '20002',
+        'display': '外科B',
+        'matched_alias': '外科B',
+        'source': 'profile_alias',
+        'confidence': 0.9,
+    }]
+    assert (ups._profile_alias_index_path()).exists()
+
+
+def test_profile_alias_resolution_reads_persistent_index_not_profile_scan() -> None:
+    with ProfileTemp():
+        profile = ups.load_user_profile('20002')
+        profile['groups_seen'] = {'123456': {'last_card': 'B医生'}}
+        profile['card_history'] = ['B医生']
+        ups.save_user_profile(profile)
+        (ups.PROFILE_ROOT / '20002.json').unlink()
+
+        candidates = ups.resolve_user_alias_candidates(
+            group_id='123456',
+            current_user_id='10001',
+            current_text='B医生是医生',
+        )
+    assert candidates == [{
+        'user_id': '20002',
+        'display': 'B医生',
+        'matched_alias': 'B医生',
+        'source': 'profile_alias',
+        'confidence': 0.9,
+    }]
+
+
+def test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only() -> None:
+    with ProfileTemp():
+        target = ups.load_user_profile('20002')
+        target['groups_seen'] = {'123456': {'last_card': 'B医生'}}
+        target['card_history'] = ['B医生']
+        ups.save_user_profile(target)
+
+        candidates = ups.resolve_user_alias_candidates(
+            group_id='123456',
+            current_user_id='10001',
+            current_text='B医生是外科医生',
+        )
+        assert [item['user_id'] for item in candidates] == ['20002']
+        raw = '{"user_id":"10001","reply":"记住啦喵","safety":"ok","reason":"","affinity":{"delta_affinity":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[{"op":"add","category":"identity","text":"B医生是外科医生","target_user_id":"20002","confidence":0.93}],"confidence":0.93,"reason":"A在同群说明B医生职业"},"item_changes":[]}'
+        metadata = normalize_model_reply_with_metadata(raw)['metadata']
+        split = ups.split_impression_profile_ops_by_target_user(metadata['impression'], default_user_id='10001')
+        assert sorted(split) == ['20002']
+        assert ups.apply_user_impression_delta('20002', split['20002'], group_id='123456', message_id='m-e2e')['updated'] is True
+
+        b_profile = ups.load_user_profile('20002')
+        a_profile = ups.load_user_profile('10001')
+        b_summary = ups.summarize_user_profile(b_profile, include_private=True, current_text='我的职业是什么')
+        a_summary = ups.summarize_user_profile(a_profile, include_private=True, current_text='我的职业是什么')
+        assert 'B医生是外科医生' in b_summary
+        assert 'B医生是外科医生' not in a_summary
+
+        prompt = _message_text_for_payload({
+            'current_user_message': '我的职业是什么',
+            'current_speaker': {'user_id': '20002', 'nickname': 'B医生', 'group_id': '123456', 'roles': []},
+            'user_profile_context': {
+                'enabled': True,
+                'user_id': '20002',
+                'profile_items': b_profile.get('profile_items') or [],
+                'profile_summary': b_summary,
+                'affinity': {},
+            },
+            'task_type': 'group_chat',
+        })
+        assert 'B医生是外科医生' in prompt
+
+
+def test_profile_history_ambiguous_alias_is_not_reference_user_candidate() -> None:
+    with ProfileTemp():
+        for uid in ('20002', '20003'):
+            profile = ups.load_user_profile(uid)
+            profile['groups_seen'] = {'123456': {'first_seen_at': '2026-07-01T00:00:00+08:00', 'last_seen_at': '2026-07-20T00:00:00+08:00'}}
+            profile['card_history'] = ['小B']
+            ups.save_user_profile(profile)
+        candidates = ups.resolve_user_alias_candidates(
+            group_id='123456',
+            current_user_id='10001',
+            current_text='小B是医生',
+        )
+    assert candidates == []
+
+
+def test_group_memory_ambiguous_alias_is_not_reference_user_candidate() -> None:
+    old_loader = mc.load_group_memory_file
+    try:
+        mc.load_group_memory_file = lambda group_id: '''
+# group_memory
+
+### 2026-07-28 02:19
+[user_id: 20002]
+[sender_card: 小B]
+[message_id: m-a]
+[source: group_observed_chat]
+[confidence: 0.80]
+
+第一条。
+
+---
+
+### 2026-07-28 02:20
+[user_id: 20003]
+[sender_card: 小B]
+[message_id: m-b]
+[source: group_observed_chat]
+[confidence: 0.80]
+
+第二条。
+
+---
+'''  # type: ignore[assignment]
+        candidates = mc._group_user_alias_candidates('123456', '10001', '小B是医生')
+    finally:
+        mc.load_group_memory_file = old_loader  # type: ignore[assignment]
+    assert candidates == []
+
+
+def test_reference_user_merge_prefers_at_and_dedupes_alias_candidate() -> None:
+    merged = _merge_reference_user_context(
+        [{'user_id': '20002', 'display': 'B'}],
+        [{'user_id': '20002', 'display': 'B医生', 'source': 'profile_alias'}, {'user_id': '20003', 'display': 'C', 'source': 'group_memory_recent_alias'}],
+        current_user_id='10001',
+    )
+    assert merged == [
+        {'user_id': '20002', 'display': 'B'},
+        {'user_id': '20003', 'display': 'C', 'source': 'group_memory_recent_alias'},
+    ]
 
 
 def test_profile_ops_write_update_merge_decay_archive_items() -> None:
@@ -461,6 +705,16 @@ def test_empty_and_low_confidence_impressions_are_ignored() -> None:
 
 if __name__ == '__main__':
     test_reply_normalizer_converts_legacy_impression_to_profile_ops()
+    test_reply_normalizer_preserves_profile_op_target_user_id()
+    test_profile_ops_split_by_target_user_keeps_default_owner_clean()
+    test_prompt_renders_mentioned_user_profile_op_target_instruction_once()
+    test_recent_group_memory_alias_becomes_reference_user_prompt_candidate()
+    test_profile_history_alias_becomes_reference_user_without_daily_group_memory()
+    test_profile_alias_resolution_reads_persistent_index_not_profile_scan()
+    test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only()
+    test_profile_history_ambiguous_alias_is_not_reference_user_candidate()
+    test_group_memory_ambiguous_alias_is_not_reference_user_candidate()
+    test_reference_user_merge_prefers_at_and_dedupes_alias_candidate()
     test_profile_ops_write_update_merge_decay_archive_items()
     test_synonymous_inputs_do_not_create_two_profile_items()
     test_tags_and_notes_do_not_duplicate_same_semantic_fact()

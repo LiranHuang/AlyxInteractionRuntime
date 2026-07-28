@@ -179,6 +179,34 @@ def _ensure_impressions(profile: dict[str, Any]) -> dict[str, Any]:
     return impressions
 
 
+def split_impression_profile_ops_by_target_user(
+    impression: dict[str, Any],
+    *,
+    default_user_id: str,
+    max_ops_per_user: int = 8,
+) -> dict[str, dict[str, Any]]:
+    raw_ops = impression.get('profile_ops') if isinstance(impression.get('profile_ops'), list) else []
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for op in raw_ops:
+        if not isinstance(op, dict):
+            continue
+        target_uid = str(op.get('target_user_id') or default_user_id or '').strip()
+        if not target_uid:
+            continue
+        clean_op = dict(op)
+        clean_op.pop('target_user_id', None)
+        grouped.setdefault(target_uid[:64], []).append(clean_op)
+    return {
+        uid: {
+            'profile_ops': ops[:max_ops_per_user],
+            'confidence': impression.get('confidence', 0.5),
+            'reason': str(impression.get('reason') or '')[:120],
+        }
+        for uid, ops in grouped.items()
+        if ops
+    }
+
+
 
 IMPRESSION_TAG_STORE_LIMIT = 120
 IMPRESSION_NOTE_STORE_LIMIT = 160
@@ -210,8 +238,13 @@ PROFILE_ITEM_STORE_LIMIT = 120
 PROFILE_ITEM_PROMPT_LIMIT = 18
 PROFILE_ITEM_TEXT_LIMIT = 160
 PROFILE_ITEM_ALIAS_LIMIT = 12
+PROFILE_ALIAS_RESOLVE_LIMIT = 8
+PROFILE_ALIAS_MIN_LEN = 2
+PROFILE_ALIAS_INDEX_VERSION = 1
 PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL = 'gpt5.4mini'
 PROFILE_MAINTENANCE_MIN_INTERVAL_DAYS = 7
+PROFILE_DYNAMIC_CONFIDENCE_WEIGHT = 0.5
+PROFILE_DYNAMIC_CONFIDENCE_ARCHIVE_THRESHOLD = 0.55
 PROFILE_ITEM_POLARITIES = {'neutral', 'positive', 'negative'}
 AFFINITY_KEY_MEMORY_LIMIT = 30
 AFFINITY_KEY_MEMORY_TEXT_LIMIT = 120
@@ -339,6 +372,240 @@ def _merge_aliases(existing: list[Any], incoming: list[Any]) -> list[str]:
         if len(out) >= PROFILE_ITEM_ALIAS_LIMIT:
             break
     return out
+
+
+def _user_alias_norm(value: Any) -> str:
+    return ''.join(str(value or '').split()).lower()
+
+
+def _profile_alias_values(profile: dict[str, Any], *, group_id: str = '') -> list[tuple[str, str]]:
+    aliases: list[tuple[str, str]] = []
+
+    def add(raw: Any, source: str) -> None:
+        alias = ' '.join(str(raw or '').split())[:80]
+        norm = _user_alias_norm(alias)
+        if len(norm) < PROFILE_ALIAS_MIN_LEN or norm == str(profile.get('user_id') or '').strip():
+            return
+        aliases.append((alias, source))
+
+    add(profile.get('display_name'), 'profile_display_name')
+    for raw in list(profile.get('nickname_history') or [])[-30:]:
+        add(raw, 'nickname_history')
+    for raw in list(profile.get('card_history') or [])[-30:]:
+        add(raw, 'card_history')
+    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+    if group_id and isinstance(groups.get(group_id), dict):
+        group_seen = groups[group_id]
+        add(group_seen.get('display_name'), 'groups_seen_display_name')
+        add(group_seen.get('last_card'), 'groups_seen_last_card')
+    wotb = profile.get('wotb') if isinstance(profile.get('wotb'), dict) else {}
+    add(wotb.get('bound_nickname'), 'wotb_bound_nickname')
+    for item in _ensure_profile_items(profile):
+        if str(item.get('status') or 'active') != 'active':
+            continue
+        if str(item.get('category') or '') not in {'identity', 'tag_index'}:
+            continue
+        for raw in list(item.get('aliases') or []):
+            add(raw, 'profile_items_alias')
+    return aliases
+
+
+def _profile_alias_index_path() -> Path:
+    index_root = PROFILE_ROOT.parent / 'indexes' if PROFILE_ROOT.name == 'user_profiles' else PROFILE_ROOT / 'indexes'
+    return index_root / 'user_alias_index.json'
+
+
+def _empty_profile_alias_index() -> dict[str, Any]:
+    return {'version': PROFILE_ALIAS_INDEX_VERSION, 'updated_at': '', 'aliases': {}}
+
+
+def _load_profile_alias_index() -> dict[str, Any]:
+    path = _profile_alias_index_path()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return _empty_profile_alias_index()
+    if not isinstance(data, dict) or not isinstance(data.get('aliases'), dict):
+        return _empty_profile_alias_index()
+    return data
+
+
+def _write_profile_alias_index(index: dict[str, Any]) -> None:
+    path = _profile_alias_index_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    index['version'] = PROFILE_ALIAS_INDEX_VERSION
+    index['updated_at'] = _now_iso()
+    path.write_text(json.dumps(index, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _profile_alias_index_add(index: dict[str, Any], profile: dict[str, Any]) -> None:
+    uid = str(profile.get('user_id') or '').strip()
+    if not uid:
+        return
+    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+    aliases_by_group = index.setdefault('aliases', {})
+    if not isinstance(aliases_by_group, dict):
+        index['aliases'] = aliases_by_group = {}
+    for gid in sorted(str(g or '').strip() for g in groups.keys()):
+        if not gid:
+            continue
+        group_bucket = aliases_by_group.setdefault(gid, {})
+        if not isinstance(group_bucket, dict):
+            aliases_by_group[gid] = group_bucket = {}
+        for alias, source in _profile_alias_values(profile, group_id=gid):
+            norm = _user_alias_norm(alias)
+            if len(norm) < PROFILE_ALIAS_MIN_LEN or norm == uid:
+                continue
+            rows = group_bucket.setdefault(norm, [])
+            if not isinstance(rows, list):
+                group_bucket[norm] = rows = []
+            row = next((item for item in rows if isinstance(item, dict) and str(item.get('user_id') or '') == uid), None)
+            if row is None:
+                rows.append({'user_id': uid[:64], 'display': str(alias)[:80], 'sources': [str(source or 'profile_alias')]})
+                continue
+            sources = list(row.get('sources') or []) if isinstance(row.get('sources'), list) else []
+            if source not in sources:
+                sources.append(str(source or 'profile_alias'))
+            row['display'] = str(row.get('display') or alias)[:80]
+            row['sources'] = sorted(sources)
+
+
+def _profile_alias_index_remove_user(index: dict[str, Any], user_id: str) -> None:
+    uid = str(user_id or '').strip()
+    aliases_by_group = index.get('aliases') if isinstance(index.get('aliases'), dict) else {}
+    for gid in list(aliases_by_group.keys()):
+        group_bucket = aliases_by_group.get(gid)
+        if not isinstance(group_bucket, dict):
+            aliases_by_group.pop(gid, None)
+            continue
+        for norm in list(group_bucket.keys()):
+            rows = [row for row in list(group_bucket.get(norm) or []) if isinstance(row, dict) and str(row.get('user_id') or '') != uid]
+            if rows:
+                group_bucket[norm] = rows
+            else:
+                group_bucket.pop(norm, None)
+        if not group_bucket:
+            aliases_by_group.pop(gid, None)
+
+
+def rebuild_user_alias_index() -> dict[str, Any]:
+    """Rebuild the persistent cross-user alias index from canonical profiles."""
+    index = _empty_profile_alias_index()
+    for path in sorted(PROFILE_ROOT.glob('*.json')):
+        try:
+            profile = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if isinstance(profile, dict):
+            _profile_alias_index_add(index, profile)
+    _write_profile_alias_index(index)
+    return index
+
+
+def update_user_alias_index_for_profile(profile: dict[str, Any]) -> None:
+    index = _load_profile_alias_index()
+    uid = str(profile.get('user_id') or '').strip()
+    _profile_alias_index_remove_user(index, uid)
+    _profile_alias_index_add(index, profile)
+    _write_profile_alias_index(index)
+
+
+def _ensure_user_alias_index() -> dict[str, Any]:
+    path = _profile_alias_index_path()
+    if not path.exists():
+        return rebuild_user_alias_index()
+    index = _load_profile_alias_index()
+    if int(index.get('version') or 0) != PROFILE_ALIAS_INDEX_VERSION:
+        return rebuild_user_alias_index()
+    return index
+
+
+def _profile_alias_index_rows(group_id: str) -> list[dict[str, Any]]:
+    index = _ensure_user_alias_index()
+    aliases = index.get('aliases') if isinstance(index.get('aliases'), dict) else {}
+    group_bucket = aliases.get(str(group_id or '').strip()) if isinstance(aliases.get(str(group_id or '').strip()), dict) else {}
+    rows: list[dict[str, Any]] = []
+    for norm, entries in sorted(group_bucket.items(), key=lambda pair: (-len(str(pair[0])), str(pair[0]))):
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            rows.append({
+                'norm': str(norm or ''),
+                'user_id': str(entry.get('user_id') or '')[:64],
+                'display': str(entry.get('display') or '')[:80],
+                'sources': [str(src or 'profile_alias') for src in list(entry.get('sources') or [])],
+            })
+    return rows
+
+
+def resolve_user_alias_candidates(
+    *,
+    group_id: str,
+    current_user_id: str,
+    current_text: str,
+    recent_alias_rows: list[dict[str, Any]] | None = None,
+    limit: int = PROFILE_ALIAS_RESOLVE_LIMIT,
+) -> list[dict[str, Any]]:
+    """Resolve text aliases to stable QQ user ids for cross-user profile writes.
+
+    Canonical owner is the persistent user alias index built from durable
+    profiles; recent group memory rows are only low-confidence evidence in the
+    same uniqueness gate.
+    """
+    gid = str(group_id or '').strip()
+    current_uid = str(current_user_id or '').strip()
+    current_norm = _user_alias_norm(current_text)
+    if not gid or not current_norm:
+        return []
+    alias_to_users: dict[str, set[str]] = {}
+    alias_display: dict[str, str] = {}
+    alias_sources: dict[str, set[str]] = {}
+
+    def add_alias(user_id: Any, alias: Any, source: str, *, norm_override: str = '') -> None:
+        uid = str(user_id or '').strip()
+        display = ' '.join(str(alias or '').split())[:80]
+        norm = str(norm_override or _user_alias_norm(display)).strip()
+        if not uid or uid == current_uid or len(norm) < PROFILE_ALIAS_MIN_LEN or norm == uid:
+            return
+        alias_to_users.setdefault(norm, set()).add(uid)
+        alias_display.setdefault(norm, display)
+        alias_sources.setdefault(norm, set()).add(str(source or 'profile_alias'))
+
+    for row in _profile_alias_index_rows(gid):
+        sources = list(row.get('sources') or ['profile_alias'])
+        source = next((src for src in sources if src != 'group_memory_recent_alias'), sources[0] if sources else 'profile_alias')
+        add_alias(row.get('user_id'), row.get('display'), source, norm_override=str(row.get('norm') or ''))
+
+    for row in recent_alias_rows or []:
+        if not isinstance(row, dict):
+            continue
+        uid = str(row.get('user_id') or '').strip()
+        for raw_alias in (row.get('sender_card'), row.get('display_name'), row.get('nickname'), row.get('matched_alias'), row.get('display')):
+            add_alias(uid, raw_alias, str(row.get('source') or 'group_memory_recent_alias'))
+
+    candidates: list[dict[str, Any]] = []
+    seen_users: set[str] = set()
+    for norm, users in sorted(alias_to_users.items(), key=lambda pair: (-len(pair[0]), pair[0])):
+        if norm not in current_norm or len(users) != 1:
+            continue
+        target_uid = next(iter(users))
+        if target_uid in seen_users:
+            continue
+        seen_users.add(target_uid)
+        sources = sorted(alias_sources.get(norm) or {'profile_alias'})
+        durable = any(source != 'group_memory_recent_alias' for source in sources)
+        candidates.append({
+            'user_id': target_uid[:64],
+            'display': alias_display.get(norm, target_uid)[:80],
+            'matched_alias': alias_display.get(norm, '')[:80],
+            'source': 'profile_alias' if durable else 'group_memory_recent_alias',
+            'confidence': 0.9 if durable else 0.82,
+        })
+        if len(candidates) >= max(1, int(limit or PROFILE_ALIAS_RESOLVE_LIMIT)):
+            break
+    return candidates
 
 
 PROFILE_ITEM_CATEGORY_ORDER = {
@@ -832,6 +1099,77 @@ def maintain_profile_items(profile: dict[str, Any], *, force: bool = False, now:
     consolidation['last_profile_patch'] = profile_patch[-20:]
     profile['consolidation'] = consolidation
     return {'updated': bool(archived_ids) or premerged_count > 0, 'reason': 'maintained', 'archived_ids': archived_ids, 'premerged_count': premerged_count, 'profile_patch': profile_patch[-20:]}
+
+
+def apply_dynamic_profile_confidence_maintenance(
+    profile: dict[str, Any],
+    scored_items: list[dict[str, Any]],
+    *,
+    source: str = 'dream_dynamic_profile_maintenance',
+    now: str | None = None,
+    weight: float = PROFILE_DYNAMIC_CONFIDENCE_WEIGHT,
+    archive_threshold: float = PROFILE_DYNAMIC_CONFIDENCE_ARCHIVE_THRESHOLD,
+) -> dict[str, Any]:
+    """Apply Dream/LLM confidence refresh to canonical profile_items[]."""
+    run_at = now or _now_iso()
+    items = _ensure_profile_items(profile)
+    by_id = {str(item.get('id') or ''): item for item in items if isinstance(item, dict)}
+    alpha = max(0.0, min(1.0, float(weight)))
+    threshold = max(0.0, min(1.0, float(archive_threshold)))
+    updated: list[dict[str, Any]] = []
+    archived: list[dict[str, Any]] = []
+    skipped = 0
+    for row in scored_items[:PROFILE_ITEM_STORE_LIMIT]:
+        if not isinstance(row, dict):
+            skipped += 1
+            continue
+        item_id = str(row.get('id') or row.get('item_id') or row.get('target_id') or '').strip()
+        item = by_id.get(item_id)
+        if item is None or str(item.get('status') or 'active') != 'active':
+            skipped += 1
+            continue
+        try:
+            dream_confidence = max(0.0, min(1.0, float(row.get('dream_confidence'))))
+        except Exception:
+            skipped += 1
+            continue
+        old_confidence = max(0.0, min(1.0, float(item.get('confidence', 0.65) or 0.65)))
+        new_confidence = round(alpha * old_confidence + (1.0 - alpha) * dream_confidence, 4)
+        evidence = _profile_item_evidence(run_at, source=source, confidence=dream_confidence, op='dynamic_confidence_refresh')
+        evidence['old_confidence'] = old_confidence
+        evidence['new_confidence'] = new_confidence
+        evidence['archive_threshold'] = threshold
+        reason = _sanitize_impression_text(row.get('reason'), 120)
+        if reason:
+            evidence['reason'] = reason
+        item['confidence'] = new_confidence
+        if new_confidence < threshold:
+            _archive_profile_item(item, now=run_at, evidence=evidence, reason='dynamic_confidence_below_threshold')
+            archived.append({'id': item_id, 'old_confidence': old_confidence, 'dream_confidence': dream_confidence, 'new_confidence': new_confidence})
+            continue
+        _append_profile_item_evidence(item, evidence, run_at)
+        updated.append({'id': item_id, 'old_confidence': old_confidence, 'dream_confidence': dream_confidence, 'new_confidence': new_confidence})
+    active = _rank_profile_items([item for item in items if str(item.get('status') or 'active') == 'active'])
+    inactive = [item for item in items if str(item.get('status') or 'active') != 'active']
+    profile['profile_items'] = active[:PROFILE_ITEM_STORE_LIMIT] + inactive[-20:]
+    consolidation = profile.get('consolidation') if isinstance(profile.get('consolidation'), dict) else {}
+    consolidation['last_dynamic_profile_maintenance_at'] = run_at
+    consolidation['last_dynamic_profile_maintenance_source'] = source
+    consolidation['last_dynamic_profile_maintenance_weight'] = alpha
+    consolidation['last_dynamic_profile_maintenance_archive_threshold'] = threshold
+    consolidation['last_dynamic_profile_maintenance_updated'] = len(updated)
+    consolidation['last_dynamic_profile_maintenance_archived'] = len(archived)
+    consolidation['last_dynamic_profile_maintenance_patch'] = [*updated, *archived][-20:]
+    profile['consolidation'] = consolidation
+    return {
+        'updated': bool(updated or archived),
+        'reason': 'dynamic_confidence_maintained',
+        'weight': alpha,
+        'archive_threshold': threshold,
+        'updated_items': updated,
+        'archived_items': archived,
+        'skipped': skipped,
+    }
 
 
 def profile_items_audit_summary(profile: dict[str, Any]) -> dict[str, Any]:
@@ -2828,6 +3166,10 @@ def save_user_profile(profile: dict[str, Any]) -> None:
     path = _profile_path(uid)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    try:
+        update_user_alias_index_for_profile(profile)
+    except Exception as exc:
+        _log('user_alias_index_update_failed', {'user_id': uid, 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]})
     _log('user_profile_global_updated', {'user_id': uid, 'operation': 'write'})
 
 
