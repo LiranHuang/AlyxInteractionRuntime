@@ -102,11 +102,13 @@ def test_item_usage_routes_supply_crate_to_farm_usage() -> None:
     with patches[0], patches[1]:
         result = item_usage.try_handle('使用道具 补给箱', ctx)
         alias_result = item_usage.try_handle('使用 补给箱', ctx)
+        compact_alias_result = item_usage.try_handle('使用补给箱', ctx)
         colon_alias_result = item_usage.try_handle('使用：补给箱', ctx)
         unrelated_result = item_usage.try_handle('使用方法是什么', ctx)
     expected = {'handled': True, 'reply': 'used 补给箱 by u1 as Tester', 'mentions': ['u1'], 'action': 'use_item_farm'}
     assert result == expected
     assert alias_result == expected
+    assert compact_alias_result == expected
     assert colon_alias_result == expected
     assert unrelated_result is None
 

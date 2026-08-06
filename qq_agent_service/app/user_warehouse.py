@@ -59,6 +59,28 @@ ITEM_CATALOG: dict[str, dict[str, str]] = {
     'niuniu:reflect': {'name': '反转卡', 'category': '牛牛决斗'},
     'niuniu:lock': {'name': '锁长卡', 'category': '牛牛决斗'},
     'niuniu:steal': {'name': '偷牛卡', 'category': '牛牛决斗'},
+    'palou:ball:normal': {'name': '帕佬球', 'category': '口袋帕佬', 'desc': '基础捕捉球，基础捕捉率40%'},
+    'palou:ball:advanced': {'name': '高级帕佬球', 'category': '口袋帕佬', 'desc': '高级捕捉球，基础捕捉率60%'},
+    'palou:ball:super': {'name': '超级帕佬球', 'category': '口袋帕佬', 'desc': '超级捕捉球，基础捕捉率80%'},
+    'palou:ball:master': {'name': '大师帕佬球', 'category': '口袋帕佬', 'desc': '基础捕捉率100%，但仍会被牛牛长度和等级抵抗'},
+    'palou:tm:40': {'name': '牛马40技能机', 'category': '口袋帕佬', 'desc': '随机学习一个40威力牛马系帕佬技能'},
+    'palou:tm:60': {'name': '牛马60技能机', 'category': '口袋帕佬', 'desc': '随机学习一个60威力牛马系帕佬技能，需要Lv20'},
+    'palou:tm:90': {'name': '牛马90技能机', 'category': '口袋帕佬', 'desc': '随机学习一个90威力牛马系帕佬技能，需要Lv30'},
+    'palou:tm:120': {'name': '牛马120技能机', 'category': '口袋帕佬', 'desc': '随机学习一个120威力牛马系帕佬技能，需要Lv40'},
+    'palou:tm:200': {'name': '牛马200技能机', 'category': '口袋帕佬', 'desc': '随机学习一个200威力牛马系帕佬技能，需要Lv50'},
+    'palou:tm:mowan:40': {'name': '魔丸40技能机', 'category': '口袋帕佬', 'desc': '随机学习一个40威力魔丸系帕佬技能'},
+    'palou:tm:mowan:60': {'name': '魔丸60技能机', 'category': '口袋帕佬', 'desc': '随机学习一个60威力魔丸系帕佬技能，需要Lv20'},
+    'palou:tm:mowan:90': {'name': '魔丸90技能机', 'category': '口袋帕佬', 'desc': '随机学习一个90威力魔丸系帕佬技能，需要Lv30'},
+    'palou:tm:mowan:120': {'name': '魔丸120技能机', 'category': '口袋帕佬', 'desc': '随机学习一个120威力魔丸系帕佬技能，需要Lv40'},
+    'palou:tm:mowan:200': {'name': '魔丸200技能机', 'category': '口袋帕佬', 'desc': '随机学习一个200威力魔丸系帕佬技能，需要Lv50'},
+    'palou:tm:maodie:40': {'name': '耄耋40技能机', 'category': '口袋帕佬', 'desc': '随机学习一个40威力耄耋系帕佬技能'},
+    'palou:tm:maodie:60': {'name': '耄耋60技能机', 'category': '口袋帕佬', 'desc': '随机学习一个60威力耄耋系帕佬技能，需要Lv20'},
+    'palou:tm:maodie:90': {'name': '耄耋90技能机', 'category': '口袋帕佬', 'desc': '随机学习一个90威力耄耋系帕佬技能，需要Lv30'},
+    'palou:tm:maodie:120': {'name': '耄耋120技能机', 'category': '口袋帕佬', 'desc': '随机学习一个120威力耄耋系帕佬技能，需要Lv40'},
+    'palou:tm:maodie:200': {'name': '耄耋200技能机', 'category': '口袋帕佬', 'desc': '随机学习一个200威力耄耋系帕佬技能，需要Lv50'},
+    'palou:item:level_elixir': {'name': '初级经验秘药', 'category': '口袋帕佬', 'desc': '使用后帕佬经验增加20exp'},
+    'palou:item:release_contract': {'name': '赎身契', 'category': '口袋帕佬', 'desc': '100%逃离主人，等级减半并回滚技能'},
+    'palou:item:defense_stance': {'name': '防御立场', 'category': '口袋帕佬', 'desc': '24小时内无法被捕捉'},
     'arsenal:title_card_7d': {'name': '定制头衔卡(7天)', 'category': '铁血军火库'},
     'arsenal:title_card_30d': {'name': '定制头衔卡(30天)', 'category': '铁血军火库'},
     'qqa:event_signup_ticket': {'name': '活动报名券', 'category': 'Alyx 道具'},
@@ -226,7 +248,7 @@ def summary(user_id: str, *, category: str | None = None) -> str:
         return '暂无道具'
     if category:
         return '、'.join(groups.get(str(category), [])) or '暂无道具'
-    order = ['牛牛决斗', FARM_CATEGORY, SPECIAL_CATEGORY, '铁血军火库', 'Alyx 道具', CAT_FEEDING_CATEGORY, '其他']
+    order = ['牛牛决斗', '口袋帕佬', FARM_CATEGORY, SPECIAL_CATEGORY, '铁血军火库', 'Alyx 道具', CAT_FEEDING_CATEGORY, '其他']
     lines = []
     for cat in order + sorted(x for x in groups if x not in order):
         if cat in groups:

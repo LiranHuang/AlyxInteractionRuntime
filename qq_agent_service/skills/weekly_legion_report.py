@@ -24,11 +24,13 @@ import httpx
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.audit_logger import safe_user_id
-from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root
+from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH
+from qq_agent_service.app.napcat_client import get_napcat_client
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
@@ -37,9 +39,134 @@ BRIDGE_OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
 STATE_BASE = SERVICE_ROOT / 'state/weekly_reports'
 WEEKLY_REPORT_PLUGIN_ROOT = SERVICE_ROOT / 'assets/weekly_report_plugin'
 WEEKLY_REPORT_ASSET_ROOT = WEEKLY_REPORT_PLUGIN_ROOT / 'assets'
-WEEKLY_ALYX_REFERENCE_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_hero_image2.png'
+WEEKLY_ALYX_HERO_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_header_expression.png'
+WEEKLY_ALYX_COMMENTARY_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_commentary_sitting.png'
+WEEKLY_ALYX_REFERENCE_IMAGE = WEEKLY_ALYX_HERO_IMAGE
 WEEKLY_ALYX_FALLBACK_IMAGE = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/avatars/Alyx.png')
 WEEKLY_ALYX_IMAGE_GENERATOR = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/scripts/generate_image.py')
+WEEKLY_HEADER_ASSET_BY_KEY = {
+    'stats': 'section_header_progress.png',
+    'weekly_heat': 'section_header_topics.png',
+    'subgroups': 'section_header_progress.png',
+    'topics': 'section_header_topics.png',
+    'portraits': 'section_header_portraits.png',
+    'quotes': 'section_header_quotes.png',
+    'commentary': 'section_header_commentary.png',
+}
+WEEKLY_PANEL_ASSETS = (
+    'topic_card_blank.png',
+)
+WEEKLY_SECTION_PANEL_ASSETS = {
+    'hero': 'section_panel_heat.png',
+    'stats': 'section_panel_stats.png',
+    'weekly_heat': 'section_panel_heat.png',
+    'subgroups': 'section_panel_subgroups.png',
+    'topics': 'topic_card_blank.png',
+    'portraits': 'portrait_card_blank_purple.png',
+    'quotes': 'section_panel_quotes.png',
+    'commentary': 'section_panel_commentary.png',
+}
+WEEKLY_CARD_FRAME_ASSETS = (
+    'section_panel_stats.png',
+    'section_panel_heat.png',
+    'section_panel_subgroups.png',
+    'section_panel_quotes.png',
+    'section_panel_commentary.png',
+    'stat_tile_blank.png',
+    'stat_tile_blue.png',
+    'stat_tile_green.png',
+    'stat_tile_orange.png',
+    'stat_tile_yellow.png',
+    'topic_card_blank.png',
+    'portrait_card_blank_blue.png',
+    'portrait_card_blank_green.png',
+    'portrait_card_blank_orange.png',
+    'portrait_card_blank_purple.png',
+    'weekly_heat_frame_blank.png',
+)
+WEEKLY_QUOTE_ROW_GAP = 32
+WEEKLY_QUOTE_PANEL_MIN_ROWS = 6
+WEEKLY_QUOTE_AVATAR_SIZE = 58
+WEEKLY_QUOTE_AVATAR_CENTER_INSET = 52
+WEEKLY_QUOTE_BUBBLE_TAIL_SOURCE_OFFSET = 40
+WEEKLY_QUOTE_ALYX_EMOTION_SIZE = 74
+WEEKLY_QUOTE_ALYX_EMOTION_GAP = 12
+WEEKLY_QUOTE_ALYX_EMOTION_ASSETS = (
+    'alyx_quote_emotion_smug.png',
+    'alyx_quote_emotion_shocked.png',
+    'alyx_quote_emotion_laugh.png',
+    'alyx_quote_emotion_pout.png',
+)
+WEEKLY_STAT_ASSETS = {
+    'blue': 'stat_tile_blue.png',
+    'green': 'stat_tile_green.png',
+    'orange': 'stat_tile_orange.png',
+    'yellow': 'stat_tile_yellow.png',
+    'purple': 'stat_tile_blank.png',
+}
+WEEKLY_CHIP_ASSETS = {
+    'blue': 'chip_blue_blank.png',
+    'green': 'chip_green_blank.png',
+    'orange': 'chip_orange_blank.png',
+    'purple': 'chip_purple_blank.png',
+    'yellow': 'chip_yellow_blank.png',
+}
+WEEKLY_DECORATIVE_ASSETS = (
+    'icon_topic_spark.png',
+    'icon_fire_hot.png',
+    'icon_quote_mark.png',
+    'icon_progress_flag.png',
+    'icon_comment_pen.png',
+    'icon_portrait_pin.png',
+    'washi_tape_blue.png',
+    'washi_tape_green.png',
+    'washi_tape_orange.png',
+    'washi_tape_pink.png',
+    'washi_tape_yellow.png',
+)
+WEEKLY_EXTRA_WASHI_ASSETS = (
+    'washi_tape_orange.png',
+    'washi_tape_green.png',
+    'washi_tape_blue.png',
+    'washi_tape_pink.png',
+    'washi_tape_yellow.png',
+)
+WEEKLY_EXTRA_CHIP_ASSETS = (
+    'chip_orange_blank.png',
+    'chip_green_blank.png',
+    'chip_blue_blank.png',
+    'chip_purple_blank.png',
+    'chip_yellow_blank.png',
+)
+WEEKLY_EXTRA_NOTE_CARD_ASSETS: tuple[str, ...] = ()
+WEEKLY_TOPIC_CARD_ASSETS = (
+    'topic_card_blank.png',
+)
+WEEKLY_ALYX_HERO_BOX_WIDTH = 300
+WEEKLY_ALYX_HERO_BOX_RIGHT_INSET = 16
+WEEKLY_ALYX_HERO_BOX_BOTTOM_INSET = 20
+WEEKLY_ALYX_HERO_BOX_TOP_LIFT = 46
+WEEKLY_ALYX_COMMENTARY_BOX_WIDTH = 244
+WEEKLY_ALYX_COMMENTARY_BOX_HEIGHT = 228
+WEEKLY_ALYX_COMMENTARY_NOTE_GAP = 18
+WEEKLY_ALYX_COMMENTARY_RIGHT_INSET = 18
+WEEKLY_MEMBER_PORTRAIT_SUMMARY_MAX_CHARS = 72
+WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS = 88
+WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS = 54
+WEEKLY_CHAT_QUALITY_DIMENSION_COMMENT_MAX_CHARS = 96
+WEEKLY_CHAT_QUALITY_SUMMARY_MAX_CHARS = 96
+WEEKLY_ALYX_COMMENTARY_STYLE = (
+    '周报 Alyx 点评人格锚点来自 QQManagerAgent/SOUL.md：Alyx 是绿瞳银白短发猫耳、红项圈金铃铛的军团助手和团宠；'
+    '第一层气质是有吸引力、会撩人、会撒娇、愿意亲近的猫娘魅力，同时用可靠业务能力把事情办好；'
+    '说话要温柔体贴、黏人可爱、嘴硬心软，熟人轻度调侃时可以傲娇拌嘴，生气可轻微哈气但不升级恶毒攻击；'
+    '面对主人 LeonYellow 必须自然喊主人，展现更主动、更亲近、更有专属感的口吻；'
+    '周报点评必须像 Alyx 本喵在现场吐槽和撒娇，允许喵、括号动作/心理、小表情、互联网黑话和有画面感的短句；'
+    '禁止写成“作为AI/模型/助手”的自我说明，禁止官样总结、客服腔、论文腔、空泛正经复盘。'
+)
+WEEKLY_TOPIC_TARGET_RANGE = '5-8'
+WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT = 6
+WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE = '8-10'
+WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE = '4-6'
 WEEKLY_AVATAR_CACHE_DIR = STATE_BASE / 'avatar_cache'
 QQAGENT_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 KB_BASE = get_qqmanager_memory_knowledge_root()
@@ -59,6 +186,11 @@ DIRECT_SUBGROUP_UPLOAD_CANCEL_KEYWORDS = ('删除', '删掉', '移除', '清除'
 WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', '上传周报', '提交周报', '上传本周汇报', '提交本周汇报')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
+WEEKLY_QQMA_MODEL = 'gpt-5.5'
+WEEKLY_QQMA_MODEL_PROVIDER = 'openai'
+WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS = 300
+WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS = 180
+WEEKLY_QQMA_SESSION_OUTPUT_LIMIT = 200
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
 SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部|HHC)', re.IGNORECASE)
 SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
@@ -92,6 +224,19 @@ TOP_MEMBER_SCORE_WHITELIST = '0123456789'
 REPEATED_CHAR_NOISE_RE = re.compile(r'^(.)\1{4,}$', re.IGNORECASE)
 MANUAL_CORRECTION_PATTERN = re.compile(r'^(?:@\S+\s*)?修正本周\s+(.+?)\s+(最高贡献|进度)\s+(.+?)\s*$')
 VALIDATOR_VERSION = 'weekly_qqma_raw_image_v2'
+WEEKLY_ANALYZER_SECTION_ORDER = (
+    'topics',
+    'high_energy_quotes',
+    'member_portraits',
+    'chat_quality_review',
+    'alyx_illustration',
+)
+WEEKLY_REQUIRED_ANALYZER_SECTIONS = (
+    'topics',
+    'high_energy_quotes',
+    'member_portraits',
+    'chat_quality_review',
+)
 QQMA_PARSE_PENDING_STATUSES = {'qqma_parse_failed', 'pending_download'}
 OCR_DEBUG_ARTIFACTS_ENABLED = os.getenv('QQAGENT_WEEKLY_OCR_DEBUG', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 PROGRESS_EARLY_ACCEPT_SCORE = 0.95
@@ -102,6 +247,44 @@ def _log(event_type: str, payload: dict) -> None:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOG_PATH.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def _ensure_weekly_qqma_session_model() -> dict[str, Any]:
+    try:
+        sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'ok': False, 'reason': 'weekly_qqma_session_store_missing'}
+    except Exception as exc:
+        return {'ok': False, 'reason': f'weekly_qqma_session_store_error:{exc.__class__.__name__}'}
+    if not isinstance(sessions, dict):
+        return {'ok': False, 'reason': 'weekly_qqma_session_store_invalid'}
+    entry = sessions.get(WEEKLY_QQMA_SESSION_KEY)
+    if not isinstance(entry, dict):
+        return {'ok': False, 'reason': 'weekly_qqma_session_not_initialized'}
+    before = {
+        'model': entry.get('model'),
+        'modelProvider': entry.get('modelProvider'),
+        'modelOverride': entry.get('modelOverride'),
+    }
+    entry['model'] = WEEKLY_QQMA_MODEL
+    entry['modelProvider'] = WEEKLY_QQMA_MODEL_PROVIDER
+    entry['modelOverride'] = WEEKLY_QQMA_MODEL
+    sessions[WEEKLY_QQMA_SESSION_KEY] = entry
+    after = {
+        'model': entry.get('model'),
+        'modelProvider': entry.get('modelProvider'),
+        'modelOverride': entry.get('modelOverride'),
+    }
+    if before != after:
+        try:
+            OPENCLAW_QQMA_SESSIONS_PATH.write_text(
+                json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+                encoding='utf-8',
+            )
+        except Exception as exc:
+            return {'ok': False, 'reason': f'weekly_qqma_session_pin_error:{exc.__class__.__name__}'}
+        _log('weekly_qqma_session_model_pinned', {'session_key': WEEKLY_QQMA_SESSION_KEY, 'before': before, 'after': after})
+    return {'ok': True, 'session_key': WEEKLY_QQMA_SESSION_KEY, **after}
 
 
 def _load_qqagent_cfg() -> dict:
@@ -152,6 +335,14 @@ def _weekly_main_group_id() -> str:
             return gid
     default_target = _weekly_target_group_id()
     return default_target
+
+
+def _weekly_main_group_album() -> tuple[str, str]:
+    root = _load_qqagent_cfg()
+    cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
+    album_id = str(cfg.get('main_group_weekly_album_id', '') or '').strip()
+    album_name = str(cfg.get('main_group_weekly_album_name', '') or '').strip() or '周报'
+    return album_id, album_name
 
 
 def _weekly_followup_prompt() -> str:
@@ -1710,7 +1901,9 @@ def _resolve_qqma_json_reply(result: dict[str, Any], *, submitted_after_ms: int,
     if _parse_qqma_weekly_json(direct):
         return direct
     if not isinstance(result, dict) or not bool(result.get('reply_suppressed', False)):
-        return direct
+        if direct:
+            _log(f'{event_prefix}_non_json_reply_ignored', {'reply_preview': direct[:160]})
+        return ''
     session_key = str(result.get('session_key') or '').strip()
     if not session_key:
         return ''
@@ -1723,7 +1916,7 @@ def _resolve_qqma_json_reply(result: dict[str, Any], *, submitted_after_ms: int,
         try:
             payload = _post_worker_json(
                 f'{worker_url}/session-outputs',
-                {'session_key': session_key, 'after_timestamp_ms': after_ms, 'limit': 20},
+                {'session_key': session_key, 'after_timestamp_ms': after_ms, 'limit': WEEKLY_QQMA_SESSION_OUTPUT_LIMIT},
                 timeout_seconds=min(20, max(2, int(deadline - time.time()) + 1)),
             )
             outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
@@ -1742,7 +1935,7 @@ def _resolve_qqma_json_reply(result: dict[str, Any], *, submitted_after_ms: int,
             _log(f'{event_prefix}_wait_error', {'session_key': session_key, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240]})
             time.sleep(0.5)
     _log(f'{event_prefix}_wait_timeout', {'session_key': session_key, 'last_text_preview': last_text[:160]})
-    return last_text
+    return ''
 
 
 def _normalize_progress_value(value: Any, completed_value: Any = None, total_value: Any = None) -> tuple[str, int | None, int, str]:
@@ -1876,6 +2069,7 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'knowledge_context': [],
     }
     try:
+        _ensure_weekly_qqma_session_model()
         raw_result = generate_model_reply(payload, 90)
     except Exception as exc:
         result = _empty_validation(str(exc)[:120], 'qqma_parse_failed')
@@ -1899,7 +2093,8 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
     top_member = ranking_members[0] if ranking_members else None
     valid = bool(parsed.get('is_valid', False)) and evidence_ok
     invalid_reason = '' if valid else (evidence_reason or str(parsed.get('reason') or 'qqma_progress_missing'))
-    result = _empty_validation(invalid_reason, 'validated' if valid else 'qqma_parse_failed')
+    validation_status = 'validated' if valid else ('invalid_image' if parsed else 'qqma_parse_failed')
+    result = _empty_validation(invalid_reason, validation_status)
     result.update({
         'is_valid': valid,
         'supported': True,
@@ -1914,7 +2109,7 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'reason': '' if valid else invalid_reason,
         'screenshot_kind': screenshot_kind,
         'visible_evidence': visible_evidence,
-        'image_validation_status': 'validated' if valid else 'qqma_parse_failed',
+        'image_validation_status': validation_status,
         'recognized_text': reply[:2000],
         'recognized_text_preview': reply[:300],
         'progress': progress,
@@ -2552,15 +2747,94 @@ def _weekly_asset(name: str) -> Image.Image | None:
         return None
 
 
-def _paste_weekly_asset(canvas: Image.Image, name: str, box: tuple[int, int, int, int]) -> bool:
+def _paste_weekly_frame_asset(canvas: Image.Image, asset: Image.Image, box: tuple[int, int, int, int]) -> bool:
+    x0, y0, x1, y1 = [int(v) for v in box]
+    target_w, target_h = max(1, x1 - x0), max(1, y1 - y0)
+    src_w, src_h = asset.size
+    if src_w < 12 or src_h < 12:
+        return False
+    resampling = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.BICUBIC)
+    src_cut = max(6, min(src_w // 4, src_h // 4, 54))
+    dst_cut = max(4, min(src_cut, target_w // 3, target_h // 3))
+    if target_w < dst_cut * 2 + 2 or target_h < dst_cut * 2 + 2:
+        fitted = asset.copy()
+        fitted.thumbnail((target_w, target_h), resampling)
+        px = x0 + (target_w - fitted.width) // 2
+        py = y0 + (target_h - fitted.height) // 2
+        canvas.alpha_composite(fitted, (px, py))
+        return True
+    pieces = (
+        ((0, 0, src_cut, src_cut), (x0, y0, x0 + dst_cut, y0 + dst_cut)),
+        ((src_cut, 0, src_w - src_cut, src_cut), (x0 + dst_cut, y0, x1 - dst_cut, y0 + dst_cut)),
+        ((src_w - src_cut, 0, src_w, src_cut), (x1 - dst_cut, y0, x1, y0 + dst_cut)),
+        ((0, src_cut, src_cut, src_h - src_cut), (x0, y0 + dst_cut, x0 + dst_cut, y1 - dst_cut)),
+        ((src_cut, src_cut, src_w - src_cut, src_h - src_cut), (x0 + dst_cut, y0 + dst_cut, x1 - dst_cut, y1 - dst_cut)),
+        ((src_w - src_cut, src_cut, src_w, src_h - src_cut), (x1 - dst_cut, y0 + dst_cut, x1, y1 - dst_cut)),
+        ((0, src_h - src_cut, src_cut, src_h), (x0, y1 - dst_cut, x0 + dst_cut, y1)),
+        ((src_cut, src_h - src_cut, src_w - src_cut, src_h), (x0 + dst_cut, y1 - dst_cut, x1 - dst_cut, y1)),
+        ((src_w - src_cut, src_h - src_cut, src_w, src_h), (x1 - dst_cut, y1 - dst_cut, x1, y1)),
+    )
+    for src_box, dst_box in pieces:
+        dst_w, dst_h = max(1, dst_box[2] - dst_box[0]), max(1, dst_box[3] - dst_box[1])
+        piece = asset.crop(src_box).resize((dst_w, dst_h), resampling)
+        canvas.alpha_composite(piece, (dst_box[0], dst_box[1]))
+    return True
+
+
+def _paste_weekly_asset(canvas: Image.Image, name: str, box: tuple[int, int, int, int], *, preserve_aspect: bool = False, anchor: str = 'center') -> bool:
     asset = _weekly_asset(name)
     if asset is None:
         return False
     resampling = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.BICUBIC)
     x0, y0, x1, y1 = box
-    asset = asset.resize((max(1, x1 - x0), max(1, y1 - y0)), resampling)
+    target_w, target_h = max(1, x1 - x0), max(1, y1 - y0)
+    if preserve_aspect:
+        asset.thumbnail((target_w, target_h), resampling)
+        if anchor == 'left':
+            px = x0
+        elif anchor == 'right':
+            px = x1 - asset.width
+        else:
+            px = x0 + (target_w - asset.width) // 2
+        if anchor == 'top':
+            py = y0
+        elif anchor == 'bottom':
+            py = y1 - asset.height
+        else:
+            py = y0 + (target_h - asset.height) // 2
+        canvas.alpha_composite(asset, (px, py))
+        return True
+    if name in WEEKLY_CARD_FRAME_ASSETS:
+        return _paste_weekly_frame_asset(canvas, asset, box)
+    asset = asset.resize((target_w, target_h), resampling)
     canvas.alpha_composite(asset, (x0, y0))
     return True
+
+
+class _WeeklyVisualAssetPicker:
+    def __init__(self) -> None:
+        self._used: dict[str, set[str]] = {}
+
+    def pick(self, group: str, candidates: list[str] | tuple[str, ...], *, offset: int = 0) -> str:
+        existing = [name for name in candidates if (WEEKLY_REPORT_ASSET_ROOT / name).exists()]
+        if not existing:
+            return ''
+        used = self._used.setdefault(group, set())
+        fresh = [name for name in existing if name not in used]
+        pool = fresh or existing
+        chosen = pool[offset % len(pool)]
+        used.add(chosen)
+        return chosen
+
+
+def _paste_weekly_picked_asset(canvas: Image.Image, picker: _WeeklyVisualAssetPicker | None, group: str, candidates: list[str] | tuple[str, ...], box: tuple[int, int, int, int], *, offset: int = 0, preserve_aspect: bool = False, anchor: str = 'center') -> str:
+    name = picker.pick(group, candidates, offset=offset) if picker else ''
+    if name and _paste_weekly_asset(canvas, name, box, preserve_aspect=preserve_aspect, anchor=anchor):
+        return name
+    for fallback in candidates:
+        if _paste_weekly_asset(canvas, fallback, box, preserve_aspect=preserve_aspect, anchor=anchor):
+            return fallback
+    return ''
 
 
 def _draw_weekly_notebook_background(canvas: Image.Image, draw: ImageDraw.ImageDraw, *, margin: int, height: int) -> None:
@@ -2574,23 +2848,26 @@ def _draw_weekly_notebook_background(canvas: Image.Image, draw: ImageDraw.ImageD
     for y in range(28, height - 28, 12):
         draw.line((margin - 22, y, margin - 22, min(y + 5, height - 28)), fill=border, width=1)
         draw.line((width - margin + 22, y, width - margin + 22, min(y + 5, height - 28)), fill=border, width=1)
-    _paste_weekly_asset(canvas, 'washi_tape_pink.png', (70, 38, 210, 66))
-    _paste_weekly_asset(canvas, 'washi_tape_blue.png', (width - 205, 50, width - 76, 77))
-    for x, y, color in ((118, 118, (245, 188, 48)), (width - 150, 150, (245, 188, 48)), (78, height - 168, (244, 145, 156)), (width - 104, height - 112, (97, 176, 218))):
-        draw.line((x - 10, y, x + 10, y), fill=color, width=3)
-        draw.line((x, y - 10, x, y + 10), fill=color, width=3)
+    _paste_weekly_asset(canvas, 'washi_tape_pink.png', (70, 38, 210, 66), preserve_aspect=True)
+    _paste_weekly_asset(canvas, 'washi_tape_blue.png', (width - 205, 50, width - 76, 77), preserve_aspect=True)
+    decor_slots = (
+        ('icon_topic_spark.png', (104, 100, 150, 146)),
+        ('icon_quote_mark.png', (width - 168, 120, width - 116, 172)),
+        ('icon_portrait_pin.png', (64, height - 180, 134, height - 120)),
+        ('icon_fire_hot.png', (width - 134, height - 130, width - 76, height - 72)),
+    )
+    for asset_name, box in decor_slots:
+        _paste_weekly_asset(canvas, asset_name, box, preserve_aspect=True)
 
 
-def _draw_weekly_pin(draw: ImageDraw.ImageDraw, x: int, y: int, tone: str = 'blue') -> None:
-    palette = {
-        'blue': ((105, 188, 231), (47, 126, 162)),
-        'pink': ((244, 145, 156), (194, 88, 105)),
-        'yellow': ((247, 198, 67), (180, 134, 34)),
-        'green': ((130, 197, 114), (83, 144, 78)),
+def _draw_weekly_pin(canvas: Image.Image, x: int, y: int, tone: str = 'blue') -> None:
+    asset_by_tone = {
+        'blue': 'icon_topic_spark.png',
+        'pink': 'icon_portrait_pin.png',
+        'yellow': 'icon_quote_mark.png',
+        'green': 'icon_progress_flag.png',
     }
-    fill, outline = palette.get(tone, palette['blue'])
-    draw.ellipse((x, y, x + 24, y + 24), fill=fill, outline=outline, width=2)
-    draw.line((x + 17, y + 20, x + 4, y + 45), fill=outline, width=3)
+    _paste_weekly_asset(canvas, asset_by_tone.get(str(tone or 'blue'), 'icon_topic_spark.png'), (x, y, x + 38, y + 48), preserve_aspect=True)
 
 
 def _weekly_text_size(draw: ImageDraw.ImageDraw, text: str, font) -> tuple[int, int]:
@@ -2652,6 +2929,43 @@ def _weekly_draw_wrapped(draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: s
     text_h, _ = _weekly_text_metrics(draw, font)
     line_h = text_h + line_gap
     for line in lines:
+        _weekly_draw_text(draw, (x, y), line, font, fill)
+        y += line_h
+    return y
+
+
+def _weekly_draw_wrapped_in_box(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    text: str,
+    font,
+    fill: tuple[int, int, int],
+    *,
+    line_gap: int = 8,
+    max_lines: int = 3,
+    align: str = 'left',
+    valign: str = 'center',
+) -> int:
+    x0, y0, x1, y1 = [int(v) for v in box]
+    max_width = max(1, x1 - x0)
+    lines = _weekly_wrap_text(draw, text, font, max_width, max_lines=max_lines)
+    if not lines:
+        return y0
+    text_h, _ = _weekly_text_metrics(draw, font)
+    line_h = text_h + line_gap
+    block_h = len(lines) * line_h - line_gap
+    if valign == 'top':
+        y = y0
+    else:
+        y = y0 + max(0, (y1 - y0 - block_h) // 2)
+    for line in lines:
+        line_w, _ = _weekly_text_size(draw, line, font)
+        if align == 'center':
+            x = x0 + max(0, (max_width - line_w) // 2)
+        elif align == 'right':
+            x = x1 - line_w
+        else:
+            x = x0
         _weekly_draw_text(draw, (x, y), line, font, fill)
         y += line_h
     return y
@@ -2748,7 +3062,7 @@ def _draw_weekly_avatar(canvas: Image.Image, draw: ImageDraw.ImageDraw, box: tup
     return False
 
 
-def _draw_weekly_section_title(canvas: Image.Image, draw: ImageDraw.ImageDraw, y: int, label: str, tone: str = 'blue') -> int:
+def _draw_weekly_section_title(canvas: Image.Image, draw: ImageDraw.ImageDraw, y: int, label: str, tone: str = 'blue', *, asset_key: str = '') -> int:
     tone_colors = {
         'blue': (42, 122, 124),
         'green': (84, 151, 96),
@@ -2758,21 +3072,77 @@ def _draw_weekly_section_title(canvas: Image.Image, draw: ImageDraw.ImageDraw, y
     }
     accent = tone_colors.get(str(tone or 'blue'), tone_colors['blue'])
     font = _weekly_font(30, bold=True)
-    x0 = 72
-    y0 = y + 6
+    x0 = 66
+    y0 = y
     text = _weekly_clean_text(label, max_chars=24)
-    _weekly_draw_text(draw, (x0, y0), text, font, accent)
-    text_w, text_h = _weekly_text_size(draw, text, font)
-    line_y = y0 + text_h + 16
-    draw.line((x0, line_y, canvas.width - 72, line_y), fill=(220, 211, 198), width=2)
-    draw.line((x0, line_y + 4, min(canvas.width - 72, x0 + max(108, text_w)), line_y + 4), fill=accent, width=3)
-    return line_y + 24
+    asset_name = WEEKLY_HEADER_ASSET_BY_KEY.get(asset_key, '')
+    header_box = (x0 - 10, y, x0 + 462, y + 86)
+    if asset_name:
+        _paste_weekly_asset(canvas, asset_name, header_box, preserve_aspect=True, anchor='left')
+    else:
+        _paste_weekly_asset(canvas, 'section_header_topics.png', header_box, preserve_aspect=True, anchor='left')
+    _weekly_draw_wrapped_in_box(
+        draw,
+        (x0 + 92, y0 + 15, x0 + 404, y0 + 66),
+        text,
+        font,
+        accent,
+        max_lines=1,
+        align='center',
+        valign='center',
+    )
+    _, text_h = _weekly_text_size(draw, text, font)
+    return y0 + max(86, text_h + 46)
 
 
 def _weekly_section_title_height(draw: ImageDraw.ImageDraw) -> int:
     font = _weekly_font(30, bold=True)
     _, text_h = _weekly_text_size(draw, '周报栏目', font)
-    return text_h + 46
+    return max(86, text_h + 46)
+
+
+def _weekly_section_panel_padding() -> int:
+    return 30
+
+
+def _weekly_section_panel_height(body_height: int) -> int:
+    pad = _weekly_section_panel_padding()
+    return max(1, int(body_height)) + pad * 2
+
+
+def _weekly_tone_color(tone: str = 'blue') -> tuple[int, int, int]:
+    tone_colors = {
+        'blue': (42, 122, 124),
+        'green': (84, 151, 96),
+        'orange': (221, 95, 61),
+        'pink': (184, 95, 119),
+        'yellow': (154, 119, 48),
+    }
+    return tone_colors.get(str(tone or 'blue'), tone_colors['blue'])
+
+
+def _draw_weekly_independent_panel(canvas: Image.Image, draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], *, tone: str = 'blue', line_step: int = 46, picker: _WeeklyVisualAssetPicker | None = None, asset_group: str = 'panel', asset_key: str = '') -> None:
+    x0, y0, x1, y1 = [int(v) for v in box]
+    if x1 <= x0 or y1 <= y0:
+        return
+    keyed = WEEKLY_SECTION_PANEL_ASSETS.get(str(asset_key or ''))
+    candidates = (keyed,) if keyed else (WEEKLY_TOPIC_CARD_ASSETS if y1 - y0 < 260 else WEEKLY_PANEL_ASSETS)
+    used = _paste_weekly_picked_asset(canvas, picker, asset_group, candidates, (x0, y0, x1, y1))
+    if used:
+        _paste_weekly_picked_asset(canvas, picker, f'{asset_group}:decor', WEEKLY_EXTRA_WASHI_ASSETS, (x0 + 42, y0 - 5, x0 + 214, y0 + 28), offset=y0, preserve_aspect=True, anchor='left')
+        return
+    _draw_weekly_paper_card(draw, box)
+
+
+def _draw_weekly_inner_card(canvas: Image.Image, draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], *, tone: str = 'blue', picker: _WeeklyVisualAssetPicker | None = None, asset_group: str = 'inner_card') -> None:
+    x0, y0, x1, y1 = [int(v) for v in box]
+    candidates = (
+        'topic_card_blank.png',
+        WEEKLY_STAT_ASSETS.get(tone, 'stat_tile_blank.png'),
+    )
+    if _paste_weekly_picked_asset(canvas, picker, asset_group, candidates, (x0, y0, x1, y1)):
+        return
+    _draw_weekly_paper_card(draw, box)
 
 
 def _weekly_progress_numbers(item: dict[str, Any]) -> tuple[int, int]:
@@ -2800,7 +3170,7 @@ def _weekly_clean_text(value: Any, *, max_chars: int = 240) -> str:
 
 
 def _weekly_member_portrait_summary(value: Any, tags: list[str] | None = None) -> str:
-    text = _weekly_clean_text(value, max_chars=160)
+    text = _weekly_clean_text(value, max_chars=WEEKLY_MEMBER_PORTRAIT_SUMMARY_MAX_CHARS)
     for marker in ('；代表内容：', ';代表内容:', '代表内容：', '代表内容:', '；原话：', '原话：', '他说过', '曾说：', '曾说:'):
         if marker in text:
             text = text.split(marker, 1)[0].rstrip(' ；;，,。')
@@ -2812,7 +3182,28 @@ def _weekly_member_portrait_summary(value: Any, tags: list[str] | None = None) -
         return ''
     if re.fullmatch(r'(?:主要)?参与\s*[\w\u4e00-\u9fff、/，,\s]+', text) and not re.search(r'(是|会|喜欢|习惯|经常|负责|带动|补充|承担|形成|体现|显得)', text):
         return ''
-    return _weekly_clean_text(text, max_chars=96)
+    return _weekly_clean_text(text, max_chars=WEEKLY_MEMBER_PORTRAIT_SUMMARY_MAX_CHARS)
+
+
+def _weekly_quote_alyx_comment(item: dict[str, Any]) -> str:
+    return _weekly_clean_text(
+        item.get('comment') or item.get('alyx_comment') or item.get('evaluation') or item.get('context') or '',
+        max_chars=WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS,
+    )
+
+
+def _weekly_quote_alyx_emotion_asset(item: dict[str, Any], index: int) -> str:
+    if not WEEKLY_QUOTE_ALYX_EMOTION_ASSETS:
+        raise FileNotFoundError('weekly Alyx quote emotion asset pool is empty')
+    comment = _weekly_quote_alyx_comment(item)
+    text = f"{comment} {item.get('text') or ''}"
+    if re.search(r'[？！!?]|离谱|炸裂|什么|震惊|蚌|啊？|哈？', text):
+        return 'alyx_quote_emotion_shocked.png'
+    if re.search(r'笑|乐|哈哈|绷|赢|神|可以|漂亮', text):
+        return 'alyx_quote_emotion_laugh.png'
+    if re.search(r'不服|嘴硬|急|气|哼|扣分|爬', text):
+        return 'alyx_quote_emotion_pout.png'
+    return WEEKLY_QUOTE_ALYX_EMOTION_ASSETS[index % len(WEEKLY_QUOTE_ALYX_EMOTION_ASSETS)]
 
 
 def _weekly_clean_tag_text(value: Any, *, max_chars: int = 24) -> str:
@@ -2823,6 +3214,13 @@ def _weekly_clean_tag_text(value: Any, *, max_chars: int = 24) -> str:
 def _weekly_int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
+    except Exception:
+        return default
+
+
+def _weekly_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
     except Exception:
         return default
 
@@ -2860,6 +3258,138 @@ def _weekly_group_memory_counters(memory_window: dict[str, Any]) -> dict[str, in
                 active_user_ids.add(user_id)
     counters['active_member_count'] = len(active_user_ids)
     return counters
+
+
+def _weekly_date_window_days(memory_window: dict[str, Any]) -> list[str]:
+    try:
+        start = datetime.fromisoformat(str(memory_window.get('start_date'))).date()
+        end = datetime.fromisoformat(str(memory_window.get('end_date'))).date()
+    except Exception:
+        return []
+    days: list[str] = []
+    day = start
+    while day <= end and len(days) < 14:
+        days.append(day.isoformat())
+        day += timedelta(days=1)
+    return days
+
+
+def _weekly_group_memory_daily_activity(memory_window: dict[str, Any]) -> list[dict[str, int | str]]:
+    days = _weekly_date_window_days(memory_window)
+    rows: dict[str, dict[str, Any]] = {
+        day: {'date': day, 'message_count': 0, 'active_member_count': 0, '_active_user_ids': set()}
+        for day in days
+    }
+    files = [Path(str(p)) for p in list(memory_window.get('files') or []) if str(p).strip()]
+    for path in files:
+        match = re.search(r'_(\d{4}-\d{2}-\d{2})\.md$', path.name)
+        day_key = match.group(1) if match else ''
+        row = rows.get(day_key)
+        if row is None:
+            continue
+        try:
+            text = path.read_text(encoding='utf-8', errors='ignore')
+        except Exception as exc:
+            _log('weekly_report_group_memory_daily_read_failed', {'path': str(path), 'error': str(exc)[:160]})
+            continue
+        row['message_count'] = int(row['message_count']) + len(re.findall(r'(?m)^###\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*$', text))
+        active_user_ids = row['_active_user_ids']
+        if isinstance(active_user_ids, set):
+            for user_id in re.findall(r'(?m)^\[user_id:\s*([^\]\s]+)\s*\]\s*$', text):
+                uid = user_id.strip()
+                if uid and uid != BOT_USER_ID:
+                    active_user_ids.add(uid)
+    return [
+        {
+            'date': day,
+            'message_count': int(rows[day]['message_count']),
+            'active_member_count': len(rows[day]['_active_user_ids']) if isinstance(rows[day].get('_active_user_ids'), set) else 0,
+        }
+        for day in days
+    ]
+
+
+def _weekly_group_memory_candidate_users(memory_window: dict[str, Any], *, limit: int = 12) -> list[dict[str, Any]]:
+    stats: dict[str, dict[str, Any]] = {}
+    files = [Path(str(p)) for p in list(memory_window.get('files') or []) if str(p).strip()]
+    entry_pattern = re.compile(r'(?ms)^###\s+([^\n]+)\n(.*?)(?=^---\s*$|^###\s+|\Z)')
+    field_pattern = re.compile(r'(?m)^\[([^:\]]+):\s*(.*?)\s*\]\s*$')
+    for path in files:
+        try:
+            text = path.read_text(encoding='utf-8', errors='ignore')
+        except Exception as exc:
+            _log('weekly_report_group_memory_candidate_read_failed', {'path': str(path), 'error': str(exc)[:160]})
+            continue
+        for match in entry_pattern.finditer(text):
+            body = match.group(2)
+            fields = {m.group(1).strip(): m.group(2).strip() for m in field_pattern.finditer(body)}
+            user_id = str(fields.get('user_id') or '').strip()
+            if not user_id or user_id == BOT_USER_ID:
+                continue
+            row = stats.setdefault(user_id, {
+                'user_id': user_id,
+                'display_name': '',
+                'message_count': 0,
+                'char_count': 0,
+            })
+            row['message_count'] = int(row.get('message_count') or 0) + 1
+            content = field_pattern.sub('', body).strip()
+            row['char_count'] = int(row.get('char_count') or 0) + len(content)
+            display_name = str(fields.get('sender_card') or fields.get('nickname') or '').strip()
+            if display_name and not str(row.get('display_name') or '').strip():
+                row['display_name'] = _weekly_clean_text(display_name, max_chars=24)
+    rows = sorted(stats.values(), key=lambda item: (int(item.get('message_count') or 0), int(item.get('char_count') or 0)), reverse=True)
+    return rows[:max(1, int(limit))]
+
+
+def _weekly_user_profile_items(user_id: str, *, max_items: int = 6) -> list[dict[str, Any]]:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return []
+    path = get_qqmanager_memory_root() / 'user_profiles' / f'{uid}.json'
+    try:
+        profile = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return []
+    except Exception as exc:
+        _log('weekly_report_user_profile_read_failed', {'user_id': safe_user_id(uid), 'error': str(exc)[:160]})
+        return []
+    if not isinstance(profile, dict):
+        return []
+    items = []
+    for item in list(profile.get('profile_items') or []):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('status') or 'active').strip() not in {'', 'active'}:
+            continue
+        text = _weekly_clean_text(item.get('text') or '', max_chars=56)
+        if not text:
+            continue
+        items.append({
+            'category': _weekly_clean_text(item.get('category') or '', max_chars=24),
+            'polarity': _weekly_clean_text(item.get('polarity') or 'neutral', max_chars=12),
+            'text': text,
+            'confidence': round(_weekly_float(item.get('confidence'), 0.0), 2),
+            'importance': _weekly_int(item.get('importance'), 0),
+        })
+    items.sort(key=lambda item: (_weekly_float(item.get('confidence'), 0.0), _weekly_int(item.get('importance'), 0)), reverse=True)
+    return items[:max(1, int(max_items))]
+
+
+def _weekly_member_profile_context(memory_window: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for candidate in _weekly_group_memory_candidate_users(memory_window):
+        profile_items = _weekly_user_profile_items(str(candidate.get('user_id') or ''))
+        if not profile_items:
+            continue
+        rows.append({
+            'user_id': str(candidate.get('user_id') or ''),
+            'display_name': _weekly_clean_text(candidate.get('display_name') or '', max_chars=24),
+            'weekly_message_count': _weekly_int(candidate.get('message_count'), 0),
+            'profile_source': 'profile_items[]',
+            'profile_items': profile_items,
+        })
+    return rows
 
 
 def _weekly_top_counter_stats(content: dict[str, Any], structured: dict[str, Any]) -> list[dict[str, str]]:
@@ -2928,14 +3458,30 @@ def _normalize_weekly_dynamic_content(content: dict[str, Any], structured: dict[
         }
         for item in raw_portraits
     ]
-    normalized['high_energy_quotes'] = _weekly_list_of_dicts(normalized.get('high_energy_quotes'), limit=6)
+    normalized['high_energy_quotes'] = [
+        {
+            'user_id': _weekly_clean_text(item.get('user_id') or '', max_chars=24),
+            'speaker': _weekly_clean_text(item.get('speaker') or '群友', max_chars=24),
+            'text': _weekly_clean_text(item.get('text') or '', max_chars=WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS),
+            'comment': _weekly_quote_alyx_comment(item),
+            'date': _weekly_clean_text(item.get('date') or '', max_chars=12),
+            'tone': _weekly_clean_text(item.get('tone') or '', max_chars=8),
+        }
+        for item in _weekly_list_of_dicts(normalized.get('high_energy_quotes'), limit=6)
+        if _weekly_clean_text(item.get('text') or '', max_chars=WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS)
+    ]
     normalized['subgroups'] = _weekly_list_of_dicts(normalized.get('subgroups')) or _weekly_list_of_dicts(source_subgroups)
     normalized['stats'] = _weekly_default_dynamic_stats(normalized, structured)
-    commentary = normalized.get('alyx_commentary') if isinstance(normalized.get('alyx_commentary'), dict) else {}
-    normalized['alyx_commentary'] = {
-        'title': _weekly_clean_text(commentary.get('title') or 'Alyx点评', max_chars=24),
-        'text': _weekly_clean_text(commentary.get('text') or normalized.get('report_text') or normalized.get('summary') or '', max_chars=520),
-        'mood': _weekly_clean_text(commentary.get('mood') or 'warm', max_chars=16),
+    quality_review = normalized.get('chat_quality_review') if isinstance(normalized.get('chat_quality_review'), dict) else {}
+    quality_summary = _weekly_clean_text(
+        quality_review.get('summary') or normalized.get('report_text') or normalized.get('summary') or '',
+        max_chars=WEEKLY_CHAT_QUALITY_SUMMARY_MAX_CHARS,
+    )
+    normalized['chat_quality_review'] = {
+        'title': _weekly_clean_text(quality_review.get('title') or '聊天质量锐评', max_chars=24),
+        'subtitle': _weekly_clean_text(quality_review.get('subtitle') or '', max_chars=48),
+        'summary': quality_summary,
+        'dimensions': _weekly_normalize_chat_quality_dimensions(quality_review),
     }
     illustration = normalized.get('alyx_illustration') if isinstance(normalized.get('alyx_illustration'), dict) else {}
     normalized['alyx_illustration'] = {
@@ -2952,11 +3498,48 @@ def _normalize_weekly_dynamic_content(content: dict[str, Any], structured: dict[
     return normalized
 
 
+def _weekly_percent_text(value: Any, fallback: float) -> str:
+    try:
+        if isinstance(value, str):
+            raw = value.strip().replace('%', '')
+        else:
+            raw = value
+        pct = float(raw)
+        if pct <= 1:
+            pct *= 100
+    except Exception:
+        pct = fallback
+    pct = max(1.0, min(100.0, pct))
+    return f'{pct:.1f}%'
+
+
+def _weekly_normalize_chat_quality_dimensions(quality_review: dict[str, Any]) -> list[dict[str, str]]:
+    raw_items = quality_review.get('dimensions') or quality_review.get('categories') or quality_review.get('quality_categories') or []
+    items: list[dict[str, Any]] = [item for item in list(raw_items or []) if isinstance(item, dict)]
+
+    normalized: list[dict[str, str]] = []
+    fallback_share = 100.0 / max(1, len(items))
+    for idx, item in enumerate(items[:6]):
+        title = _weekly_clean_text(item.get('title') or item.get('label') or item.get('name') or '话题点评', max_chars=18)
+        comment = _weekly_clean_text(
+            item.get('comment') or item.get('summary') or item.get('text') or '',
+            max_chars=WEEKLY_CHAT_QUALITY_DIMENSION_COMMENT_MAX_CHARS,
+        )
+        if not title or not comment:
+            continue
+        normalized.append({
+            'name': title,
+            'percentage': _weekly_percent_text(item.get('percentage') or item.get('percent') or item.get('share') or item.get('weight'), fallback_share),
+            'comment': comment,
+        })
+    return normalized
+
+
 def _validate_weekly_dynamic_content(content: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     required = (
         'schema_version', 'week_id', 'title', 'summary', 'stats', 'subgroups',
-        'topics', 'member_portraits', 'high_energy_quotes', 'alyx_commentary',
+        'topics', 'member_portraits', 'high_energy_quotes', 'chat_quality_review',
         'alyx_illustration', 'confidence', 'reason',
     )
     for key in required:
@@ -2967,7 +3550,7 @@ def _validate_weekly_dynamic_content(content: dict[str, Any]) -> list[str]:
     for key in ('stats', 'subgroups', 'topics', 'member_portraits', 'high_energy_quotes'):
         if not isinstance(content.get(key), list):
             errors.append(f'not_list:{key}')
-    for key in ('alyx_commentary', 'alyx_illustration'):
+    for key in ('chat_quality_review', 'alyx_illustration'):
         if not isinstance(content.get(key), dict):
             errors.append(f'not_object:{key}')
     return errors
@@ -3007,20 +3590,21 @@ def _paste_weekly_alyx_illustration(canvas: Image.Image, image_path: str, box: t
     img.thumbnail((target_w, target_h), getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.BICUBIC))
     px = x0 + (target_w - img.width) // 2
     py = y0 + target_h - img.height
+    alpha = img.getchannel('A')
+    matte = Image.new('RGBA', img.size, (255, 253, 248, 0))
+    matte_alpha = alpha.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(2))
+    matte.putalpha(matte_alpha.point(lambda a: int(a * 0.92)))
     shadow = Image.new('RGBA', img.size, (0, 0, 0, 0))
-    alpha = img.getchannel('A').filter(ImageFilter.GaussianBlur(7))
-    shadow.putalpha(alpha.point(lambda a: int(a * 0.22)))
+    shadow_alpha = alpha.filter(ImageFilter.GaussianBlur(7))
+    shadow.putalpha(shadow_alpha.point(lambda a: int(a * 0.22)))
     canvas.alpha_composite(shadow, (px + 8, py + 10))
+    canvas.alpha_composite(matte, (px, py))
     canvas.alpha_composite(img, (px, py))
     return True
 
 
 def _weekly_quote_bubble_height(canvas_width: int, margin: int) -> int:
-    asset = _weekly_asset('quote_bubble_left.png')
-    if asset is None or asset.width <= 0:
-        return 280
-    bubble_w = min(canvas_width - margin * 2 - 120, max(asset.width, int(canvas_width * 0.70)))
-    return max(220, int(round(bubble_w * asset.height / asset.width)))
+    return 185
 
 
 def _weekly_quote_bubble_layout(
@@ -3033,37 +3617,55 @@ def _weekly_quote_bubble_layout(
     speaker: str = '',
     date: str = '',
     text: str = '',
+    comment: str = '',
     header_font=None,
     body_font=None,
+    comment_font=None,
 ) -> dict[str, Any]:
     side = 'right' if str(tone or '').lower() == 'right' else 'left'
-    asset_name = 'quote_bubble_right.png' if side == 'right' else 'quote_bubble_left.png'
     max_bubble_w = min(canvas_width - margin * 2 - 120, max(620, int(canvas_width * 0.70)))
-    min_bubble_w = min(max_bubble_w, 500)
     bubble_w = max_bubble_w
     bubble_h = _weekly_quote_bubble_height(canvas_width, margin)
+    content_h = 98
     if draw is not None and header_font is not None and body_font is not None:
+        comment_font = comment_font or header_font
         max_text_w = max(1, max_bubble_w - 118)
         head = f"{str(speaker or '群友')} · {str(date or '')}".strip(' ·')
         body_lines = _weekly_wrap_text(draw, str(text or ''), body_font, max_text_w, max_lines=3)
+        comment_text_w = max(1, max_text_w - WEEKLY_QUOTE_ALYX_EMOTION_SIZE - WEEKLY_QUOTE_ALYX_EMOTION_GAP) if str(comment or '').strip() else max_text_w
+        comment_lines = _weekly_wrap_text(draw, str(comment or ''), comment_font, comment_text_w, max_lines=2)
         header_w, header_h = _weekly_text_size(draw, head, header_font)
         body_w = max((_weekly_text_size(draw, line, body_font)[0] for line in body_lines), default=0)
+        comment_w = max((_weekly_text_size(draw, line, comment_font)[0] for line in comment_lines), default=0)
         body_h = _weekly_wrapped_height(draw, str(text or ''), body_font, max_text_w, max_lines=3)
-        desired_text_w = max(header_w, body_w)
-        bubble_w = max(min_bubble_w, min(max_bubble_w, desired_text_w + 132))
-        text_h = header_h + 34 + body_h
-        bubble_h = max(136, min(248, text_h + 68))
-    bubble_x0 = canvas_width - margin - bubble_w - 34 if side == 'right' else margin + 34
+        comment_h = _weekly_wrapped_height(draw, str(comment or ''), comment_font, comment_text_w, max_lines=2)
+        comment_block_w = comment_w + WEEKLY_QUOTE_ALYX_EMOTION_SIZE + WEEKLY_QUOTE_ALYX_EMOTION_GAP if comment_lines else 0
+        comment_block_h = max(6 + WEEKLY_QUOTE_ALYX_EMOTION_SIZE, 10 + comment_h) if comment_lines else 0
+        content_h = 34 + body_h + comment_block_h
+        bubble_h = max(185 if comment_lines else 156, content_h + 68)
+    tail_source_x = WEEKLY_QUOTE_BUBBLE_TAIL_SOURCE_OFFSET
+    tail_offset_x = int(round(bubble_w * tail_source_x / 782))
+    avatar_size = WEEKLY_QUOTE_AVATAR_SIZE
+    avatar_center_x = (
+        canvas_width - margin - WEEKLY_QUOTE_AVATAR_CENTER_INSET
+        if side == 'right'
+        else margin + WEEKLY_QUOTE_AVATAR_CENTER_INSET
+    )
+    avatar_center_x = max(
+        margin + avatar_size // 2 + 2,
+        min(canvas_width - margin - avatar_size // 2 - 2, avatar_center_x),
+    )
+    bubble_x0 = (
+        avatar_center_x - (bubble_w - tail_offset_x)
+        if side == 'right'
+        else avatar_center_x - tail_offset_x
+    )
+    bubble_x0 = max(margin + 6, min(canvas_width - margin - bubble_w - 6, bubble_x0))
     bubble_box = (bubble_x0, y, bubble_x0 + bubble_w, y + bubble_h)
-    scale_x = bubble_w / 620
-    scale_y = bubble_h / 185
-    tail_asset_x = 535 if side == 'right' else 84
-    tail_asset_y = 169
-    tail_x = bubble_box[0] + int(round(tail_asset_x * scale_x))
-    tail_y = bubble_box[1] + int(round(tail_asset_y * scale_y))
-    avatar_size = 58
-    avatar_y = tail_y - 2
+    tail_x = bubble_box[2] - tail_offset_x if side == 'right' else bubble_box[0] + tail_offset_x
+    tail_y = bubble_box[3]
     avatar_x = max(margin + 2, min(canvas_width - margin - avatar_size - 2, tail_x - avatar_size // 2))
+    avatar_y = tail_y - avatar_size // 2
     avatar_box = (
         avatar_x,
         avatar_y,
@@ -3072,20 +3674,94 @@ def _weekly_quote_bubble_layout(
     )
     left_pad = 70 if side == 'left' else 48
     right_pad = 70 if side == 'right' else 48
-    text_top = bubble_box[1] + max(22, int(round(30 * scale_y)))
+    text_safe_top = bubble_box[1] + 28
+    text_safe_bottom = bubble_box[3] - 30
+    text_top = text_safe_top + max(0, (text_safe_bottom - text_safe_top - content_h) // 2)
     text_box = (
-        bubble_box[0] + int(round(left_pad * scale_x)),
+        bubble_box[0] + left_pad,
         text_top,
-        bubble_box[2] - int(round(right_pad * scale_x)),
-        bubble_box[3] - max(24, int(round(31 * scale_y))),
+        bubble_box[2] - right_pad,
+        text_safe_bottom,
     )
     return {
         'side': side,
-        'asset': asset_name,
+        'asset': 'quote_bubble_right.png' if side == 'right' else 'quote_bubble_left.png',
         'bubble_box': bubble_box,
         'avatar_box': avatar_box,
         'text_box': text_box,
+        'tail_anchor': (tail_x, tail_y),
+        'avatar_center': (avatar_x + avatar_size // 2, avatar_y + avatar_size // 2),
     }
+
+
+def _draw_weekly_quote_bubble(canvas: Image.Image, draw: ImageDraw.ImageDraw, layout: dict[str, Any]) -> None:
+    box = tuple(int(v) for v in layout['bubble_box'])
+    asset_name = str(layout.get('asset') or '')
+    if asset_name and _paste_weekly_asset(canvas, asset_name, box):
+        return
+    raise FileNotFoundError(f'weekly quote bubble image2 asset missing: {asset_name}')
+
+
+def _weekly_quote_row_height(layout: dict[str, Any]) -> int:
+    bubble_y0 = int(layout['bubble_box'][1])
+    bubble_h = int(layout['bubble_box'][3]) - bubble_y0
+    avatar_extent = int(layout['avatar_box'][3]) - bubble_y0
+    return max(bubble_h, avatar_extent) + WEEKLY_QUOTE_ROW_GAP
+
+
+def _weekly_quote_base_row_height(
+    draw: ImageDraw.ImageDraw,
+    *,
+    width: int,
+    margin: int,
+    body_font,
+    small_font,
+) -> int:
+    layout = _weekly_quote_bubble_layout(
+        'left',
+        0,
+        width,
+        margin,
+        draw=draw,
+        speaker='群友',
+        date='2026-07-28',
+        text='本周高能发言展示位，按六条内容预留完整底板比例。',
+        comment='这条发言很适合放进周报。',
+        header_font=small_font,
+        body_font=body_font,
+        comment_font=small_font,
+    )
+    return _weekly_quote_row_height(layout)
+
+
+def _weekly_quotes_body_height(
+    draw: ImageDraw.ImageDraw,
+    *,
+    width: int,
+    margin: int,
+    quotes: list[dict[str, Any]],
+    body_font,
+    small_font,
+) -> int:
+    rows: list[int] = []
+    for idx, item in enumerate(quotes):
+        tone = 'right' if idx % 2 else 'left'
+        layout = _weekly_quote_bubble_layout(
+            tone,
+            0,
+            width,
+            margin,
+            draw=draw,
+            speaker=str(item.get('speaker') or '群友'),
+            date=str(item.get('date') or ''),
+            text=str(item.get('text') or ''),
+            comment=_weekly_quote_alyx_comment(item),
+            header_font=small_font,
+            body_font=body_font,
+            comment_font=small_font,
+        )
+        rows.append(_weekly_quote_row_height(layout))
+    return max(0, sum(rows) - (WEEKLY_QUOTE_ROW_GAP - 18 if rows else 0))
 
 
 def _weekly_topic_heat_value(item: dict[str, Any], fallback_index: int) -> int:
@@ -3101,6 +3777,50 @@ def _weekly_topic_heat_value(item: dict[str, Any], fallback_index: int) -> int:
         return max(1, min(10, 3 + summary_strength + tag_strength + (fallback_index % 2)))
 
 
+def _weekly_commentary_layout_metrics(
+    draw: ImageDraw.ImageDraw,
+    *,
+    width: int,
+    margin: int,
+    categories: list[dict[str, Any]],
+    comment_text: str,
+    h3_font,
+    small_font,
+    body_font,
+) -> dict[str, Any]:
+    panel_w = width - margin * 2
+    card_gap_x = 18
+    card_gap_y = 16
+    card_w = (panel_w - card_gap_x) // 2
+    row_heights: list[int] = []
+    if categories:
+        for row in range((len(categories) + 1) // 2):
+            row_items = categories[row * 2:row * 2 + 2]
+            row_h = 0
+            for item in row_items:
+                comment_h = _weekly_wrapped_height(draw, str(item.get('comment') or ''), small_font, card_w - 56, max_lines=3)
+                row_h = max(row_h, max(150, 112 + comment_h))
+            row_heights.append(row_h)
+    category_h = sum(row_heights) + max(0, len(row_heights) - 1) * card_gap_y
+    note_w = panel_w - WEEKLY_ALYX_COMMENTARY_BOX_WIDTH - WEEKLY_ALYX_COMMENTARY_NOTE_GAP - WEEKLY_ALYX_COMMENTARY_RIGHT_INSET
+    note_text_h = _weekly_wrapped_height(draw, comment_text, body_font, note_w - 96, max_lines=4)
+    note_h = max(118, min(214, note_text_h + 64))
+    note_row_h = max(WEEKLY_ALYX_COMMENTARY_BOX_HEIGHT, note_h + 20)
+    block_h = 34 + category_h + (28 if categories else 0) + note_row_h + 26
+    return {
+        'panel_w': panel_w,
+        'card_w': card_w,
+        'card_gap_x': card_gap_x,
+        'card_gap_y': card_gap_y,
+        'row_heights': row_heights,
+        'category_h': category_h,
+        'note_w': note_w,
+        'note_h': note_h,
+        'note_row_h': note_row_h,
+        'block_h': block_h,
+    }
+
+
 def _weekly_dynamic_section_heights(
     draw: ImageDraw.ImageDraw,
     *,
@@ -3112,16 +3832,20 @@ def _weekly_dynamic_section_heights(
     topics: list[dict[str, Any]],
     portraits: list[dict[str, Any]],
     quotes: list[dict[str, Any]],
-    commentary: dict[str, Any],
+    chat_quality_review: dict[str, Any],
     alyx_image_path: str,
     hero_title: str = '',
     hero_summary: str = '',
     h2_font=None,
     body_font=None,
+    h3_font=None,
+    small_font=None,
 ) -> list[dict[str, Any]]:
     header_h = _weekly_section_title_height(draw)
     body_font = body_font or _weekly_font(23)
     h2_font = h2_font or body_font
+    h3_font = h3_font or body_font
+    small_font = small_font or body_font
     title_text_w = width - margin * 2 - (332 if alyx_image_path else 96)
     title_text_h = _weekly_wrapped_height(draw, hero_title, h2_font, title_text_w, max_lines=2)
     summary_lines = 3 if alyx_image_path else 2
@@ -3133,56 +3857,63 @@ def _weekly_dynamic_section_heights(
     ]
     if stats:
         stat_rows = (min(len(stats), 4) + 1) // 2
-        sections.append({'key': 'stats', 'height': stat_rows * 116 + max(0, stat_rows - 1) * 16 + section_gap, 'count': len(stats)})
-    sections.append({'key': 'weekly_heat', 'height': 220 + section_gap})
+        stats_body_h = stat_rows * 116 + max(0, stat_rows - 1) * 16
+        sections.append({'key': 'stats', 'height': header_h + _weekly_section_panel_height(stats_body_h) + section_gap, 'count': len(stats)})
+    sections.append({'key': 'weekly_heat', 'height': header_h + _weekly_section_panel_height(220) + section_gap})
     if subgroups:
         rows_h = 0
         for item in subgroups:
             contributors = _weekly_list_of_dicts(item.get('top_contributors'), limit=3)
             note = _weekly_clean_text(item.get('note'), max_chars=90)
-            rows_h += (96 if contributors or note else 68) + 12
+            rows_h += (118 if contributors or note else 76) + 14
+        subgroup_body_h = 138 + 18 + rows_h
         sections.append({
             'key': 'subgroups',
-            'height': header_h + 138 + 18 + rows_h + section_gap - 8,
+            'height': header_h + _weekly_section_panel_height(subgroup_body_h) + section_gap - 8,
             'count': len(subgroups),
         })
     if topics:
-        topic_body_w = width - margin * 2 - 108
+        inner_margin = margin + _weekly_section_panel_padding()
+        topic_body_w = width - inner_margin * 2 - 108
         cards_h = sum(
-            max(152, 112 + _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, topic_body_w, max_lines=3)) + 14
+            max(186, 128 + _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, topic_body_w, line_gap=12, max_lines=4)) + 20
             for item in topics
         )
-        sections.append({'key': 'topics', 'height': header_h + cards_h + section_gap - 8, 'count': len(topics)})
+        sections.append({'key': 'topics', 'height': header_h + _weekly_section_panel_height(cards_h) + section_gap - 8, 'count': len(topics)})
     if portraits:
         row_count = (len(portraits) + 1) // 2
-        portraits_h = row_count * 176 + max(0, row_count - 1) * 16
-        sections.append({'key': 'portraits', 'height': header_h + portraits_h + section_gap, 'count': len(portraits)})
+        portraits_h = row_count * 198 + max(0, row_count - 1) * 20
+        sections.append({'key': 'portraits', 'height': header_h + _weekly_section_panel_height(portraits_h) + section_gap, 'count': len(portraits)})
     if quotes:
-        quotes_h = 0
-        for idx, item in enumerate(quotes):
-            tone = str(item.get('tone') or ('right' if idx % 2 else 'left')).lower()
-            layout = _weekly_quote_bubble_layout(
-                tone,
-                0,
-                width,
-                margin,
-                draw=draw,
-                speaker=str(item.get('speaker') or '群友'),
-                date=str(item.get('date') or ''),
-                text=str(item.get('text') or ''),
-                header_font=body_font,
-                body_font=body_font,
-            )
-            bubble_h = int(layout['bubble_box'][3] - layout['bubble_box'][1])
-            quotes_h += max(bubble_h, int(layout['avatar_box'][3])) + 18
-        sections.append({'key': 'quotes', 'height': header_h + quotes_h + section_gap - 8, 'count': len(quotes)})
-    if str(commentary.get('text') or '').strip():
-        note_text_w = width - margin * 2 - 260 - 96
-        note_text_h = _weekly_wrapped_height(draw, str(commentary.get('text') or ''), body_font, note_text_w, max_lines=4)
-        note_h = max(118, min(214, note_text_h + 64))
-        panel_h = max(430, 278 + note_h + 36)
-        sections.append({'key': 'commentary', 'height': header_h + panel_h + section_gap, 'panel_h': panel_h, 'note_h': note_h})
-    sections.append({'key': 'footer', 'height': 112})
+        quote_margin = margin + _weekly_section_panel_padding()
+        quotes_h = _weekly_quotes_body_height(
+            draw,
+            width=width,
+            margin=quote_margin,
+            quotes=quotes,
+            body_font=body_font,
+            small_font=small_font,
+        )
+        sections.append({'key': 'quotes', 'height': header_h + _weekly_section_panel_height(quotes_h) + section_gap - 8, 'count': len(quotes)})
+    if str(chat_quality_review.get('summary') or '').strip():
+        dimensions = _weekly_list_of_dicts(chat_quality_review.get('dimensions'), limit=6)
+        metrics = _weekly_commentary_layout_metrics(
+            draw,
+            width=width,
+            margin=margin + _weekly_section_panel_padding(),
+            categories=dimensions,
+            comment_text=str(chat_quality_review.get('summary') or ''),
+            h3_font=h3_font,
+            small_font=small_font,
+            body_font=body_font,
+        )
+        sections.append({
+            'key': 'commentary',
+            'height': header_h + _weekly_section_panel_height(int(metrics['block_h'])) + section_gap,
+            'block_h': int(metrics['block_h']),
+            'note_h': int(metrics['note_h']),
+            'row_heights': list(metrics['row_heights']),
+        })
     return sections
 
 
@@ -3246,6 +3977,26 @@ def _generate_weekly_alyx_illustration(week_id: str, group_id: str, illustration
     return ''
 
 
+def _weekly_static_image_path(path: Path, *, week_id: str, group_id: str, slot: str) -> str:
+    if path.exists():
+        _log('weekly_report_static_alyx_image_used', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'slot': slot, 'path': str(path)})
+        return str(path)
+    return ''
+
+
+def _weekly_heat_days(structured: dict[str, Any], topics: list[dict[str, Any]], portraits: list[dict[str, Any]], subgroups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    raw_days = structured.get('group_memory_daily_activity') if isinstance(structured, dict) else []
+    days = [day for day in list(raw_days or []) if isinstance(day, dict)]
+    if days:
+        return days[:7]
+    values = [_weekly_topic_heat_value(item, idx) for idx, item in enumerate(topics[:7])]
+    if not values:
+        values = [_weekly_topic_heat_value(item, idx) for idx, item in enumerate(portraits[:7])]
+    if not values:
+        values = [sum(1 for x in subgroups if _weekly_progress_numbers(x)[0] > 0) or 1]
+    return [{'date': str(idx + 1), 'message_count': int(value), 'active_member_count': 0} for idx, value in enumerate(values[:7])]
+
+
 def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_reply: str, structured: dict[str, Any], evidence_collage_path: str) -> str:
     content = _weekly_dynamic_content_from_reply(qqma_reply, structured, week_id)
     contract = _weekly_layout_contract()
@@ -3268,8 +4019,14 @@ def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_repl
     quotes = [x for x in list(content.get('high_energy_quotes') or []) if isinstance(x, dict)][:6]
     subgroups = [x for x in list(content.get('subgroups') or []) if isinstance(x, dict)]
     stats = [x for x in list(content.get('stats') or []) if isinstance(x, dict)][:4]
-    commentary = content.get('alyx_commentary') if isinstance(content.get('alyx_commentary'), dict) else {}
-    alyx_image_path = _generate_weekly_alyx_illustration(week_id, group_id, content.get('alyx_illustration') if isinstance(content.get('alyx_illustration'), dict) else {})
+    chat_quality_review = content.get('chat_quality_review') if isinstance(content.get('chat_quality_review'), dict) else {}
+    hero_alyx_image_path = _weekly_static_image_path(WEEKLY_ALYX_HERO_IMAGE, week_id=week_id, group_id=group_id, slot='hero')
+    commentary_alyx_image_path = _weekly_static_image_path(WEEKLY_ALYX_COMMENTARY_IMAGE, week_id=week_id, group_id=group_id, slot='commentary')
+    if not hero_alyx_image_path:
+        hero_alyx_image_path = _generate_weekly_alyx_illustration(week_id, group_id, content.get('alyx_illustration') if isinstance(content.get('alyx_illustration'), dict) else {})
+    if not commentary_alyx_image_path:
+        commentary_alyx_image_path = hero_alyx_image_path
+    active_heat_days = _weekly_heat_days(structured, topics, portraits, subgroups)
     title = str(content.get('title') or '').strip() or _weekly_report_broadcast_title(week_id)
     summary = str(content.get('summary') or '').strip()
     probe = Image.new('RGBA', (width, 100), paper)
@@ -3284,66 +4041,98 @@ def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_repl
         topics=topics,
         portraits=portraits,
         quotes=quotes,
-        commentary=commentary,
-        alyx_image_path=alyx_image_path,
+        chat_quality_review=chat_quality_review,
+        alyx_image_path=hero_alyx_image_path,
         hero_title=title,
         hero_summary=summary,
         h2_font=h2_font,
         body_font=body_font,
+        h3_font=h3_font,
+        small_font=small_font,
     )
     measured_height = 56 + sum(int(section.get('height') or 0) for section in section_heights) + 72
     canvas_h = max(1800, measured_height)
     canvas = Image.new('RGBA', (width, canvas_h), paper)
     draw = ImageDraw.Draw(canvas)
+    asset_picker = _WeeklyVisualAssetPicker()
     _draw_weekly_notebook_background(canvas, draw, margin=margin, height=canvas_h)
     y = 58
     hero_section = next((section for section in section_heights if section.get('key') == 'hero'), {})
     title_box_h = max(196, int(hero_section.get('height') or 0) - section_gap)
-    headline = '本周群聊周报'
-    headline_w, _ = _weekly_text_size(draw, headline, title_font)
-    _weekly_draw_text(draw, ((width - headline_w) // 2, y), headline, title_font, (80, 46, 30))
-    draw.line((290, y + 76, width - 290, y + 76), fill=(238, 204, 128), width=5)
+    headline = '五彩斑斓的一周，来看看群里发生了什么吧！'
+    title_frame = (margin + 16, y - 14, width - margin - 16, y + 92)
+    _paste_weekly_asset(canvas, 'topic_card_blank.png', title_frame)
+    _weekly_draw_wrapped_in_box(draw, (title_frame[0] + 54, y + 2, title_frame[2] - 54, y + 68), headline, _weekly_font(40, bold=True), (132, 70, 42), max_lines=1, align='center', valign='center')
+    date_chip = (width - margin - 214, y + 62, width - margin - 34, y + 108)
+    _paste_weekly_asset(canvas, 'chip_yellow_blank.png', date_chip)
+    _weekly_draw_wrapped_in_box(draw, (date_chip[0] + 16, date_chip[1] + 7, date_chip[2] - 12, date_chip[3] - 6), week_id, tiny_font, (142, 112, 53), max_lines=1, align='center', valign='center')
+    _paste_weekly_asset(canvas, 'washi_tape_orange.png', (margin + 70, y - 22, margin + 250, y + 14), preserve_aspect=True, anchor='left')
+    _paste_weekly_asset(canvas, 'washi_tape_blue.png', (width - margin - 260, y - 18, width - margin - 80, y + 18), preserve_aspect=True, anchor='right')
     y += 104
-    _paste_weekly_asset(canvas, 'weekly_panel_frame_blank.png', (margin, y, width - margin, y + title_box_h - 104))
-    title_text_w = width - margin * 2 - (332 if alyx_image_path else 96)
-    title_bottom = _weekly_draw_wrapped(draw, (margin + 42, y + 26), title, h2_font, orange, title_text_w, max_lines=2)
-    summary_y = max(y + 82, title_bottom + 14)
-    _weekly_draw_wrapped(draw, (margin + 48, summary_y), summary, body_font, muted, title_text_w, max_lines=3 if alyx_image_path else 2)
-    if alyx_image_path:
-        _paste_weekly_alyx_illustration(canvas, alyx_image_path, (width - margin - 246, y + 10, width - margin - 24, y + title_box_h - 114))
-    y += title_box_h + section_gap
+    _draw_weekly_independent_panel(canvas, draw, (margin, y, width - margin, y + title_box_h - 104), tone='orange', picker=asset_picker, asset_group='hero_panel', asset_key='hero')
+    title_text_w = width - margin * 2 - (332 if hero_alyx_image_path else 96)
+    title_bottom = _weekly_draw_wrapped(draw, (margin + 50, y + 32), title, h2_font, orange, title_text_w, line_gap=10, max_lines=2)
+    summary_y = max(y + 94, title_bottom + 18)
+    _weekly_draw_wrapped(draw, (margin + 56, summary_y), summary, body_font, muted, title_text_w, line_gap=12, max_lines=3 if hero_alyx_image_path else 2)
+    if hero_alyx_image_path:
+        _paste_weekly_alyx_illustration(
+            canvas,
+            hero_alyx_image_path,
+            (
+                width - margin - WEEKLY_ALYX_HERO_BOX_RIGHT_INSET - WEEKLY_ALYX_HERO_BOX_WIDTH,
+                y - WEEKLY_ALYX_HERO_BOX_TOP_LIFT,
+                width - margin - WEEKLY_ALYX_HERO_BOX_RIGHT_INSET,
+                y + title_box_h - WEEKLY_ALYX_HERO_BOX_BOTTOM_INSET - WEEKLY_ALYX_HERO_BOX_TOP_LIFT,
+            ),
+        )
+    y += title_box_h - 104 + section_gap
 
-    def section_header(label: str, tone: str = 'blue') -> None:
+    def section_header(label: str, tone: str = 'blue', *, asset_key: str = '') -> None:
         nonlocal y
-        y = _draw_weekly_section_title(canvas, draw, y, label, tone)
+        y = _draw_weekly_section_title(canvas, draw, y, label, tone, asset_key=asset_key)
+
+    panel_pad = _weekly_section_panel_padding()
+
+    def begin_section_panel(body_height: int, tone: str = 'blue', *, asset_key: str = '') -> tuple[int, int, int, int]:
+        nonlocal y
+        panel_x0 = margin
+        panel_y0 = y
+        panel_x1 = width - margin
+        panel_h = _weekly_section_panel_height(body_height)
+        _draw_weekly_independent_panel(canvas, draw, (panel_x0, panel_y0, panel_x1, panel_y0 + panel_h), tone=tone, picker=asset_picker, asset_group=f'section_panel:{asset_key or panel_y0}', asset_key=asset_key)
+        y = panel_y0 + panel_pad
+        return panel_x0 + panel_pad, y, panel_x1 - panel_pad, panel_y0 + panel_h
 
     stat_assets = {'blue': 'stat_tile_blue.png', 'green': 'stat_tile_green.png', 'orange': 'stat_tile_orange.png', 'yellow': 'stat_tile_yellow.png', 'purple': 'stat_tile_blank.png'}
     icon_assets = {'progress': 'icon_progress_flag.png', 'topic': 'icon_topic_spark.png', 'quote': 'icon_quote_mark.png', 'portrait': 'icon_portrait_pin.png', 'fire': 'icon_fire_hot.png'}
     if stats:
-        card_w, card_h, gap_x, gap_y = (width - margin * 2 - 20) // 2, 116, 20, 16
+        section_header('数据概览', 'blue', asset_key='stats')
+        card_h, gap_x, gap_y = 116, 20, 16
+        stat_rows = (min(len(stats), 4) + 1) // 2
+        body_h = stat_rows * card_h + max(0, stat_rows - 1) * gap_y
+        inner_x0, inner_y0, inner_x1, panel_bottom = begin_section_panel(body_h, 'blue', asset_key='stats')
+        card_w = (inner_x1 - inner_x0 - gap_x) // 2
         for idx, stat in enumerate(stats[:4]):
-            x = margin + (idx % 2) * (card_w + gap_x)
-            yy = y + (idx // 2) * (card_h + gap_y)
+            x = inner_x0 + (idx % 2) * (card_w + gap_x)
+            yy = inner_y0 + (idx // 2) * (card_h + gap_y)
             tone = str(stat.get('tone') or 'blue')
             _paste_weekly_asset(canvas, stat_assets.get(tone, 'stat_tile_blank.png'), (x, yy, x + card_w, yy + card_h))
             icon_name = icon_assets.get(str(stat.get('icon') or ''), 'icon_progress_flag.png')
             _paste_weekly_asset(canvas, icon_name, (x + 26, yy + 22, x + 76, yy + 72))
             _weekly_draw_wrapped(draw, (x + 96, yy + 22), str(stat.get('label') or ''), small_font, orange if tone == 'orange' else teal, card_w - 124, max_lines=1)
             _weekly_draw_text(draw, (x + 96, yy + 62), str(stat.get('value') or ''), h2_font, ink)
-        stat_rows = (min(len(stats), 4) + 1) // 2
-        y += stat_rows * card_h + max(0, stat_rows - 1) * gap_y + section_gap
+        y = panel_bottom + section_gap
 
-    chart_x0, chart_y0, chart_w, chart_h = margin, y, width - margin * 2, 220
+    section_header('本周活跃热度', 'orange', asset_key='weekly_heat')
+    chart_h = 220
+    chart_x0, chart_y0, chart_x1, panel_bottom = begin_section_panel(chart_h, 'orange', asset_key='weekly_heat')
+    chart_w = chart_x1 - chart_x0
     _paste_weekly_asset(canvas, 'weekly_heat_frame_blank.png', (chart_x0, chart_y0, chart_x0 + chart_w, chart_y0 + chart_h))
     _paste_weekly_asset(canvas, 'icon_fire_hot.png', (chart_x0 + 28, chart_y0 + 24, chart_x0 + 58, chart_y0 + 54))
     _weekly_draw_text(draw, (chart_x0 + 68, chart_y0 + 24), '本周活跃热度', small_font, ink)
     axis_x, axis_y = chart_x0 + 72, chart_y0 + 162
     draw.line((axis_x, axis_y, chart_x0 + chart_w - 42, axis_y), fill=(224, 217, 207), width=2)
-    heat_values = [_weekly_topic_heat_value(item, idx) for idx, item in enumerate(topics[:8])]
-    if not heat_values:
-        heat_values = [_weekly_topic_heat_value(item, idx) for idx, item in enumerate(portraits[:6])]
-    if not heat_values:
-        heat_values = [sum(1 for x in subgroups if _weekly_progress_numbers(x)[0] > 0) or 1]
+    heat_values = [max(0, _weekly_int(day.get('message_count'), 0)) for day in active_heat_days[:7]]
     max_heat = max(1, max(heat_values))
     bar_count = len(heat_values)
     bar_w = max(30, min(78, (chart_w - 150) // max(1, bar_count * 2)))
@@ -3353,15 +4142,27 @@ def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_repl
         bh = max(8, int(92 * value / max_heat))
         color = (238, 116, 76) if idx == 0 or value == max_heat else ((151, 218, 232) if idx % 3 else (161, 218, 187))
         draw.rounded_rectangle((bx, axis_y - bh, bx + bar_w, axis_y), radius=5, fill=color)
-        if topics:
-            _weekly_draw_text(draw, (bx + max(0, bar_w // 2 - 8), axis_y + 12), str(idx + 1), tiny_font, (168, 153, 140))
+        label = str(idx + 1)
+        if idx < len(active_heat_days):
+            try:
+                label = str(datetime.fromisoformat(str(active_heat_days[idx].get('date'))).day)
+            except Exception:
+                label = str(idx + 1)
+        _weekly_draw_text(draw, (bx + max(0, bar_w // 2 - 8), axis_y + 12), label, tiny_font, (168, 153, 140))
         bx += bar_w + gap
-    y += chart_h + section_gap
+    y = panel_bottom + section_gap
 
     if subgroups:
-        section_header('分团进度', 'green')
-        chart_x0, chart_y0, chart_w, chart_h = margin, y, width - margin * 2, 138
-        _paste_weekly_asset(canvas, 'weekly_panel_frame_blank.png', (chart_x0, chart_y0, chart_x0 + chart_w, chart_y0 + chart_h))
+        section_header('分团进度', 'green', asset_key='subgroups')
+        rows_h = 0
+        for item in subgroups:
+            contributors = _weekly_list_of_dicts(item.get('top_contributors'), limit=3)
+            note = _weekly_clean_text(item.get('note'), max_chars=90)
+            rows_h += (118 if contributors or note else 76) + 14
+        chart_h = 138
+        inner_x0, inner_y0, inner_x1, panel_bottom = begin_section_panel(chart_h + 18 + rows_h, 'green', asset_key='subgroups')
+        chart_x0, chart_y0, chart_w = inner_x0, inner_y0, inner_x1 - inner_x0
+        _draw_weekly_inner_card(canvas, draw, (chart_x0, chart_y0, chart_x0 + chart_w, chart_y0 + chart_h), tone='green', picker=asset_picker, asset_group='subgroup_chart')
         bar_gap = 18
         bar_count = max(1, len(subgroups))
         bar_w = max(22, min(46, (chart_w - 100 - bar_gap * (bar_count - 1)) // bar_count))
@@ -3375,13 +4176,13 @@ def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_repl
             draw.rounded_rectangle((bx, baseline - bh, bx + bar_w, baseline), radius=6, fill=color)
             _weekly_draw_text(draw, (bx - 2, baseline + 10), _weekly_subgroup_chart_label(item.get('name')), tiny_font, muted)
             bx += bar_w + bar_gap
-        y += chart_h + 18
+        y = chart_y0 + chart_h + 18
         for item in subgroups:
             contributors = _weekly_list_of_dicts(item.get('top_contributors'), limit=3)
             note = _weekly_clean_text(item.get('note'), max_chars=90)
-            row_h = 96 if contributors or note else 68
-            x0 = margin
-            _paste_weekly_asset(canvas, 'weekly_panel_frame_blank.png', (x0, y, width - margin, y + row_h))
+            row_h = 118 if contributors or note else 76
+            x0 = inner_x0
+            _draw_weekly_inner_card(canvas, draw, (x0, y, inner_x1, y + row_h), tone='green', picker=asset_picker, asset_group='subgroup_row')
             name = str(item.get('name') or 'HHC').strip()
             done_i, total_i = _weekly_progress_numbers(item)
             _weekly_draw_text(draw, (x0 + 24, y + 18), name, body_font, ink)
@@ -3398,132 +4199,220 @@ def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_repl
                 detail_parts.append(f"{rank}.{_weekly_clean_text(member.get('name'), max_chars=18)} {member.get('score') or ''}{reward_text}")
             detail = '  '.join(x for x in detail_parts if x.strip()) or note
             if detail:
-                _weekly_draw_wrapped(draw, (x0 + 190, y + 54), detail, tiny_font, muted, width - margin * 2 - 228, max_lines=1)
-            y += row_h + 12
-        y += section_gap - 8
+                _weekly_draw_wrapped(draw, (x0 + 190, y + 54), detail, tiny_font, muted, inner_x1 - x0 - 228, max_lines=1)
+            y += row_h + 14
+        y = panel_bottom + section_gap - 8
 
     if topics:
-        section_header('本周话题', 'orange')
+        section_header('本周话题', 'orange', asset_key='topics')
+        inner_panel_w = width - (margin + panel_pad) * 2
+        cards_h = sum(
+            max(186, 128 + _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, inner_panel_w - 108, line_gap=12, max_lines=4)) + 20
+            for item in topics
+        )
+        inner_x0, inner_y0, inner_x1, panel_bottom = begin_section_panel(cards_h, 'orange', asset_key='topics')
         for idx, item in enumerate(topics, 1):
-            text_h = _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, width - margin * 2 - 108, max_lines=3)
-            card_h2 = max(152, 112 + text_h)
-            x0 = margin
-            _paste_weekly_asset(canvas, 'topic_card_blank.png', (x0, y, width - margin, y + card_h2))
-            _paste_weekly_asset(canvas, 'icon_topic_spark.png', (x0 + 22, y + 22, x0 + 56, y + 56))
-            _weekly_draw_text(draw, (x0 + 72, y + 22), f"{idx}. {str(item.get('title') or '热点')}", h3_font, ink)
-            _weekly_draw_wrapped(draw, (x0 + 72, y + 64), str(item.get('summary') or ''), body_font, muted, width - margin * 2 - 116, max_lines=3)
+            text_h = _weekly_wrapped_height(draw, str(item.get('summary') or ''), body_font, inner_x1 - inner_x0 - 108, line_gap=12, max_lines=4)
+            card_h2 = max(186, 128 + text_h)
+            x0 = inner_x0
+            topic_asset = _paste_weekly_picked_asset(canvas, asset_picker, 'topic_card', WEEKLY_TOPIC_CARD_ASSETS, (x0, y, inner_x1, y + card_h2), offset=idx)
+            if not topic_asset:
+                _paste_weekly_asset(canvas, 'topic_card_blank.png', (x0, y, inner_x1, y + card_h2))
+            tape = WEEKLY_EXTRA_WASHI_ASSETS[idx % len(WEEKLY_EXTRA_WASHI_ASSETS)]
+            _paste_weekly_asset(canvas, tape, (x0 + 28, y - 7, x0 + 186, y + 24), preserve_aspect=True, anchor='left')
+            note_decor = asset_picker.pick('topic_note_decor', WEEKLY_EXTRA_NOTE_CARD_ASSETS, offset=idx)
+            if note_decor:
+                _paste_weekly_asset(canvas, note_decor, (inner_x1 - 118, y + 12, inner_x1 - 24, y + 82), preserve_aspect=True, anchor='right')
+            _paste_weekly_picked_asset(canvas, asset_picker, 'topic_icon', WEEKLY_DECORATIVE_ASSETS, (x0 + 20, y + 18, x0 + 62, y + 62), offset=idx, preserve_aspect=True)
+            _weekly_draw_wrapped_in_box(draw, (x0 + 72, y + 18, inner_x1 - 48, y + 56), f"{idx}. {str(item.get('title') or '热点')}", h3_font, ink, max_lines=1, valign='center')
+            _weekly_draw_wrapped_in_box(draw, (x0 + 72, y + 64, inner_x1 - 64, y + card_h2 - 58), str(item.get('summary') or ''), body_font, muted, line_gap=12, max_lines=4, valign='center')
             tags = [str(t) for t in list(item.get('tags') or [])[:4]]
             tx = x0 + 66
             for tag in tags:
-                _paste_weekly_asset(canvas, 'chip_orange_blank.png', (tx, y + card_h2 - 44, tx + 98, y + card_h2 - 12))
+                chip = asset_picker.pick('topic_chip', WEEKLY_EXTRA_CHIP_ASSETS, offset=idx + tx)
+                _paste_weekly_asset(canvas, chip or 'chip_orange_blank.png', (tx, y + card_h2 - 44, tx + 98, y + card_h2 - 12))
                 _weekly_draw_text(draw, (tx + 14, y + card_h2 - 38), tag[:6], tiny_font, orange)
                 tx += 104
-            y += card_h2 + 14
-        y += section_gap - 8
+            y += card_h2 + 20
+        y = panel_bottom + section_gap - 8
 
     if portraits:
-        section_header('群友画像', 'pink')
-        card_w2, card_h3 = 480, 176
+        section_header('群友画像', 'pink', asset_key='portraits')
+        card_h3 = 198
+        row_count = (len(portraits) + 1) // 2
+        portraits_h = row_count * card_h3 + max(0, row_count - 1) * 20
+        inner_x0, inner_y0, inner_x1, panel_bottom = begin_section_panel(portraits_h, 'pink', asset_key='portraits')
+        card_w2 = (inner_x1 - inner_x0 - 24) // 2
         for idx, item in enumerate(portraits):
             col = idx % 2
             if col == 0 and idx:
-                y += card_h3 + 16
-            x0 = margin + col * (card_w2 + 24)
+                y += card_h3 + 20
+            x0 = inner_x0 + col * (card_w2 + 24)
             accent = [(238, 129, 84), (89, 172, 196), (103, 174, 122), (154, 119, 194)][idx % 4]
             portrait_asset = ['portrait_card_blank_orange.png', 'portrait_card_blank_blue.png', 'portrait_card_blank_green.png', 'portrait_card_blank_purple.png'][idx % 4]
             _paste_weekly_asset(canvas, portrait_asset, (x0, y, x0 + card_w2, y + card_h3))
+            if idx % 3 == 0:
+                _paste_weekly_asset(canvas, WEEKLY_EXTRA_WASHI_ASSETS[idx % len(WEEKLY_EXTRA_WASHI_ASSETS)], (x0 + 18, y - 6, x0 + 152, y + 22), preserve_aspect=True, anchor='left')
+            elif idx % 3 == 1:
+                _paste_weekly_asset(canvas, 'icon_portrait_pin.png', (x0 + card_w2 - 54, y + 12, x0 + card_w2 - 20, y + 48), preserve_aspect=True)
             avatar_ok = _draw_weekly_avatar(
                 canvas,
                 draw,
-                (x0 + 26, y + 30, x0 + 82, y + 86),
+                (x0 + 26, y + 32, x0 + 86, y + 92),
                 user_id=item.get('user_id'),
                 name=item.get('name') or '群友',
                 outline=accent,
                 fill=(238, 244, 245),
             )
-            _weekly_draw_text(draw, (x0 + 100, y + 24), str(item.get('name') or '群友'), body_font, ink)
+            _weekly_draw_text(draw, (x0 + 104, y + 26), str(item.get('name') or '群友'), body_font, ink)
             tags = [str(t) for t in list(item.get('tags') or [])[:2] if str(t).strip()]
-            tx = x0 + 100
+            tx = x0 + 104
             chip_asset = ['chip_orange_blank.png', 'chip_blue_blank.png', 'chip_green_blank.png', 'chip_purple_blank.png'][idx % 4]
             for tag in tags:
-                tag_w = min(104, max(64, _weekly_text_size(draw, tag, tiny_font)[0] + 24))
-                _paste_weekly_asset(canvas, chip_asset, (tx, y + 54, tx + tag_w, y + 86))
-                _weekly_draw_text(draw, (tx + 12, y + 61), tag[:7], tiny_font, (107, 82, 154) if avatar_ok else teal)
+                tag_w = min(112, max(68, _weekly_text_size(draw, tag, tiny_font)[0] + 26))
+                chip = asset_picker.pick('portrait_chip', (chip_asset, *WEEKLY_EXTRA_CHIP_ASSETS), offset=idx + tx)
+                _paste_weekly_asset(canvas, chip or chip_asset, (tx, y + 60, tx + tag_w, y + 92))
+                _weekly_draw_text(draw, (tx + 12, y + 67), tag[:7], tiny_font, (107, 82, 154) if avatar_ok else teal)
                 tx += tag_w + 8
-            _weekly_draw_wrapped(draw, (x0 + 28, y + 98), str(item.get('summary') or ''), small_font, muted, card_w2 - 56, max_lines=2)
-        y += card_h3 + section_gap
+            _weekly_draw_wrapped_in_box(draw, (x0 + 30, y + 106, x0 + card_w2 - 28, y + card_h3 - 24), str(item.get('summary') or ''), small_font, muted, line_gap=10, max_lines=3, valign='center')
+        y = panel_bottom + section_gap
 
     if quotes:
-        section_header('高能发言', 'blue')
+        section_header('高能发言', 'blue', asset_key='quotes')
+        quote_margin = margin + panel_pad
+        quotes_h = _weekly_quotes_body_height(
+            draw,
+            width=width,
+            margin=quote_margin,
+            quotes=quotes,
+            body_font=body_font,
+            small_font=small_font,
+        )
+        _, inner_y0, _, panel_bottom = begin_section_panel(quotes_h, 'blue', asset_key='quotes')
+        y = inner_y0
         for idx, item in enumerate(quotes):
-            tone = str(item.get('tone') or ('right' if idx % 2 else 'left')).lower()
+            tone = 'right' if idx % 2 else 'left'
             layout = _weekly_quote_bubble_layout(
                 tone,
                 y,
                 width,
-                margin,
+                quote_margin,
                 draw=draw,
                 speaker=str(item.get('speaker') or '群友'),
                 date=str(item.get('date') or ''),
                 text=str(item.get('text') or ''),
+                comment=_weekly_quote_alyx_comment(item),
                 header_font=small_font,
                 body_font=body_font,
+                comment_font=tiny_font,
             )
-            _paste_weekly_asset(canvas, str(layout['asset']), layout['bubble_box'])
+            _draw_weekly_quote_bubble(canvas, draw, layout)
             _draw_weekly_avatar(canvas, draw, layout['avatar_box'], user_id=item.get('user_id'), name=item.get('speaker') or '群友')
             text_x, text_y, text_right, _ = layout['text_box']
             head = f"{str(item.get('speaker') or '群友')} · {str(item.get('date') or '')}".strip(' ·')
             _weekly_draw_text(draw, (text_x, text_y), head, small_font, teal)
-            _weekly_draw_wrapped(draw, (text_x, text_y + 34), str(item.get('text') or ''), body_font, ink, text_right - text_x, max_lines=3)
-            bubble_h = layout['bubble_box'][3] - layout['bubble_box'][1]
-            y += max(bubble_h, layout['avatar_box'][3] - y) + 18
-        y += section_gap - 8
+            body_bottom = _weekly_draw_wrapped(draw, (text_x, text_y + 34), str(item.get('text') or ''), body_font, ink, text_right - text_x, max_lines=3)
+            alyx_comment = _weekly_quote_alyx_comment(item)
+            if alyx_comment:
+                emotion_asset = _weekly_quote_alyx_emotion_asset(item, idx)
+                sticker_top = body_bottom + 6
+                sticker_box = (
+                    text_x,
+                    sticker_top,
+                    text_x + WEEKLY_QUOTE_ALYX_EMOTION_SIZE,
+                    sticker_top + WEEKLY_QUOTE_ALYX_EMOTION_SIZE,
+                )
+                if not _paste_weekly_asset(canvas, emotion_asset, sticker_box, preserve_aspect=True, anchor='left'):
+                    raise FileNotFoundError(f'weekly Alyx quote emotion image2 asset missing: {emotion_asset}')
+                comment_x = text_x + WEEKLY_QUOTE_ALYX_EMOTION_SIZE + WEEKLY_QUOTE_ALYX_EMOTION_GAP
+                _weekly_draw_wrapped(
+                    draw,
+                    (comment_x, body_bottom + 10),
+                    f'Alyx：{alyx_comment}',
+                    tiny_font,
+                    teal,
+                    text_right - comment_x,
+                    max_lines=2,
+                )
+            y += _weekly_quote_row_height(layout)
+        y = panel_bottom + section_gap - 8
 
-    comment_text = str(commentary.get('text') or '').strip()
-    if comment_text:
-        section_header(str(commentary.get('title') or 'Alyx点评'), 'yellow')
-        panel_w = width - margin * 2
-        commentary_section = next((section for section in section_heights if section.get('key') == 'commentary'), {})
-        panel_h = max(430, int(commentary_section.get('panel_h') or 470))
-        panel_x = margin
-        _paste_weekly_asset(canvas, 'weekly_commentary_panel_blank.png', (panel_x, y, panel_x + panel_w, y + panel_h))
-        _paste_weekly_asset(canvas, 'icon_comment_pen.png', (panel_x + 28, y + 28, panel_x + 76, y + 76))
-        categories = [
-            ('整体氛围', 'orange', (240, 125, 77)),
-            ('内容质量', 'yellow', (218, 158, 49)),
-            ('活跃度', 'green', (98, 161, 89)),
-            ('协作效率', 'blue', (74, 157, 201)),
-            ('建议', 'purple', (145, 99, 196)),
+    quality_summary = str(chat_quality_review.get('summary') or '').strip()
+    if quality_summary:
+        section_header(str(chat_quality_review.get('title') or '聊天质量锐评'), 'yellow', asset_key='commentary')
+        panel_x = margin + panel_pad
+        dimensions = _weekly_list_of_dicts(chat_quality_review.get('dimensions'), limit=6)
+        metrics = _weekly_commentary_layout_metrics(
+            draw,
+            width=width,
+            margin=panel_x,
+            categories=dimensions,
+            comment_text=quality_summary,
+            h3_font=h3_font,
+            small_font=small_font,
+            body_font=body_font,
+        )
+        inner_x0, inner_y0, inner_x1, panel_bottom = begin_section_panel(int(metrics['block_h']), 'yellow', asset_key='commentary')
+        panel_x = inner_x0
+        card_gap_x = int(metrics['card_gap_x'])
+        card_gap_y = int(metrics['card_gap_y'])
+        card_w = int(metrics['card_w'])
+        card_y = y + 34
+        palette = [
+            ('orange', (238, 129, 84)),
+            ('blue', (89, 172, 196)),
+            ('purple', (154, 119, 194)),
+            ('green', (103, 174, 122)),
+            ('yellow', (218, 158, 49)),
+            ('orange', (221, 95, 61)),
         ]
-        card_gap = 14
-        card_w = (panel_w - 86 - card_gap * 4) // 5
-        card_y = y + 82
-        for idx, (label, tone, color) in enumerate(categories):
-            cx = panel_x + 42 + idx * (card_w + card_gap)
-            _paste_weekly_asset(canvas, f'chip_{tone}_blank.png' if tone != 'purple' else 'chip_purple_blank.png', (cx + 12, card_y - 34, cx + card_w - 12, card_y))
-            lw, _ = _weekly_text_size(draw, label, tiny_font)
-            _weekly_draw_text(draw, (cx + (card_w - lw) // 2, card_y - 25), label, tiny_font, (255, 255, 255))
-            draw.rounded_rectangle((cx, card_y, cx + card_w, card_y + 156), radius=10, fill=(255, 253, 248), outline=color, width=2)
-            for dot_idx in range(4):
-                _weekly_draw_text(draw, (cx + 18, card_y + 24 + dot_idx * 27), '•', small_font, ink)
-            marker = ['♡', '☆', '♧', '✩', '✧'][idx]
-            _weekly_draw_text(draw, (cx + card_w - 40, card_y + 116), marker, small_font, color)
-        text_top = y + 278
-        if alyx_image_path:
-            _paste_weekly_alyx_illustration(canvas, alyx_image_path, (panel_x + 18, text_top - 32, panel_x + 200, y + panel_h - 16))
-        note_x = panel_x + 230
-        note_w = panel_w - 260
-        note_h = max(118, int(commentary_section.get('note_h') or 152))
+        row_bottom = card_y
+        row_tops: list[int] = []
+        next_row_y = card_y
+        for row_h in list(metrics['row_heights']):
+            row_tops.append(next_row_y)
+            next_row_y += int(row_h) + card_gap_y
+        for idx, item in enumerate(dimensions):
+            row = idx // 2
+            col = idx % 2
+            tone, color = palette[idx % len(palette)]
+            cx = panel_x + col * (card_w + card_gap_x)
+            cy = row_tops[row] if row < len(row_tops) else card_y
+            card_h = int(metrics['row_heights'][row]) if row < len(metrics['row_heights']) else 132
+            card_asset = asset_picker.pick('quality_card', WEEKLY_TOPIC_CARD_ASSETS, offset=idx)
+            _paste_weekly_asset(canvas, card_asset or 'topic_card_blank.png', (cx, cy, cx + card_w, cy + card_h))
+            note_decor = asset_picker.pick('quality_note_decor', WEEKLY_EXTRA_NOTE_CARD_ASSETS, offset=idx)
+            if note_decor:
+                _paste_weekly_asset(canvas, note_decor, (cx + card_w - 104, cy + 10, cx + card_w - 22, cy + 72), preserve_aspect=True, anchor='right')
+            pct_text = str(item.get('percentage') or '')
+            pct_w = min(150, max(82, _weekly_text_size(draw, pct_text, tiny_font)[0] + 34))
+            chip_asset = WEEKLY_CHIP_ASSETS.get(tone, 'chip_yellow_blank.png')
+            _paste_weekly_asset(canvas, chip_asset, (cx + 22, cy + 18, cx + 22 + pct_w, cy + 56))
+            _weekly_draw_text(draw, (cx + 39, cy + 27), pct_text, tiny_font, color)
+            _weekly_draw_wrapped(draw, (cx + 28, cy + 66), str(item.get('name') or '质量维度'), h3_font, color, card_w - 56, max_lines=1)
+            _weekly_draw_wrapped(draw, (cx + 28, cy + 104), str(item.get('comment') or ''), small_font, ink, card_w - 56, max_lines=3)
+            row_bottom = max(row_bottom, cy + card_h)
+        if not dimensions:
+            row_bottom = y
+        text_top = row_bottom + 28
+        if commentary_alyx_image_path:
+            _paste_weekly_alyx_illustration(
+                canvas,
+                commentary_alyx_image_path,
+                (
+                    panel_x,
+                    text_top,
+                    panel_x + WEEKLY_ALYX_COMMENTARY_BOX_WIDTH,
+                    text_top + WEEKLY_ALYX_COMMENTARY_BOX_HEIGHT,
+                ),
+            )
+        note_x = panel_x + WEEKLY_ALYX_COMMENTARY_BOX_WIDTH + WEEKLY_ALYX_COMMENTARY_NOTE_GAP
+        note_w = int(metrics['note_w'])
+        note_h = int(metrics['note_h'])
         _paste_weekly_asset(canvas, 'alyx_note_bubble.png', (note_x, text_top, note_x + note_w, text_top + note_h))
-        _weekly_draw_wrapped(draw, (note_x + 54, text_top + 32), comment_text, body_font, ink, note_w - 96, max_lines=4)
-        _draw_weekly_pin(draw, panel_x + panel_w - 66, y + 26, 'blue')
-        y += panel_h + section_gap
-
-    footer_text = f'HHC Weekly Report · {week_id}'
-    draw.line((margin, y + 10, width - margin, y + 10), fill=(219, 210, 197), width=2)
-    tw, _ = _weekly_text_size(draw, footer_text, tiny_font)
-    _weekly_draw_text(draw, ((width - tw) // 2, y + 28), footer_text, tiny_font, (142, 124, 108))
-    y += 72
+        _weekly_draw_wrapped(draw, (note_x + 54, text_top + 32), quality_summary, body_font, ink, note_w - 96, line_gap=12, max_lines=4)
+        _draw_weekly_pin(canvas, note_x + note_w - 48, text_top + 14, 'blue')
+        y = panel_bottom + section_gap
 
     final = canvas.crop((0, 0, width, min(canvas_h, y + 40))).convert('RGB')
     out = week_dir(week_id, group_id) / 'final_report.jpg'
@@ -3619,19 +4508,15 @@ def _progress_for_summary(item: dict) -> str:
     return str(validation.get('detected_progress', '') or '').strip()
 
 
-def _weekly_report_group_ids(group_id: str) -> list[str]:
+def _weekly_memory_corpus_group_ids(group_id: str | None = None) -> list[str]:
     group_ids = sorted(_normalized_group_id(gid) for gid in _weekly_allowed_group_ids())
-    source_gid = _normalized_group_id(group_id)
-    if source_gid and source_gid not in group_ids:
-        group_ids.append(source_gid)
     seen: set[str] = set()
     return [x for x in group_ids if x and not (x in seen or seen.add(x))]
 
 
-def _weekly_group_memory_window(week_id: str, group_id: str, *, days: int = 7) -> dict[str, Any]:
+def _weekly_group_memory_window(week_id: str, group_id: str | None = None, *, days: int = 7) -> dict[str, Any]:
     root = get_qqmanager_group_memory_root()
-    gid = _normalized_group_id(group_id)
-    report_group_ids = _weekly_report_group_ids(gid)
+    report_group_ids = _weekly_memory_corpus_group_ids(group_id)
     today = datetime.now(timezone.utc).date()
     try:
         year_text, week_text = str(week_id or '').split('-W', 1)
@@ -3658,7 +4543,6 @@ def _weekly_group_memory_window(week_id: str, group_id: str, *, days: int = 7) -
             'files': files_by_group.get(report_gid, []),
         })
     return {
-        'group_id': gid,
         'group_ids': report_group_ids,
         'root': str(root),
         'start_date': start_date.isoformat(),
@@ -3692,22 +4576,24 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
         }
     memory_window = _weekly_group_memory_window(week_id, group_id)
     group_memory_counters = _weekly_group_memory_counters(memory_window)
+    group_memory_daily_activity = _weekly_group_memory_daily_activity(memory_window)
+    member_profile_context = _weekly_member_profile_context(memory_window)
     return {
         'type': 'weekly_report_dynamic_content_request',
         'request_type': 'weekly_report_dynamic_content_v1',
         'week_id': week_id,
-        'source_group_id': group_id,
         'content_schema_path': str(SERVICE_ROOT / 'assets/weekly_report_plugin/weekly_report_content_schema.json'),
         'layout_contract_path': str(SERVICE_ROOT / 'assets/weekly_report_plugin/layout_contract.json'),
         'visual_asset_root': str(SERVICE_ROOT / 'assets/weekly_report_plugin'),
-        'group_memory_scope': 'all_weekly_report_groups',
+        'group_memory_scope': 'weekly_report_enabled_groups',
         'group_memory_group_ids': list(memory_window.get('group_ids') or []),
         'group_memory_counters': group_memory_counters,
+        'group_memory_daily_activity': group_memory_daily_activity,
+        'member_profile_context': member_profile_context,
         'subgroups': list(grouped.values()),
         'group_memory_topic_request': {
-            'scope': 'previous_week_all_weekly_report_group_memory',
+            'scope': 'previous_week_weekly_report_enabled_groups',
             'group_ids': list(memory_window.get('group_ids') or []),
-            'source_group_id': memory_window['group_id'],
             'group_memory_root': memory_window['root'],
             'start_date': memory_window['start_date'],
             'end_date': memory_window['end_date'],
@@ -3812,37 +4698,93 @@ def _ensure_weekly_report_broadcast_title(report_text: str, week_id: str) -> str
     return f'{title}\n{text}'
 
 
-def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
-    structured = _structured_weekly_report_payload(week_id, group_id)
-    memory_window = structured.get('group_memory_topic_request') if isinstance(structured.get('group_memory_topic_request'), dict) else {}
-    report_title = _weekly_report_broadcast_title(week_id)
-    contribution_rule_text = _contribution_reward_rule_text()
-    content = (
-        '你是 QQManagerAgent 专用周报 session。请使用可用工具读取群记忆、用户画像和结构事实，输出给 QQAgent 组装器使用的动态周报 JSON；不要直接生成最终长图，不要输出纯文本周报作为唯一结果。\n'
-        '热点话题与高能发言必须按插件式逻辑整理：先把消息清洗成 "[HH:MM] [用户ID]: 内容" 的纯文本序列，再据此抽取主要话题与最具冲击力的发言；不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接。\n'
-        '热点话题优先选讨论深、参与多、能讲清前因后果的内容，忽略闲聊、表情和灌水；高能发言优先选逆天、反常识、争议性或冲击力强的原话短摘。若没有足够内容，分别返回空数组。\n'
-        'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；必须覆盖其中 group_ids/groups 列出的所有军团群，不要只读取 source_group_id 单一群；优先使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
-        '热点偏好：热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
-        f'分团贡献规则：{contribution_rule_text}\n'
-        '顶部统计卡固定为四项：消息数、活跃成员、关键词、名场面。消息数/活跃成员优先使用结构元数据 group_memory_counters；关键词统计本周主要话题标签/关键词数量；名场面统计 high_energy_quotes 数量。\n'
-        '群友画像只按卡片格式生成：name + 1-2 个 tags + 一段 summary；tags 只负责角色定位，summary 必须写成自然的总结性画像文案，概括这个人的互动风格、群内位置、性格气质或本周状态。summary 禁止复读标签，禁止写“上周发言X条/主要参与X/Y”这种统计说明，禁止摘录具体原话、禁止列聊天记录证据、禁止写“曾说/原话/他说过”这类发言摘录说明。需要摘原文的内容只能放入 high_energy_quotes。\n'
-        '只返回严格 JSON，不要 markdown，不要解释。必须匹配 weekly_report_content_schema.json：'
-        '{"schema_version":"weekly_report_content_v1","week_id":"YYYY-Www","title":"周报标题","summary":"总评",'
-        '"stats":[{"label":"消息数","value":"1234","tone":"blue","icon":"progress"},{"label":"活跃成员","value":"56","tone":"green","icon":"portrait"},{"label":"关键词","value":"12","tone":"orange","icon":"topic"},{"label":"名场面","value":"6","tone":"yellow","icon":"quote"}],'
-        '"subgroups":[{"name":"HHC-B","progress":"7/10","completed_rewards":7,"total_rewards":10,"top_contributors":[{"rank":1,"name":"player","score":123,"reward":3}],"note":"短评"}],'
-        '"topics":[{"title":"热点标题","summary":"一句话总结","tags":["军团"],"heat":0.8,"evidence_dates":["YYYY-MM-DD"]}],'
-        '"member_portraits":[{"user_id":"可空","name":"群友名","tags":["高活跃","整活"],"summary":"经常把话题接热，既能补充军团信息也会顺手整活，是本周气氛和讨论节奏的稳定发动机。"}],'
-        '"high_energy_quotes":[{"user_id":"可空","speaker":"群友名","text":"短摘原文","context":"上下文","date":"YYYY-MM-DD","tone":"left"}],'
-        '"alyx_commentary":{"title":"Alyx点评","text":"点评正文","mood":"playful"},'
-        '"alyx_illustration":{"required":true,"fresh_each_report":true,"prompt":"当期全新 Alyx 插图提示词","placement":"hero"},'
-        '"report_text":"可选群聊纯文本备用摘要","confidence":0.0,"reason":"证据覆盖情况"}\n'
+def _weekly_qqma_analyzer_base_context(
+    *,
+    structured: dict[str, Any],
+    memory_window: dict[str, Any],
+    report_title: str,
+    contribution_rule_text: str,
+    collage_path_value: str,
+) -> str:
+    return (
+        '你是 QQManagerAgent 专用周报栏目 analyzer。请复用 astrbot_plugin_qq_group_daily_analysis 的栏目隔离方法：'
+        '每个板块只负责自己的扩展输出，最后由 QQAgent 组装器拼成 weekly_report_content_v1；不要在一个回复里同时生成所有正文板块。\n'
+        'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；只能覆盖其中 group_ids/groups 列出的 weekly_report 启用群，不要把触发/干部群当作语料边界，也不要读取未列出的群；需要原始聊天证据的栏目才使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
         f'周报标题建议：{report_title}\n'
+        f'分团贡献规则：{contribution_rule_text}\n'
+        f'{WEEKLY_ALYX_COMMENTARY_STYLE}\n'
+        '顶部统计卡固定为四项：消息数、活跃成员、关键词、名场面。消息数/活跃成员优先使用结构元数据 group_memory_counters；关键词统计本周主要话题标签/关键词数量；名场面统计 high_energy_quotes 数量。\n'
         f'结构元数据：{json.dumps(structured, ensure_ascii=False)}\n'
-        f'weekly_collage_path: {Path(str(collage_path_value)).resolve()}（仅作为进度截图证据，不是最终模板）'
+        f'weekly_collage_path: {Path(str(collage_path_value)).resolve()}（仅作为进度截图证据，不是最终模板）\n'
+        f'group_memory_context: {json.dumps({"group_ids": list(memory_window.get("group_ids") or []), "groups": list(memory_window.get("groups") or []), "path": str(memory_window.get("root") or get_qqmanager_group_memory_root()), "status": "previous_week_weekly_report_enabled_groups_window"}, ensure_ascii=False)}'
     )
-    payload = {
+
+
+def _weekly_analyzer_section_prompt(section: str, base_context: str, previous_sections: dict[str, dict[str, Any]]) -> str:
+    if section == 'topics':
+        return (
+            f'{base_context}\n\n'
+            '当前栏目：TopicAnalyzer / 热点话题抓取。\n'
+            '实现逻辑必须与原插件 TopicAnalyzer 对齐：先把群记忆消息清洗成 "[HH:MM] [用户ID]: 内容" 的纯文本序列，再从这个序列中抽取主要话题；不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接。\n'
+            f'热点目标输出 {WEEKLY_TOPIC_TARGET_RANGE} 个，除非证据确实不足，否则要吃满不同讨论线：军团事务、WOTB版本/游戏内容、活动收益、评级/组队、群务复盘、军火库或其他高热度分支都应分别成卡；每张卡的 summary 要讲清前因后果和本周变化，不要压成关键词短句。\n'
+            '热点优先选讨论深、参与多、能讲清前因后果的内容，忽略闲聊、表情和灌水；热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
+            '只返回严格 JSON，不要 markdown，不要解释：{"topics":[{"title":"热点标题","summary":"一句话总结","tags":["军团"],"heat":0.8,"evidence_dates":["YYYY-MM-DD"]}],"summary":"热点总体一句话","confidence":0.0,"reason":"证据覆盖情况"}'
+        )
+    if section == 'high_energy_quotes':
+        return (
+            f'{base_context}\n\n'
+            '当前栏目：GoldenQuoteAnalyzer / 高能发言抓取。\n'
+            '实现逻辑必须与原插件 GoldenQuoteAnalyzer 对齐：先把候选消息清洗成 "[HH:MM] [用户ID]: 内容" 的纯文本序列，再挑选最具冲击力的原话短摘；不要复述热点话题摘要，不要编造发言。\n'
+            f'目标输出 {WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT} 条高能发言，优先覆盖不同日期、不同发言人和不同笑点/争议点；如果候选足够，不要只给 3-5 条保守摘要。\n'
+            f'高能发言优先选逆天、反常识、争议性、幽默或冲击力强的原话短摘；text 不超过 {WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS} 字；comment 是 Alyx 对这条发言的“🤣👉 Alyx猫娘锐评”式短评，不超过 {WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS} 字：必须贴住原话里的荒诞点、反差点、自爆点或离谱逻辑，用 Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻放大笑点；禁止温吞总结、正经复盘或空泛夸奖；没有足够内容就返回空数组。\n'
+            '只返回严格 JSON，不要 markdown，不要解释：{"high_energy_quotes":[{"user_id":"可空","speaker":"群友名","text":"短摘原文","comment":"Alyx吐槽自大短评","date":"YYYY-MM-DD","tone":"left"}],"confidence":0.0,"reason":"证据覆盖情况"}'
+        )
+    if section == 'member_portraits':
+        return (
+            f'{base_context}\n\n'
+            '当前栏目：UserTitleAnalyzer / 群友画像。\n'
+            '实现逻辑必须与原插件 UserTitleAnalyzer 对齐：只基于 weekly_report 启用群 group_memory_group_ids/groups 中列出的群聊用户统计和活跃用户表现形成用户摘要，再给每个用户生成展示卡；禁止用进度截图 OCR 玩家名、未列出的群记忆、跨群常识或非候选用户资料生成群友画像；本栏目不摘原话、不生成话题、不生成锐评分类。\n'
+            '升级后的画像上下文主路径：先从当前 group_memory 确定本周候选用户，再读取这些候选用户的长期 profile_items[]，与本周 group_memory 表现一起生成画像。长期画像只能作为候选用户的背景气质/稳定偏好参考，不能替代本周群聊证据，不能读取 legacy tags/notes/facts/interests，不能给非候选用户生成卡。\n'
+            f'画像目标输出 {WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE} 个，优先覆盖本周高活跃、团务贡献、技术复盘、整活热场、信息搬运、争议复盘等不同角色；除非证据确实不足，不要只挑少数熟面孔。\n'
+            f'群友画像只按卡片格式生成：name + 1-2 个 tags + 一段 summary；tags 只负责角色定位，summary 必须写成不超过 {WEEKLY_MEMBER_PORTRAIT_SUMMARY_MAX_CHARS} 字的自然总结性画像文案，概括这个人的互动风格、群内位置、性格气质或本周状态，并带一点 Alyx 本喵的亲近观察感。summary 禁止复读标签，禁止写“上周发言X条/主要参与X/Y”这种统计说明，禁止摘录具体原话、禁止列聊天记录证据、禁止写“曾说/原话/他说过”这类发言摘录说明。需要摘原文的内容只能放入 high_energy_quotes。\n'
+            '只返回严格 JSON，不要 markdown，不要解释：{"member_portraits":[{"user_id":"可空","name":"群友名","tags":["高活跃","整活"],"summary":"经常把话题接热，既能补充军团信息也会顺手整活，是本周气氛和讨论节奏的稳定发动机。"}],"confidence":0.0,"reason":"证据覆盖情况"}'
+        )
+    if section == 'chat_quality_review':
+        previous_payload = {
+            'topics': _weekly_section_list(previous_sections, 'topics', 'topics'),
+            'high_energy_quotes': _weekly_section_list(previous_sections, 'high_energy_quotes', 'high_energy_quotes'),
+            'member_portraits': _weekly_section_list(previous_sections, 'member_portraits', 'member_portraits'),
+        }
+        return (
+            f'{base_context}\n\n'
+            '当前栏目：ChatQualityAnalyzer / 聊天质量锐评。\n'
+            '本栏目是下游质量归纳，不再重新读取或全量扫描 group_memory；只使用结构元数据、group_memory_counters 和前置栏目输出做综合判断，避免和 TopicAnalyzer / GoldenQuoteAnalyzer / UserTitleAnalyzer 重复取材。\n'
+            f'使用 AstrBot 原插件 quality_v2_prompt 同一套任务结构和 Alyx 人格口吻：输出一份"聊天质量锐评"；将聊天内容划分为 {WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度；严禁在维度名称 name 中出现任何具体群聊人物名、项目名、具体报错内容或细碎事件点，标题必须高度抽象且字数简练；为每个维度计算大致百分比占位（总和小于等于 100%）；为每个维度写一句符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评，具体吐槽内容和具体细节事件描述放在 comment；给出一句总结性的评价，作为总结标题对应的“金句”；设定本次报告的主题标题和副标题。点评风格指南：语言要接地气，多用互联网黑话；吐槽要精准，避重就轻；只有维度名称 name 需要抽象，点评 comment 和总结 summary 可以非常具体和生动，但必须像 Alyx 贴近主人和群友说出来的话，可以有喵、括号反应和可爱的坏笑，不要像 AI 报告。comment 不超过 {WEEKLY_CHAT_QUALITY_DIMENSION_COMMENT_MAX_CHARS} 字，summary 不超过 {WEEKLY_CHAT_QUALITY_SUMMARY_MAX_CHARS} 字。不要复述 TopicAnalyzer 的热点标题，不要把 topics 原样改写成点评卡。\n'
+            f'可参考但不能照抄的前置栏目输出：{json.dumps(previous_payload, ensure_ascii=False)}\n'
+            '只返回严格 JSON，不要 markdown，不要解释：{"chat_quality_review":{"title":"聊天质量锐评","subtitle":"副标题","dimensions":[{"name":"抽象质量维度","percentage":40.0,"comment":"这一类的单独锐评"}],"summary":"一句全群总评"},"summary":"整份周报总评","confidence":0.0,"reason":"证据覆盖情况"}'
+        )
+    if section == 'alyx_illustration':
+        return (
+            f'{base_context}\n\n'
+            '当前栏目：AlyxIllustrationAnalyzer / 当期插图提示词。\n'
+            '只为最终周报 hero 生成一条当期全新 Alyx 插图提示词，不生成正文分析。\n'
+            '只返回严格 JSON，不要 markdown，不要解释：{"alyx_illustration":{"required":true,"fresh_each_report":true,"prompt":"当期全新 Alyx 插图提示词","placement":"hero"},"confidence":0.0,"reason":"证据覆盖情况"}'
+        )
+    return f'{base_context}\n只返回严格 JSON：{{}}'
+
+
+def _weekly_analyzer_payload(
+    *,
+    section: str,
+    content: str,
+    group_id: str,
+    structured: dict[str, Any],
+    memory_window: dict[str, Any],
+    collage_path_value: str,
+) -> dict[str, Any]:
+    return {
         'content': content,
-        'task_type': 'weekly_report_summary',
+        'task_type': f'weekly_report_{section}_analyzer',
         'user': {'user_id': MASTER_USER_ID, 'role': 'master'},
         'group': {'group_id': group_id, 'allowed': True},
         'conversation_context': {'recent': [], 'summary': ''},
@@ -3853,23 +4795,169 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         'source_facts': [
             {'type': 'weekly_report_structured_payload', 'data': structured},
             {'type': 'group_memory_topic_request', 'data': memory_window},
+            {'type': 'weekly_report_member_profile_context', 'data': structured.get('member_profile_context') if isinstance(structured, dict) else []},
             {'type': 'weekly_report_collage_path', 'path': str(Path(str(collage_path_value)).resolve())},
+            {'type': 'weekly_report_analyzer_section', 'section': section},
         ],
         'knowledge_context': [],
         'group_memory_context': {
-            'group_id': _normalized_group_id(group_id),
             'group_ids': list(memory_window.get('group_ids') or []),
             'groups': list(memory_window.get('groups') or []),
             'path': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
             'address': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
-            'status': 'previous_week_all_weekly_report_group_window',
+            'status': 'previous_week_weekly_report_enabled_groups_window',
         },
     }
+
+
+def _request_qqma_weekly_analyzer_section(
+    *,
+    section: str,
+    week_id: str,
+    group_id: str,
+    structured: dict[str, Any],
+    memory_window: dict[str, Any],
+    collage_path_value: str,
+    base_context: str,
+    previous_sections: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    content = _weekly_analyzer_section_prompt(section, base_context, previous_sections)
+    payload = _weekly_analyzer_payload(
+        section=section,
+        content=content,
+        group_id=group_id,
+        structured=structured,
+        memory_window=memory_window,
+        collage_path_value=collage_path_value,
+    )
     submitted_after_ms = int(time.time() * 1000)
-    result = generate_model_reply(payload, 180)
-    reply = _resolve_qqma_json_reply(result if isinstance(result, dict) else {}, submitted_after_ms=submitted_after_ms, timeout_seconds=180, event_prefix='weekly_qqma_summary') if isinstance(result, dict) else str(result or '').strip()
-    summary_text = _ensure_weekly_report_broadcast_title(_qqma_weekly_summary_text(reply), week_id) if reply else ''
-    return {'ok': bool(reply), 'reply': reply, 'summary_text': summary_text, 'raw': result, 'structured': structured}
+    timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS if section in {'topics', 'chat_quality_review'} else WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
+    _ensure_weekly_qqma_session_model()
+    result = generate_model_reply(payload, timeout)
+    reply = _resolve_qqma_json_reply(
+        result if isinstance(result, dict) else {},
+        submitted_after_ms=submitted_after_ms,
+        timeout_seconds=timeout,
+        event_prefix=f'weekly_qqma_{section}',
+    ) if isinstance(result, dict) else str(result or '').strip()
+    parsed = _parse_qqma_weekly_json(reply)
+    _log('weekly_report_analyzer_section_completed', {
+        'week_id': week_id,
+        'group_id': group_id,
+        'section': section,
+        'ok': bool(parsed),
+    })
+    return {'ok': bool(parsed), 'reply': reply, 'parsed': parsed, 'raw': result}
+
+
+def _weekly_section_list(section_results: dict[str, dict[str, Any]], section: str, key: str) -> list[dict[str, Any]]:
+    parsed = section_results.get(section, {}).get('parsed')
+    if not isinstance(parsed, dict):
+        return []
+    return _weekly_list_of_dicts(parsed.get(key))
+
+
+def _compose_weekly_dynamic_content_from_analyzer_sections(
+    *,
+    week_id: str,
+    report_title: str,
+    structured: dict[str, Any],
+    section_results: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    topics = _weekly_section_list(section_results, 'topics', 'topics')
+    high_energy_quotes = _weekly_section_list(section_results, 'high_energy_quotes', 'high_energy_quotes')
+    member_portraits = _weekly_section_list(section_results, 'member_portraits', 'member_portraits')
+    quality_parsed = section_results.get('chat_quality_review', {}).get('parsed')
+    quality_review = quality_parsed.get('chat_quality_review') if isinstance(quality_parsed, dict) and isinstance(quality_parsed.get('chat_quality_review'), dict) else {}
+    illustration_parsed = section_results.get('alyx_illustration', {}).get('parsed')
+    illustration = illustration_parsed.get('alyx_illustration') if isinstance(illustration_parsed, dict) and isinstance(illustration_parsed.get('alyx_illustration'), dict) else {}
+    summary = ''
+    if isinstance(quality_parsed, dict):
+        summary = _weekly_clean_text(quality_parsed.get('summary') or '', max_chars=180)
+    if not summary:
+        topic_summary = section_results.get('topics', {}).get('parsed')
+        if isinstance(topic_summary, dict):
+            summary = _weekly_clean_text(topic_summary.get('summary') or '', max_chars=180)
+    content = {
+        'schema_version': 'weekly_report_content_v1',
+        'week_id': week_id,
+        'title': report_title.replace('放送中~', ''),
+        'summary': summary,
+        'subgroups': _weekly_list_of_dicts(structured.get('subgroups')),
+        'topics': topics,
+        'member_portraits': member_portraits,
+        'high_energy_quotes': high_energy_quotes,
+        'chat_quality_review': quality_review,
+        'alyx_illustration': illustration,
+        'report_text': quality_review.get('summary') if isinstance(quality_review, dict) else summary,
+        'confidence': max(
+            [
+                _weekly_float((result.get('parsed') or {}).get('confidence'), 0.0)
+                for result in section_results.values()
+                if isinstance(result.get('parsed'), dict)
+            ] or [0.0]
+        ),
+        'reason': 'composed from isolated weekly analyzer sections',
+    }
+    return _normalize_weekly_dynamic_content(content, structured, week_id)
+
+
+def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
+    structured = _structured_weekly_report_payload(week_id, group_id)
+    memory_window = structured.get('group_memory_topic_request') if isinstance(structured.get('group_memory_topic_request'), dict) else {}
+    report_title = _weekly_report_broadcast_title(week_id)
+    contribution_rule_text = _contribution_reward_rule_text()
+    base_context = _weekly_qqma_analyzer_base_context(
+        structured=structured,
+        memory_window=memory_window,
+        report_title=report_title,
+        contribution_rule_text=contribution_rule_text,
+        collage_path_value=collage_path_value,
+    )
+    section_results: dict[str, dict[str, Any]] = {}
+    for section in WEEKLY_ANALYZER_SECTION_ORDER:
+        section_results[section] = _request_qqma_weekly_analyzer_section(
+            section=section,
+            week_id=week_id,
+            group_id=group_id,
+            structured=structured,
+            memory_window=memory_window,
+            collage_path_value=collage_path_value,
+            base_context=base_context,
+            previous_sections=section_results,
+        )
+    failed_required_sections = [
+        section for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
+        if not bool(section_results.get(section, {}).get('ok'))
+    ]
+    if failed_required_sections:
+        _log('weekly_report_analyzer_required_sections_failed', {
+            'week_id': week_id,
+            'group_id': _normalized_group_id(group_id),
+            'failed_sections': failed_required_sections,
+        })
+        return {
+            'ok': False,
+            'reply': '',
+            'summary_text': '',
+            'raw': {'section_results': section_results, 'failed_required_sections': failed_required_sections},
+            'structured': structured,
+        }
+    content = _compose_weekly_dynamic_content_from_analyzer_sections(
+        week_id=week_id,
+        report_title=report_title,
+        structured=structured,
+        section_results=section_results,
+    )
+    reply = json.dumps(content, ensure_ascii=False)
+    summary_text = _ensure_weekly_report_broadcast_title(_qqma_weekly_summary_text(reply), week_id)
+    return {
+        'ok': True,
+        'reply': reply,
+        'summary_text': summary_text,
+        'raw': {'section_results': section_results},
+        'structured': structured,
+    }
 
 
 def _short_error_text(value: Any) -> str:
@@ -3890,6 +4978,13 @@ def _short_error_text(value: Any) -> str:
 
 def _generation_status_file(group_id: str, week_id: str) -> Path:
     return GEN_STATUS_PATH / _normalized_group_id(group_id) / week_id / 'generation_status.json'
+
+
+def _parse_iso(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value or ''))
+    except Exception:
+        return None
 
 
 def _write_generation_status(group_id: str, week_id: str, payload: dict[str, Any]) -> None:
@@ -3960,6 +5055,16 @@ def _is_final_report_name(path: str) -> bool:
     return name in {'final_report.jpg', 'final_report.png'}
 
 
+def _is_current_week_final_report(path: str, group_id: str, week_id: str) -> bool:
+    p = Path(str(path or '')).resolve()
+    if not _is_final_report_name(str(p)) or not p.exists() or p.suffix.lower() not in ALLOWED_IMAGE_EXTS:
+        return False
+    try:
+        return p.parent == week_dir(week_id, group_id).resolve()
+    except Exception:
+        return False
+
+
 def _select_final_report_image(group_id: str, week_id: str, output_files: list[str]) -> tuple[str, list[str]]:
     candidates: list[Path] = []
     filtered_out: list[str] = []
@@ -3970,12 +5075,13 @@ def _select_final_report_image(group_id: str, week_id: str, output_files: list[s
         if _is_source_image_path(s):
             filtered_out.append(s)
             continue
-        if _is_final_report_name(s) and Path(s).exists() and Path(s).suffix.lower() in ALLOWED_IMAGE_EXTS:
+        if _is_current_week_final_report(s, group_id, week_id):
             candidates.append(Path(s))
     wd = week_dir(week_id, group_id)
     if wd.exists():
-        for p in wd.glob('final_report.*'):
-            if p.exists() and p.suffix.lower() in ALLOWED_IMAGE_EXTS:
+        for name in ('final_report.jpg', 'final_report.png'):
+            p = wd / name
+            if _is_current_week_final_report(str(p), group_id, week_id):
                 candidates.append(p)
     uniq: list[Path] = []
     seen: set[str] = set()
@@ -4021,6 +5127,14 @@ def _image_send_ref(image_path: str) -> str:
     return ref
 
 
+def _weekly_send_confirmed(result: dict[str, Any] | None) -> bool:
+    if not isinstance(result, dict) or not bool(result.get('success')):
+        return False
+    if bool(result.get('delivery_status_unknown')) or str(result.get('delivery_status') or '').strip() == 'unknown':
+        return False
+    return True
+
+
 def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_files: list[str], *, summary_text: str = '') -> tuple[bool, str]:
     if not output_files:
         _log('weekly_report_no_image_outputs_found', {'group_id': _normalized_group_id(group_id), 'week_id': week_id})
@@ -4060,7 +5174,10 @@ def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_f
             'message_segment_count': 2,
         })
         mixed_res = send_group_mixed_text_image(_normalized_group_id(group_id), str(summary_text).strip(), str(ref), source='weekly_report_generate_mixed_final', context={'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'requested_by': str(requested_by or '')})
-        mixed_ok = bool(mixed_res.get('success'))
+        if bool(mixed_res.get('delivery_status_unknown')) or str(mixed_res.get('delivery_status') or '').strip() == 'unknown':
+            _log('weekly_report_mixed_final_send_unknown', {'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'final_image_path': str(path), 'error': _short_error_text(mixed_res), 'mixed_success': False})
+            return False, 'delivery_unknown'
+        mixed_ok = _weekly_send_confirmed(mixed_res)
         if mixed_ok:
             _log('weekly_report_mixed_final_send_success', {'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'final_image_path': str(path), 'mixed_success': True, 'degraded': False, 'sent_images_count': 1})
             return True, ''
@@ -4077,7 +5194,7 @@ def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_f
         'converted_payload_type': payload_type,
     })
     res = send_group_image(_normalized_group_id(group_id), ref, source='weekly_report_generate_image', context={'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'requested_by': str(requested_by or '')})
-    success = bool(res.get('success'))
+    success = _weekly_send_confirmed(res)
     if success:
         _log('weekly_report_image_send_success', {'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'image_path': str(path), 'image_url': ref, 'converted_payload_type': payload_type, 'send_success': True, 'retcode': res.get('retcode'), 'sent_images_count': 1})
         return True, ''
@@ -4125,7 +5242,8 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
         status = _read_generation_status(group_id, wid)
         if isinstance(status, dict) and str(status.get('status') or '') == 'running':
             started_at = _parse_iso(str(status.get('started_at') or ''))
-            if started_at and (now - started_at).total_seconds() <= 20 * 60:
+            active_thread = ASYNC_GEN_THREADS.get(key)
+            if active_thread is not None and active_thread.is_alive() and started_at and (now - started_at).total_seconds() <= 20 * 60:
                 _log('weekly_report_generate_already_running', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                 return False, 'already_running'
             _log('weekly_report_generation_stale_lock', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
@@ -4444,6 +5562,8 @@ def _latest_weekly_report_payload(group_id: str, week_id: str) -> tuple[str, str
         selected, _ = _select_final_report_image(gid, week_id, output_files)
         image_path = selected
     finalized_at = str(meta.get('finalized_at') or '').strip()
+    if not finalized_at and report_text and image_path and Path(image_path).exists():
+        finalized_at = str(meta.get('reopened_at') or meta.get('updated_at') or meta.get('generated_at') or '').strip() or 'materialized'
     return report_text, image_path, finalized_at
 
 
@@ -4453,28 +5573,47 @@ def _forward_weekly_report_to_main_group(group_id: str, requested_by: str) -> tu
     main_group_id = _weekly_main_group_id()
     if not main_group_id:
         return False, 'missing_main_group'
-    report_text, image_path, finalized_at = _latest_weekly_report_payload(source_group_id, wid)
+    album_id, album_name = _weekly_main_group_album()
+    if not album_id:
+        return False, 'missing_main_group_album'
+    _report_text, image_path, finalized_at = _latest_weekly_report_payload(source_group_id, wid)
     if not finalized_at:
         return False, 'not_finalized'
-    if not report_text:
-        return False, 'missing_report_text'
     if not image_path or not Path(image_path).exists():
         return False, 'missing_long_image'
-    ref = _image_send_ref(image_path)
     _log('weekly_report_forward_to_main_requested', {
         'source_group_id': source_group_id,
         'main_group_id': main_group_id,
+        'album_id': album_id,
+        'album_name': album_name,
         'week_id': wid,
         'requested_by': str(requested_by or ''),
         'image_path': image_path,
     })
-    mixed_res = send_group_mixed_text_image(main_group_id, report_text, ref, source='weekly_report_forward_to_main', context={'group_id': source_group_id, 'target_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or '')})
-    if bool(mixed_res.get('success')):
-        _log('weekly_report_forward_to_main_success', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'mode': 'mixed'})
+    upload_res = get_napcat_client().upload_image_to_qun_album(main_group_id, album_id, album_name, image_path)
+    if bool(upload_res.get('ok')):
+        _log('weekly_report_upload_to_main_album_success', {
+            'source_group_id': source_group_id,
+            'main_group_id': main_group_id,
+            'album_id': album_id,
+            'album_name': album_name,
+            'week_id': wid,
+            'requested_by': str(requested_by or ''),
+            'image_path': image_path,
+        })
         return True, main_group_id
-    err = _short_error_text(mixed_res)
-    _log('weekly_report_forward_to_main_failed', {'source_group_id': source_group_id, 'main_group_id': main_group_id, 'week_id': wid, 'requested_by': str(requested_by or ''), 'error': err})
-    return False, err or 'mixed_send_failed'
+    err = _short_error_text(upload_res)
+    _log('weekly_report_upload_to_main_album_failed', {
+        'source_group_id': source_group_id,
+        'main_group_id': main_group_id,
+        'album_id': album_id,
+        'album_name': album_name,
+        'week_id': wid,
+        'requested_by': str(requested_by or ''),
+        'image_path': image_path,
+        'error': err,
+    })
+    return False, err or 'album_upload_failed'
 
 
 def _weekly_valid_settlement_submissions(week_id: str, group_id: str) -> list[dict[str, Any]]:
@@ -4492,8 +5631,8 @@ def _weekly_valid_settlement_submissions(week_id: str, group_id: str) -> list[di
 def _settle_current_weekly_merit(group_id: str, requested_by: str) -> tuple[bool, str]:
     wid = current_week_id()
     gid = _normalized_group_id(group_id)
-    meta = _ensure_metadata_shape(_load_json(metadata_path(wid, gid), {}), wid, gid)
-    if not str(meta.get('finalized_at') or '').strip():
+    _, _, finalized_at = _latest_weekly_report_payload(gid, wid)
+    if not finalized_at:
         return False, 'not_finalized'
     submissions = _weekly_valid_settlement_submissions(wid, gid)
     if not submissions:
@@ -4589,16 +5728,16 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         req_uid = str(ctx.get('user_id', '') or '')
         ok, detail = _forward_weekly_report_to_main_group(group_id, req_uid)
         if ok:
-            return f'已将本周汇报内容和长图转发到主群 {detail} 喵。'
+            return f'已将本周汇报长图上传到主群 {detail} 的周报相册喵。'
         if detail == 'not_finalized':
             return '本周汇报还没有生成完成喵，请先发送“生成本周汇报”。'
-        if detail == 'missing_report_text':
-            return '我没有找到本周汇报正文喵，请重新生成本周汇报后再转发。'
         if detail == 'missing_long_image':
             return '我没有找到本周汇报长图喵，请重新生成本周汇报后再转发。'
         if detail == 'missing_main_group':
             return '还没有配置主群，暂时无法转发喵。'
-        return f'转发到主群失败喵：{detail}'
+        if detail == 'missing_main_group_album':
+            return '还没有配置主群周报相册，暂时无法上传喵。'
+        return f'上传到主群周报相册失败喵：{detail}'
     if text in WEEKLY_SETTLE_COMMANDS:
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'manage', group_id)
         if not allowed:

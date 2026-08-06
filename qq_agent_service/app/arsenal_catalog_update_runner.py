@@ -17,7 +17,11 @@ from qq_agent_service.app.qqma_recharge_dispatcher import (
     MAIN_CONTROL_PROMPT_MODE,
     _pin_recharge_session_direct_image_model,
 )
+from qq_agent_service.app.qqma_recharge_main_control_rules import (
+    qqma_main_control_pre_shop_rulebook_lines,
+)
 from qq_agent_service.app.qqma_recharge_login_worker import (
+    _capture_main_control_first_post_login_frame,
     _observe_current_page,
     _post_login_observation_capture,
     _run_windows_login,
@@ -220,27 +224,46 @@ def bridge_for_capture(capture: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _known_catalog_lines() -> list[str]:
+    rows = arsenal_catalog_update_recording.known_product_summary(categories=TARGET_CATEGORIES)
+    return [
+        f"- {item['category']} | {item['name']} | ${float(item['usd_price']):.2f}"
+        for item in rows
+        if item.get('name')
+    ]
+
+
 def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     facts, visual_grid = source_facts_for_capture(capture)
     grid_json = str(visual_grid.get('grid_json') or '').strip() if isinstance(visual_grid, dict) else ''
     overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
     lines = [
         '【QQMA arsenal catalog update task v2】',
-        '唯一会话：独立军火库更新 runner 已完成登录首帧；QQMA 只负责视觉扫描和商品事实记录。',
+        '唯一会话：独立军火库更新 runner 已按 QQMA 主控 runner 形态完成登录后首帧观察；QQMA 主控进商店与扫描决策，runner 只负责观察、执行与落盘。',
         'tool_names: arsenal_catalog_action, recording_product',
         '使用 arsenal_catalog_action：close_page / coordinate_click / scroll_store / back_to_shop / waiting / logout_account / abort_scan。',
-        '使用 recording_product：仅在商品详情页记录可见事实；不要用它点击或猜商品。',
+        *qqma_main_control_pre_shop_rulebook_lines(),
+        '使用 recording_product：仅在商品详情页记录可见事实；必须带 product_title / price_text / labels / contents / is_family_product / family_members / remaining_delist_time / source_category；contents 只写详情页可见商品内容/奖励行，不能写折扣、剩余、倒计时或“店内限时商品”这类标签说明，没看见真实内容才写空数组；系统会自动把当前详情页截图绑定为商品展示图，不要手填图片路径；不要用它点击或猜商品；详情页确认 USD 后，下一次工具调用必须是 recording_product，不能只在 arsenal_catalog_action 的 reason 中写“已记录”。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱。',
         '橙色高亮为当前商品栏；原始截图用于判断，grid 图只用于选择同帧 grid_cell。',
-        '每个目标栏目逐个点击商品卡进详情页；USD 商品调用 recording_product，金币/非 USD 商品跳过。',
-        '四个栏目扫描完成后调用 arsenal_catalog_action(action=logout_account, completed_categories=[...])。',
+        '商品卡处理只有三类：1) 外层清晰 USD：点击详情页，详情页显示 USD 后调用 recording_product；2) 外层清晰金币/免费/非现金标记：跳过；3) 外层无价格下标、价格被遮挡、未完整露出、或无法确定 USD/金币/免费：必须先点击详情页确认，不允许直接 scroll_store 或 category_complete。',
+        '无下标/不确定商品卡点击格式：arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=可见标题,price_text="",source_category=当前栏目,grid_cell=同帧格子)。详情页若显示 USD，按上一条记录规则处理；详情页仍是金币/免费/非现金再返回商店继续扫描。',
+        '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=...,price_text=...,source_category=...) 标记已观察，工具会跳过点击。',
+        '优惠栏目下滑到“单人优惠”标题时，单人优惠不属于优惠栏目商品；视为优惠栏目结束，调用 arsenal_catalog_action(action=category_complete,source_category=优惠,boundary_status=next_section_single_offer)，不要点击单人优惠商品。',
+        '每个栏目由 QQMA 判断已 scroll_store 到边界/重复屏/下个栏目标题后调用 arsenal_catalog_action(action=category_complete,source_category=...,boundary_status=...)，再切换下个栏目；boundary_status 是可选证据，工具不会因缺字段拒绝。',
+        '栏目切换格式：arsenal_catalog_action(action=coordinate_click,target_type=shop_category,source_category=目标栏目,grid_json=同帧grid_json,grid_cell=目标栏目左侧栏可见按钮格子)。不要用 relative_point。',
+        '四个栏目都 category_complete 后调用 arsenal_catalog_action(action=logout_account)。',
         'terminal report => output exactly NO_REPLY。',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
         f'first_grid_image: {overlay}',
         f'coordinate_click grid_json: {grid_json}',
     ]
+    known_lines = _known_catalog_lines()
+    if known_lines:
+        lines.append('已上架 USD 商品清单；同栏目标题和价格同时匹配时跳过进详情，只标记 observed：')
+        lines.extend(known_lines)
     return '\n'.join(lines) + '\n', facts
 
 
@@ -285,14 +308,6 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     }
 
 
-def _read_login_report(paths: dict[str, Path]) -> dict[str, Any]:
-    try:
-        data = json.loads(paths['timing'].read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int = 90) -> dict[str, Any]:
     run_id = str(dispatch.get('run_id') or '').strip()
     paths = artifact_paths(run_id)
@@ -314,8 +329,8 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
         agent_review_path=paths['login_agent_review'],
         launch_game=True,
     )
-    report = _read_login_report(paths)
-    capture = _post_login_observation_capture(report)
+    post_login = _capture_main_control_first_post_login_frame(dispatch, paths)
+    capture = _post_login_observation_capture(post_login)
     if not capture:
         capture = _observe_current_page(paths, enrich_with_ocr=False)
     _write_json(paths['page_fact'], capture)
@@ -326,6 +341,7 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
         'login_stdout_tail': login.stdout[-1000:],
         'login_stderr_tail': login.stderr[-1000:],
         'first_capture_ready': bool(capture.get('screenshot_path') or capture.get('metadata_path')),
+        'main_control_first_capture': post_login,
         'updated_at': datetime.now(timezone.utc).isoformat(),
     }
     submit: dict[str, Any] = {'submitted': False, 'reason': 'first_capture_not_ready'}
@@ -436,7 +452,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'wheel_delta', 'reason', 'waiting'}
+        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
     }
     if action == 'back_to_shop':
         runner_action = 'return_to_shop'
@@ -458,34 +474,57 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _completion_ready(payload: dict[str, Any], paths: dict[str, Path], *, run_id: str | None = None) -> bool:
-    return not _completion_blocker(payload, paths, run_id=run_id)
+    _ = payload
+    return not _completion_blocker(paths, run_id=run_id)
 
 
-def _completed_categories(payload: dict[str, Any], paths: dict[str, Path]) -> set[str]:
-    categories = payload.get('completed_categories')
-    if isinstance(categories, list):
-        return {_category_key(str(item)) for item in categories if str(item).strip()}
-    else:
-        state = _load_scan_state(paths)
-        return set(state.get('completed_categories') or [])
+def _completed_categories(paths: dict[str, Path]) -> set[str]:
+    state = _load_scan_state(paths)
+    return {_category_key(str(item)) for item in state.get('completed_categories') or [] if str(item).strip()}
 
 
-def _completion_blocker(payload: dict[str, Any], paths: dict[str, Path], *, run_id: str | None = None) -> str:
-    completed = _completed_categories(payload, paths)
+def _completion_blocker(paths: dict[str, Path], *, run_id: str | None = None) -> str:
+    completed = _completed_categories(paths)
     missing_categories = sorted(set(TARGET_CATEGORIES) - completed)
     if missing_categories:
         return 'scan_incomplete'
-    recording_run_id = str(run_id or payload.get('run_id') or '').strip() or active_run_id()
+    recording_run_id = str(run_id or '').strip() or active_run_id()
     recorded = set(arsenal_catalog_update_recording.recorded_source_categories(recording_run_id))
-    missing_records = sorted(set(TARGET_CATEGORIES) - recorded)
-    if missing_records:
-        return 'completed_category_without_recorded_usd_product'
+    state = _load_scan_state(paths)
+    observed = {
+        _category_key(str(item.get('category') or ''))
+        for item in state.get('observed_existing_products') or []
+        if isinstance(item, dict)
+    }
+    if not recorded and not observed:
+        return 'no_recorded_products'
     return ''
+
+
+def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
+    if source_category not in TARGET_CATEGORIES:
+        return
+    state['current_category'] = source_category
+    visited = set(state.get('visited_categories') or [])
+    visited.add(source_category)
+    state['visited_categories'] = sorted(visited)
+
+
+def _mark_successful_category_scroll(state: dict[str, Any], source_category: str) -> None:
+    if source_category not in TARGET_CATEGORIES:
+        return
+    _mark_category_visited(state, source_category)
+    counts = state.get('category_scroll_counts') if isinstance(state.get('category_scroll_counts'), dict) else {}
+    counts[source_category] = int(counts.get(source_category) or 0) + 1
+    state['category_scroll_counts'] = counts
+    last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
+    last_actions[source_category] = 'scroll_store'
+    state['category_last_actions'] = last_actions
 
 
 def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     action = str(action or '').strip()
-    if action not in {'waiting', 'close_page', 'coordinate_click', 'scroll_store', 'back_to_shop', 'logout_account', 'abort_scan'}:
+    if action not in {'waiting', 'close_page', 'coordinate_click', 'scroll_store', 'back_to_shop', 'category_complete', 'logout_account', 'abort_scan'}:
         raise ValueError(f'unsupported arsenal_catalog_action: {action}')
     run_id = str(payload.get('run_id') or '').strip() or active_run_id()
     if not run_id:
@@ -493,19 +532,63 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     paths = artifact_paths(run_id)
     if action == 'coordinate_click' and not ((payload.get('grid_json') or payload.get('visual_grid_json')) and payload.get('grid_cell')):
         raise ValueError('coordinate_click requires same-frame grid_json and grid_cell')
+    target_type = str(payload.get('target_type') or '').strip()
+    if action == 'coordinate_click' and not target_type:
+        raise ValueError('coordinate_click requires target_type')
     if payload.get('relative_point') is not None:
         raise ValueError('relative_point is forbidden for arsenal_catalog_action')
 
     state = _load_scan_state(paths)
+    previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
-    if source_category in TARGET_CATEGORIES:
-        state['current_category'] = source_category
-        visited = set(state.get('visited_categories') or [])
-        visited.add(source_category)
-        state['visited_categories'] = sorted(visited)
-    if action == 'logout_account' and isinstance(payload.get('completed_categories'), list):
-        state['completed_categories'] = sorted({_category_key(str(item)) for item in payload.get('completed_categories') if str(item).strip()})
-    _save_scan_state(paths, state)
+
+    if action == 'category_complete':
+        if source_category not in TARGET_CATEGORIES:
+            raise ValueError('category_complete requires source_category')
+        _mark_category_visited(state, source_category)
+        completed = set(state.get('completed_categories') or [])
+        completed.add(source_category)
+        state['completed_categories'] = sorted(completed)
+        last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
+        last_actions[source_category] = 'category_complete'
+        state['category_last_actions'] = last_actions
+        _save_scan_state(paths, state)
+        capture = _observe_current_page(paths, enrich_with_ocr=False)
+        _write_json(paths['page_fact'], capture)
+        result = {'ok': True, 'status': 'category_completed', 'run_id': run_id, 'source_category': source_category, '_openclaw_tool_result_bridge': bridge_for_capture(capture)}
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        return result
+
+    if action == 'coordinate_click' and target_type == 'product_card':
+        title = str(payload.get('product_title') or payload.get('visible_product_title') or '').strip()
+        price_text = str(payload.get('price_text') or '').strip()
+        existing = arsenal_catalog_update_recording.find_existing_product(product_title=title, price_text=price_text, source_category=source_category)
+        if existing:
+            _mark_category_visited(state, source_category)
+            observed = state.get('observed_existing_products') if isinstance(state.get('observed_existing_products'), list) else []
+            row = {
+                'sku': str(existing.get('sku') or '').strip(),
+                'category': str(existing.get('category') or '').strip(),
+                'name': str(existing.get('name') or '').strip(),
+                'usd_price': existing.get('usd_price'),
+                'observed_at': datetime.now(timezone.utc).isoformat(),
+            }
+            if row['sku'] and row['sku'] not in {str(item.get('sku') or '') for item in observed if isinstance(item, dict)}:
+                observed.append(row)
+            state['observed_existing_products'] = observed
+            _save_scan_state(paths, state)
+            capture = _observe_current_page(paths, enrich_with_ocr=False)
+            _write_json(paths['page_fact'], capture)
+            result = {
+                'ok': True,
+                'status': 'existing_product_observed_skipped',
+                'run_id': run_id,
+                'action': action,
+                'observed_existing_sku': row['sku'],
+                '_openclaw_tool_result_bridge': bridge_for_capture(capture),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            return result
 
     if action == 'waiting':
         capture = _observe_current_page(paths, enrich_with_ocr=False)
@@ -531,19 +614,31 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         action_result = {}
     capture = _observe_current_page(paths, enrich_with_ocr=False)
     _write_json(paths['page_fact'], capture)
+    if proc.returncode == 0 and action == 'scroll_store':
+        _mark_successful_category_scroll(state, source_category)
+        _save_scan_state(paths, state)
+    elif proc.returncode == 0 and action == 'coordinate_click' and target_type in {'shop_category', 'product_card'}:
+        _mark_category_visited(state, source_category)
+        _save_scan_state(paths, state)
     terminal = action == 'logout_account'
     apply_result: dict[str, Any] | None = None
     if terminal:
-        blocker = _completion_blocker(payload, paths, run_id=run_id)
+        blocker = _completion_blocker(paths, run_id=run_id)
         if not blocker:
-            apply_result = arsenal_catalog_update_recording.apply_recorded_run(run_id, scanned_categories=list(TARGET_CATEGORIES))
+            state = _load_scan_state(paths)
+            observed_existing = [
+                str(item.get('sku') or '').strip()
+                for item in state.get('observed_existing_products') or []
+                if isinstance(item, dict) and str(item.get('sku') or '').strip()
+            ]
+            apply_result = arsenal_catalog_update_recording.apply_recorded_run(run_id, scanned_categories=list(TARGET_CATEGORIES), observed_existing_skus=observed_existing)
             _write_json(paths['final_apply'], apply_result)
         else:
             apply_result = {
                 'ok': False,
                 'applied': False,
                 'reason': blocker,
-                'completed_categories': sorted(_completed_categories(payload, paths)),
+                'completed_categories': sorted(_completed_categories(paths)),
                 'recorded_categories': arsenal_catalog_update_recording.recorded_source_categories(run_id),
             }
             _write_json(paths['final_apply'], apply_result)

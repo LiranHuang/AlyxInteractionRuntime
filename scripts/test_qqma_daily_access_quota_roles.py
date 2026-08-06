@@ -96,6 +96,16 @@ def test_group_1138387946_is_unlimited():
     assert checked['allowed'] is True
 
 
+def test_main_group_111840729_is_unlimited():
+    snap = _snapshot_for('normal_member', group_id='111840729')
+    assert snap['quota'] == -1
+    assert snap['remaining'] == -1
+    assert snap['acl_role'] == 'normal_member'
+    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
+        checked = group_level_quota.check_group_level_quota('111840729', 'normal_member')
+    assert checked['allowed'] is True
+
+
 def test_rules_text_matches_current_policy():
     text = group_level_quota.quota_rules_text()
     assert 'master：不限额度，不扣功勋' in text
@@ -103,6 +113,7 @@ def test_rules_text_matches_current_policy():
     assert '团长：10 次/天免费额度' not in text
     assert '副团长：5 次/天免费额度' not in text
     assert '1051881741 群：每人 5 次/天免费额度' in text
+    assert '111840729 群：不限额度，不扣功勋' in text
     assert '1138387946 群：不限额度，不扣功勋' in text
     assert '其他群友：当天第 1、6、11… 次 Alyx 对话各自动扣除 1 功勋' in text
 
@@ -114,5 +125,6 @@ if __name__ == '__main__':
     test_normal_member_has_zero_free_quota_and_paid_gate()
     test_special_group_normal_member_has_five_daily_free_quota()
     test_group_1138387946_is_unlimited()
+    test_main_group_111840729_is_unlimited()
     test_rules_text_matches_current_policy()
     print('OK: QQMA daily access role quotas verified')

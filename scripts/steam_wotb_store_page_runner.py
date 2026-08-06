@@ -374,7 +374,7 @@ def local_artifact_path(value: str | None) -> Path | None:
         if not linux_path.startswith("/"):
             linux_path = "/" + linux_path
         return Path(linux_path)
-    return Path(raw)
+    return Path(normalized)
 
 
 def normalize_metadata_paths(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -4358,15 +4358,6 @@ def build_store_page_action(
             "owner": "runner_store_page_executor",
             "reason": "QQMA supplied a current-page point and runner executes it directly without the legacy safe_action wrapper",
         }
-    elif action == "close_page":
-        relative_point = decision_relative_point(decision, metadata)
-        if not relative_point:
-            blockers.append("close_page requires tool-supplied fixed close relative_point")
-        payload = plan_payload_for_agent_decision(action, metadata, decision)
-        payload["current_page_coordinate_click"] = {
-            "owner": "runner_store_page_executor",
-            "reason": "close_page reuses the existing current-page coordinate click executor with the fixed top-left X point",
-        }
     elif action == "select_product":
         decision = normalize_select_product_decision(decision)
         decision_screen_matches(decision, metadata, blockers, require_page_type=True)
@@ -4572,7 +4563,10 @@ def build_store_page_action(
                     force_initial_back=force_initial_back,
                     min_back_clicks=min_back_clicks,
                 )
+                completed_back_clicks = 0
                 for _ in range(staged_back_clicks):
+                    if completed_back_clicks > 0 and logout_return_back_clicks(page_type, staged_metadata) <= 0:
+                        break
                     transition_from_page_type = page_type
                     absolute_back = execution_absolute_point(
                         staged_metadata,
@@ -4582,6 +4576,7 @@ def build_store_page_action(
                     if not absolute_back:
                         raise RuntimeError("window_rect missing for logout back transition")
                     click_point_repeated(absolute_back, 1, hwnd=hwnd)
+                    completed_back_clicks += 1
                     time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
                     staged_metadata = wait_for_logout_back_transition(
                         staged_metadata,

@@ -155,11 +155,11 @@ ACCOUNT_SCOPED_STOCK_FIELDS = (
 ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 
 FIXED_USD_RATE_FORMULA_CEILING = 19.99
-FIXED_USD_RATE_K = -41.0
-FIXED_USD_RATE_D = 225.0
+FIXED_USD_RATE_K = -30.0
+FIXED_USD_RATE_D = 170.0
 FIXED_USD_RATE_ABOVE_CEILING = 5.0
 EUR_TO_USD_PRICE_DIVISOR = 1.20
-FIXED_USD_RATE_PRICING_ANCHOR = 'fixed_usd_rate_formula_v3'
+FIXED_USD_RATE_PRICING_ANCHOR = 'fixed_usd_rate_formula_v4'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
 _LAST_AUTO_SWEEP_TS = 0.0
@@ -232,6 +232,16 @@ def fixed_recharge_price_cny_from_usd(usd_price: float | int | str | None) -> in
     if rate is None:
         return None
     return int(round(usd * rate))
+
+
+def apply_fixed_usd_pricing(product: dict[str, Any]) -> dict[str, Any]:
+    row = dict(product)
+    cny = fixed_recharge_price_cny_from_usd(row.get('usd_price'))
+    if cny is None:
+        return row
+    row['base_price_cny'] = cny
+    row['pricing_anchor'] = FIXED_USD_RATE_PRICING_ANCHOR
+    return row
 
 
 def usd_price_from_eur(eur_price: float | int | str | None) -> float | None:
@@ -465,6 +475,7 @@ def frontend_category(product: dict[str, Any]) -> str:
 def catalog_product_view(product: dict[str, Any]) -> dict[str, Any]:
     row = _apply_product_routing_overrides(product)
     row = _apply_product_manual_overrides(row)
+    row = apply_fixed_usd_pricing(row)
     if is_account_scoped_stock_marker(row.get('observed_remaining')):
         row.pop('observed_remaining', None)
     for field in ACCOUNT_SCOPED_STOCK_FIELDS:
@@ -527,7 +538,7 @@ def _shop_front_payload() -> dict[str, Any]:
             [dict(row) for row in raw_products if isinstance(row, dict)],
             include_unavailable=True,
         )
-        if len(normalized_products) != len(raw_products):
+        if normalized_products != raw_products:
             payload['products'] = normalized_products
             payload['updated_at'] = beijing_iso()
             _write_json(SHOP_FRONT_PATH, payload)
@@ -653,6 +664,10 @@ def _should_include_in_fallback_shop_front(product: dict[str, Any]) -> bool:
     shop_hint = str(product.get('ingame_shop_category_hint') or '').strip()
     series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
     if series_key:
+        return True
+    if category == 'hot' and (
+        str(product.get('source') or '').strip() == 'qqma_recording_product' or shop_hint == 'hot'
+    ):
         return True
     if category in {'discount', 'tank', 'container'}:
         return True

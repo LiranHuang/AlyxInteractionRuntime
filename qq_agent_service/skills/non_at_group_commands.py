@@ -8,7 +8,7 @@ from qq_agent_service.app.audit_logger import audit
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
 from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text
-from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_arsenal, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pdf_reader, ping, summarize, title_customization, weekly_legion_report, wotb_stats, zombie_base
+from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_arsenal, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pocket_palou, pdf_reader, ping, summarize, title_customization, weekly_legion_report, wotb_stats, zombie_base
 
 Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
 
@@ -224,6 +224,12 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'source': 'ironblood_arsenal_non_at',
         'reason': 'ironblood_arsenal',
         'mention_sender': True,
+    },
+    {
+        'name': 'pocket_palou',
+        'handler': pocket_palou.try_handle,
+        'source': 'pocket_palou_non_at',
+        'reason': 'pocket_palou',
     },
     {
         'name': 'niuniu_duel',

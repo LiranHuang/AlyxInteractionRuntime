@@ -583,13 +583,21 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
 }
 
 const OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw';
+const OPENCLAW_NODE_BIN_DIR = '/home/leon/.nvm/versions/node/v24.18.0/bin';
+
+function openclawEnv() {
+  return {
+    ...process.env,
+    PATH: [OPENCLAW_NODE_BIN_DIR, '/home/leon/.npm-global/bin', process.env.PATH || ''].filter(Boolean).join(':'),
+  };
+}
 
 export async function runWrapperGatewayCall(method, params, expectFinal, timeoutMs) {
   return new Promise((resolve, reject) => {
     const args = ['gateway', 'call', '--json', '--timeout', String(timeoutMs)];
     if (expectFinal) args.push('--expect-final');
     args.push(method, '--params', JSON.stringify(params || {}));
-    const p = spawn(OPENCLAW_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(OPENCLAW_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'], env: openclawEnv() });
     let out = '';
     let err = '';
     const t = setTimeout(() => {
@@ -988,11 +996,23 @@ export async function runFlow(caller, req) {
   }
   try {
     const msg = String(req.message || '');
+    const retiredMemoryPromptArtifacts = [
+      '【记忆包】',
+      '【单用户先前对话记录】',
+      'short_term.user_recent_context:',
+      'short_term.group_recent_context:',
+      'short_term.group_topic_chain:',
+      'mid_term.topic_memory:',
+      'long_term.profile:',
+    ];
     process.stderr.write(`${JSON.stringify({ event_type: 'qqma_transcript_user_turn_preview', payload: {
+      memory_prompt_retired: true,
+      has_retired_memory_prompt_artifacts: retiredMemoryPromptArtifacts.some((marker) => msg.includes(marker)),
       has_current_speaker_block: msg.includes('【当前发言人】'),
       has_user_profile_block: msg.includes('【用户画像】'),
       has_user_affinity_block: msg.includes('【用户好感度】'),
       has_current_user_message_block: msg.includes('【当前用户消息】'),
+      memory_prompt_audit: req.memory_prompt_audit && typeof req.memory_prompt_audit === 'object' ? req.memory_prompt_audit : {},
       preview: msg.slice(0, 220),
     } })}\n`);
   } catch {}

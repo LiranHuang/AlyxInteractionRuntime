@@ -44,6 +44,15 @@ function summarizePayload(body, raw = '') {
   const quoted = String(body?.quoted_context?.text || '').trim();
   const profile = String(body?.user_profile_context?.profile_summary || '').trim();
   const recent = Array.isArray(body?.conversation_context?.recent) ? body.conversation_context.recent.length : 0;
+  const retiredMemoryPromptArtifacts = [
+    '【记忆包】',
+    '【单用户先前对话记录】',
+    'short_term.user_recent_context:',
+    'short_term.group_recent_context:',
+    'short_term.group_topic_chain:',
+    'mid_term.topic_memory:',
+    'long_term.profile:',
+  ];
   return {
     body_bytes: Buffer.byteLength(String(raw || ''), 'utf8'),
     payload_chars: String(raw || '').length,
@@ -51,6 +60,8 @@ function summarizePayload(body, raw = '') {
     recent_count: recent,
     quoted_chars: quoted.length,
     profile_chars: profile.length,
+    memory_prompt_retired: true,
+    has_retired_memory_prompt_artifacts: retiredMemoryPromptArtifacts.some((marker) => msg.includes(marker)),
   };
 }
 
@@ -285,6 +296,7 @@ const server = http.createServer(async (req, res) => {
           has_user_profile_context: !!(body.user_profile_context && body.user_profile_context.user_id),
           has_quoted_context: !!(body.quoted_context && (body.quoted_context.present || body.quoted_context.text)),
           current_user_message_chars: String(body.current_user_message || '').length,
+          memory_prompt_audit: body.memory_prompt_audit && typeof body.memory_prompt_audit === 'object' ? body.memory_prompt_audit : {},
         });
       } catch {}
       lastSessionKey = String(body.session_key || lastSessionKey || DEFAULT_SESSION_KEY);

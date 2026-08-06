@@ -33,12 +33,12 @@ from qq_agent_service.app.router import handle_message, _has_qq_image, _prepare_
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
-from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions  # type: ignore
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
-from qq_agent_service.app.group_memory_service import append_group_memory  # type: ignore
-from qq_agent_service.app.group_recent_context_service import record_group_recent_context  # type: ignore
+from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory  # type: ignore
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
@@ -54,7 +54,6 @@ from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_q
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app import qqma_proactive_scheduler  # type: ignore
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
-from qq_agent_service.app import memory_offline_organizer, memory_tool_api  # type: ignore
 from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news_once  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
@@ -1178,7 +1177,7 @@ def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | Non
 
 
 def _strip_bot_mentions_for_group_context(text: str, message_segments: list[dict] | None, self_id: str) -> str:
-    return render_text_preserving_non_bot_mentions(text, message_segments, self_id)
+    return render_text_preserving_context_mentions(text, message_segments, self_id)
 
 
 QQ_STICKER_SEGMENT_TYPES = {'face', 'mface', 'marketface', 'market_face'}
@@ -1194,23 +1193,25 @@ def _has_sticker_segment(message_segments: list[dict] | None) -> bool:
     return False
 
 
-def _group_image_reference_text(image_sources: list[dict] | None) -> str:
+def _group_image_reference_text(image_sources: list[dict] | None, *, message_id: str = '') -> str:
     refs: list[str] = []
     sources = [item for item in list(image_sources or []) if isinstance(item, dict) and str(item.get('path') or '').strip()]
     for idx, item in enumerate(sources, start=1):
-        path = str(item.get('path') or '').strip()
         label = '图片' if len(sources) == 1 else f'图片{idx}'
-        refs.append(f'{label}:{path}')
+        image_index = int(item.get('index') or (idx - 1) or 0)
+        mid = str(message_id or '').strip()
+        ref = f'qq_image:{mid}:{image_index}' if mid else f'qq_image:{image_index}'
+        refs.append(f'{label}:[media_ref={ref}]')
     return ' '.join(refs)
 
 
-def _group_context_text_for_message(text: str, message_segments: list[dict] | None, self_id: str, *, image_sources: list[dict] | None = None, include_stickers: bool = False) -> str:
+def _group_context_text_for_message(text: str, message_segments: list[dict] | None, self_id: str, *, image_sources: list[dict] | None = None, include_stickers: bool = False, message_id: str = '') -> str:
     clean = _strip_bot_mentions_for_group_context(text, message_segments, self_id)
     if clean in QQ_IMAGE_PLACEHOLDER_TEXTS:
         clean = ''
     if include_stickers and _has_sticker_segment(message_segments):
         clean = (clean + ' {sticker}').strip()
-    image_refs = _group_image_reference_text(image_sources)
+    image_refs = _group_image_reference_text(image_sources, message_id=message_id)
     if image_refs:
         clean = (clean + ' ' + image_refs).strip()
     return re.sub(r'\s+', ' ', clean).strip()
@@ -1236,8 +1237,8 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             'image_source_count': len(image_sources),
             'items': image_audit[:4],
         })
-    clean = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=False)
-    recent_text = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=True)
+    clean = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=False, message_id=str(message_id or ''))
+    recent_text = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=True, message_id=str(message_id or ''))
     audit('group_memory_capture_started', {
         'group_id': str(group_id or ''),
         'user_id': str(user_id or ''),
@@ -1265,7 +1266,7 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
         })
         return False
     try:
-        record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''))
+        record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''), source_facts=image_sources)
         audit('group_recent_context_capture_written', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -1681,6 +1682,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         dry_run=staging_outbound_dry_run(),
         observed_non_at=observed_non_at,
         raw_message_id=str(metadata.get('raw_message_id') or ''),
+        ingress_started_at=ingress_started_at,
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:
@@ -1751,6 +1753,20 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
             sent.append(result)
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
+
+
+def _process_napcat_message_guarded(*args: Any, **kwargs: Any) -> None:
+    envelope = args[0] if args and isinstance(args[0], dict) else {}
+    try:
+        _process_napcat_message_async(*args, **kwargs)
+    except Exception as exc:
+        audit('napcat_message_processing_failed', {
+            'message_id': str(envelope.get('message_id', '') or ''),
+            'group_id': str(((envelope.get('conversation_ref') or {}) if isinstance(envelope.get('conversation_ref'), dict) else {}).get('id') or ''),
+            'user_id': str(((envelope.get('user_ref') or {}) if isinstance(envelope.get('user_ref'), dict) else {}).get('id') or ''),
+            'exception_type': exc.__class__.__name__,
+            'error_preview': str(exc)[:500],
+        })
 
 
 def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '') -> str:
@@ -2203,7 +2219,7 @@ async def napcat_webhook(request: Request):
     if scene == 'group':
         qq_at_segment_hit = any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')) == self_id for seg in message_segments)
         if qq_at_segment_hit:
-            clean_content = render_text_preserving_non_bot_mentions(raw_text, message_segments, self_id)
+            clean_content = render_text_preserving_context_mentions(raw_text, message_segments, self_id)
             mention_source = 'qq_at_segment'
         else:
             textual_hit, textual_source, matched_prefix, textual_clean = _extract_textual_bot_mention(raw_text)
@@ -2503,8 +2519,9 @@ async def napcat_webhook(request: Request):
                     'chars': len(re.sub(r'\s+', ' ', str(clean_content or '')).strip()),
                 })
 
-    threading.Thread(target=_process_napcat_message_async, args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at), daemon=True).start()
-    return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
+    process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at)
+    _process_napcat_message_guarded(*process_args)
+    return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
 
 
 def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
@@ -2560,7 +2577,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
         return False
     threading.Thread(
-        target=_process_napcat_message_async,
+        target=_process_napcat_message_guarded,
         args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, True),
         daemon=True,
     ).start()
@@ -2591,7 +2608,6 @@ ADMIN_FEATURES: tuple[dict[str, Any], ...] = (
     {'id': 'knowledge', 'name': '知识库 / 军团档案', 'summary': '知识库索引、军团信条、编年史与私聊文档。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['knowledge_manifest'], 'log_keywords': ['knowledge', 'group_memory']},
     {'id': 'wotb', 'name': 'WOTB 账号 / 战绩', 'summary': '账号绑定、战绩查询、成员识别和新闻监听。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['runtime_config'], 'log_keywords': ['wotb']},
     {'id': 'profile', 'name': '用户画像 / 好感度', 'summary': '画像注入、群记忆、近期上下文和好感度状态。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['group_recent_context'], 'log_keywords': ['profile', 'affinity', 'group_memory']},
-    {'id': 'memory_review', 'name': '记忆审核 / 治理', 'summary': 'Dream 候选、人工批准/拒绝、approved 写回和审计回滚。', 'status': 'online', 'parameters': [], 'lists': [], 'log_keywords': ['memory_', 'review_candidates', 'DreamOfflineOrganizer']},
     {'id': 'qqma', 'name': 'QQMA 持久后端', 'summary': 'QQMA prompt 注入、会话镜像、主动调度和输出契约。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['qqma_daily_access', 'qqma_proactive'], 'log_keywords': ['qqma', 'persistent_backend']},
 )
 
@@ -2773,22 +2789,6 @@ def _admin_remove_sku_from_shop_front(sku: str) -> None:
     arsenal_catalog._write_shop_front_payload(config)
 
 
-def _admin_memory_actor(request: Request, body: dict[str, Any] | None = None) -> str:
-    if body:
-        actor = str(body.get('actor_user_id') or '').strip()
-        if actor:
-            return actor
-    return str(request.headers.get('X-QQMA-Actor-User-Id') or request.query_params.get('actor_user_id') or '534612161').strip()
-
-
-def _admin_candidate_ids(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [item.strip() for item in value.split(',') if item.strip()]
-    if isinstance(value, list):
-        return [str(item or '').strip() for item in value if str(item or '').strip()]
-    return []
-
-
 @app.get('/admin', response_class=HTMLResponse)
 async def admin_home():
     if not admin_enabled():
@@ -2935,7 +2935,6 @@ async def admin_home():
       <div class="tabs">
         <button type="button" id="tabResources" class="active">参数 / 列表</button>
         <button type="button" id="tabArsenal">军火库商品</button>
-        <button type="button" id="tabMemoryReview">记忆审核</button>
         <button type="button" id="tabLogs">日志</button>
       </div>
 
@@ -2981,30 +2980,6 @@ async def admin_home():
         </div>
       </section>
 
-      <section id="memoryReviewPanel" class="hidden">
-        <div class="panel">
-          <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
-            <h3>候选审核</h3>
-            <span id="memoryReviewSummary" class="muted">等待加载。</span>
-          </div>
-          <div class="memory-toolbar">
-            <label>状态<select id="memoryReviewStatus"><option value="pending_review">pending_review</option><option value="approved">approved</option><option value="rejected">rejected</option><option value="applied">applied</option><option value="">全部</option></select></label>
-            <label>数量<input id="memoryReviewLimit" type="number" min="1" max="240" value="80" /></label>
-            <label>操作者 QQ<input id="memoryReviewActor" value="534612161" /></label>
-            <label>原因<input id="memoryReviewReason" placeholder="review reason" /></label>
-          </div>
-          <div class="memory-actions">
-            <button type="button" class="primary" id="memoryReviewReloadButton">刷新候选</button>
-            <button type="button" id="memoryReviewApproveButton">批准选中</button>
-            <button type="button" class="danger" id="memoryReviewRejectButton">拒绝选中</button>
-            <button type="button" id="memoryReviewApplyButton">写回 approved</button>
-            <button type="button" class="danger" id="memoryReviewRollbackButton">回滚上一条审核</button>
-          </div>
-          <div id="memoryReviewStatusLine" class="muted" style="margin-bottom: 10px;"></div>
-          <div id="memoryReviewList" class="memory-list"></div>
-        </div>
-      </section>
-
       <section id="logsPanel" class="hidden panel">
         <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
           <h3>功能日志</h3>
@@ -3028,7 +3003,6 @@ async def admin_home():
     let currentTab = 'resources';
     let arsenalProducts = [];
     let editingSku = '';
-    let memoryReviewItems = [];
 
     function el(id) { return document.getElementById(id); }
     function setText(id, value) { const node = el(id); if (node) node.textContent = value; }
@@ -3093,10 +3067,7 @@ async def admin_home():
       setText('featureTitle', feature.name || '控制台');
       setText('featureSummary', feature.summary || '');
       el('tabArsenal').classList.toggle('hidden', currentFeatureId !== 'arsenal');
-      el('tabMemoryReview').classList.toggle('hidden', currentFeatureId !== 'memory_review');
       if (currentFeatureId !== 'arsenal' && currentTab === 'arsenal') currentTab = 'resources';
-      if (currentFeatureId !== 'memory_review' && currentTab === 'memory_review') currentTab = 'resources';
-      if (currentFeatureId === 'memory_review') currentTab = 'memory_review';
       showTab(currentTab);
       const list = el('resourceList');
       list.innerHTML = '';
@@ -3114,7 +3085,6 @@ async def admin_home():
       }
       loadLogs();
       if (currentFeatureId === 'arsenal') loadArsenal();
-      if (currentFeatureId === 'memory_review') loadMemoryReview();
     }
     function selectFeature(id) {
       currentFeatureId = id;
@@ -3125,11 +3095,9 @@ async def admin_home():
       currentTab = tab;
       el('resourcesPanel').classList.toggle('hidden', tab !== 'resources');
       el('arsenalPanel').classList.toggle('hidden', tab !== 'arsenal');
-      el('memoryReviewPanel').classList.toggle('hidden', tab !== 'memory_review');
       el('logsPanel').classList.toggle('hidden', tab !== 'logs');
       el('tabResources').classList.toggle('active', tab === 'resources');
       el('tabArsenal').classList.toggle('active', tab === 'arsenal');
-      el('tabMemoryReview').classList.toggle('active', tab === 'memory_review');
       el('tabLogs').classList.toggle('active', tab === 'logs');
     }
     async function loadFeatures() {
@@ -3270,118 +3238,6 @@ async def admin_home():
       output(res.status + ' ' + res.statusText, text);
       if (res.status === 200) { editingSku = ''; newProduct(); await loadArsenal(); }
     }
-    function selectedMemoryCandidateIds() {
-      return Array.from(document.querySelectorAll('input[data-memory-candidate]:checked')).map(input => input.value);
-    }
-    function setMemoryReviewStatus(text, isError) {
-      const node = el('memoryReviewStatusLine');
-      node.textContent = text || '';
-      node.className = isError ? 'status-error' : 'muted';
-    }
-    function renderMemoryReview() {
-      const root = el('memoryReviewList');
-      if (!memoryReviewItems.length) {
-        root.innerHTML = '<div class="metric"><div class="value">暂无候选</div><div class="label">当前筛选没有可显示记录</div></div>';
-        return;
-      }
-      root.innerHTML = memoryReviewItems.map(item => {
-        const cid = escapeHtml(item.candidate_id || '');
-        const text = escapeHtml(item.text || item.evidence_text || '');
-        const source = escapeHtml(item.source || item.message_id || '');
-        return '<article class="memory-item">' +
-          '<input type="checkbox" data-memory-candidate value="' + cid + '" aria-label="select ' + cid + '">' +
-          '<div><div class="memory-head">' +
-          '<strong>' + cid + '</strong>' +
-          '<span class="pill">' + escapeHtml(item.status || '') + '</span>' +
-          '<span class="pill">' + escapeHtml(item.candidate_type || '') + '</span>' +
-          '<span class="pill">user ' + escapeHtml(item.user_id || '') + '</span>' +
-          '<span class="pill">conf ' + escapeHtml(item.confidence ?? '') + '</span>' +
-          '</div><div class="memory-text">' + text + '</div>' +
-          '<div class="memory-source">' + source + '</div>' +
-          '<div class="row" style="margin-top:10px;"><button type="button" data-memory-action="approve" data-id="' + cid + '">批准</button><button type="button" class="danger" data-memory-action="reject" data-id="' + cid + '">拒绝</button></div>' +
-          '</div></article>';
-      }).join('');
-      document.querySelectorAll('button[data-memory-action]').forEach(button => {
-        button.addEventListener('click', () => reviewMemoryCandidates([button.dataset.id], button.dataset.memoryAction, button.dataset.memoryAction === 'approve'));
-      });
-    }
-    async function loadMemoryReview() {
-      setMemoryReviewStatus('加载中', false);
-      const params = new URLSearchParams({ status: el('memoryReviewStatus').value, limit: el('memoryReviewLimit').value });
-      const res = await request('/admin/api/memory-review/candidates?' + params.toString());
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) {
-        setMemoryReviewStatus(text || '加载失败', true);
-        return;
-      }
-      const data = JSON.parse(text);
-      memoryReviewItems = data.candidates || [];
-      setText('memoryReviewSummary', 'returned ' + (data.returned || 0) + ' / total ' + (data.total || 0));
-      setMemoryReviewStatus('已加载 ' + memoryReviewItems.length + ' 条候选', false);
-      renderMemoryReview();
-    }
-    async function reviewMemoryCandidates(ids, action, applyApproved) {
-      ids = (ids || []).filter(Boolean);
-      if (!ids.length) {
-        setMemoryReviewStatus('没有选中候选', true);
-        return;
-      }
-      const res = await request('/admin/api/memory-review/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          actor_user_id: el('memoryReviewActor').value.trim(),
-          candidate_ids: ids,
-          action,
-          reason: el('memoryReviewReason').value || action,
-          apply_approved: Boolean(applyApproved),
-        })
-      });
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) {
-        setMemoryReviewStatus(text || '审核失败', true);
-        return;
-      }
-      const data = JSON.parse(text);
-      const applied = data.applied ? ', 写回 ' + (data.applied.applied || 0) : '';
-      setMemoryReviewStatus('更新 ' + ((data.review || {}).updated || 0) + applied, false);
-      await loadMemoryReview();
-    }
-    async function applyApprovedMemory() {
-      const res = await request('/admin/api/memory-review/apply-approved', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor_user_id: el('memoryReviewActor').value.trim() })
-      });
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) {
-        setMemoryReviewStatus(text || '写回失败', true);
-        return;
-      }
-      const data = JSON.parse(text);
-      setMemoryReviewStatus('写回 ' + (data.applied || 0) + '，跳过 ' + (data.skipped || 0), false);
-      await loadMemoryReview();
-    }
-    async function rollbackMemoryReview() {
-      if (!confirm('回滚上一条记忆审核审计事件？')) return;
-      const res = await request('/admin/api/memory-review/rollback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor_user_id: el('memoryReviewActor').value.trim(), audit_event_index: -1 })
-      });
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) {
-        setMemoryReviewStatus(text || '回滚失败', true);
-        return;
-      }
-      const data = JSON.parse(text);
-      setMemoryReviewStatus('已恢复 ' + (data.restored || 0), false);
-      await loadMemoryReview();
-    }
     async function login(event) {
       if (event) event.preventDefault();
       const token = (el('adminToken').value || '').trim();
@@ -3439,7 +3295,6 @@ async def admin_home():
     el('logoutButton').addEventListener('click', logout);
     el('tabResources').addEventListener('click', () => showTab('resources'));
     el('tabArsenal').addEventListener('click', () => { showTab('arsenal'); loadArsenal(); });
-    el('tabMemoryReview').addEventListener('click', () => { showTab('memory_review'); loadMemoryReview(); });
     el('tabLogs').addEventListener('click', () => { showTab('logs'); loadLogs(); });
     el('reloadResourceButton').addEventListener('click', () => loadResource(currentResourceId));
     el('saveResourceButton').addEventListener('click', saveResource);
@@ -3447,12 +3302,6 @@ async def admin_home():
     el('newProductButton').addEventListener('click', newProduct);
     el('saveProductButton').addEventListener('click', saveProduct);
     el('deleteProductButton').addEventListener('click', deleteProduct);
-    el('memoryReviewReloadButton').addEventListener('click', loadMemoryReview);
-    el('memoryReviewStatus').addEventListener('change', loadMemoryReview);
-    el('memoryReviewApproveButton').addEventListener('click', () => reviewMemoryCandidates(selectedMemoryCandidateIds(), 'approve', true));
-    el('memoryReviewRejectButton').addEventListener('click', () => reviewMemoryCandidates(selectedMemoryCandidateIds(), 'reject', false));
-    el('memoryReviewApplyButton').addEventListener('click', applyApprovedMemory);
-    el('memoryReviewRollbackButton').addEventListener('click', rollbackMemoryReview);
     window.addEventListener('load', function () {
       if (getStoredToken()) {
         showDashboard('已登录');
@@ -3546,82 +3395,6 @@ async def admin_resource_put(resource_id: str, request: Request):
     _admin_write_resource(resource, content)
     audit('admin_resource_updated', {'resource_id': resource['id'], 'path': _admin_relative_path(Path(resource['path']))})
     return {'ok': True, 'resource_id': resource['id']}
-
-
-@app.get('/admin/api/memory-review/candidates')
-async def admin_memory_review_candidates(request: Request, status: str = 'pending_review', limit: int = 80):
-    ensure_admin_request(request)
-    result = memory_offline_organizer.list_review_candidates(
-        status=str(status or ''),
-        limit=min(max(1, int(limit or 80)), 240),
-    )
-    return {'ok': True, **result}
-
-
-@app.post('/admin/api/memory-review/review')
-async def admin_memory_review_action(request: Request):
-    ensure_admin_request(request)
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json_object')
-    candidate_ids = _admin_candidate_ids(body.get('candidate_ids'))
-    if not candidate_ids:
-        raise HTTPException(status_code=400, detail='missing_candidate_ids')
-    action = str(body.get('action') or '').strip()
-    result = memory_tool_api.memory_review(
-        actor_user_id=_admin_memory_actor(request, body),
-        candidate_ids=candidate_ids,
-        action=action,
-        reason=str(body.get('reason') or action),
-    )
-    if not result.get('ok'):
-        status_code = 403 if result.get('reason') == 'unauthorized_reviewer' else 400
-        return JSONResponse({'ok': False, 'review': result}, status_code=status_code)
-    payload: dict[str, Any] = {'ok': True, 'review': result}
-    if action == 'approve' and bool(body.get('apply_approved', False)):
-        payload['applied'] = memory_tool_api.memory_apply_approved(actor_user_id=_admin_memory_actor(request, body))
-    audit('admin_memory_review_action', {'action': action, 'candidate_ids': candidate_ids[:40], 'updated': result.get('updated')})
-    return payload
-
-
-@app.post('/admin/api/memory-review/apply-approved')
-async def admin_memory_review_apply_approved(request: Request):
-    ensure_admin_request(request)
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    if not isinstance(body, dict):
-        body = {}
-    result = memory_tool_api.memory_apply_approved(actor_user_id=_admin_memory_actor(request, body))
-    status_code = 200 if result.get('ok') else 403
-    audit('admin_memory_review_apply_approved', {'ok': bool(result.get('ok')), 'applied': result.get('applied'), 'skipped': result.get('skipped')})
-    return JSONResponse(result, status_code=status_code)
-
-
-@app.post('/admin/api/memory-review/rollback')
-async def admin_memory_review_rollback(request: Request):
-    ensure_admin_request(request)
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json_object')
-    try:
-        audit_event_index = int(body.get('audit_event_index', -1))
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_audit_event_index')
-    result = memory_offline_organizer.rollback_review_event(
-        actor_user_id=_admin_memory_actor(request, body),
-        audit_event_index=audit_event_index,
-    )
-    status_code = 200 if result.get('ok') else 400
-    audit('admin_memory_review_rollback', {'ok': bool(result.get('ok')), 'restored': result.get('restored')})
-    return JSONResponse(result, status_code=status_code)
 
 
 @app.get('/admin/api/arsenal/catalog')

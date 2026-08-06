@@ -24,11 +24,9 @@ rsync -a dist/ /home/leon/.openclaw/npm/projects/qqma-recharge-action__openclaw-
 rsync -a openclaw.plugin.json package.json README.md /home/leon/.openclaw/npm/projects/qqma-recharge-action__openclaw-generation__g-56282b5c5c74c487/node_modules/qqma-recharge-action/
 ```
 
-Restart the OpenClaw gateway after syncing runtime files. Restarting only QQAgent services is not enough because the gateway owns the dynamic tool registry.
-
-```bash
-systemctl --user restart openclaw-gateway.service
-```
+Do not restart the OpenClaw gateway from this foreground runbook. This
+Telegram/Codex conversation is served through the gateway; if a gateway reload is
+needed, run it only as a separately approved detached maintenance job.
 
 Finally verify tool injection before running recharge orders:
 

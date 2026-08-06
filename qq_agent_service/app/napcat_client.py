@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import time
 from pathlib import Path
@@ -99,6 +100,26 @@ class NapCatClientService:
 
     def upload_private_file(self, user_id: str | int, file_path: str, name: str) -> dict[str, Any]:
         return self.call_api('upload_private_file', {'user_id': int(user_id), 'file': str(file_path or ''), 'name': str(name or '')}, timeout=30)
+
+    def upload_image_to_qun_album(self, group_id: str | int, album_id: str, album_name: str, file_path: str) -> dict[str, Any]:
+        file_value = str(file_path or '').strip()
+        if file_value and not file_value.startswith(('http://', 'https://', 'base64://')):
+            try:
+                candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
+                if candidate.exists() and candidate.is_file():
+                    file_value = f"base64://{base64.b64encode(candidate.read_bytes()).decode('ascii')}"
+            except Exception as exc:
+                audit('napcat_album_upload_local_file_encode_failed', group_id=safe_group_id(group_id), error=preview_text(str(exc), 200))
+        return self.call_api(
+            'upload_image_to_qun_album',
+            {
+                'group_id': int(group_id),
+                'album_id': str(album_id or ''),
+                'album_name': str(album_name or ''),
+                'file': file_value,
+            },
+            timeout=60,
+        )
 
     def set_input_status(self, user_id: str | int, event_type: int = 1) -> dict[str, Any]:
         return self.call_api('set_input_status', {'user_id': int(user_id), 'event_type': int(event_type)}, timeout=3)

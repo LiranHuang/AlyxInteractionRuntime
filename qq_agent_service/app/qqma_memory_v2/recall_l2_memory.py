@@ -1,0 +1,757 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, L2_VECTOR_INDEX_BACKEND, L2_VECTOR_INDEX_NUMPY_BACKEND, connect_l2, embed_text, l2_db_path, l2_faiss_index_path, l2_vector_index_path, l2_vector_index_status
+
+DEFAULT_TOP_K = 6
+DEFAULT_MIN_SCORE = 0.30
+DEFAULT_PROMPT_BUDGET_CHARS = 1200
+SEMANTIC_ONLY_MIN_SCORE = 0.45
+DEFAULT_INDEX_CANDIDATE_LIMIT = 24
+WEAK_ANCHOR_TERMS = {'alyx', '主人', '宝宝', '喜欢', '偏好'}
+QUERY_EMBEDDING_CACHE_LIMIT = 256
+
+_VECTOR_INDEX_ARRAY_CACHE: dict[tuple[str, int, str], dict[str, Any]] = {}
+_FAISS_INDEX_CACHE: dict[tuple[str, int], Any] = {}
+_VECTOR_INDEX_STATUS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_QUERY_EMBEDDING_CACHE: dict[tuple[str, str], list[float]] = {}
+
+
+def recall_l2_memory(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    query: str,
+    top_k: int = DEFAULT_TOP_K,
+    min_score: float = DEFAULT_MIN_SCORE,
+    prompt_budget_chars: int = DEFAULT_PROMPT_BUDGET_CHARS,
+    db_path: Path | None = None,
+    query_plan: dict[str, Any] | None = None,
+    use_vector_index: bool = True,
+) -> list[dict[str, Any]]:
+    context = _recall_context(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
+    if not context['query']:
+        return []
+    path = db_path or l2_db_path()
+    if not path.exists():
+        return []
+    query_vec = _embed_query_text(context['query'])
+    con = connect_l2(path)
+    try:
+        rows, candidate_source = _candidate_rows_for_context(
+            con,
+            path=path,
+            context=context,
+            query_vec=query_vec,
+            use_vector_index=use_vector_index,
+            candidate_limit=max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4),
+        )
+    finally:
+        con.close()
+    scored: list[dict[str, Any]] = []
+    for row in rows:
+        item = _row_to_item(row)
+        score = _score_item(item, query=context['query'], query_vec=query_vec, context=context)
+        if score < float(min_score):
+            continue
+        if not _has_recall_anchor(context['query'], str(item.get('content') or ''), score=score, context=context):
+            continue
+        item['score'] = round(score, 4)
+        item['source'] = 'recall_l2_memory'
+        item['embedding_backend'] = EMBEDDING_BACKEND
+        item['candidate_source'] = candidate_source
+        scored.append(item)
+    scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('last_seen_at') or '')), reverse=True)
+    return _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
+
+
+def debug_recall_l2_memory(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    query: str,
+    top_k: int = DEFAULT_TOP_K,
+    min_score: float = DEFAULT_MIN_SCORE,
+    prompt_budget_chars: int = DEFAULT_PROMPT_BUDGET_CHARS,
+    db_path: Path | None = None,
+    query_plan: dict[str, Any] | None = None,
+    use_vector_index: bool = True,
+) -> dict[str, Any]:
+    context = _recall_context(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
+    q = context['query']
+    started = time.time()
+    path = db_path or l2_db_path()
+    items = recall_l2_memory(
+        user_id=context['uid'],
+        group_id=context['gid'],
+        query=q,
+        top_k=top_k,
+        min_score=min_score,
+        prompt_budget_chars=prompt_budget_chars,
+        db_path=path,
+        query_plan=context['query_plan'],
+        use_vector_index=use_vector_index,
+    )
+    candidate_count = 0
+    candidate_source = 'none'
+    dropped_reasons: dict[str, int] = {}
+    index_status = l2_vector_index_status(db_path=path)
+    if path.exists() and q:
+        con = connect_l2(path)
+        try:
+            query_vec = _embed_query_text(q)
+            rows, candidate_source = _candidate_rows_for_context(
+                con,
+                path=path,
+                context=context,
+                query_vec=query_vec,
+                use_vector_index=use_vector_index,
+                candidate_limit=max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4),
+            )
+            candidate_count = len(rows)
+            dropped_reasons = _debug_drop_reasons(rows, context=context, query_vec=query_vec, min_score=min_score)
+        finally:
+            con.close()
+    return {
+        'ok': True,
+        'layer': 'L2',
+        'query': q,
+        'user_id': context['uid'],
+        'group_id': context['gid'],
+        'db_path': str(path),
+        'embedding_backend': EMBEDDING_BACKEND,
+        'query_plan': _public_query_plan(context['query_plan']),
+        'candidate_source': candidate_source,
+        'candidate_count': candidate_count,
+        'dropped_reasons': dropped_reasons,
+        'l2_vector_index': index_status,
+        'returned_count': len(items),
+        'top_k': max(1, int(top_k or DEFAULT_TOP_K)),
+        'min_score': float(min_score),
+        'prompt_budget_chars': int(prompt_budget_chars),
+        'elapsed_ms': int((time.time() - started) * 1000),
+        'items': items,
+    }
+
+
+def render_l2_prompt(items: list[dict[str, Any]], *, current_user_id: str | None = None, current_group_id: str | None = None) -> str:
+    uid = _safe_id(current_user_id)
+    gid = _safe_id(current_group_id)
+    lines = ['【L2候选调试】']
+    if not items:
+        lines.append('- 无')
+        return '\n'.join(lines)
+    for item in items:
+        display_name = _display_name(item)
+        subject_user_id = str(item.get('subject_user_id') or '')
+        meta = '; '.join(part for part in (
+            f"user_name={display_name}({subject_user_id[:32]})" if display_name and subject_user_id else (f"user_name={display_name}" if display_name else ''),
+            f"subject_user_id={item.get('subject_user_id')}" if item.get('subject_user_id') and str(item.get('subject_user_id') or '') != uid else '',
+            f"group_id={item.get('group_id')}" if item.get('group_id') and str(item.get('group_id') or '') != gid else '',
+            f"confidence={float(item.get('confidence') or 0.0):.2f}",
+            f"score={float(item.get('score') or 0.0):.2f}",
+        ) if part)
+        lines.append(f"- {meta}: {str(item.get('content') or '').strip()}")
+    return '\n'.join(lines)
+
+
+def _display_name(item: dict[str, Any]) -> str:
+    metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
+    candidates: list[Any] = [
+        item.get('user_name'),
+        item.get('display_name'),
+        metadata.get('user_name'),
+        metadata.get('sender_card'),
+        metadata.get('display_name'),
+        metadata.get('nickname'),
+    ]
+    aliases = item.get('aliases') if isinstance(item.get('aliases'), list) else metadata.get('aliases')
+    if isinstance(aliases, list):
+        candidates.extend(aliases)
+    subject_id = str(item.get('subject_user_id') or item.get('user_id') or '').strip()
+    for candidate in candidates:
+        text = ' '.join(str(candidate or '').split())[:80]
+        if text and text != subject_id:
+            return text
+    return ''
+
+
+def _recall_context(*, user_id: str | None, group_id: str | None, query: str, query_plan: dict[str, Any] | None) -> dict[str, Any]:
+    uid = _safe_id(user_id)
+    gid = _safe_id(group_id)
+    plan = query_plan if isinstance(query_plan, dict) else {}
+    plan_query = str(plan.get('query') or '').strip()
+    q = ' '.join((plan_query or str(query or '')).split())
+    resolved = [_safe_id(value) for value in (plan.get('resolved_subject_user_ids') or [])]
+    target_user_ids = _dedupe_ids([uid, *resolved])
+    return {
+        'uid': uid,
+        'gid': gid,
+        'query': q,
+        'query_plan': plan,
+        'target_user_ids': target_user_ids,
+        'resolved_subject_user_ids': _dedupe_ids(resolved),
+    }
+
+
+def _candidate_rows_for_context(
+    con: sqlite3.Connection,
+    *,
+    path: Path,
+    context: dict[str, Any],
+    query_vec: list[float],
+    use_vector_index: bool,
+    candidate_limit: int = DEFAULT_INDEX_CANDIDATE_LIMIT,
+) -> tuple[list[sqlite3.Row], str]:
+    if use_vector_index:
+        rows, source = _candidate_rows_from_vector_index(con, path=path, context=context, query_vec=query_vec, candidate_limit=candidate_limit)
+        if rows is not None:
+            return rows, source
+    return _candidate_rows(con, uid=context['uid'], gid=context['gid'], target_user_ids=context['target_user_ids']), 'sql_tail'
+
+
+def _candidate_rows_from_vector_index(
+    con: sqlite3.Connection,
+    *,
+    path: Path,
+    context: dict[str, Any],
+    query_vec: list[float],
+    candidate_limit: int = DEFAULT_INDEX_CANDIDATE_LIMIT,
+) -> tuple[list[sqlite3.Row] | None, str]:
+    status = _cached_l2_vector_index_status(path)
+    if not status.get('fresh'):
+        return None, 'index_unavailable'
+    try:
+        import numpy as np
+    except Exception:
+        return None, 'index_unreadable'
+    payload = _load_vector_index_arrays(path=path, status=status)
+    if payload is None:
+        return None, 'index_unreadable'
+    ids = payload['ids']
+    subject_user_ids = payload['subject_user_ids']
+    group_ids = payload['group_ids']
+    scopes = payload['scopes']
+    if len(ids) == 0:
+        return [], _candidate_source_for_backend(str(status.get('backend') or ''))
+    query_np = np.array(query_vec, dtype=np.float32)
+    mask = _index_scope_mask(subject_user_ids=subject_user_ids, group_ids=group_ids, scopes=scopes, context=context, con=con)
+    if not mask.any():
+        return [], _candidate_source_for_backend(str(status.get('backend') or ''))
+    backend = str(status.get('backend') or '')
+    limit = min(len(ids), max(int(candidate_limit), 1))
+    if backend == L2_VECTOR_INDEX_BACKEND:
+        selected = _faiss_selected(query_np=query_np, ids=ids, mask=mask, path=path, limit=limit)
+        if selected is None:
+            return None, 'faiss_index_unreadable'
+        if not selected:
+            return [], _candidate_source_for_backend(backend)
+        return _rows_by_ids(con, [item_id for item_id, _score in selected], vector_scores=dict(selected)), _candidate_source_for_backend(backend)
+    else:
+        vectors = payload.get('vectors')
+        if vectors is None:
+            return None, 'index_unreadable'
+        if vectors.shape[1] != len(query_np):
+            return None, 'index_dimension_mismatch'
+        scores = vectors @ query_np
+        scores = np.where(mask, scores, -1.0)
+    ranked_positions = np.argpartition(scores, -limit)[-limit:]
+    ranked_positions = ranked_positions[np.argsort(scores[ranked_positions])[::-1]]
+    selected_ids = [str(ids[pos]) for pos in ranked_positions if float(scores[pos]) >= 0.0]
+    if not selected_ids:
+        return [], _candidate_source_for_backend(backend)
+    return _rows_by_ids(con, selected_ids), _candidate_source_for_backend(backend)
+
+
+def _load_vector_index_arrays(*, path: Path, status: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        import numpy as np
+        index_path = l2_vector_index_path(path)
+        cache_key = (
+            str(index_path),
+            int(status.get('db_mtime_ns') or status.get('current_db_mtime_ns') or 0),
+            str(status.get('active_signature') or ''),
+        )
+        cached = _VECTOR_INDEX_ARRAY_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        with np.load(str(index_path), allow_pickle=False) as data:
+            payload = {
+                'ids': data['ids'],
+                'subject_user_ids': data['subject_user_ids'],
+                'group_ids': data['group_ids'],
+                'scopes': data['scopes'],
+                'vectors': data['vectors'] if 'vectors' in data.files else None,
+            }
+        _VECTOR_INDEX_ARRAY_CACHE.clear()
+        _VECTOR_INDEX_ARRAY_CACHE[cache_key] = payload
+        return payload
+    except Exception:
+        return None
+
+
+def _cached_l2_vector_index_status(path: Path) -> dict[str, Any]:
+    try:
+        index_path = l2_vector_index_path(path)
+        db_mtime_ns = path.stat().st_mtime_ns if path.exists() else 0
+        index_mtime_ns = index_path.stat().st_mtime_ns if index_path.exists() else 0
+        cache_key = (str(index_path), int(db_mtime_ns), int(index_mtime_ns))
+        cached = _VECTOR_INDEX_STATUS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        status = l2_vector_index_status(db_path=path)
+        _VECTOR_INDEX_STATUS_CACHE.clear()
+        _VECTOR_INDEX_STATUS_CACHE[cache_key] = status
+        return status
+    except Exception:
+        return l2_vector_index_status(db_path=path)
+
+
+def _embed_query_text(text: str) -> list[float]:
+    q = ' '.join(str(text or '').split())
+    if not q:
+        return []
+    cache_key = (EMBEDDING_BACKEND, q)
+    cached = _QUERY_EMBEDDING_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
+    vector = embed_text(q)
+    if len(_QUERY_EMBEDDING_CACHE) >= QUERY_EMBEDDING_CACHE_LIMIT:
+        _QUERY_EMBEDDING_CACHE.pop(next(iter(_QUERY_EMBEDDING_CACHE)))
+    _QUERY_EMBEDDING_CACHE[cache_key] = list(vector)
+    return vector
+
+
+def _faiss_selected(*, query_np: Any, ids: Any, mask: Any, path: Path, limit: int) -> list[tuple[str, float]] | None:
+    try:
+        import faiss  # type: ignore
+        index_path = l2_faiss_index_path(path)
+        index_mtime_ns = index_path.stat().st_mtime_ns
+        cache_key = (str(index_path), int(index_mtime_ns))
+        index = _FAISS_INDEX_CACHE.get(cache_key)
+        if index is None:
+            index = faiss.read_index(str(index_path))
+            _FAISS_INDEX_CACHE.clear()
+            _FAISS_INDEX_CACHE[cache_key] = index
+        ids_len = len(ids)
+        if int(index.ntotal) != int(ids_len):
+            return None
+        mask_count = int(mask.sum())
+        if mask_count <= 0:
+            return []
+        search_limit = min(ids_len, limit if mask_count == ids_len else max(limit, min(ids_len, limit * 8)))
+        selected: list[tuple[str, float]] = []
+        while True:
+            scores, positions = index.search(query_np.reshape(1, -1), search_limit)
+            selected = [
+                (str(ids[int(pos)]), float(score))
+                for score, pos in zip(scores[0], positions[0])
+                if 0 <= int(pos) < ids_len and bool(mask[int(pos)]) and float(score) >= 0.0
+            ][:limit]
+            if selected or search_limit >= ids_len:
+                return selected
+            search_limit = min(ids_len, max(search_limit * 4, limit * 32))
+    except Exception:
+        return None
+
+
+def _candidate_source_for_backend(backend: str) -> str:
+    if backend == L2_VECTOR_INDEX_BACKEND:
+        return 'faiss_vector_index'
+    if backend == L2_VECTOR_INDEX_NUMPY_BACKEND:
+        return 'numpy_vector_index'
+    return 'vector_index'
+
+
+def _index_scope_mask(*, subject_user_ids: Any, group_ids: Any, scopes: Any, context: dict[str, Any], con: sqlite3.Connection) -> Any:
+    import numpy as np
+    uid = context['uid']
+    gid = context['gid']
+    target_user_ids = set(context['target_user_ids'])
+    if uid and gid:
+        return (group_ids == gid) | (np.isin(subject_user_ids, list(target_user_ids)) & ((scopes == 'private') | (group_ids == '') | (group_ids == gid)))
+    if target_user_ids:
+        active_group_ids = _active_group_ids_for_users(con, user_ids=target_user_ids)
+        return np.isin(subject_user_ids, list(target_user_ids)) | np.isin(group_ids, active_group_ids)
+    if gid:
+        return group_ids == gid
+    return np.ones(len(subject_user_ids), dtype=bool)
+
+
+def _rows_by_ids(con: sqlite3.Connection, ids: list[str], *, vector_scores: dict[str, float] | None = None) -> list[Any]:
+    if not ids:
+        return []
+    placeholders = ','.join('?' for _ in ids)
+    if vector_scores is None:
+        rows = list(con.execute(f'SELECT * FROM l2_items WHERE status = ? AND id IN ({placeholders})', ('active', *ids)))
+    else:
+        rows = list(con.execute(
+            f'''
+            SELECT id, content, subject_user_id, group_id, scope, confidence, source_type,
+                   source_ids_json, created_at, last_seen_at, quality_flags_json, metadata_json,
+                   '' AS embedding_json
+            FROM l2_items
+            WHERE status = ? AND id IN ({placeholders})
+            ''',
+            ('active', *ids),
+        ))
+    by_id = {str(row['id'] or ''): row for row in rows}
+    ordered: list[Any] = []
+    for item_id in ids:
+        row = by_id.get(item_id)
+        if row is None:
+            continue
+        if vector_scores is None:
+            ordered.append(row)
+        else:
+            item = dict(row)
+            item['_vector_score'] = float(vector_scores.get(item_id) or 0.0)
+            ordered.append(item)
+    return ordered
+
+
+def _candidate_rows(con: sqlite3.Connection, *, uid: str, gid: str, target_user_ids: list[str] | None = None) -> list[sqlite3.Row]:
+    scoped_user_ids = _dedupe_ids([uid, *(target_user_ids or [])])
+    if uid and gid:
+        placeholders = ','.join('?' for _ in scoped_user_ids) if scoped_user_ids else '?'
+        return list(con.execute(
+            f'''
+            SELECT * FROM l2_items
+            WHERE status = 'active'
+              AND (
+                group_id = ?
+                OR (subject_user_id IN ({placeholders}) AND (scope = 'private' OR group_id = '' OR group_id = ?))
+              )
+            ORDER BY last_seen_at DESC
+            LIMIT 240
+            ''',
+            (gid, *scoped_user_ids, gid),
+        ))
+    if scoped_user_ids:
+        active_group_ids = _active_group_ids_for_users(con, user_ids=set(scoped_user_ids))
+        user_placeholders = ','.join('?' for _ in scoped_user_ids)
+        if active_group_ids:
+            placeholders = ','.join('?' for _ in active_group_ids)
+            return list(con.execute(
+                f'''
+                SELECT * FROM l2_items
+                WHERE status = 'active'
+                  AND (
+                    subject_user_id IN ({user_placeholders})
+                    OR group_id IN ({placeholders})
+                  )
+                ORDER BY last_seen_at DESC
+                LIMIT 240
+                ''',
+                (*scoped_user_ids, *active_group_ids),
+            ))
+        return list(con.execute(
+            f'''
+            SELECT * FROM l2_items
+            WHERE status = 'active' AND subject_user_id IN ({user_placeholders})
+            ORDER BY last_seen_at DESC
+            LIMIT 200
+            ''',
+            (*scoped_user_ids,),
+        ))
+    if gid:
+        return list(con.execute(
+            '''
+            SELECT * FROM l2_items
+            WHERE status = 'active' AND group_id = ?
+            ORDER BY last_seen_at DESC
+            LIMIT 200
+            ''',
+            (gid,),
+        ))
+    return list(con.execute("SELECT * FROM l2_items WHERE status = 'active' ORDER BY last_seen_at DESC LIMIT 120"))
+
+
+def _active_group_ids_for_user(con: sqlite3.Connection, *, uid: str) -> list[str]:
+    return _active_group_ids_for_users(con, user_ids={uid})
+
+
+def _active_group_ids_for_users(con: sqlite3.Connection, *, user_ids: set[str]) -> list[str]:
+    safe_ids = _dedupe_ids(user_ids)
+    if not safe_ids:
+        return []
+    placeholders = ','.join('?' for _ in safe_ids)
+    rows = con.execute(
+        f'''
+        SELECT DISTINCT group_id
+        FROM l2_items
+        WHERE status = 'active'
+          AND subject_user_id IN ({placeholders})
+          AND group_id != ''
+        ORDER BY group_id ASC
+        LIMIT 64
+        ''',
+        (*safe_ids,),
+    ).fetchall()
+    return [str(row['group_id'] or '') for row in rows if str(row['group_id'] or '').strip()]
+
+
+def _row_to_item(row: Any) -> dict[str, Any]:
+    is_mapping = isinstance(row, dict)
+    keys = set(row.keys())
+    def value(key: str) -> Any:
+        return row.get(key) if is_mapping else row[key]
+
+    return {
+        'id': str(value('id') or ''),
+        'content': str(value('content') or ''),
+        'subject_user_id': str(value('subject_user_id') or ''),
+        'group_id': str(value('group_id') or ''),
+        'scope': str(value('scope') or ''),
+        'confidence': float(value('confidence') or 0.0),
+        'source_type': str(value('source_type') or ''),
+        'source_ids': _json_list(value('source_ids_json')),
+        'created_at': str(value('created_at') or ''),
+        'last_seen_at': str(value('last_seen_at') or ''),
+        'quality_flags': _json_list(value('quality_flags_json')),
+        'metadata': _json_dict(value('metadata_json')) if 'metadata_json' in keys else {},
+        'embedding': [] if '_vector_score' in keys else _json_list(value('embedding_json')),
+        'vector_score': float(value('_vector_score')) if '_vector_score' in keys else None,
+        'type': 'l2_stable_memory',
+    }
+
+
+def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], context: dict[str, Any] | None = None) -> float:
+    if isinstance(item.get('vector_score'), (int, float)):
+        vector_score = max(0.0, min(1.0, float(item.get('vector_score') or 0.0)))
+    else:
+        stored_vec = [float(x) for x in (item.get('embedding') if isinstance(item.get('embedding'), list) else [])]
+        item_vec = stored_vec if len(stored_vec) == len(query_vec) else embed_text(str(item.get('content') or ''))
+        vector_score = _cosine(query_vec, item_vec)
+    lexical_score = _lexical_overlap(query, str(item.get('content') or ''))
+    score = (vector_score * 0.76) + (lexical_score * 0.20)
+    if context:
+        score += _scope_boost(item, context=context)
+    return max(0.0, min(1.0, score))
+
+
+def _scope_boost(item: dict[str, Any], *, context: dict[str, Any]) -> float:
+    boost = 0.0
+    subject = _safe_id(item.get('subject_user_id'))
+    group = _safe_id(item.get('group_id'))
+    uid = context.get('uid') or ''
+    gid = context.get('gid') or ''
+    resolved_subjects = set(context.get('resolved_subject_user_ids') or [])
+    if subject and subject in resolved_subjects:
+        boost += 0.035
+    elif uid and subject == uid:
+        boost += 0.02
+    if gid and group == gid:
+        boost += 0.015
+    if str(item.get('scope') or '') == 'private' and subject in set(context.get('target_user_ids') or []):
+        boost += 0.015
+    return boost
+
+
+def _has_recall_anchor(query: str, content: str, *, score: float, context: dict[str, Any] | None = None) -> bool:
+    if score >= SEMANTIC_ONLY_MIN_SCORE:
+        return True
+    overlap = set(_anchor_terms(query)) & set(_anchor_terms(content))
+    if context:
+        overlap -= _subject_binding_anchor_terms(context)
+    return bool(overlap - WEAK_ANCHOR_TERMS)
+
+
+def _debug_drop_reasons(rows: list[sqlite3.Row], *, context: dict[str, Any], query_vec: list[float], min_score: float) -> dict[str, int]:
+    reasons: dict[str, int] = {}
+    for row in rows:
+        item = _row_to_item(row)
+        score = _score_item(item, query=context['query'], query_vec=query_vec, context=context)
+        if score < float(min_score):
+            reasons['below_min_score'] = reasons.get('below_min_score', 0) + 1
+            continue
+        if not _has_recall_anchor(context['query'], str(item.get('content') or ''), score=score, context=context):
+            reasons['no_lexical_or_semantic_anchor'] = reasons.get('no_lexical_or_semantic_anchor', 0) + 1
+            continue
+        reasons['selected_before_budget'] = reasons.get('selected_before_budget', 0) + 1
+    if not rows:
+        reasons['no_scoped_candidates'] = 1
+    return reasons
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a)) or 1.0
+    nb = math.sqrt(sum(x * x for x in b)) or 1.0
+    return max(0.0, min(1.0, dot / (na * nb)))
+
+
+def _lexical_overlap(query: str, content: str) -> float:
+    q = set(_tokens(query))
+    c = set(_tokens(content))
+    if not q or not c:
+        return 0.0
+    return len(q & c) / max(1, len(q | c))
+
+
+def _tokens(text: str) -> list[str]:
+    import re
+    return re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]', str(text or '').lower())[:160]
+
+
+def _anchor_terms(text: str) -> list[str]:
+    import re
+    terms: list[str] = []
+    for chunk in re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]+', str(text or '').lower()):
+        if re.fullmatch(r'[a-z0-9_]+', chunk):
+            if len(chunk) >= 2:
+                terms.append(chunk)
+            continue
+        if len(chunk) <= 2:
+            terms.append(chunk)
+            continue
+        for idx in range(len(chunk) - 1):
+            terms.append(chunk[idx:idx + 2])
+    return terms[:160]
+
+
+def _subject_binding_anchor_terms(context: dict[str, Any]) -> set[str]:
+    plan = context.get('query_plan') if isinstance(context.get('query_plan'), dict) else {}
+    terms: list[str] = []
+    terms.extend(str(item) for item in context.get('target_user_ids') or [])
+    terms.extend(str(item) for item in context.get('resolved_subject_user_ids') or [])
+    for packet in plan.get('subject_identity_packets') or []:
+        if not isinstance(packet, dict):
+            continue
+        terms.append(str(packet.get('user_id') or ''))
+        terms.extend(str(item) for item in packet.get('names') or [])
+        terms.extend(str(item) for item in packet.get('bindings') or [])
+    return {term for value in terms for term in _anchor_terms(value)}
+
+
+def _dedupe(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        key = ' '.join(str(item.get('content') or '').lower().split())
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _trim_budget(items: list[dict[str, Any]], *, top_k: int, prompt_budget_chars: int) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    used = 0
+    for item in items:
+        content = str(item.get('content') or '').strip()
+        projected = used + len(content)
+        if out and projected > prompt_budget_chars:
+            break
+        out.append({k: v for k, v in item.items() if k != 'embedding'})
+        used = projected
+        if len(out) >= top_k:
+            break
+    return out
+
+
+def _json_list(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    try:
+        raw = json.loads(str(value or '[]'))
+    except Exception:
+        return []
+    return raw if isinstance(raw, list) else []
+
+
+def _json_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    try:
+        raw = json.loads(str(value or '{}'))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _safe_id(value: Any) -> str:
+    return ''.join(ch for ch in str(value or '').strip() if ch.isalnum() or ch in {'_', '-'})[:64]
+
+
+def _dedupe_ids(values: Any) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values or []:
+        safe = _safe_id(value)
+        if not safe or safe in seen:
+            continue
+        seen.add(safe)
+        out.append(safe)
+    return out
+
+
+def _public_query_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(plan, dict):
+        return {}
+    return {
+        'schema_version': str(plan.get('schema_version') or ''),
+        'rewrite_backend': str(plan.get('rewrite_backend') or ''),
+        'llm_query_rewrite': dict(plan.get('llm_query_rewrite') or {}),
+        'resolved_subject_user_ids': list(plan.get('resolved_subject_user_ids') or [])[:6],
+        'subject_resolution_reasons': list(plan.get('subject_resolution_reasons') or [])[:8],
+        'intent_terms': list(plan.get('intent_terms') or [])[:24],
+        'context_terms': list(plan.get('context_terms') or [])[:24],
+        'llm_intent_terms': list(plan.get('llm_intent_terms') or [])[:16],
+        'llm_context_terms': list(plan.get('llm_context_terms') or [])[:16],
+        'llm_recall_terms': list(plan.get('llm_recall_terms') or [])[:24],
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='Recall QQMA memory v2 L2 stable memory.')
+    parser.add_argument('--user-id', default='')
+    parser.add_argument('--group-id', default='')
+    parser.add_argument('--query', required=True)
+    parser.add_argument('--top-k', type=int, default=DEFAULT_TOP_K)
+    parser.add_argument('--min-score', type=float, default=DEFAULT_MIN_SCORE)
+    parser.add_argument('--prompt-budget-chars', type=int, default=DEFAULT_PROMPT_BUDGET_CHARS)
+    parser.add_argument('--db-path', default='')
+    parser.add_argument('--debug', action='store_true')
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    started = time.time()
+    if args.debug:
+        print(json.dumps(debug_recall_l2_memory(
+            user_id=args.user_id,
+            group_id=args.group_id,
+            query=args.query,
+            top_k=args.top_k,
+            min_score=args.min_score,
+            prompt_budget_chars=args.prompt_budget_chars,
+            db_path=Path(args.db_path) if args.db_path else None,
+        ), ensure_ascii=False, indent=2))
+        return 0
+    items = recall_l2_memory(
+        user_id=args.user_id,
+        group_id=args.group_id,
+        query=args.query,
+        top_k=args.top_k,
+        min_score=args.min_score,
+        prompt_budget_chars=args.prompt_budget_chars,
+        db_path=Path(args.db_path) if args.db_path else None,
+    )
+    if args.json:
+        print(json.dumps({'ok': True, 'items': items, 'elapsed_ms': int((time.time() - started) * 1000)}, ensure_ascii=False, indent=2))
+    else:
+        print(render_l2_prompt(items, current_user_id=args.user_id, current_group_id=args.group_id))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

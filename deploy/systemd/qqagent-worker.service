@@ -8,7 +8,8 @@ Environment=NODE_ENV=production
 Environment=QQAGENT_WORKER_HOST=127.0.0.1
 Environment=QQAGENT_WORKER_PORT=18916
 Environment=QQAGENT_WORKER_SESSION_KEY=agent:qqmanageragent:main
-ExecStart=/usr/bin/node /home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/node_helpers/openclaw_gateway_worker_server.js
+Environment=QQMA_L2_LLM_QUERY_REWRITE=1
+ExecStart=/home/leon/.nvm/versions/node/v24.18.0/bin/node /home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/node_helpers/openclaw_gateway_worker_server.js
 Restart=always
 RestartSec=3
 

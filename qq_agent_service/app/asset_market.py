@@ -24,9 +24,63 @@ NIUNIU_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
     'reflect': ('反转卡',),
 }
 
+PALOU_ITEM_PRICES: dict[str, int] = {
+    'ball:normal': 10,
+    'ball:advanced': 30,
+    'ball:super': 60,
+    'ball:master': 150,
+    'tm:40': 20,
+    'tm:60': 40,
+    'tm:90': 60,
+    'tm:120': 80,
+    'tm:200': 120,
+    'tm:mowan:40': 20,
+    'tm:mowan:60': 40,
+    'tm:mowan:90': 60,
+    'tm:mowan:120': 80,
+    'tm:mowan:200': 120,
+    'tm:maodie:40': 20,
+    'tm:maodie:60': 40,
+    'tm:maodie:90': 60,
+    'tm:maodie:120': 80,
+    'tm:maodie:200': 120,
+    'item:level_elixir': 50,
+    'item:release_contract': 300,
+    'item:defense_stance': 60,
+}
+
+PALOU_ITEM_ALIASES: dict[str, tuple[str, ...]] = {
+    'ball:normal': ('帕佬球', '帕鲁球', '普通帕佬球', '普通帕鲁球'),
+    'ball:advanced': ('高级帕佬球', '高级帕鲁球'),
+    'ball:super': ('超级帕佬球', '超级帕鲁球'),
+    'ball:master': ('大师帕佬球', '大师帕鲁球', '大师球'),
+    'tm:40': ('牛马40技能机',),
+    'tm:60': ('牛马60技能机',),
+    'tm:90': ('牛马90技能机',),
+    'tm:120': ('牛马120技能机',),
+    'tm:200': ('牛马200技能机',),
+    'tm:mowan:40': ('魔丸40技能机',),
+    'tm:mowan:60': ('魔丸60技能机',),
+    'tm:mowan:90': ('魔丸90技能机',),
+    'tm:mowan:120': ('魔丸120技能机',),
+    'tm:mowan:200': ('魔丸200技能机',),
+    'tm:maodie:40': ('耄耋40技能机',),
+    'tm:maodie:60': ('耄耋60技能机',),
+    'tm:maodie:90': ('耄耋90技能机',),
+    'tm:maodie:120': ('耄耋120技能机',),
+    'tm:maodie:200': ('耄耋200技能机',),
+    'item:level_elixir': ('初级经验秘药', '经验秘药', '初级经验提升秘药', '经验提升秘药', '初级秘药', '秘药'),
+    'item:release_contract': ('赎身契',),
+    'item:defense_stance': ('防御立场',),
+}
+
 
 def niuniu_item_id(slug: str) -> str:
     return f'niuniu:{str(slug or "").strip()}'
+
+
+def palou_item_id(slug: str) -> str:
+    return f'palou:{str(slug or "").strip()}'
 
 
 def _normalize_lookup(text: str) -> str:
@@ -64,8 +118,24 @@ def _niuniu_products() -> list[dict[str, Any]]:
     return rows
 
 
+def _palou_products() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for slug, price in PALOU_ITEM_PRICES.items():
+        iid = palou_item_id(slug)
+        rows.append({
+            'kind': 'palou',
+            'item_id': iid,
+            'name': item_label(iid),
+            'price': int(price),
+            'category': item_category(iid),
+            'aliases': PALOU_ITEM_ALIASES.get(slug, ()),
+            'store': '帕佬商店',
+        })
+    return rows
+
+
 def purchase_products() -> list[dict[str, Any]]:
-    return [*_cat_products(), *_niuniu_products()]
+    return [*_cat_products(), *_niuniu_products(), *_palou_products()]
 
 
 def find_purchase_product(name: str) -> dict[str, Any] | None:
@@ -83,9 +153,12 @@ def parse_trade_request(text: str, *, action_words: tuple[str, ...]) -> tuple[st
     body = str(text or '').strip()
     prefix_pattern = '|'.join(re.escape(x) for x in sorted(action_words, key=len, reverse=True))
     body = re.sub(rf'^(?:{prefix_pattern})\s*', '', body).strip()
-    body = re.sub(r'^(?:猫猫士多店|猫娘道具|投喂道具|牛牛商店|牛牛道具|牛子商店|牛子道具)\s*', '', body).strip()
+    body = re.sub(r'^(?:猫猫士多店|猫娘道具|投喂道具|牛牛商店|牛牛道具|牛子商店|牛子道具|帕佬商店|口袋帕佬商店|帕佬道具)\s*', '', body).strip()
+    body = re.sub(rf'^(?:{prefix_pattern})\s*', '', body).strip()
     if not body:
         return '', 1
+    if find_purchase_product(body):
+        return body, 1
     count = 1
     m = re.search(r'(?:\s+|[×xX*])([1-9]\d{0,1})\s*$', body)
     if m:
@@ -118,13 +191,23 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
         qty = min(qty, remaining)
     price = int(product['price']) * qty
     reason = f"商店购买：{product['store']} {product['name']}×{qty}"
-    wallet, tx = fund_receive_user(user_id, price, reason, operator_user_id='asset_market', tx_type='store_purchase')
+    if str(product.get('kind') or '') == 'palou':
+        from qq_agent_service.skills import pocket_palou
+        try:
+            wallet, tx = pocket_palou.spend_palou_coins_for_purchase(user_id, price, reason)
+        except Exception as exc:
+            raise asset_service.AssetError(str(exc))
+        product['currency'] = 'palou_coin'
+        product['palou_coin_balance'] = int(wallet.get('palou_coins', 0) or 0)
+    else:
+        wallet, tx = fund_receive_user(user_id, price, reason, operator_user_id='asset_market', tx_type='store_purchase')
+        product['currency'] = 'merit'
     asset_service.apply_item_changes(
         user_id,
         adds={str(product['item_id']): qty},
         source='store_purchase',
         reason=reason,
-        meta={'fund_tx_id': tx.get('tx_id'), 'store': product.get('store'), 'price_merit': price},
+        meta={'fund_tx_id': tx.get('tx_id'), 'store': product.get('store'), 'price': price, 'currency': product.get('currency')},
         label_fn=item_label,
         category_fn=item_category,
     )

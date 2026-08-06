@@ -46,7 +46,7 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
         tmp.cleanup()
 
 
-def test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags():
+def test_affinity_trusts_qqma_delta_without_reason_tag_whitelist():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
         low_positive = ups.apply_affinity_delta(
@@ -67,10 +67,10 @@ def test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags
             user_id='10002',
             delta=1,
             confidence=0.70,
-            reason_tag='supportive_feedback',
-            reason='带上下文的真诚安慰和支持',
+            reason_tag='warm_affection',
+            reason='QQMA 判定为明确正向亲密互动',
             group_id='g1',
-            message_id='m-supportive-feedback',
+            message_id='m-warm-affection',
             event_type='relationship_positive',
         )
         assert supportive_positive['updated'] is True
@@ -80,11 +80,11 @@ def test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags
             user_id='10002',
             delta=1,
             confidence=0.70,
-            reason_tag='friendly_gesture',
-            reason='自然友好的摸摸头互动',
+            reason_tag='creative_support',
+            reason='QQMA 判定为正向支持互动',
             group_id='g1',
-            message_id='m-friendly-gesture',
-            event_type='relationship_positive',
+            message_id='m-creative-support',
+            event_type='casual',
         )
         assert warm_gesture_positive['updated'] is True
         assert warm_gesture_positive['new_score'] == 52
@@ -94,25 +94,26 @@ def test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags
             delta=1,
             confidence=0.99,
             reason_tag='image_reply',
-            reason='图片-only 反应不应刷好感',
+            reason='QQMA 已明确给出好感变化，本地不再按 tag 否决',
             group_id='g1',
             message_id='m-image-only',
             event_type='relationship_positive',
         )
-        assert image_only == {'updated': False, 'reason': 'ordinary_positive_tag'}
+        assert image_only['updated'] is True
+        assert image_only['new_score'] == 53
 
         negative = ups.apply_affinity_delta(
             user_id='10002',
             delta=-1,
             confidence=0.6,
-            reason_tag='boundary_violation',
-            reason='明确越界',
+            reason_tag='unknown_negative_signal',
+            reason='QQMA 判定为明确负向互动',
             group_id='g1',
             message_id='m-negative',
             event_type='relationship_negative',
         )
         assert negative['updated'] is True
-        assert negative['new_score'] == 51
+        assert negative['new_score'] == 52
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -780,7 +781,7 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
 
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
-    test_positive_affinity_uses_lowered_confidence_and_allows_warm_everyday_tags()
+    test_affinity_trusts_qqma_delta_without_reason_tag_whitelist()
     test_key_memories_are_explicit_llm_written_not_fixed_event_labels()
     test_key_memories_render_top_three_by_confidence()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()

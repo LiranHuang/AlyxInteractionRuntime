@@ -8,14 +8,14 @@ Status: active design contract
 
 1. `QQAgent weekly_report` receives weekly report commands from an enabled QQ group.
 2. `QQAgent weekly_report` resolves submitted screenshots into structured progress facts.
-3. `QQAgent weekly_report` submits one QQMA weekly report session with:
+3. `QQAgent weekly_report` submits isolated QQMA analyzer requests in one persistent weekly session:
    - week id and target group ids;
    - structured subgroup progress facts;
    - group memory window for the previous week;
    - content schema path;
    - visual asset contract path.
-4. QQMA uses tools to collect weekly topics, user portraits, high-energy quotes, and group-memory evidence.
-5. QQMA returns strict JSON matching `qq_agent_service/assets/weekly_report_plugin/weekly_report_content_schema.json`.
+4. QQMA runs separate analyzer prompts for topics, high-energy quotes, member portraits, chat quality review, and the Alyx illustration prompt.
+5. `QQAgent weekly_report` composes the isolated analyzer outputs into one strict JSON object matching `qq_agent_service/assets/weekly_report_plugin/weekly_report_content_schema.json`.
 6. QQAgent renders the final long image with the dynamic layout contract in `qq_agent_service/assets/weekly_report_plugin/layout_contract.json`.
 7. QQAgent sends the assembled image to the configured main group.
 
@@ -33,10 +33,10 @@ Status: active design contract
 
 `QQMA` owns semantic weekly content:
 
-- previous-week topic mining;
-- member portrait candidates;
-- high-energy quote selection;
-- Alyx commentary;
+- previous-week topic mining via a TopicAnalyzer-style prompt that first formats messages as `[HH:MM] [用户ID]: 内容`;
+- high-energy quote selection via a GoldenQuoteAnalyzer-style prompt;
+- member portrait candidates via a UserTitleAnalyzer-style prompt;
+- chat quality review via a ChatQualityAnalyzer-style prompt that produces title, subtitle, dimensions, and summary;
 - confidence and evidence notes;
 - fresh Alyx illustration prompt fields.
 
@@ -52,6 +52,7 @@ Status: active design contract
 - Do not ask image2 to render final dynamic text, numbers, rankings, or chart bars.
 - Do not let QQMA return only final prose when the renderer needs structured sections.
 - Do not make QQMA the final image sender.
+- Do not use one monolithic QQMA prompt to generate topics, quotes, portraits, and chat quality review together.
 
 ## Renderer Rule
 

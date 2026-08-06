@@ -7,10 +7,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_knowledge_root
+from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-KB_ROOT = get_qqmanager_knowledge_root().resolve()
+KB_ROOT = get_qqmanager_memory_knowledge_root().resolve()
 INDEX_DIR = (SERVICE_ROOT / 'state/kb_index').resolve()
 MANIFEST_PATH = KB_ROOT / 'manifest.json'
 ALIASES_PATH = KB_ROOT / 'aliases.json'

@@ -28,7 +28,7 @@ from qq_agent_service.app import wotb_formatter
 from qq_agent_service.app import wotb_pending
 from qq_agent_service.app import wotb_resolver
 from qq_agent_service.app import wotb_binding
-from qq_agent_service.app.wotb_frontend_realtime import fetch_frontend_last_battle_quick
+from qq_agent_service.app.wotb_frontend_realtime import fetch_frontend_last_battle_quick, fetch_player_profile_frontend
 from qq_agent_service.skills.group_card_audit import parse_group_card
 from qq_agent_service.app.wotb_blitzstars_client import (
     BlitzStarsClient,
@@ -156,11 +156,7 @@ def _api_build_profile(server: str, account_id: int | str, top_tank_limit: int =
         resolved_account_id = profile.get('_id') or account_id
         clan_info = client.fetch_player_clan_info(profile)
         cached_role = _binding_role_snapshot_for_account(resolved_account_id, server)
-        if cached_role:
-            for key, value in cached_role.items():
-                if value not in (None, ''):
-                    clan_info[key] = value
-        elif clan_info.get('clan_id') or clan_info.get('clan_tag'):
+        if clan_info.get('clan_id') or clan_info.get('clan_tag'):
             role_result = client.fetch_clan_member_role(server, clan_info.get('clan_id') or clan_info.get('clan_tag'), resolved_account_id)
             if role_result.get('ok'):
                 clan_info.update({
@@ -173,6 +169,10 @@ def _api_build_profile(server: str, account_id: int | str, top_tank_limit: int =
                     'role_fetched_at': role_result.get('fetched_at'),
                     'role_error': '',
                 })
+            elif _binding_role_snapshot_matches_current_clan(cached_role, clan_info):
+                for key, value in cached_role.items():
+                    if value not in (None, ''):
+                        clan_info[key] = value
             else:
                 clan_info.update({
                     'role': clan_info.get('role') or None,
@@ -575,6 +575,8 @@ def is_unbind_command(text: str) -> bool:
     compact = re.sub(r'\s+', '', s)
     if any(k in compact for k in UNBIND_EXCLUDE_KEYWORDS):
         return False
+    if re.match(r'^解除@?.{1,80}绑定$', compact):
+        return True
     if compact in {re.sub(r'\s+', '', x) for x in UNBIND_COMMANDS}:
         return True
     return any(k in compact for k in UNBIND_KEYWORDS)
@@ -1253,6 +1255,20 @@ def _binding_role_snapshot_for_account(account_id: int | str, server: str | None
     return {}
 
 
+def _binding_role_snapshot_matches_current_clan(cached_role: dict[str, Any], clan_info: dict[str, Any]) -> bool:
+    if not isinstance(cached_role, dict) or not isinstance(clan_info, dict):
+        return False
+    cached_tag = str(cached_role.get('clan_tag') or '').strip().upper()
+    current_tag = str(clan_info.get('clan_tag') or '').strip().upper()
+    if cached_tag and current_tag:
+        return cached_tag == current_tag
+    cached_name = str(cached_role.get('clan_name') or '').strip().lower()
+    current_name = str(clan_info.get('clan_name') or '').strip().lower()
+    if cached_name and current_name:
+        return cached_name == current_name
+    return False
+
+
 
 def _fill_clan_name_from_rendered_tag(bundle: dict[str, Any], server: str) -> None:
     if not isinstance(bundle, dict):
@@ -1545,6 +1561,71 @@ def _filter_candidates_by_region(candidates: list[dict[str, Any]], preferred_reg
     return matched or list(candidates or [])
 
 
+def _frontend_rendered_account_candidates(query: str, preferred_region: str | None) -> list[dict[str, Any]]:
+    raw_query = str(query or '').strip()
+    if not raw_query:
+        return []
+    servers = [normalize_server(str(preferred_region or ''))] if preferred_region else ['asia', 'eu', 'na', 'ru']
+    out: list[dict[str, Any]] = []
+    for server in [s for s in servers if s]:
+        _log('wotb_account_candidates_frontend_fallback_started', {'query_raw': raw_query, 'server': server})
+        try:
+            rendered = fetch_player_profile_frontend(nickname=raw_query, server=server, timeout_ms=12000, log=_log)
+        except Exception as exc:
+            _log('wotb_account_candidates_frontend_fallback_failed', {'query_raw': raw_query, 'server': server, 'reason': str(exc)[:160]})
+            continue
+        if not isinstance(rendered, dict) or not rendered.get('ok'):
+            _log('wotb_account_candidates_frontend_fallback_empty', {'query_raw': raw_query, 'server': server})
+            continue
+        profile = rendered.get('profile') if isinstance(rendered.get('profile'), dict) else {}
+        account_id = _safe_int(profile.get('account_id') or rendered.get('account_id'))
+        nickname = str(profile.get('nickname') or rendered.get('nickname') or raw_query).strip()
+        region = normalize_server(str(profile.get('region') or server)) or server
+        if not account_id or not nickname:
+            _log('wotb_account_candidates_frontend_fallback_empty', {'query_raw': raw_query, 'server': server, 'reason': 'missing_identity'})
+            continue
+        clan = {
+            'tag': str(profile.get('clan_tag') or ''),
+            'name': str(profile.get('clan_name') or ''),
+            'role': str(profile.get('clan_role') or ''),
+        }
+        candidate = {
+            'account_id': account_id,
+            '_id': account_id,
+            'player_id': str(account_id),
+            'nickname': nickname,
+            'canonical_nickname': nickname,
+            'display_nickname': nickname,
+            'region': region,
+            'server': region,
+            'statistics': {
+                'all': {'battles': _safe_int(profile.get('battles'))},
+                'special': {'winrate': _safe_float(profile.get('winrate')), 'dpb': _safe_float(profile.get('avg_damage'))},
+                'wn8': _safe_float(profile.get('wn8')),
+            },
+            'clan': clan,
+            'source': 'blitzstars_frontend_rendered',
+            'matched_by': 'frontend_rendered_profile',
+            'match_type': 'frontend_rendered_profile',
+            'browser_profile': {
+                '_id': account_id,
+                'nickname': nickname,
+                'region': region,
+                'statistics': {
+                    'all': {'battles': _safe_int(profile.get('battles'))},
+                    'special': {'winrate': _safe_float(profile.get('winrate')), 'dpb': _safe_float(profile.get('avg_damage'))},
+                    'wn8': _safe_float(profile.get('wn8')),
+                },
+                'clan': clan,
+            },
+            'blitzstars_url': f'https://www.blitzstars.com/player/{region}/{quote(nickname)}',
+        }
+        _log('wotb_account_candidates_frontend_fallback_success', {'query_raw': raw_query, 'server': region, 'nickname': nickname, 'account_id': str(account_id)})
+        out.append(candidate)
+        break
+    return out
+
+
 def _should_auto_select_stats_candidate(candidates: list[dict[str, Any]], *, preferred_region: str | None = None) -> dict[str, Any] | None:
     if len(candidates) == 1:
         return candidates[0]
@@ -1587,12 +1668,26 @@ def resolve_wotb_account_candidates(query: str, *, context: str, requester_id: s
                 source_context=context,
             )
             candidate_identity = str(item.get('account_id') or item.get('player_id') or '')
-            if not candidate_identity and isinstance(item.get('browser_profile'), dict):
-                candidate_identity = 'browser:' + str(item.get('normalized_nickname') or item.get('canonical_nickname') or item.get('nickname') or '').lower()
             key = (candidate_identity, str(item.get('region') or item.get('server') or ''))
             if not all(key):
                 continue
             if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+
+    if not merged and allow_browser_profile:
+        for candidate in _frontend_rendered_account_candidates(canonical_query, normalized_preferred_region):
+            item = _materialize_account_candidate(
+                candidate,
+                raw_query=raw_query,
+                search_query=canonical_query,
+                preferred_region=normalized_preferred_region,
+                source_context=context,
+            )
+            candidate_identity = str(item.get('account_id') or item.get('player_id') or '')
+            key = (candidate_identity, str(item.get('region') or item.get('server') or ''))
+            if not all(key) or key in seen:
                 continue
             seen.add(key)
             merged.append(item)
@@ -2177,6 +2272,9 @@ def _build_profile_bundle_impl(server: str, nickname: str, account_id: int | str
             'role': str(clan.get('role') or ''),
             'role_raw': str(clan.get('role_raw') or clan.get('role') or ''),
             'joined_at': clan.get('joined_at'),
+            'role_source': str(clan.get('role_source') or ''),
+            'role_fetched_at': str(clan.get('role_fetched_at') or ''),
+            'role_error': str(clan.get('role_error') or ''),
         },
         'period_stats': api_bundle.get('period_stats') if isinstance(api_bundle.get('period_stats'), dict) else {'30d': None, '60d': None, '90d': None},
         'top_tanks': list(api_bundle.get('top_tanks') or [])[:5] if isinstance(api_bundle.get('top_tanks'), list) else [],
@@ -2233,7 +2331,8 @@ def _build_profile_bundle_impl(server: str, nickname: str, account_id: int | str
     rendered_clan = wotb_resolver.rendered_clan_from_profile(rendered_profile)
     rendered_source = str(rendered_clan.get('source') or 'browser_rendered_profile_empty')
     used_rendered = isinstance(rendered_profile, dict)
-    profile_source = 'api_plus_browser_rendered_clan' if used_rendered else 'blitzstars_current_api_fallback'
+    api_profile_source = str(profile.get('source') or '')
+    profile_source = 'api_plus_browser_rendered_clan' if used_rendered else ('wg_account_info' if api_profile_source == 'wg/account/info' else 'blitzstars_current_api_fallback')
     clan_source = rendered_source if used_rendered else 'api_profile'
     stat_source = 'frontend_dom' if core_missing and used_rendered else 'api_profile'
     field_sources = {
@@ -2317,6 +2416,15 @@ def _build_profile_bundle(server: str, nickname: str, account_id: int | str, *, 
                     _log('wotb_realtime_inflight_cleared', {'key': key})
 
 
+def _build_detail_profile_bundle(server: str, account_id: int | str, *, profile_source: str = 'detail_api_direct') -> dict[str, Any]:
+    bundle = _api_build_profile(server, account_id, top_tank_limit=5)
+    if isinstance(bundle, dict):
+        bundle['_profile_source'] = profile_source
+        bundle['_realtime_profile_fetched'] = True
+        bundle['_realtime_fetched_at'] = _utc_now().isoformat()
+    return bundle
+
+
 def _profile_bundle_provenance(query: str, account_id: int | str, server: str, bundle: dict[str, Any]) -> dict[str, Any]:
     profile = bundle.get('profile') if isinstance(bundle.get('profile'), dict) else {}
     stats = (profile.get('statistics') or {}) if isinstance(profile, dict) else {}
@@ -2367,6 +2475,7 @@ def _enforce_realtime_dynamic_fields(bundle: dict[str, Any], *, query: str, acco
         'frontend_dom',
         'frontend_dom_relative_time',
         'blitzstars_current_api_fallback',
+        'wg_account_info',
         'api_plus_browser_rendered_clan',
     }
     if src not in trusted_realtime_sources:
@@ -2460,7 +2569,7 @@ def _update_binding_snapshot(context: dict[str, Any], binding: dict[str, Any], p
         'role': str(clan_info.get('role') or ''),
         'role_raw': str(clan_info.get('role_raw') or clan_info.get('role') or ''),
         'joined_at': clan_info.get('joined_at'),
-        'role_source': str(bundle.get('_profile_source') or 'api_profile'),
+        'role_source': str(clan_info.get('role_source') or bundle.get('_profile_source') or 'api_profile'),
         'role_fetched_at': str(bundle.get('_realtime_fetched_at') or _utc_now().isoformat()),
         'role_error': '',
     }
@@ -2816,11 +2925,7 @@ def _handle_detail_stats(context: dict[str, Any], text: str) -> str:
     def _build_detail_bundle(s: str, pid: int | str) -> dict[str, Any]:
         # Detail stats intentionally bypass the lightweight basic-query bundle.
         # It needs fresh API period_stats and top_tanks, so read the API detail path directly.
-        bundle = _api_build_profile(s, pid, top_tank_limit=5)
-        if isinstance(bundle, dict):
-            bundle['_profile_source'] = 'detail_api_direct'
-            bundle['_realtime_profile_fetched'] = True
-            bundle['_realtime_fetched_at'] = _utc_now().isoformat()
+        bundle = _build_detail_profile_bundle(s, pid, profile_source='detail_api_direct')
         live_bundle.clear()
         live_bundle.update(bundle if isinstance(bundle, dict) else {})
         return bundle
@@ -2875,7 +2980,8 @@ def _extract_compare_args(text: str) -> tuple[str | None, str | None] | None:
     if not raw:
         return None
     work = raw
-    for prefix in COMPARE_REFRESH_PREFIXES + ('战绩对比', '对比', '比较'):
+    compare_prefixes = tuple(sorted(COMPARE_REFRESH_PREFIXES + WOTB_COMPARE_EXPLICIT_PREFIXES + ('对比', '比较'), key=len, reverse=True))
+    for prefix in compare_prefixes:
         if work.startswith(prefix):
             work = work[len(prefix):].strip()
             break
@@ -3031,10 +3137,11 @@ def _load_compare_subject(subject: dict[str, Any], context: dict[str, Any], *, f
         account_id = int(binding.get('account_id') or 0)
         _log('wotb_compare_profile_fetch_started', _compare_log_payload(context, side=actor, source_type='binding', region=_region_label(server)))
         try:
-            bundle = _build_profile_bundle(server, nickname, account_id, force_refresh=force_refresh)
+            bundle = _build_detail_profile_bundle(server, account_id, profile_source='compare_detail_api_direct')
         except BlitzStarsUnavailable:
             _log('wotb_compare_profile_fetch_failed', _compare_log_payload(context, side=actor, source_type='binding', reason='blitzstars_unavailable', region=_region_label(server)))
             return None, f"BlitzStars 暂时查不到 {nickname or subject.get('raw', '其中一方')} 的数据喵，稍后再试。"
+        _log('wotb_compare_detail_bundle_loaded', _compare_log_payload(context, side=actor, source_type='binding', region=_region_label(server), top_tanks_count=len(list(bundle.get('top_tanks') or [])), has_30d=bool(((bundle.get('period_stats') or {}).get('30d') or {}).get('battles'))))
         _log('wotb_compare_profile_fetch_success', _compare_log_payload(context, side=actor, source_type='binding', region=_region_label(server)))
         return {'source_type': 'binding', 'raw': subject.get('raw', ''), 'server': server, 'nickname': nickname, 'account_id': account_id, 'bundle': bundle, 'binding': binding}, None
     nickname = str(subject.get('nickname', '') or '')
@@ -3062,10 +3169,11 @@ def _load_compare_subject(subject: dict[str, Any], context: dict[str, Any], *, f
     account_id = int(chosen.get('account_id') or chosen.get('_id') or chosen.get('player_id') or 0)
     resolved_nickname = str(chosen.get('nickname', '') or nickname)
     try:
-        bundle = _build_profile_bundle(resolved_server, resolved_nickname, account_id, force_refresh=force_refresh)
+        bundle = _build_detail_profile_bundle(resolved_server, account_id, profile_source='compare_detail_api_direct')
     except BlitzStarsUnavailable:
         _log('wotb_compare_profile_fetch_failed', _compare_log_payload(context, side=actor, source_type='nickname', reason='bundle_fetch_failed', region=_region_label(resolved_server)))
         return None, f'BlitzStars 暂时查不到 {resolved_nickname} 的数据喵，稍后再试。'
+    _log('wotb_compare_detail_bundle_loaded', _compare_log_payload(context, side=actor, source_type='nickname', region=_region_label(resolved_server), top_tanks_count=len(list(bundle.get('top_tanks') or [])), has_30d=bool(((bundle.get('period_stats') or {}).get('30d') or {}).get('battles'))))
     _log('wotb_compare_profile_fetch_success', _compare_log_payload(context, side=actor, source_type='nickname', region=_region_label(resolved_server)))
     return {'source_type': 'nickname', 'raw': subject.get('raw', ''), 'server': resolved_server, 'nickname': resolved_nickname, 'account_id': account_id, 'bundle': bundle}, None
 
@@ -3588,7 +3696,7 @@ def _extract_admin_target_and_arg(context: dict[str, Any], raw_arg: str) -> tupl
         return None, None, 'multi_target'
     if mentions:
         mention = mentions[0]
-        cleaned = _strip_mentions(text, context).strip()
+        cleaned = _normalize_bind_nickname_arg(_strip_mentions(text, context).strip())
         if not cleaned:
             return mention['user_id'], mention.get('display') or mention['user_id'], None
         return mention['user_id'], mention.get('display') or mention['user_id'], cleaned
@@ -3598,6 +3706,21 @@ def _extract_admin_target_and_arg(context: dict[str, Any], raw_arg: str) -> tupl
     if parts[0].isdigit():
         return parts[0], parts[0], parts[1].strip() if len(parts) > 1 else None
     return None, None, 'missing_target'
+
+
+def _normalize_bind_nickname_arg(raw_arg: str) -> str:
+    tokens = [t for t in str(raw_arg or '').strip().split() if t]
+    if len(tokens) < 2:
+        return str(raw_arg or '').strip()
+    server_token = ''
+    if normalize_server(tokens[-1]):
+        server_token = tokens[-1]
+        tokens = tokens[:-1]
+    if len(tokens) >= 2 and tokens[-1] == tokens[-2]:
+        tokens = tokens[:-1]
+    if server_token:
+        tokens.append(server_token)
+    return ' '.join(tokens).strip()
 
 
 def _admin_bind_usage(action: str) -> str:
@@ -3695,6 +3818,10 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     user_id = str(ctx.get('user_id', '') or '')
     scene = str(ctx.get('scene', '') or '')
     group_id = str(ctx.get('group_id', '') or '').strip()
+
+    unbind_reply = maybe_handle_unbind_command(text, ctx)
+    if isinstance(unbind_reply, dict) and unbind_reply.get('handled'):
+        return unbind_reply
 
     delegate_bind_reply = _handle_delegate_bind_command(ctx, text)
     if isinstance(delegate_bind_reply, str):
@@ -4013,7 +4140,9 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
     for prefix in BIND_PREFIXES:
         if text.startswith(prefix):
             try:
-                bind_arg_raw = text[len(prefix):].strip()
+                bind_arg_raw = _normalize_bind_nickname_arg(text[len(prefix):].strip())
+                if _extract_nonbot_mentions(ctx, bind_arg_raw):
+                    return _admin_bind_other(ctx, bind_arg_raw, allow_replace=False, action_label=prefix)
                 s_bind, n_bind = _parse_server_and_name(bind_arg_raw)
                 division_hint, nickname_clean = _extract_division_hint_and_query(n_bind)
                 bind_arg = (f"{s_bind} {nickname_clean}".strip() if s_bind else nickname_clean) if nickname_clean else bind_arg_raw

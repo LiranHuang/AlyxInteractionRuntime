@@ -50,6 +50,7 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
     sender_title = str(sender.get('title') or '')
     display_name = event.get('nickname') or sender_nickname or user_id
     raw_message = event.get('message', '')
+    raw_message_id = str(event.get('message_id') or '').strip()
     message_segments = parse_napcat_segments(raw_message)
     text = napcat_message_to_text(raw_message)
     quoted_message_id = ''
@@ -60,7 +61,7 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
             break
 
     return {
-        'message_id': f"napcat-in-{uuid.uuid4()}",
+        'message_id': raw_message_id or f"qqa-in-{uuid.uuid4()}",
         'direction': 'inbound',
         'source': {
             'system': 'napcat',
@@ -98,7 +99,7 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
         },
         'metadata': {
             'napcat_event_type': event.get('post_type', 'unknown'),
-            'raw_message_id': event.get('message_id'),
+            'raw_message_id': raw_message_id,
             'self_id': str(event.get('self_id') or ''),
             'account_id': str(event.get('account_id') or ''),
             'group_id': group_id,

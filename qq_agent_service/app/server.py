@@ -238,7 +238,9 @@ async def internal_recording_product(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        result = arsenal_catalog_update_recording.record_product(body if isinstance(body, dict) else {})
+        payload = body if isinstance(body, dict) else {}
+        payload = _recording_product_payload_with_current_screenshot(payload)
+        result = arsenal_catalog_update_recording.record_product(payload)
     except Exception as exc:
         log_event('internal_recording_product_failed', {
             'exception_type': exc.__class__.__name__,
@@ -253,6 +255,25 @@ async def internal_recording_product(request: Request):
         'reason': str(result.get('reason') or ''),
     })
     return {'ok': bool(result.get('ok')), 'result': result}
+
+
+def _recording_product_payload_with_current_screenshot(payload: dict[str, Any]) -> dict[str, Any]:
+    row = dict(payload)
+    if row.get('detail_screenshot_path') or row.get('screenshot_path') or row.get('image_path'):
+        return row
+    run_id = str(row.get('run_id') or '').strip() or arsenal_catalog_update_runner.active_run_id()
+    if not run_id:
+        return row
+    paths = arsenal_catalog_update_runner.artifact_paths(run_id)
+    page_fact_path = paths.get('page_fact')
+    try:
+        page_fact = json.loads(page_fact_path.read_text(encoding='utf-8')) if page_fact_path and page_fact_path.exists() else {}
+    except Exception:
+        page_fact = {}
+    if not isinstance(page_fact, dict):
+        return row
+    screenshot_path = str(page_fact.get('screenshot_path') or page_fact.get('image_path') or '').strip()
+    return arsenal_catalog_update_recording.payload_with_detail_screenshot(row, screenshot_path)
 
 
 @app.post('/internal/arsenal-catalog-action')
@@ -323,7 +344,7 @@ async def bridge_inbound(request: Request):
             return JSONResponse({'reply': '', 'segments': [], 'task_type': _guess_task_type(content), 'duplicate_suppressed': True})
         if debug_backend:
             log_event('debug_backend_requested', {'debug_backend': debug_backend, 'message_id': message_id, 'debug_sync': debug_sync, 'debug_skip_cache': debug_skip_cache, 'debug_force_persistent_fail': debug_force_persistent_fail})
-        reply, audit_events = handle_message(scene, user_id, group_id, content, message_id, debug_backend, debug_sync, debug_skip_cache, display_name=display_name, raw_text=str(body.get('raw_content', '') or ''), media=(body.get('media') if isinstance(body.get('media'), dict) else {}), message_segments=(body.get('message_segments') if isinstance(body.get('message_segments'), list) else []), timestamp=str(body.get('timestamp', '') or ''), debug_force_persistent_fail=debug_force_persistent_fail, sender_card=str(body.get('sender_card', '') or ''), nickname=str(body.get('nickname', '') or ''), sender_role=str(body.get('sender_role', '') or body.get('group_role', '') or ''))
+        reply, audit_events = handle_message(scene, user_id, group_id, content, message_id, debug_backend, debug_sync, debug_skip_cache, display_name=display_name, raw_text=str(body.get('raw_content', '') or ''), media=(body.get('media') if isinstance(body.get('media'), dict) else {}), message_segments=(body.get('message_segments') if isinstance(body.get('message_segments'), list) else []), timestamp=str(body.get('timestamp', '') or ''), debug_force_persistent_fail=debug_force_persistent_fail, sender_card=str(body.get('sender_card', '') or ''), nickname=str(body.get('nickname', '') or ''), sender_role=str(body.get('sender_role', '') or body.get('group_role', '') or ''), ingress_started_at=float(body.get('_ingress_started_at') or 0.0))
         for event in audit_events:
             if isinstance(event, dict) and 'event_type' in event:
                 log_event(event.get('event_type', 'unknown'), event.get('payload', {}))

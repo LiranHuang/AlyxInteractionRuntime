@@ -159,10 +159,10 @@ groups:
         join_welcome: true
         ironblood_farm: false
         zombie_base: false
-        deer_checkin: false
-        niuniu_duel: false
+        deer_checkin: true
+        niuniu_duel: true
     '111840729':
-      name: 历史正式群
+      name: 主群
       type: official_or_legacy
       enabled: true
       features:
@@ -208,13 +208,14 @@ groups:
         startup_wake_notice: false
         ironblood_farm: false
         zombie_base: false
-        deer_checkin: false
+        deer_checkin: true
         join_request_review: false
         join_card_rename: false
         join_welcome: false
-        niuniu_duel: false
+        niuniu_duel: true
+        pocket_palou: true
     '321734968':
-      name: 允许聊天群
+      name: 军火库群
       type: unknown
       enabled: true
       features:
@@ -240,7 +241,7 @@ groups:
         join_welcome: false
         niuniu_duel: true
     '894271601':
-      name: 允许聊天群
+      name: 外部群
       type: unknown
       enabled: true
       features:
@@ -266,7 +267,7 @@ groups:
         deer_checkin: true
         niuniu_duel: true
     '572532390':
-      name: 允许聊天群
+      name: 玩家国度群
       type: unknown
       enabled: true
       features:
@@ -302,6 +303,10 @@ roles:
 group_level_quota:
   enabled: true
   reset_timezone: Asia/Shanghai
+  group_daily_quota_overrides:
+    '1051881741': 5
+    '111840729': -1
+    '1138387946': -1
 group_card_audit:
   enabled: true
   allowed_groups:

@@ -138,7 +138,11 @@ def run() -> dict:
         assert card_bond.get('mentions') == [{'user_id': '10002', 'name': '乙'}]
 
         short_duel = n._parse('对决 @乙', ctx)
-        assert short_duel and short_duel.get('kind') == 'duel'
+        assert short_duel is None
+        niuniu_duel = n._parse('牛牛决斗 @乙', ctx)
+        assert niuniu_duel and niuniu_duel.get('kind') == 'duel'
+        niuniu_opposite_word = n._parse('牛牛对决 @乙', ctx)
+        assert niuniu_opposite_word is None
 
         cut = n._parse('剪牛牛 @乙', ctx)
         assert cut and cut.get('kind') == 'cut'
@@ -155,6 +159,10 @@ def run() -> dict:
 
         recovery = n._parse('牛牛补缸', {'message_segments': []})
         assert recovery and recovery.get('kind') == 'blowout_recovery'
+
+        fallback_mention_recovery = n._parse('牛牛补缸 @10002', {'message_segments': []})
+        assert fallback_mention_recovery and fallback_mention_recovery.get('kind') == 'blowout_recovery'
+        assert fallback_mention_recovery.get('mentions') == [{'user_id': '10002', 'name': '10002'}]
 
         target_profile = n._parse('他的牛牛 @乙', bond_ctx)
         assert target_profile and target_profile.get('kind') == 'profile'
@@ -581,6 +589,63 @@ def run() -> dict:
                 n.LOCK_PATH = orig_lock
                 n.fund_receive_user = orig_fund_receive
 
+    def t_blowout_recovery_with_mention_charges_actor_and_restores_target():
+        calls = []
+
+        def fake_fund_receive(user_id, amount, reason, operator_user_id, tx_type='deduct'):
+            calls.append((user_id, amount, reason, operator_user_id, tx_type))
+            return {'available': 12}, {'id': 'tx1'}
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock, orig_fund_receive, orig_enabled = n.STATE_PATH, n.LOCK_PATH, n.fund_receive_user, n.is_feature_enabled
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                n.fund_receive_user = fake_fund_receive
+                n.is_feature_enabled = lambda _gid, _feature: True
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, 'g1')
+                    actor = n._user(group, 'g1', 'u1', '甲')
+                    actor['power'] = 140
+                    target = n._user(group, 'g1', 'u2', '乙')
+                    target['power'] = 60
+                    target['pending_blowout_recovery'] = {
+                        'loss': 60,
+                        'before_power': 120,
+                        'after_power': 60,
+                        'at': '2026-07-29T12:00:00',
+                    }
+                    n._save_unlocked(data)
+
+                ret = n.try_handle('牛牛补缸 @乙', {
+                    'scene': 'group',
+                    'group_id': 'g1',
+                    'user_id': 'u1',
+                    'display_name': '甲',
+                    'message_segments': [
+                        {'type': 'text', 'data': {'text': '牛牛补缸 '}},
+                        {'type': 'at', 'data': {'qq': 'u2', 'name': '乙'}},
+                    ],
+                })
+                assert ret and ret.get('handled') is True
+                reply = ret.get('reply') or ''
+                assert '帮 乙 补回本次爆缸损失 60 点' in reply, reply
+                assert '长度 60->120' in reply, reply
+                assert calls == [('u1', 10, '牛牛爆缸补回：乙', 'u1', 'niuniu_blowout_recovery')]
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    users = data['groups'][n.GLOBAL_GROUP_ID]['users']
+                    assert users['u1']['power'] == 140
+                    assert users['u2']['power'] == 120
+                    assert 'pending_blowout_recovery' not in users['u2']
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+                n.fund_receive_user = orig_fund_receive
+                n.is_feature_enabled = orig_enabled
+
     def t_bond_reply_changes_power_by_plus_or_minus_five():
         class FixedRoll:
             def __init__(self, value: int):
@@ -702,14 +767,32 @@ def run() -> dict:
             def choice(self, seq):
                 return seq[0]
 
-        def run_case(*, target_lock: bool) -> tuple[str, dict]:
+        class ActorWinRng:
+            def random(self) -> float:
+                return 0.0
+
+            def randint(self, lo: int, _hi: int) -> int:
+                return lo
+
+            def choice(self, seq):
+                return seq[0]
+
+        def run_case(*, target_lock: bool, rng_cls=TargetWinRng) -> tuple[str, dict]:
             with tempfile.TemporaryDirectory() as td:
                 base = Path(td)
-                orig_state, orig_lock, orig_rng, orig_remove, orig_cooldown = n.STATE_PATH, n.LOCK_PATH, n.random.SystemRandom, n.warehouse_remove_item, n.NIUNIU_USER_COOLDOWN_SECONDS
+                orig_state, orig_lock, orig_rng, orig_remove, orig_cooldown, orig_blowout = (
+                    n.STATE_PATH,
+                    n.LOCK_PATH,
+                    n.random.SystemRandom,
+                    n.warehouse_remove_item,
+                    n.NIUNIU_USER_COOLDOWN_SECONDS,
+                    n.NIUNIU_BLOWOUT_CHANCE_PER_POWER,
+                )
                 try:
                     n.STATE_PATH = base / 'niuniu_duel.json'
                     n.LOCK_PATH = base / 'niuniu_duel.lock'
                     n.NIUNIU_USER_COOLDOWN_SECONDS = 0
+                    n.NIUNIU_BLOWOUT_CHANCE_PER_POWER = 0
                     n.warehouse_remove_item = lambda *_args, **_kwargs: {}
                     with n._StateLock():
                         data = n._load_unlocked()
@@ -719,13 +802,13 @@ def run() -> dict:
                         n._save_unlocked(data)
                     if target_lock:
                         armed = n._use_item_reply('g1', 'u1', '甲', '锁牛卡', target_id='u2', target_name='乙')
-                        assert 'TA 5 轮内长度增长无效' in armed, armed
-                        assert '锁牛封增5轮' in armed, armed
+                        assert 'TA 5 轮内长度不增不减' in armed, armed
+                        assert '锁牛不变5轮' in armed, armed
                         assert '牛牛决斗里的长度增长无效' not in armed, armed
                     else:
                         armed = n._use_item_reply('g1', 'u1', '甲', '锁牛卡')
                         assert '效果持续之后 5 局牛牛决斗' in armed, armed
-                    n.random.SystemRandom = TargetWinRng
+                    n.random.SystemRandom = rng_cls
                     replies = [n._duel('g1', 'u1', '甲', 'u2', '乙') for _ in range(6)]
                     with n._StateLock():
                         data = n._load_unlocked()
@@ -736,6 +819,7 @@ def run() -> dict:
                     n.random.SystemRandom = orig_rng
                     n.warehouse_remove_item = orig_remove
                     n.NIUNIU_USER_COOLDOWN_SECONDS = orig_cooldown
+                    n.NIUNIU_BLOWOUT_CHANCE_PER_POWER = orig_blowout
 
         self_replies, self_users = run_case(target_lock=False)
         assert all('甲 的锁牛卡触发，本次减长无效' in reply for reply in self_replies[:5]), self_replies
@@ -745,11 +829,16 @@ def run() -> dict:
         assert 'lock' not in self_users['u1'].get('pending_items', {})
 
         target_replies, target_users = run_case(target_lock=True)
-        assert all('乙 被锁牛卡压制，本次增长无效' in reply for reply in target_replies[:5]), target_replies
-        assert '乙 被锁牛卡压制，本次增长无效' not in target_replies[5], target_replies
+        assert all('乙 被锁牛卡锁定，本次长度不变' in reply for reply in target_replies[:5]), target_replies
+        assert '乙 被锁牛卡锁定，本次长度不变' not in target_replies[5], target_replies
         assert target_users['u1']['power'] == 44
         assert target_users['u2']['power'] == 61
         assert 'lock_gain_block' not in target_users['u2'].get('pending_items', {})
+
+        target_loss_replies, target_loss_users = run_case(target_lock=True, rng_cls=ActorWinRng)
+        assert all('乙 被锁牛卡锁定，本次长度不变' in reply for reply in target_loss_replies[:5]), target_loss_replies
+        assert target_loss_users['u2']['power'] == 59
+        assert 'lock_gain_block' not in target_loss_users['u2'].get('pending_items', {})
 
     def t_same_niuniu_item_cannot_be_used_twice_while_active():
         removed: list[str] = []
@@ -819,6 +908,35 @@ def run() -> dict:
                 n.LOCK_PATH = orig_lock
                 n.warehouse_remove_item = orig_remove
 
+    def t_daily_length_modifier_is_disabled_in_profile_and_effective_power():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state = n.STATE_PATH
+            orig_lock = n.LOCK_PATH
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, 'g1')
+                    user = n._user(group, 'g1', 'u1', '甲')
+                    user['power'] = 144
+                    n._save_unlocked(data)
+
+                modifier, fortune = n._daily_modifier('g1', 'u1', '2099-01-01')
+                assert (modifier, fortune) == (0, '稳定发挥')
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    user = data['groups'][n.GLOBAL_GROUP_ID]['users']['u1']
+                    assert n._effective_power('g1', 'u1', user, today='2099-01-01') == 144
+
+                profile = n._profile_reply('g1', 'u1', '甲')
+                assert '（今日 +0，实战 144，稳定发挥）' in profile, profile
+                assert '离谱缩水' not in profile and '暴涨' not in profile, profile
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+
     def t_target_profile_command_uses_existing_profile_reply():
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
@@ -874,7 +992,7 @@ def run() -> dict:
 
                 first = n._use_item_reply('g1', 'u1', '甲', '锁牛卡', target_id='u2', target_name='乙')
                 assert '已对 乙 使用 锁长卡' in first, first
-                assert '锁牛封增5轮' in first, first
+                assert '锁牛不变5轮' in first, first
 
                 second = n._use_item_reply('g1', 'u1', '甲', '锁牛卡', target_id='u2', target_name='乙')
                 assert '乙 已有 锁长卡 效果生效中' in second, second
@@ -956,8 +1074,8 @@ def run() -> dict:
                 n.random.SystemRandom = ExerciseRng
                 replies = [n.build_deer_checkin_niuniu_text('g1', 'u2', '乙') for _ in range(6)]
 
-                assert all('被锁牛卡压制，本次增长无效' in reply for reply in replies[:5]), replies
-                assert '被锁牛卡压制，本次增长无效' not in replies[5], replies
+                assert all('被锁牛卡锁定，本次长度不变' in reply for reply in replies[:5]), replies
+                assert '被锁牛卡锁定，本次长度不变' not in replies[5], replies
                 assert '长度变化 +4' in replies[5], replies
                 with n._StateLock():
                     data = n._load_unlocked()
@@ -1498,12 +1616,14 @@ def run() -> dict:
     test_case('short_length_can_blowout_on_zero_roll', t_short_length_can_blowout_on_zero_roll)
     test_case('duel_can_blowout_by_length', t_duel_can_blowout_by_length)
     test_case('blowout_recovery_spends_merit_and_restores_last_loss_once', t_blowout_recovery_spends_merit_and_restores_last_loss_once)
+    test_case('blowout_recovery_with_mention_charges_actor_and_restores_target', t_blowout_recovery_with_mention_charges_actor_and_restores_target)
     test_case('bond_reply_changes_power_by_plus_or_minus_five', t_bond_reply_changes_power_by_plus_or_minus_five)
     test_case('all_item_effects_count_down_as_five_duel_rounds', t_all_item_effects_count_down_as_five_duel_rounds)
     test_case('guard_only_counts_down_when_it_triggers', t_guard_only_counts_down_when_it_triggers)
     test_case('lock_card_blocks_self_loss_or_target_gain_for_five_duels', t_lock_card_blocks_self_loss_or_target_gain_for_five_duels)
     test_case('same_niuniu_item_cannot_be_used_twice_while_active', t_same_niuniu_item_cannot_be_used_twice_while_active)
     test_case('profile_reply_shows_active_niuniu_items', t_profile_reply_shows_active_niuniu_items)
+    test_case('daily_length_modifier_is_disabled_in_profile_and_effective_power', t_daily_length_modifier_is_disabled_in_profile_and_effective_power)
     test_case('target_profile_command_uses_existing_profile_reply', t_target_profile_command_uses_existing_profile_reply)
     test_case('target_lock_cannot_be_reused_while_target_lock_is_active', t_target_lock_cannot_be_reused_while_target_lock_is_active)
     test_case('duel_only_actor_consumes_fatigue', t_duel_only_actor_consumes_fatigue)

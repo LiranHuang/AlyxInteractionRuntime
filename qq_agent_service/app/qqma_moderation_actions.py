@@ -7,7 +7,16 @@ from qq_agent_service.app.acl import is_deputy_or_above
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
 
-ALLOWED_ACTIONS = {'recall', 'mute', 'kick'}
+ALLOWED_ACTIONS = {
+    'recall',
+    'mute',
+    'unmute',
+    'kick',
+    'set_group_card',
+    'set_group_special_title',
+    'set_essence',
+    'poke',
+}
 MAX_ACTIONS = 3
 MAX_MUTE_SECONDS = 3 * 24 * 60 * 60
 
@@ -30,6 +39,10 @@ def _duration_seconds(value: Any) -> int:
     return max(0, min(MAX_MUTE_SECONDS, seconds))
 
 
+def _bounded_text(value: Any, max_chars: int) -> str:
+    return preview_text(value, max_chars).strip()
+
+
 def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
@@ -42,6 +55,16 @@ def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
             action = 'recall'
         if action in {'ban', 'group_ban', 'silence'}:
             action = 'mute'
+        if action in {'unban', 'group_unban', '解除禁言'}:
+            action = 'unmute'
+        if action in {'card', 'group_card', 'set_card', 'rename', 'set_group_name_card'}:
+            action = 'set_group_card'
+        if action in {'title', 'special_title', 'set_title'}:
+            action = 'set_group_special_title'
+        if action in {'essence', 'set_essence_msg'}:
+            action = 'set_essence'
+        if action in {'group_poke', 'send_poke'}:
+            action = 'poke'
         if action not in ALLOWED_ACTIONS:
             continue
         target_user_id = _digits(raw.get('target_user_id') or raw.get('user_id') or raw.get('target'))
@@ -56,6 +79,11 @@ def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
             item['evidence_message_id'] = evidence_message_id
         if action == 'mute':
             item['duration_seconds'] = duration_seconds or 10 * 60
+        if action == 'set_group_card':
+            item['card'] = _bounded_text(raw.get('card') or raw.get('group_card') or raw.get('name') or raw.get('value'), 80)
+        if action == 'set_group_special_title':
+            item['title'] = _bounded_text(raw.get('title') or raw.get('special_title') or raw.get('value'), 40)
+            item['duration_seconds'] = int(raw.get('duration_seconds') or raw.get('duration') or -1)
         out.append(item)
         if len(out) >= MAX_ACTIONS:
             break
@@ -106,12 +134,20 @@ def apply_qqma_moderation_actions(
             result.update({'skipped': True, 'reason': 'missing_group_id'})
             results.append(result)
             continue
-        if kind in {'mute', 'kick'} and not target_user_id:
+        if kind in {'mute', 'unmute', 'kick', 'set_group_card', 'set_group_special_title', 'poke'} and not target_user_id:
             result.update({'skipped': True, 'reason': 'missing_target_user_id'})
             results.append(result)
             continue
-        if kind == 'recall' and not evidence_message_id:
+        if kind in {'recall', 'set_essence'} and not evidence_message_id:
             result.update({'skipped': True, 'reason': 'missing_evidence_message_id'})
+            results.append(result)
+            continue
+        if kind == 'set_group_card' and not str(action.get('card') or '').strip():
+            result.update({'skipped': True, 'reason': 'missing_card'})
+            results.append(result)
+            continue
+        if kind == 'set_group_special_title' and not str(action.get('title') or '').strip():
+            result.update({'skipped': True, 'reason': 'missing_title'})
             results.append(result)
             continue
         if target_user_id and source_user_id and target_user_id == str(source_user_id or '').strip() and is_deputy_or_above(target_user_id):
@@ -119,10 +155,16 @@ def apply_qqma_moderation_actions(
             results.append(result)
             continue
         if dry_run:
+            if kind in {'mute', 'set_group_special_title'}:
+                result['duration_seconds'] = int(action.get('duration_seconds') or 0)
+            if kind == 'set_group_card':
+                result['card'] = str(action.get('card') or '')
+            if kind == 'set_group_special_title':
+                result['title'] = str(action.get('title') or '')
             result.update({'ok': True, 'skipped': True, 'reason': 'dry_run'})
             results.append(result)
             continue
-        if target_user_id:
+        if target_user_id and kind != 'unmute':
             protected, protected_reason = _target_is_protected(gid, target_user_id)
             if protected:
                 result.update({'skipped': True, 'reason': protected_reason})
@@ -135,8 +177,25 @@ def apply_qqma_moderation_actions(
             duration = _duration_seconds(action.get('duration_seconds')) or 10 * 60
             result['duration_seconds'] = duration
             api_result = client.set_group_ban(gid, target_user_id, duration)
+        elif kind == 'unmute':
+            result['duration_seconds'] = 0
+            api_result = client.set_group_ban(gid, target_user_id, 0)
         elif kind == 'kick':
             api_result = client.call_api('set_group_kick', {'group_id': int(gid), 'user_id': int(target_user_id), 'reject_add_request': False}, timeout=12)
+        elif kind == 'set_group_card':
+            card = str(action.get('card') or '').strip()
+            result['card'] = card
+            api_result = client.set_group_card(gid, target_user_id, card)
+        elif kind == 'set_group_special_title':
+            title = str(action.get('title') or '').strip()
+            duration = int(action.get('duration_seconds') or -1)
+            result['title'] = title
+            result['duration_seconds'] = duration
+            api_result = client.set_group_special_title(gid, target_user_id, title, duration)
+        elif kind == 'set_essence':
+            api_result = client.set_essence_msg(evidence_message_id)
+        elif kind == 'poke':
+            api_result = client.send_poke(target_user_id, gid)
         else:
             result.update({'skipped': True, 'reason': 'unknown_action'})
             results.append(result)

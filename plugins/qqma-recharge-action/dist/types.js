@@ -1,6 +1,5 @@
 export const RECHARGE_ACTIONS = [
     "waiting",
-    "close_page",
     "coordinate_click",
     "scroll_store",
     "logout_account",
@@ -13,6 +12,7 @@ export const ARSENAL_CATALOG_ACTIONS = [
     "coordinate_click",
     "scroll_store",
     "back_to_shop",
+    "category_complete",
     "logout_account",
     "abort_scan",
 ];

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import group_memory_service
+from qq_agent_service.app.qqma_memory_v2 import group_memory
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_bot_identity
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
@@ -17,9 +17,9 @@ from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
 from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
-from qq_agent_service.app.group_recent_context_service import record_group_recent_context
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
 from qq_agent_service.app.state import append_turn
-from qq_agent_service.app.user_recent_context_service import record_user_recent_context
+from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
@@ -30,7 +30,7 @@ DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AFFINITY_DISPLAY_RE = re.compile(
-    r'\s*[（(]\s*(?:好感度\s*[:：]\s*\d+\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*\d+)\s*[）)]\s*$'
+    r'\s*[（(]\s*(?:好感度\s*[:：]\s*(?:\d+|不可见)\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*(?:\d+|不可见))\s*[）)](?:\s*今日\s*[+-]?\d+)?\s*$'
 )
 PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
 
@@ -117,16 +117,17 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
     return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
 
 
-def _base64_private_file_for_upload(candidate: Path, *, source: str = '') -> tuple[str, int]:
+def _private_file_uri_for_upload(candidate: Path, *, source: str = '') -> tuple[str, int]:
     resolved = candidate.resolve()
-    raw = resolved.read_bytes()
+    file_size = resolved.stat().st_size
+    file_uri = resolved.as_uri()
     audit(
-        'outbound_private_file_base64_encoded',
+        'outbound_private_file_uri_prepared',
         source=str(source or ''),
         original_path=preview_text(str(resolved), 200),
-        file_size=len(raw),
+        file_size=file_size,
     )
-    return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
+    return file_uri, file_size
 
 
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
@@ -317,6 +318,33 @@ def _prepare_text(text: str, source: str) -> str:
 
 def _strip_affinity_display(text: str) -> str:
     return AFFINITY_DISPLAY_RE.sub('', str(text or '').strip()).rstrip()
+
+
+def _affinity_display_for_reply(*, target_id: str = '', is_group: bool = False, context: dict[str, Any] | None = None) -> str:
+    ctx = context or {}
+    if not bool(ctx.get('qqma_reply')) or bool(ctx.get('suppress_affinity_display')):
+        return ''
+    uid = _reply_user_id(target_id, is_group, ctx)
+    if not uid:
+        return ''
+    try:
+        profile = load_user_profile(uid)
+        aff = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
+        status = aff.get('status') if isinstance(aff.get('status'), dict) else {}
+        return str(status.get('visible_status') or '').strip()
+    except Exception as exc:
+        audit('outbound_affinity_display_load_failed', source=str(ctx.get('source') or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
+        return ''
+
+
+def _append_affinity_display(text: str, *, target_id: str = '', is_group: bool = False, context: dict[str, Any] | None = None) -> str:
+    body = _strip_affinity_display(text)
+    if not body.strip():
+        return body
+    display = _affinity_display_for_reply(target_id=target_id, is_group=is_group, context=context)
+    if not display:
+        return body
+    return f"{body.rstrip()}\n{display}"
 
 
 def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
@@ -518,7 +546,7 @@ def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, An
         audit('group_memory_outbound_write_skipped_no_bot_id', source=str(source or ''), group_id=safe_group_id(gid), message_preview=preview_text(clean, 120))
         return
     try:
-        group_memory_service.append_group_memory(
+        group_memory.append_group_memory(
             gid,
             bot_user_id,
             clean,
@@ -651,7 +679,7 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
-    text_body = _strip_affinity_display(text_body)
+    text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
     if media_paths:
         ctx = context or {}
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
@@ -767,12 +795,12 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
         return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
     upload_name = str(name or candidate.name).strip() or candidate.name
-    file_ref, file_size = _base64_private_file_for_upload(candidate, source=source)
-    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type='base64')
+    file_ref, file_size = _private_file_uri_for_upload(candidate, source=source)
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type='file_uri')
     res = get_napcat_client().upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context)
+    payload = _normalize_delivery_payload(_result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0)))
     payload['file_path'] = str(candidate)
     payload['file_name'] = upload_name
     audit('outbound_private_file_upload_result' if ok else 'outbound_private_file_upload_failed', **payload)
@@ -827,7 +855,7 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths = _split_media_directives(prepared)
-    text_body = _strip_affinity_display(text_body)
+    text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
     if media_paths:
         dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
         claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)

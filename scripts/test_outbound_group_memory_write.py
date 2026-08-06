@@ -31,18 +31,18 @@ def _with_patches(fake, fn):
     calls = []
     old_client = outbound.get_napcat_client
     old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-    old_append = outbound.group_memory_service.append_group_memory
+    old_append = outbound.group_memory.append_group_memory
     try:
         with tempfile.TemporaryDirectory() as td:
             outbound.get_napcat_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound.group_memory_service.append_group_memory = lambda *args, **kwargs: calls.append((args, kwargs)) or True
+            outbound.group_memory.append_group_memory = lambda *args, **kwargs: calls.append((args, kwargs)) or True
             result = fn()
             return result, calls
     finally:
         outbound.get_napcat_client = old_client
         outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
-        outbound.group_memory_service.append_group_memory = old_append
+        outbound.group_memory.append_group_memory = old_append
 
 
 def test_successful_group_text_is_written_to_group_memory():
@@ -82,7 +82,12 @@ def test_successful_group_segments_text_is_written_to_group_memory():
         {'type': 'text', 'data': {'text': '哼，谁坏了，刚才又没 @我。'}},
         {'type': 'image', 'data': {'file': 'file:///tmp/cat.png'}},
     ]
-    result, calls = _with_patches(fake, lambda: outbound.send_group_segments('111840729', segments, source='qqma_session_mirror'))
+    result, calls = _with_patches(fake, lambda: outbound.send_group_segments(
+        '111840729',
+        segments,
+        source='qqma_session_mirror',
+        context={'session_id': 's1', 'output_id': 'o1'},
+    ))
     assert result['success'] is True
     assert len(calls) == 1
     args, kwargs = calls[0]

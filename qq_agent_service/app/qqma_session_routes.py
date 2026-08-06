@@ -19,6 +19,8 @@ _LOCK = threading.RLock()
 DEFAULT_PENDING_TIMEOUT_MS = 3_600_000
 DEFAULT_OBSERVE_WINDOW_MS = 600_000
 OBSERVED_ROUTE_TTL_MS = 180_000
+PROACTIVE_TOPIC_REPLY_TTL_MS = 75_000
+FINAL_DELIVERY_PENDING_STATUSES = {'pending', 'interim_delivered'}
 
 
 def now_iso() -> str:
@@ -80,6 +82,35 @@ def _route_last_activity_ms(route: dict[str, Any]) -> int:
         _iso_to_ms(route.get('created_at')),
     ]
     return max(candidates)
+
+
+def _final_delivery_by_run(route: dict[str, Any]) -> dict[str, Any]:
+    return route.get('qqma_final_delivery_by_run') if isinstance(route.get('qqma_final_delivery_by_run'), dict) else {}
+
+
+def _pending_final_run_ids(route: dict[str, Any], run_ids: list[str] | None = None) -> list[str]:
+    active_ids = [
+        str(x).strip()
+        for x in (run_ids if run_ids is not None else (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []))
+        if str(x).strip()
+    ]
+    if not active_ids:
+        return []
+    by_run = _final_delivery_by_run(route)
+    if not by_run:
+        return active_ids
+    pending: list[str] = []
+    for rid in active_ids:
+        entry = by_run.get(rid)
+        if not isinstance(entry, dict):
+            pending.append(rid)
+            continue
+        if not bool(entry.get('required', True)):
+            continue
+        status = str(entry.get('status') or '').strip()
+        if not status or status in FINAL_DELIVERY_PENDING_STATUSES:
+            pending.append(rid)
+    return pending
 
 
 def _prune_session_map_for_routes(route_keys: set[str], session_ids: set[str]) -> None:
@@ -249,11 +280,85 @@ def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | s
             for rid in done:
                 interim_by_run.pop(rid, None)
             route['qqma_interim_delivery_by_run'] = interim_by_run
+        final_by_run = _final_delivery_by_run(route)
+        if final_by_run:
+            now = now_iso()
+            now_ms = int(time.time() * 1000)
+            for rid in done:
+                entry = final_by_run.get(rid) if isinstance(final_by_run.get(rid), dict) else {}
+                status = str(entry.get('status') or '').strip()
+                if not status or status in FINAL_DELIVERY_PENDING_STATUSES:
+                    entry.update({
+                        'required': bool(entry.get('required', True)),
+                        'status': 'final_delivered',
+                        'terminal_at': now,
+                        'terminal_at_ms': now_ms,
+                    })
+                    final_by_run[rid] = entry
+            route['qqma_final_delivery_by_run'] = final_by_run
         if not remaining:
             route['qqma_typing_until_ms'] = 0
             route['qqma_poll_state'] = 'observing' if int(route.get('qqma_poll_until_ms') or 0) > int(time.time() * 1000) else 'idle'
             route['qqma_poll_active'] = int(route.get('qqma_poll_until_ms') or 0) > int(time.time() * 1000)
         route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
+
+def mark_route_run_interim(route_key: str, run_id: str, output_id: str = '') -> None:
+    key = str(route_key or '').strip()
+    rid = str(run_id or '').strip()
+    if not key or not rid:
+        return
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        by_run = _final_delivery_by_run(route)
+        entry = by_run.get(rid) if isinstance(by_run.get(rid), dict) else {}
+        if str(entry.get('status') or '').strip() not in {'', 'pending', 'interim_delivered'}:
+            return
+        entry.update({
+            'required': bool(entry.get('required', True)),
+            'status': 'interim_delivered',
+            'last_interim_output_id': str(output_id or '').strip(),
+            'updated_at': now_iso(),
+            'updated_at_ms': int(time.time() * 1000),
+        })
+        by_run[rid] = entry
+        route['qqma_final_delivery_by_run'] = by_run
+        route['updated_at'] = now_iso()
+        data[key] = route
+        _write_json(ROUTES_PATH, data)
+
+
+def mark_route_run_terminal(route_key: str, run_ids: list[str] | tuple[str, ...] | set[str], *, status: str, output_id: str = '') -> None:
+    key = str(route_key or '').strip()
+    done = {str(x).strip() for x in (run_ids or []) if str(x).strip()}
+    terminal_status = str(status or '').strip() or 'final_delivered'
+    if not key or not done:
+        return
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(key) if isinstance(data.get(key), dict) else None
+        if not route:
+            return
+        by_run = _final_delivery_by_run(route)
+        now = now_iso()
+        now_ms = int(time.time() * 1000)
+        for rid in done:
+            entry = by_run.get(rid) if isinstance(by_run.get(rid), dict) else {}
+            entry.update({
+                'required': bool(entry.get('required', True)),
+                'status': terminal_status,
+                'terminal_output_id': str(output_id or '').strip(),
+                'terminal_at': now,
+                'terminal_at_ms': now_ms,
+            })
+            by_run[rid] = entry
+        route['qqma_final_delivery_by_run'] = by_run
+        route['updated_at'] = now
         data[key] = route
         _write_json(ROUTES_PATH, data)
 
@@ -284,13 +389,25 @@ def claim_route_interim_delivery(route_key: str, run_id: str, output_id: str, *,
             'updated_at': now_iso(),
         }
         route['qqma_interim_delivery_by_run'] = by_run
+        final_by_run = _final_delivery_by_run(route)
+        final_entry = final_by_run.get(rid) if isinstance(final_by_run.get(rid), dict) else {}
+        if str(final_entry.get('status') or '').strip() in {'', 'pending', 'interim_delivered'}:
+            final_entry.update({
+                'required': bool(final_entry.get('required', True)),
+                'status': 'interim_delivered',
+                'last_interim_output_id': oid,
+                'updated_at': now_iso(),
+                'updated_at_ms': int(time.time() * 1000),
+            })
+            final_by_run[rid] = final_entry
+            route['qqma_final_delivery_by_run'] = final_by_run
         route['updated_at'] = now_iso()
         data[key] = route
         _write_json(ROUTES_PATH, data)
         return True
 
 
-def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS) -> dict[str, Any]:
+def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS, final_delivery_required: bool = True) -> dict[str, Any]:
     route = upsert_route(scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
     route_key = str(route.get('route_key') or route_key_for(scene, group_id, user_id, lane)).strip()
     now_ms = int(time.time() * 1000)
@@ -302,6 +419,15 @@ def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | N
         rid = str(run_id or '').strip()
         if rid and rid not in run_ids:
             run_ids.append(rid)
+        final_by_run = _final_delivery_by_run(current)
+        if rid and bool(final_delivery_required):
+            final_by_run[rid] = {
+                'required': True,
+                'status': 'pending',
+                'submitted_at': now_iso(),
+                'submitted_at_ms': now_ms,
+                'deadline_ms': now_ms + max(1_000, int(timeout_ms or DEFAULT_PENDING_TIMEOUT_MS)),
+            }
         current.update({
             'qqma_poll_active': True,
             'qqma_poll_state': 'pending',
@@ -313,11 +439,32 @@ def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | N
             'qqma_response_group_id': str(group_id or '').strip(),
             'qqma_response_user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
             'active_run_ids': run_ids[-20:],
+            'qqma_final_delivery_by_run': final_by_run,
             'updated_at': now_iso(),
         })
         data[route_key] = current
         _write_json(ROUTES_PATH, data)
         return dict(current)
+
+
+def route_has_pending_run(*, scene: str, group_id: str | None = None, user_id: str | None = None, lane: str = '') -> bool:
+    route_key = route_key_for(scene, group_id, user_id, lane)
+    now_ms = int(time.time() * 1000)
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(route_key) if isinstance(data.get(route_key), dict) else None
+        if not route:
+            return False
+        active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
+        if not active_run_ids:
+            return False
+        if str(route.get('qqma_poll_state') or '').strip() != 'pending':
+            return False
+        if not bool(route.get('qqma_poll_active', False)):
+            return False
+        if int(route.get('qqma_poll_until_ms') or 0) <= now_ms:
+            return False
+        return _response_window_binding_matches(route)
 
 
 def mark_route_typing_activity(route_key: str, *, typing_ms: int = 8_000) -> None:
@@ -451,6 +598,9 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
             active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
             if not active_run_ids:
                 continue
+            pending_run_ids = _pending_final_run_ids(route, active_run_ids)
+            if not pending_run_ids:
+                continue
             if str(route.get('qqma_poll_state') or '').strip() != 'pending':
                 continue
             if int(route.get('qqma_poll_until_ms') or 0) > current_ms:
@@ -458,8 +608,20 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
             if not _response_window_binding_matches(route):
                 continue
             route['route_key'] = route_key
-            route['active_run_ids'] = active_run_ids
+            route['active_run_ids'] = pending_run_ids
             expired.append(route)
+            final_by_run = _final_delivery_by_run(raw)
+            now = now_iso()
+            for rid in pending_run_ids:
+                entry = final_by_run.get(rid) if isinstance(final_by_run.get(rid), dict) else {}
+                entry.update({
+                    'required': bool(entry.get('required', True)),
+                    'status': 'expired_without_final',
+                    'expired_at': now,
+                    'expired_at_ms': current_ms,
+                })
+                final_by_run[rid] = entry
+            raw['qqma_final_delivery_by_run'] = final_by_run
             raw['qqma_poll_active'] = False
             raw['qqma_poll_state'] = 'idle'
             raw['qqma_poll_until_ms'] = 0
@@ -544,6 +706,7 @@ def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | Non
     rid = str(run_id or '').strip()
     if not rid:
         return
+    now_ms = int(time.time() * 1000)
     with _LOCK:
         data = _read_json(TURNS_PATH)
         data[rid] = {
@@ -559,6 +722,7 @@ def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | Non
             'access_context': access_context if isinstance(access_context, dict) else {},
             'reply_delivery': reply_delivery if isinstance(reply_delivery, dict) else {},
             'submitted_at': now_iso(),
+            'submitted_at_ms': now_ms,
         }
         # Keep this bounded; exact old turn correlation is not needed forever.
         if len(data) > 2000:

@@ -24,22 +24,23 @@ from qq_agent_service.app.async_reply import release, send_deferred_result, shou
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
-from qq_agent_service.app.memory_coordinator import build_memory_packet
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.manager_core import classify_task_type, get_help_reply, is_persona_question, parse_help_command
-from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions, render_text_with_at_mentions
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
 from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_actions
-from qq_agent_service.app.quota_overage import QQMA_IMAGE_GENERATION_EXTRA_COST, QQMA_IMAGE_RECOGNITION_EXTRA_COST, QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, charge_qqma_extra_usage, daily_access_charge_text, daily_access_insufficient_text, get_daily_qqma_access_context, is_qqma_access_blocked, qqma_access_blocked_reply, qqma_extra_usage_insufficient_text
+from qq_agent_service.app.quota_overage import QQMA_IMAGE_GENERATION_EXTRA_COST, QQMA_IMAGE_RECOGNITION_EXTRA_COST, QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, charge_qqma_extra_usage, daily_access_charge_text, daily_access_insufficient_text, frontend_billing_note_text, get_daily_qqma_access_context, is_qqma_access_blocked, qqma_access_blocked_reply, qqma_extra_usage_insufficient_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, apply_user_impression_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, update_user_seen
-from qq_agent_service.app.user_recent_context_service import get_user_recent_context, record_user_recent_context
-from qq_agent_service.app.group_recent_context_service import get_group_recent_context, record_group_recent_context
-from qq_agent_service.app.group_memory_service import append_group_memory, group_memory_path
-from qq_agent_service.app.qqma_proactive_scheduler import record_group_activity as record_qqma_group_activity
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, split_impression_profile_ops_by_target_user, summarize_user_profile, update_user_seen
+from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
+from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
+from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
+from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.qqma_proactive_scheduler import record_inbound_activity as record_qqma_inbound_activity
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
 from qq_agent_service.skills import all_members_counter, ironblood_arsenal, team_match, wotb_stats
@@ -78,6 +79,9 @@ HIGH_FREQUENCY_OBSERVED_THRESHOLD = 10
 _HIGH_FREQUENCY_OBSERVED_WINDOWS: dict[str, list[float]] = {}
 TEXT_FILE_EXTENSIONS = {'.txt', '.md', '.csv', '.tsv', '.json', '.yaml', '.yml', '.log'}
 TEXT_FILE_MIME_TYPES = {'application/json', 'application/x-yaml', 'application/yaml', 'text/yaml'}
+def _canonical_group_id(group_id: str | int | None) -> str:
+    value = str(group_id or '').strip()
+    return '' if value.lower() == 'private' else value
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
 OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
@@ -238,18 +242,62 @@ def _bot_self_id() -> str:
     return '2267236706'
 
 
-def _append_conversation_turn(user_id: str | None, group_id: str | None, role: str, text: str | None, *, scene: str | None = None, message_id: str | None = '') -> None:
+def _append_conversation_turn(
+    user_id: str | None,
+    group_id: str | None,
+    role: str,
+    text: str | None,
+    *,
+    scene: str | None = None,
+    message_id: str | None = '',
+    qqa_message_id: str | None = '',
+    display_name: str | None = '',
+    sender_card: str | None = '',
+    nickname: str | None = '',
+) -> None:
     append_turn(user_id, group_id, role, text)
+    recent_message_id = prompt_message_id(qqa_message_id) or prompt_message_id(message_id)
     try:
-        record_user_recent_context(user_id, group_id=group_id, scene=scene or ('group' if str(group_id or '').strip() else 'private'), role=role, text=text, message_id=message_id)
+        record_user_recent_context(
+            user_id,
+            group_id=group_id,
+            scene=scene or ('group' if str(group_id or '').strip() else 'private'),
+            role=role,
+            text=text,
+            message_id=recent_message_id,
+            user_name=sender_card or display_name or nickname or '',
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+        )
     except Exception:
         pass
-    if str(role or '').strip().lower() != 'assistant':
-        return
     try:
-        record_group_recent_context(group_id, user_id, role=role, text=text)
+        record_group_recent_context(
+            group_id,
+            user_id,
+            role=role,
+            text=text,
+            message_id=recent_message_id,
+            user_name=sender_card or display_name or nickname or '',
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+        )
     except Exception:
         pass
+    if str(role or '').strip().lower() == 'user':
+        try:
+            append_user_memory(
+                str(user_id or ''),
+                str(text or ''),
+                group_id=group_id if str(group_id or '').strip() else 'private',
+                message_id=recent_message_id,
+                source='live_user_turn',
+                confidence=0.82,
+            )
+        except Exception:
+            pass
 
 
 def is_textual_bot_mention(content: str) -> bool:
@@ -405,6 +453,24 @@ def _build_current_speaker(
     }
 
 
+def _recent_identity_from_speaker(
+    current_speaker: dict[str, Any] | None,
+    *,
+    display_name: str = '',
+    sender_card: str = '',
+    nickname: str = '',
+) -> dict[str, str]:
+    speaker = current_speaker if isinstance(current_speaker, dict) else {}
+    card = str(speaker.get('card') or sender_card or '').strip()[:80]
+    nick = str(speaker.get('nickname') or nickname or '').strip()[:80]
+    display = str(speaker.get('display_name') or display_name or card or nick or '').strip()[:80]
+    return {
+        'display_name': display,
+        'sender_card': card,
+        'nickname': nick,
+    }
+
+
 ARSENAL_TOOL_INTENT_PATTERN = re.compile(
     r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass|买|购买|下单|想要|想买|我要|来一|多少钱|价格)'
 )
@@ -475,6 +541,8 @@ def _build_qqma_prompt_payload(
     recent: list[dict] | None,
     quoted_context_obj: dict[str, Any] | None = None,
     quoted_context: str = '',
+    message_segments: list[dict] | None = None,
+    bot_self_id: str = '',
     debug_backend: str = '',
     debug_force_persistent_fail: bool = False,
     audit_events: list[dict] | None = None,
@@ -482,6 +550,7 @@ def _build_qqma_prompt_payload(
     """Build the shared QQMA prompt payload used by @ and observed non-@ lanes."""
     payload: dict[str, Any] = dict(base_payload or {})
     current_text = str(current_text or '').strip()
+    group_id = _canonical_group_id(group_id)
     quoted_context_obj = quoted_context_obj if isinstance(quoted_context_obj, dict) else {'present': False, 'text': ''}
     quoted_context = str(quoted_context or '')
     recent_list = recent if isinstance(recent, list) else []
@@ -494,27 +563,41 @@ def _build_qqma_prompt_payload(
         composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
 
     effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
-    memory_packet = build_memory_packet(
-        user_id=user_id,
-        group_id=group_id,
+    profile: dict[str, Any] = {}
+    loaded_profile_user_id = ''
+    uid = str(user_id or '').strip()
+    if uid:
+        try:
+            loaded = load_user_profile(uid)
+            profile = loaded if isinstance(loaded, dict) else {}
+        except Exception as exc:
+            profile = {}
+            if audit_events is not None:
+                audit_events.append({'event_type': 'qqma_profile_context_load_failed', 'payload': {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(payload.get('message_id') or ''), 'error_type': exc.__class__.__name__}})
+    loaded_profile_user_id = str(profile.get('user_id') or uid)
+    profile_match = bool(uid and loaded_profile_user_id == uid)
+    profile_summary = summarize_user_profile(
+        profile,
+        include_private=True,
         current_text=current_text,
         task_type=effective_task_type,
-    )
-    if audit_events is not None:
-        audit_events.extend(list(memory_packet.get('audit_events') or []))
-    memory_contexts = memory_packet.get('contexts') if isinstance(memory_packet.get('contexts'), dict) else {}
-    user_profile_ctx = memory_contexts.get('user_profile_context') if isinstance(memory_contexts.get('user_profile_context'), dict) else {}
-    user_recent_ctx = memory_contexts.get('user_recent_context') if isinstance(memory_contexts.get('user_recent_context'), dict) else {}
-    group_recent_ctx = memory_contexts.get('group_recent_context') if isinstance(memory_contexts.get('group_recent_context'), dict) else {}
-    group_memory_ctx = memory_contexts.get('group_memory_context') if isinstance(memory_contexts.get('group_memory_context'), dict) else {}
-    profile_summary = str(memory_packet.get('profile_summary') or '')
-    recent_user_memory_count = int(memory_packet.get('recent_user_memory_count') or 0)
-    affinity_ctx = memory_packet.get('affinity_ctx') if isinstance(memory_packet.get('affinity_ctx'), dict) else {'score': 50, 'level': 'neutral'}
-    loaded_profile_user_id = str(memory_packet.get('loaded_profile_user_id') or '')
-    profile_match = bool(memory_packet.get('profile_match'))
+        group_id=group_id,
+    ) if profile else ''
+    profile_items = profile.get('profile_items') if isinstance(profile.get('profile_items'), list) else []
+    affinity_ctx = get_affinity_context(profile) if profile else {'score': 50, 'level': 'neutral'}
+    user_profile_ctx = {
+        'enabled': bool(uid),
+        'user_id': uid,
+        'profile_summary': profile_summary,
+        'profile_items': profile_items,
+        'affinity': affinity_ctx,
+    }
+    recent_user_memory_count = 0
+    mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
+    referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))
     cat_feeding_ctx = cat_feeding.injection_context(str(user_id or ''))
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
-    scene = 'group' if str(group_id or '').strip() else 'private'
+    scene = 'group' if group_id else 'private'
     arsenal_tool_context = _arsenal_qqa_tool_context(
         current_text=current_text,
         quoted_text=quoted_context,
@@ -529,7 +612,7 @@ def _build_qqma_prompt_payload(
     )
 
     payload.update({
-        '_ingress_started_at': time.time(),
+        '_ingress_started_at': float(payload.get('_ingress_started_at') or time.time()),
         'task_type': effective_task_type,
         'content': str(payload.get('content') or current_text),
         'raw_content': str(raw_content or current_text),
@@ -543,10 +626,9 @@ def _build_qqma_prompt_payload(
             'group_role': str(current_speaker.get('group_role') or ''),
             'group_id': str(group_id or ''),
         },
-        'memory_packet': memory_packet,
-        'memory_injection_summary': memory_packet.get('injection_summary') if isinstance(memory_packet.get('injection_summary'), dict) else {},
         'user_profile_context': user_profile_ctx,
         'current_speaker': current_speaker,
+        'mentioned_users': referenced_users,
         'user_input_with_ids': composed_user_input,
         'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
         'current_user_message': current_text,
@@ -556,10 +638,7 @@ def _build_qqma_prompt_payload(
         'debug_force_persistent_fail': bool(debug_force_persistent_fail),
         'conversation_context': {'recent': recent_list, 'summary': ''},
         'recent': recent_list,
-        'user_recent_context': user_recent_ctx,
-        'group_recent_context': group_recent_ctx,
         'cat_feeding_inventory': cat_feeding_ctx,
-        'group_memory_context': group_memory_ctx,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
         'billing_note': str(payload.get('billing_note') or ''),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
@@ -590,9 +669,9 @@ def _build_qqma_prompt_payload(
         'affinity_ctx': affinity_ctx,
         'loaded_profile_user_id': loaded_profile_user_id,
         'profile_match': profile_match,
-        'memory_packet': memory_packet,
         'direct_reply': direct_reply,
         'direct_fact': direct_fact,
+        'mentioned_users': referenced_users,
         'recent': recent_list,
         'quoted_context_obj': quoted_context_obj,
         'quoted_context': quoted_context,
@@ -1034,7 +1113,8 @@ def _quota_exceeded_reply(info: dict[str, Any]) -> str:
 
 def _append_billing_note(reply: str, quota_info: dict[str, Any] | None) -> str:
     text = str(reply or '')
-    note = str((quota_info or {}).get('billing_note') or '').strip() if isinstance(quota_info, dict) else ''
+    raw_note = str((quota_info or {}).get('billing_note') or '').strip() if isinstance(quota_info, dict) else ''
+    note = frontend_billing_note_text(raw_note)
     if not note or text in {'NO_REPLY', '__NO_REPLY__'}:
         return text
     return f'{text}\n（{note}）'
@@ -1084,15 +1164,6 @@ def _charge_qqma_extra_usage_for_turn(
     return False, qqma_extra_usage_insufficient_text(label, amount, access_context, include_private_menu_return=(str(scene or '') == 'private'))
 
 
-def _looks_like_image_generation_request(text: str) -> bool:
-    compact = re.sub(r'\s+', '', str(text or '').lower())
-    if not compact:
-        return False
-    if any(token in compact for token in ('wan2.6', 'wan26', 'pony', 'image2', 'gpt-image-2', '生图', '画图', '发图', '出图', '生成图片', '图片生成')):
-        return True
-    return bool(re.search(r'(画|生成|做|来|出).{0,8}(图|图片|头像|壁纸|插画|涩图|色图)', compact))
-
-
 def _reply_has_generated_image_media(reply: str) -> bool:
     for path in re.findall(r'(?m)^MEDIA:(.+)$', str(reply or '')):
         normalized = str(path or '').strip().replace('\\', '/')
@@ -1137,8 +1208,8 @@ def _handle_private_qqma_access(user_id: str | None, content: str, message_id: s
         audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'private_access'}})
         return False, qqma_access_blocked_reply(), {'access_blocked': True}
     if is_system_master(user_id):
-        quota_info = {'access_context': get_daily_qqma_access_context(str(user_id or ''), '', quota_info={})}
-        audit_events.append({'event_type': 'private_qqma_master_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
+        quota_info = {'access_context': _master_qqma_access_context(str(user_id or ''), '')}
+        audit_events.append({'event_type': 'private_qqma_master_quota_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120], 'access_context_source': 'master_quota_lightweight'}})
         return True, None, quota_info
     charge = charge_daily_qqma_access(str(user_id or ''), '', 1, quota_info={}, free_accesses=QQMA_PRIVATE_DAILY_FREE_ACCESSES)
     quota_info: dict[str, Any] = {
@@ -1152,6 +1223,42 @@ def _handle_private_qqma_access(user_id: str | None, content: str, message_id: s
         return True, None, quota_info
     audit_events.append({'event_type': 'private_qqma_daily_access_charge_failed', 'payload': {'user_id': str(user_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or '')}})
     return False, daily_access_insufficient_text(quota_info.get('access_context'), include_private_menu_return=True), quota_info
+
+
+def _master_qqma_access_context(user_id: str, group_id: str | None) -> dict[str, Any]:
+    return {
+        'type': 'qqma_daily_access_context',
+        'user_id': str(user_id or '').strip(),
+        'group_id': str(group_id or '').strip(),
+        'required_merit': 0,
+        'master_quota_bypassed': True,
+        'master_bypassed': True,
+    }
+
+
+def _append_ingress_perf(
+    audit_events: list[dict],
+    *,
+    stage: str,
+    ingress_started_at: float,
+    message_id: str | None,
+    scene: str | None,
+    user_id: str | None,
+    group_id: str | None,
+    **extra: Any,
+) -> None:
+    if ingress_started_at <= 0:
+        return
+    payload = {
+        'stage': stage,
+        'message_id': str(message_id or ''),
+        'elapsed_ms': int((time.time() - ingress_started_at) * 1000),
+        'scene': str(scene or ''),
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+    }
+    payload.update(extra)
+    audit_events.append({'event_type': 'perf_marker', 'payload': payload})
 
 
 def _submit_private_main_menu_proactive_qqma(
@@ -1189,7 +1296,7 @@ def _submit_private_main_menu_proactive_qqma(
         'menu_already_sent': True,
         'digits_are_qqa_owned': True,
     }
-    payload['qqma_access_context'] = get_daily_qqma_access_context(uid, '', quota_info={})
+    payload['qqma_access_context'] = _master_qqma_access_context(uid, '') if is_system_master(uid) else get_daily_qqma_access_context(uid, '', quota_info={})
     payload['billing_note'] = ''
     payload, _payload_context = _build_qqma_prompt_payload(
         base_payload=payload,
@@ -1273,7 +1380,59 @@ def _text_with_at_mentions(text: str, message_segments: list[dict] | None) -> st
 
 
 def _text_with_non_bot_at_mentions(text: str, message_segments: list[dict] | None, self_id: str) -> str:
-    return render_text_preserving_non_bot_mentions(text, message_segments, self_id)
+    return render_text_preserving_context_mentions(text, message_segments, self_id)
+
+
+def _mentioned_user_context(message_segments: list[dict] | None, self_id: str = '') -> list[dict[str, str]]:
+    mentioned: list[dict[str, str]] = []
+    seen: set[str] = set()
+    sid = str(self_id or '').strip()
+    for seg in message_segments or []:
+        if not isinstance(seg, dict) or str(seg.get('type') or '') != 'at':
+            continue
+        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
+        uid = str(data.get('qq') or '').strip()
+        if not uid or uid == sid or uid in seen:
+            continue
+        seen.add(uid)
+        display = str(data.get('name') or data.get('display') or uid).strip()
+        mentioned.append({'user_id': uid[:64], 'display': display[:80]})
+        if len(mentioned) >= 8:
+            break
+    return mentioned
+
+
+def _merge_reference_user_context(
+    mentioned_users: list[dict[str, Any]] | None,
+    alias_candidates: list[dict[str, Any]] | None,
+    *,
+    current_user_id: str = '',
+) -> list[dict[str, str]]:
+    referenced: list[dict[str, str]] = []
+    seen: set[str] = set()
+    current_uid = str(current_user_id or '').strip()
+    for raw in [*(mentioned_users or []), *(alias_candidates or [])]:
+        if not isinstance(raw, dict):
+            continue
+        uid = str(raw.get('user_id') or '').strip()
+        if not uid or uid == current_uid or uid in seen:
+            continue
+        seen.add(uid)
+        display = str(raw.get('display') or raw.get('matched_alias') or uid).strip()
+        item = {'user_id': uid[:64], 'display': display[:80]}
+        source = str(raw.get('source') or '').strip()
+        if source:
+            item['source'] = source[:80]
+        matched_alias = str(raw.get('matched_alias') or '').strip()
+        if matched_alias:
+            item['matched_alias'] = matched_alias[:80]
+        confidence = raw.get('confidence')
+        if confidence is not None:
+            item['confidence'] = str(confidence)[:16]
+        referenced.append(item)
+        if len(referenced) >= 8:
+            break
+    return referenced
 
 
 def _is_leader_or_above(user_id: str | None) -> bool:
@@ -1856,7 +2015,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '') -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
@@ -1884,6 +2043,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(content or '')[:200], 'mention_source': 'none', 'matched_prefix': ''}})
 
     audit_events.append({'event_type': 'router_entry', 'payload': {'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'message_id': str(message_id or '')}})
+    _append_ingress_perf(audit_events, stage='router_entry', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, mention_source=mention_source)
 
     if _is_private_qq_auto_reply(scene, content, raw_text):
         audit_events.append({'event_type': 'private_qq_auto_reply_suppressed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or raw_text or '')[:120]}})
@@ -2005,22 +2165,46 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if isinstance(pre_all_members, str) and pre_all_members:
         return pre_all_members, audit_events
 
+    if scene in {'group', 'private'} and str(user_id or '').strip():
+        try:
+            record_qqma_inbound_activity(
+                route_scene=scene,
+                group_id=group_id,
+                user_id=user_id,
+                message_id=str(message_id or ''),
+                text=str(raw_text or content or ''),
+            )
+        except Exception as exc:
+            audit_events.append({'event_type': 'qqma_proactive_activity_record_failed', 'payload': {'scene': scene, 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
+
     if scene == 'group' and not has_bot_mention:
         recent = get_recent(user_id, group_id, limit=3)
-        _append_conversation_turn(user_id, group_id, 'user', content, message_id=str(message_id or ''))
+        group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_non_at_recent')
+        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
+        recent_identity = _recent_identity_from_speaker(current_speaker, display_name=display_name, sender_card=sender_card, nickname=nickname)
+        _append_conversation_turn(
+            user_id,
+            group_id,
+            'user',
+            content,
+            message_id=str(message_id or ''),
+            qqa_message_id=str(raw_message_id or ''),
+            display_name=recent_identity['display_name'],
+            sender_card=recent_identity['sender_card'],
+            nickname=recent_identity['nickname'],
+        )
         try:
-            update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
+            update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(recent_identity['display_name'] or recent_identity['nickname'] or ''), card=str(recent_identity['sender_card'] or ''), message_preview=str(content or ''))
         except Exception:
             pass
-        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role)
         if not str(current_speaker.get('user_id') or '').strip():
             audit_events.append({'event_type': 'current_speaker_missing_blocked', 'payload': {'sender_user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'route': 'observed_non_at'}})
             return '__NO_REPLY__', audit_events
         audit_events.append({'event_type': 'current_speaker_identity_built', 'payload': {
             'group_id': str(group_id or ''),
             'sender_user_id': str(user_id or ''),
-            'sender_card': str(sender_card or '')[:80],
-            'sender_nickname': str(nickname or '')[:80],
+            'sender_card': str(recent_identity['sender_card'] or '')[:80],
+            'sender_nickname': str(recent_identity['nickname'] or '')[:80],
             'route': 'observed_non_at',
         }})
         cleaned = _strip_mentions(str(raw_text or content or ''), message_segments)
@@ -2033,9 +2217,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 str(group_id or ''),
                 str(user_id or ''),
                 memory_text,
-                sender_card=str(sender_card or ''),
-                display_name=str(display_name or ''),
-                nickname=str(nickname or ''),
+                sender_card=str(recent_identity['sender_card'] or ''),
+                display_name=str(recent_identity['display_name'] or ''),
+                nickname=str(recent_identity['nickname'] or ''),
                 source='group_observed_chat',
                 confidence=0.60,
                 message_id=str(message_id or ''),
@@ -2095,8 +2279,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 _append_conversation_turn(user_id, group_id, 'assistant', direct_team_match)
                 return direct_team_match, audit_events
         if high_frequency_triggered:
-            group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_high_frequency')
-            current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
             high_frequency_text = cleaned or _observed_message_summary_for_high_frequency(content, raw_text, media, message_segments)
             _submit_selected_observed_non_at(
                 audit_events=audit_events,
@@ -2129,8 +2311,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if is_qqma_access_blocked(user_id):
                 audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'observed_newcomer'}})
                 return '__NO_REPLY__', audit_events
-            group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_newcomer')
-            current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
             try:
                 result = submit_newcomer_non_at_message(
                     group_id=str(group_id or ''),
@@ -2144,11 +2324,25 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
+        help_reply, help_kind = get_help_reply(cleaned, user_id)
+        if help_reply:
+            audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'help', 'kind': help_kind, 'message_id': str(message_id or '')}})
+            _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
+            return help_reply, audit_events
+        skill_reply = skill_route(cleaned, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
+        if isinstance(skill_reply, dict) and skill_reply.get('handled'):
+            reply_text = str(skill_reply.get('reply') or '')
+            audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'skill', 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
+            if reply_text:
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+            return reply_text, audit_events
+        if skill_reply:
+            audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'skill', 'has_reply': True, 'message_id': str(message_id or '')}})
+            _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
+            return skill_reply, audit_events
         if not (team_match_keyword_hit or has_forward_context):
             audit_events.append({'event_type': 'observed_non_at_skipped_tick_owned', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'reason': 'ordinary_non_at_replaced_by_proactive_scheduler'}})
             return '__NO_REPLY__', audit_events
-        group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_non_at')
-        current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
         _submit_selected_observed_non_at(
             audit_events=audit_events,
             content=content,
@@ -2224,16 +2418,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     weekly_report_control = _is_weekly_report_control(content, raw_text, group_id)
     if debug_skip_rate_limit:
         audit_events.append({'event_type': 'debug_skip_rate_limit_used', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
-    if scene == 'group' and str(user_id or '').strip() and str(group_id or '').strip():
-        try:
-            record_qqma_group_activity(
-                group_id=group_id,
-                user_id=user_id,
-                message_id=str(message_id or ''),
-                text=str(raw_text or content or ''),
-            )
-        except Exception as exc:
-            audit_events.append({'event_type': 'qqma_proactive_activity_record_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
     rate_limit_interval = 0.1 if scene == 'private' else 0.9
     if not weekly_report_control and not check_rate_limit(user_id, group_id, skip=debug_skip_rate_limit, min_interval_seconds=rate_limit_interval):
         audit_events.append({'event_type': 'rate_limit_rejected', 'payload': {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'min_interval_seconds': rate_limit_interval, 'message_id': str(message_id or '')}})
@@ -2254,22 +2438,33 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
     recent = get_recent(user_id, group_id, limit=3)
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
-    _append_conversation_turn(user_id, group_id, 'user', user_context_text, message_id=str(message_id or ''))
+    group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='main_qqma_recent')
+    current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
+    recent_identity = _recent_identity_from_speaker(current_speaker, display_name=display_name, sender_card=sender_card, nickname=nickname)
+    _append_conversation_turn(
+        user_id,
+        group_id,
+        'user',
+        user_context_text,
+        message_id=str(message_id or ''),
+        qqa_message_id=str(raw_message_id or ''),
+        display_name=recent_identity['display_name'],
+        sender_card=recent_identity['sender_card'],
+        nickname=recent_identity['nickname'],
+    )
     try:
-        update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(display_name or nickname or ''), card=str(sender_card or ''), message_preview=str(content or ''))
+        update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(recent_identity['display_name'] or recent_identity['nickname'] or ''), card=str(recent_identity['sender_card'] or ''), message_preview=str(content or ''))
     except Exception:
         pass
 
-    group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='main_qqma')
-    current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
     if not str(current_speaker.get('user_id') or '').strip():
         audit_events.append({'event_type': 'current_speaker_missing_blocked', 'payload': {'sender_user_id': str(user_id or ''), 'group_id': str(group_id or '')}})
         return '我暂时拿不到当前发言人身份喵，请稍后再试。', audit_events
     audit_events.append({'event_type': 'current_speaker_identity_built', 'payload': {
         'group_id': str(group_id or ''),
         'sender_user_id': str(user_id or ''),
-        'sender_card': str(sender_card or '')[:80],
-        'sender_nickname': str(nickname or '')[:80],
+        'sender_card': str(recent_identity['sender_card'] or '')[:80],
+        'sender_nickname': str(recent_identity['nickname'] or '')[:80],
     }})
 
     is_at_bot = has_bot_mention
@@ -2431,18 +2626,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return menu_reply, audit_events
 
 
+    _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     image_route_needs_sync = bool(_iter_image_candidates(media, message_segments) or _iter_file_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
     if async_enabled and image_route_needs_sync:
         async_enabled = False
         audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(_iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
-    if async_enabled and _looks_like_image_generation_request(content):
-        async_enabled = False
-        audit_events.append({'event_type': 'async_bypassed_for_image_generation_billing', 'payload': {'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]}})
     quota_checked = False
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    if ingress_started_at > 0:
+        payload_preview['_ingress_started_at'] = float(ingress_started_at)
     newcomer_direct_qqma_chat = _is_active_newcomer_direct_qqma_chat(scene, group_id, user_id, has_bot_mention)
     if newcomer_direct_qqma_chat:
         _mark_payload_as_newcomer_direct_chat(payload_preview, group_id=group_id, user_id=user_id, message_id=message_id)
@@ -2465,6 +2660,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if persona_intent:
         audit_events.append({'event_type': 'bypass_busy_for_persona', 'payload': {'conversation_id': conversation_id}})
     audit_events.append({'event_type': 'defer_decision', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_decision': async_enabled, 'defer_task_type': task_type, 'cache_hit': None, 'cache': 'disabled'}})
+    _append_ingress_perf(audit_events, stage='qqma_route_decided', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type, async_enabled=async_enabled)
     if debug_sync:
         audit_events.append({'event_type': 'debug_sync_enabled', 'payload': {'message_id': message_id, 'debug_backend': debug_backend}})
         audit_events.append({'event_type': 'async_bypassed_for_debug', 'payload': {'message_id': message_id}})
@@ -2498,10 +2694,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_reply_user_id = ''
     qqma_target_user_id = str(user_id or '')
     audit_events.append({'event_type': 'before_any_chat_route', 'payload': {'content': str(content or '')[:160], 'reason': 'pre_persistent_dispatch', 'about_to_route_chat': True, 'task_type': task_type}})
+    _append_ingress_perf(audit_events, stage='qqma_sync_lock_wait_start', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     if not try_acquire(conversation_id):
         audit_events.append({'event_type': 'sync_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
         return str((cfg.get('async_reply', {}) or {}).get('busy_reply', '上一条还在处理，等一下喵。')), audit_events
     acquired_sync_lock = True
+    _append_ingress_perf(audit_events, stage='qqma_sync_lock_acquired', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     qqma_direct_reply = False
     try:
         if scene == 'group' and not newcomer_direct_qqma_chat and not _quota_exempt(classify_task_type(content), weekly_report_control):
@@ -2517,6 +2715,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if _extract_quoted_message_id(message_segments):
             audit_events.append({'event_type': 'quoted_message_detected', 'payload': {'quote_message_id': _extract_quoted_message_id(message_segments), 'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
         quoted_context, quoted_context_obj = _build_quoted_context_views(quoted_message)
+        _append_ingress_perf(audit_events, stage='qqma_quote_context_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, quoted=bool(quoted_message))
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_fetched', 'payload': {'quote_message_id': str(quoted_message.get('quoted_message_id') or ''), 'quoted_text_chars': len(str(quoted_message.get('text') or '')), 'quoted_text_preview': str(quoted_message.get('text') or '')[:120]}})
             audit_events.append({'event_type': 'quoted_context_extracted', 'payload': {'quote_message_id': str(quoted_message.get('quoted_message_id') or ''), 'quoted_text_chars': len(str(quoted_message.get('text') or '')), 'quoted_text_preview': str(quoted_message.get('text') or '')[:120]}})
@@ -2547,10 +2746,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             recent=recent,
             quoted_context_obj=quoted_context_obj,
             quoted_context=quoted_context,
+            message_segments=message_segments,
+            bot_self_id=bot_self_id,
             debug_backend=debug_backend,
             debug_force_persistent_fail=debug_force_persistent_fail,
             audit_events=audit_events,
         )
+        _append_ingress_perf(audit_events, stage='qqma_payload_built', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type)
         profile_summary = str(payload_context.get('profile_summary') or '')
         recent_user_memory_count = int(payload_context.get('recent_user_memory_count') or 0)
         affinity_ctx = payload_context.get('affinity_ctx') if isinstance(payload_context.get('affinity_ctx'), dict) else {}
@@ -2618,6 +2820,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 return str(extra_reply or _quota_exceeded_reply(qqma_quota_info or {})), audit_events
             payload['billing_note'] = str((qqma_quota_info or {}).get('billing_note') or '') if isinstance(qqma_quota_info, dict) else ''
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
+        _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():
             payload['reply_delivery'] = {
                 'direct_bot_mention': True,
@@ -2627,6 +2830,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events
         audit_events.append({'event_type': 'persistent_direct_dispatch', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'manager_mode_bypassed': True, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'image_source_count': len(image_tool_sources), 'quoted_message_attached': bool(quoted_message), 'direct_bot_mention': bool((payload.get('reply_delivery') or {}).get('direct_bot_mention'))}})
+        _append_ingress_perf(audit_events, stage='qqma_persistent_submit_start', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=str(payload.get('task_type', '') or ''))
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
@@ -2743,17 +2947,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'affinity_no_metadata', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
         impression_meta = metadata.get('impression') if isinstance(metadata.get('impression'), dict) else None
         if isinstance(impression_meta, dict):
-            try:
-                impression_ret = apply_user_impression_delta(
-                    user_id=qqma_target_user_id,
-                    impression=impression_meta,
-                    group_id=str(group_id or ''),
-                    message_id=str(message_id or ''),
-                    source='qqma_direct_reply',
-                )
-                audit_events.append({'event_type': 'user_impression_delta_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(impression_ret.get('updated', False)), 'reason': str(impression_ret.get('reason') or ''), 'md_path': str(impression_ret.get('md_path') or '')}})
-            except Exception as impression_exc:
-                audit_events.append({'event_type': 'user_impression_update_failed', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': impression_exc.__class__.__name__}})
+            target_impressions = split_impression_profile_ops_by_target_user(impression_meta, default_user_id=qqma_target_user_id)
+            skipped_entries = sum(
+                len(target.get('profile_ops') if isinstance(target.get('profile_ops'), list) else [])
+                for target in target_impressions.values()
+                if isinstance(target, dict)
+            )
+            if target_impressions:
+                audit_events.append({'event_type': 'user_impression_l2_candidate_archived', 'payload': {'default_user_id': str(qqma_target_user_id or ''), 'target_user_ids': sorted(target_impressions.keys())[:8], 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'accepted_entries': 0, 'indexed_entries': 0, 'skipped_entries': skipped_entries, 'reason': 'three_layer_memory_system_archived'}})
         else:
             audit_events.append({'event_type': 'user_impression_no_metadata', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
         manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}

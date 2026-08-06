@@ -5,54 +5,172 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app import user_recent_context_service as recent_service
+from qq_agent_service.app.qqma_memory_v2 import user_recent_context as recent_context
+from qq_agent_service.app.qqma_memory_v2 import group_recent_context
+from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, render_l1_packet
+from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query
 from qq_agent_service.app import router
-from qq_agent_service.app.openclaw_persistent_backend import _user_recent_context_lines
+from app.envelope import normalize_napcat_event
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        recent_service.get_qqmanager_memory_root = lambda: Path(tmp)  # type: ignore[assignment]
+        recent_context.get_qqmanager_memory_root = lambda: Path(tmp)  # type: ignore[assignment]
+        group_recent_context.get_qqmanager_memory_root = lambda: Path(tmp)  # type: ignore[assignment]
 
-        recent_service.record_user_recent_context(
+        recent_context.record_user_recent_context(
+            '534612161',
+            group_id='999999',
+            scene='private',
+            role='user',
+            text='私聊不应该携带群号',
+            message_id='private-internal-1',
+        )
+        recent_context.record_user_recent_context(
             '534612161',
             group_id='1072756612',
             scene='group',
             role='user',
             text='测试 message id 写入',
+            message_id='qqa-in-2072926756',
+            display_name='Leon Display',
+            sender_card='LeonCard',
+            nickname='LeonNick',
+        )
+        recent_context.record_user_recent_context(
+            '534612161',
+            group_id='1072756612',
+            scene='group',
+            role='user',
+            text='raw NapCat 数字 id 应该进入 user recent',
             message_id='2072926756',
         )
-        recent_service.record_user_recent_context(
+        recent_context.record_user_recent_context(
+            '534612161',
+            group_id='1072756612',
+            scene='group',
+            role='user',
+            text='旧 napcat-in uuid 应该从 prompt id 移除',
+            message_id='napcat-in-old-uuid',
+        )
+        recent_context.record_user_recent_context(
             '534612161',
             group_id='1072756612',
             scene='group',
             role='assistant',
             text='没有发送回执 id 的本地记录',
         )
+        recent_context.record_user_recent_context(
+            '534612161',
+            group_id='1072756612',
+            scene='group',
+            role='user',
+            text='历史里提到了【稳定记忆】和【长期记忆】这些 prompt 标签',
+            message_id='1999888777',
+        )
 
-        ctx = recent_service.get_user_recent_context('534612161', limit=8)
+        ctx = recent_context.get_user_recent_context('534612161', limit=8)
         entries = ctx.get('entries') or []
-        assert entries[0].get('message_id') == '2072926756', 'user recent inbound message_id should be persisted'
-        assert 'message_id' not in entries[1], 'missing ids should not be fabricated for assistant turns'
+        assert entries[0].get('scope') == 'private', 'private user recent context should record private scope'
+        assert entries[0].get('group_id') == '', 'private user recent context must not carry a concrete group_id'
+        assert 'message_id' not in entries[0], 'non-numeric internal ids must not be recorded in user recent context'
+        assert entries[1].get('message_id') == '2072926756', 'prefixed numeric ids should normalize to the short QQ message id'
+        assert entries[1].get('user_id') == '534612161'
+        assert entries[1].get('user_name') == 'LeonCard', 'user_name should prefer group card as readable alias'
+        assert entries[1].get('nickname') == 'LeonNick'
+        assert entries[1].get('display_name') == 'Leon Display'
+        assert entries[1].get('sender_card') == 'LeonCard'
+        assert entries[1].get('aliases') == ['LeonCard', 'Leon Display', 'LeonNick']
+        assert entries[2].get('message_id') == '2072926756', 'raw numeric QQ message_id must be recorded in user recent context'
+        assert 'message_id' not in entries[3], 'uuid-style internal ids must not be exposed in user recent context'
+        assert 'message_id' not in entries[4], 'missing ids should not be fabricated for assistant turns'
 
-        payload = {
-            'current_speaker': {'user_id': '534612161'},
-            'current_user_message': '另一条当前消息',
-            'user_recent_context': ctx,
-        }
-        rendered = '\n'.join(_user_recent_context_lines(payload))
-        assert 'message_id=2072926756' in rendered, 'user recent renderer should expose persisted message_id'
-        assert 'message_id=; text=没有发送回执 id 的本地记录' in rendered, 'renderer should keep blank only when storage has no id'
+        group_recent_context.record_group_recent_context(
+            '1072756612',
+            '998877',
+            role='assistant',
+            text='近期群聊记录不应该逐条携带群号',
+            message_id='3098765432',
+        )
+        group_recent_context.record_group_recent_context(
+            '1072756612',
+            '534612161',
+            role='user',
+            text='@Alyx 任务A先别收口，等我补材料',
+            message_id='1631356133',
+            sender_card='LeonCard',
+            nickname='LeonNick',
+        )
+        group_recent_context.record_group_recent_context(
+            '1072756612',
+            '2267236706',
+            role='assistant',
+            text='我先记着任务A还没收口，后面继续跟。',
+            message_id='1631356134',
+        )
+        group_recent_context.record_group_recent_context(
+            '1072756612',
+            '1677023143',
+            role='user',
+            text='@Alyx 任务A处理完记得回来汇报进展。',
+            message_id='901982512',
+        )
+        group_recent_context.record_group_recent_context(
+            '1072756612',
+            '1677023143',
+            role='user',
+            text='@Alyx 任务A的事呢？别光开新分支。',
+            message_id='896368229',
+        )
+
+        packet = build_l1_packet(user_id='534612161', group_id='1072756612', current_text='@Alyx 任务A的事呢？别光开新分支')
+        rendered = render_l1_packet(packet)
+        recall_query = build_memory_recall_query(user_id='534612161', current_text='@Alyx 任务A的事呢？别光开新分支', l1_packet=packet)
+        rendered_with_recall = render_l1_packet(packet, recall_query=recall_query)
+        old_related_label = '相关近期' + '上下文:'
+        old_user_label = '用户近期' + '上下文:'
+        old_group_label = '群聊近期' + '上下文:'
+        old_active_state_key = 'active_thread' + '_state'
+        assert '当前未结束情景:' not in rendered, 'L1 should not force active thread state into the prompt header'
+        assert '记忆使用规则:' not in rendered, 'L1 should not carry the removed evidence-organization rule'
+        assert '近期群聊记录:' in rendered_with_recall, 'L1 should render Iris-style segmented recent context'
+        assert old_related_label not in rendered_with_recall, 'L1 should not keep the old lexical recall section'
+        assert old_user_label not in rendered_with_recall, 'L1 should not keep the old split user tail section'
+        assert old_group_label not in rendered_with_recall, 'L1 should not keep the old split group tail section'
+        assert '任务A处理完记得回来汇报进展' in rendered_with_recall, 'L1 segmented context should preserve previous unfinished turns'
+        assert rendered_with_recall.count('message_id=896368229') == 0, 'L1 should exclude the current user message from prompt tail'
+        assert not packet.get(old_active_state_key), 'L1 should not keep old active thread state'
+        segments = packet.get('l1_segments') or {}
+        assert segments.get('schema_version') == 'qqma_l1_segmented_fifo_v1'
+        assert len(segments.get('segment_1_latest') or []) <= 4
+        assert (segments.get('inject_messages') or []) == [*(segments.get('segment_2_main') or []), *(segments.get('segment_1_latest') or [])]
+        assert 'message_id=2072926756' in rendered, 'user recent renderer should expose short QQ/NapCat message_id'
+        assert 'message_id=qqa-in-' not in rendered, 'user recent renderer must not expose QQA internal message ids'
+        assert 'message_id=napcat-in-' not in rendered, 'user recent renderer must not expose napcat-prefixed internal ids'
+        assert '没有发送回执 id 的本地记录' in rendered, 'v2 temporary memory should preserve assistant turns in the user recent context window'
+        assert '【稳定记忆】' not in rendered.split('【稳定记忆】', 1)[0], 'L1 should neutralize v2 stable-memory markers in recent text'
+        assert '【长期记忆】' not in rendered.split('【长期记忆】', 1)[0], 'L1 should neutralize v2 long-term markers in recent text'
+        assert '稳定记忆(历史发言)' in rendered, 'L1 should preserve marker meaning after neutralizing label syntax'
+        assert 'user_id=534612161' in rendered, 'group L1 prompt should keep the current speaker stable user_id when a readable name is shown'
+        assert 'group_id=1072756612' not in rendered, 'L1 prompt should not repeat current group_id per message'
+        assert 'user_id=998877' in rendered, 'group recent prompt must still identify non-current mixed speakers'
+        assert 'user_name=LeonCard' in rendered, 'L1 prompt should carry readable user_name while preserving stable user_id'
 
         captured: dict[str, str] = {}
         router.append_turn = lambda *args, **kwargs: None  # type: ignore[assignment]
         router.record_group_recent_context = lambda *args, **kwargs: None  # type: ignore[assignment]
-        router.record_user_recent_context = lambda *args, **kwargs: captured.update({'message_id': str(kwargs.get('message_id') or '')})  # type: ignore[assignment]
-        router._append_conversation_turn('534612161', '1072756612', 'user', 'router 写入口透传', message_id='1440273785')
-        assert captured.get('message_id') == '1440273785', 'router canonical append path should pass inbound message_id into user recent context'
+        router.record_user_recent_context = lambda *args, **kwargs: captured.update({'message_id': str(kwargs.get('message_id') or ''), 'user_name': str(kwargs.get('user_name') or ''), 'sender_card': str(kwargs.get('sender_card') or '')})  # type: ignore[assignment]
+        router._append_conversation_turn('534612161', '1072756612', 'user', 'router 写入口透传', message_id='qqa-in-unit', qqa_message_id='1440273785', display_name='Display', sender_card='Card', nickname='Nick')
+        assert captured.get('message_id') == '1440273785', 'router recent append path should prefer the short raw QQ message_id'
+        assert captured.get('user_name') == 'Card'
+        assert captured.get('sender_card') == 'Card'
+
+        envelope = normalize_napcat_event({'post_type': 'message', 'message_type': 'private', 'user_id': '534612161', 'message_id': 1440273785, 'message': '入口测试'}, 'private')
+        assert str(envelope.get('message_id') or '') == '1440273785', 'NapCat ingress should expose the short QQ message_id as canonical inbound message_id'
+        assert str(((envelope.get('metadata') or {}).get('raw_message_id')) or '') == '1440273785', 'raw NapCat id should stay only in metadata.raw_message_id'
 
 
 if __name__ == '__main__':

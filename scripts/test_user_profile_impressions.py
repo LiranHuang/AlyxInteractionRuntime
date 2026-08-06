@@ -4,9 +4,8 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.openclaw_persistent_backend import _compact_profile_summary_for_injection, _message_text_for_payload, _profile_context_lines
+from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app import user_profile_service as ups
-from qq_agent_service.app import memory_coordinator as mc
 from qq_agent_service.app.router import _merge_reference_user_context
 
 
@@ -76,46 +75,6 @@ def test_prompt_renders_mentioned_user_profile_op_target_instruction_once() -> N
     assert 'user_id=20002; display=B' in prompt
     assert prompt.count('【可引用用户】') == 1
     assert '不确定归属时不要写画像' in prompt
-
-
-def test_recent_group_memory_alias_becomes_reference_user_prompt_candidate() -> None:
-    old_loader = mc.load_group_memory_file
-    try:
-        mc.load_group_memory_file = lambda group_id: '''
-# group_memory
-
-### 2026-07-28 02:19
-[user_id: 20002]
-[sender_card: B医生]
-[nickname: Beta]
-[message_id: m-alias]
-[source: group_observed_chat]
-[confidence: 0.80]
-
-B医生刚刚聊过病例。
-
----
-'''  # type: ignore[assignment]
-        candidates = mc._group_user_alias_candidates('123456', '10001', 'B医生是外科医生')
-    finally:
-        mc.load_group_memory_file = old_loader  # type: ignore[assignment]
-    assert candidates == [{
-        'user_id': '20002',
-        'display': 'B医生',
-        'matched_alias': 'B医生',
-        'source': 'group_memory_recent_alias',
-        'confidence': 0.82,
-    }]
-    prompt = _message_text_for_payload({
-        'current_user_message': 'B医生是外科医生',
-        'current_speaker': {'user_id': '10001', 'nickname': 'A', 'group_id': '123456', 'roles': []},
-        'mentioned_users': candidates,
-        'task_type': 'group_chat',
-    })
-    assert '【可引用用户】' in prompt
-    assert 'user_id=20002; display=B医生; source=group_memory_recent_alias; matched_alias=B医生; confidence=0.82' in prompt
-    assert prompt.count('【可引用用户】') == 1
-    assert '真实@或唯一别名解析命中' in prompt
 
 
 def test_profile_history_alias_becomes_reference_user_without_daily_group_memory() -> None:
@@ -215,7 +174,11 @@ def test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only() -
             },
             'task_type': 'group_chat',
         })
-        assert 'B医生是外科医生' in prompt
+        assert 'B医生是外科医生' not in prompt
+        assert '【证据】' in prompt
+        assert '【临时记忆】' not in prompt
+        assert '【稳定记忆】' not in prompt
+        assert '【长期记忆】' not in prompt
 
 
 def test_profile_history_ambiguous_alias_is_not_reference_user_candidate() -> None:
@@ -230,40 +193,6 @@ def test_profile_history_ambiguous_alias_is_not_reference_user_candidate() -> No
             current_user_id='10001',
             current_text='小B是医生',
         )
-    assert candidates == []
-
-
-def test_group_memory_ambiguous_alias_is_not_reference_user_candidate() -> None:
-    old_loader = mc.load_group_memory_file
-    try:
-        mc.load_group_memory_file = lambda group_id: '''
-# group_memory
-
-### 2026-07-28 02:19
-[user_id: 20002]
-[sender_card: 小B]
-[message_id: m-a]
-[source: group_observed_chat]
-[confidence: 0.80]
-
-第一条。
-
----
-
-### 2026-07-28 02:20
-[user_id: 20003]
-[sender_card: 小B]
-[message_id: m-b]
-[source: group_observed_chat]
-[confidence: 0.80]
-
-第二条。
-
----
-'''  # type: ignore[assignment]
-        candidates = mc._group_user_alias_candidates('123456', '10001', '小B是医生')
-    finally:
-        mc.load_group_memory_file = old_loader  # type: ignore[assignment]
     assert candidates == []
 
 
@@ -408,39 +337,11 @@ def test_prompt_renders_canonical_items_once_and_no_legacy_sources() -> None:
         ups.save_user_profile(profile)
         loaded = ups.load_user_profile('10011')
         summary = ups.summarize_user_profile(loaded, include_private=True)
-        compact = _compact_profile_summary_for_injection(summary)
         assert '中性印象:' in summary
         assert summary.count('当前发言人') == 1
-        assert '旧摘要不应进入prompt' not in summary + compact
-        assert '旧兴趣不应进入prompt' not in summary + compact
-        assert '旧事实不应进入prompt' not in summary + compact
-        assert '中性印象:' in compact
-        assert compact.count('当前发言人') == 1
-
-
-def test_frontend_profile_prompt_prefers_structured_profile_items() -> None:
-    profile_ctx = {
-        'enabled': True,
-        'user_id': '10018',
-        'profile_path': '/tmp/10018.json',
-        'profile_items': [
-            {'id': 'comm', 'category': 'communication_preference', 'polarity': 'neutral', 'text': '偏好简洁直接的回复', 'semantic_key': 'communication_preference:reply_style_short', 'confidence': 0.9, 'importance': 80, 'status': 'active'},
-            {'id': 'identity', 'category': 'identity', 'polarity': 'neutral', 'text': '当前发言人身份必须按 user_id 绑定', 'semantic_key': 'identity:current_speaker_first_person_binding', 'confidence': 0.9, 'importance': 80, 'status': 'active'},
-            {'id': 'positive', 'category': 'relationship_fact', 'polarity': 'positive', 'text': '愿意认真维护 Alyx 的稳定运行', 'semantic_key': 'relationship_fact:care_runtime', 'confidence': 0.88, 'importance': 68, 'status': 'active'},
-        ],
-        'profile_summary': '沟通偏好: 旧摘要不应进入prompt\n中性印象: 旧中性不应进入prompt\n正面印象: 旧正面不应进入prompt\nfacts: 旧事实不应进入prompt',
-        'affinity': {},
-    }
-    prompt = '\n'.join(_profile_context_lines(profile_ctx))
-    assert '【用户画像】' in prompt
-    assert '发言偏好: 偏好简洁直接的回复' in prompt
-    assert '中性印象: 当前发言人身份必须按 user_id 绑定' in prompt
-    assert '正面印象: 愿意认真维护 Alyx 的稳定运行' in prompt
-    assert '旧摘要不应进入prompt' not in prompt
-    assert '旧中性不应进入prompt' not in prompt
-    assert '旧正面不应进入prompt' not in prompt
-    assert '旧事实不应进入prompt' not in prompt
-    assert prompt.count('【用户画像】') == 1
+        assert '旧摘要不应进入prompt' not in summary
+        assert '旧兴趣不应进入prompt' not in summary
+        assert '旧事实不应进入prompt' not in summary
 
 
 def test_profile_consolidation_lightweight_model_is_canonical() -> None:
@@ -708,19 +609,16 @@ if __name__ == '__main__':
     test_reply_normalizer_preserves_profile_op_target_user_id()
     test_profile_ops_split_by_target_user_keeps_default_owner_clean()
     test_prompt_renders_mentioned_user_profile_op_target_instruction_once()
-    test_recent_group_memory_alias_becomes_reference_user_prompt_candidate()
     test_profile_history_alias_becomes_reference_user_without_daily_group_memory()
     test_profile_alias_resolution_reads_persistent_index_not_profile_scan()
     test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only()
     test_profile_history_ambiguous_alias_is_not_reference_user_candidate()
-    test_group_memory_ambiguous_alias_is_not_reference_user_candidate()
     test_reference_user_merge_prefers_at_and_dedupes_alias_candidate()
     test_profile_ops_write_update_merge_decay_archive_items()
     test_synonymous_inputs_do_not_create_two_profile_items()
     test_tags_and_notes_do_not_duplicate_same_semantic_fact()
     test_implicit_neutral_does_not_overwrite_positive_or_negative_polarity()
     test_prompt_renders_canonical_items_once_and_no_legacy_sources()
-    test_frontend_profile_prompt_prefers_structured_profile_items()
     test_profile_consolidation_lightweight_model_is_canonical()
     test_profile_maintainer_weekly_merges_category_similar_items()
     test_profile_items_conflicting_polarity_gets_conflict_status()

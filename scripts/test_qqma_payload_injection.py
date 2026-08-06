@@ -2,15 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.app.group_memory_service import group_memory_path
+from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
     CATGIRL_SPEECH_REMINDER_BLOCK,
     QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT,
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     _build_worker_request,
-    PROFILE_SUMMARY_COMPACT_CHAR_BUDGET,
-    PROFILE_SUMMARY_FIELD_BUDGETS,
-    _compact_profile_summary_for_injection,
     _extra_system_prompt_for_payload,
     _message_text_for_payload,
 )
@@ -109,6 +106,7 @@ def build_payload(*, group_id: str) -> dict:
 def main() -> None:
     group_payload = build_payload(group_id='987654321')
     private_payload = build_payload(group_id='')
+    private_sentinel_payload = build_payload(group_id='private')
 
     knowledge_payload = build_payload(group_id='987654321')
     knowledge_payload['task_type'] = 'knowledge_native'
@@ -116,6 +114,7 @@ def main() -> None:
     group_system = _extra_system_prompt_for_payload(group_payload)
     group_message = _message_text_for_payload(group_payload)
     private_message = _message_text_for_payload(private_payload)
+    private_sentinel_message = _message_text_for_payload(private_sentinel_payload)
     main_group_payload = build_payload(group_id='111840729')
     main_group_message = _message_text_for_payload(main_group_payload)
     worker_req = _build_worker_request(group_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
@@ -147,6 +146,10 @@ def main() -> None:
     assert group_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal group chat should use only the narrow dual-output prompt'
     assert worker_req.get('extra_system_prompt') == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal worker request should carry only the narrow dual-output prompt'
     assert worker_req.get('source_reply_delivery_mode') == 'message_tool_only', 'normal worker request should enable OpenClaw visible reply tool mode'
+    worker_audit = worker_req.get('memory_prompt_audit') or {}
+    assert worker_audit.get('rewrite_backend') == 'deterministic', 'worker audit should expose the canonical query rewrite backend'
+    assert (worker_audit.get('llm_query_rewrite') or {}).get('enabled') is False, 'worker audit should expose whether LLM query rewrite was enabled'
+    assert worker_audit.get('subject_user_ids') == ['534612161'], 'worker audit should expose subject binding for recall debugging'
     assert tick_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'group_proactive_topic tick should not enable interim message tool mode'
     assert 'extra_system_prompt' not in tick_worker_req, 'group_proactive_topic tick should not carry the dual-output interim prompt'
     assert image_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'image+text bypass should not enable interim message tool mode'
@@ -206,6 +209,25 @@ def main() -> None:
         quoted_context='【铁血军火库｜精选商品】 VIII Caernarvon Action X 礼包 ¥46',
     )
     assert 'arsenal_qqa_tool' not in built_wotb_chat_payload, 'bare WOTB discussion should not inherit old product context into arsenal tool context'
+    original_ingress_started_at = 12345.5
+    built_private_sentinel_payload, _private_sentinel_ctx = _build_qqma_prompt_payload(
+        base_payload={'task_type': 'chat', 'message_id': 'build-private-sentinel-001', '_ingress_started_at': original_ingress_started_at},
+        task_type='chat',
+        current_text='测试私聊',
+        raw_content='测试私聊',
+        user_id='534612161',
+        group_id='private',
+        display_name='Leon',
+        sender_card='',
+        nickname='LeonYellow',
+        current_speaker={'user_id': '534612161', 'group_id': 'private', 'nickname': 'LeonYellow', 'roles': ['owner']},
+        recent=[],
+        quoted_context_obj={'present': False, 'text': ''},
+        quoted_context='',
+    )
+    assert built_private_sentinel_payload['_ingress_started_at'] == original_ingress_started_at, 'QQMA payload builder must preserve raw NapCat ingress timestamp'
+    assert built_private_sentinel_payload['user_profile']['group_id'] == '', 'private sentinel group_id should be normalized before prompt metadata'
+    assert _message_text_for_payload(built_private_sentinel_payload).count('【QQMA群管上下文】') == 0, 'built private sentinel payload must not inject group moderation context'
     assert 'Do not send an interim reply before every tool call or every small check' in group_system, 'dual-output prompt must avoid per-tool chatter'
     assert '## Strict JSON Output' in agent_prompt, 'QQMA JSON contract must live in AGENTS.md'
     assert 'Required schema: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
@@ -228,7 +250,10 @@ def main() -> None:
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('【QQMA群管上下文】') == 1, 'moderation context label should have one canonical owner'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('moderation_actions') == 1, 'moderation action field should be named once in the canonical context'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('执行层会校验') == 1, 'moderation action contract should keep execution validation in one place'
-    assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('主动协作 tick') == 1, 'tick moderation rule should live in the canonical context'
+    assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('不要圣母、道德训话、教育、审判、居高临下或自视清高') == 1, 'anti-preach style rule should live in the canonical moderation context'
+    assert 'sharp-tongue 嘴炮语气' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not force a sharp-tongue persona branch'
+    assert '按 qqma-ironblood-group-moderation 审查' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not use heavy review wording'
+    assert '{"action":"recall"' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not inline long helper JSON examples'
     assert '需要工具调用的自然语言请求' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'tool-call interim rule should not live in catgirl reminder'
     assert 'tool-call assistant' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'tool-call assistant wording should be removed from catgirl reminder'
     assert '工具完成后最终回复仍必须是 QQMA JSON' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'final JSON tool-call wording should be removed from catgirl reminder'
@@ -236,6 +261,7 @@ def main() -> None:
     assert worker_req['message'].count('【猫娘发言提醒】') == 1, 'catgirl speech reminder should be injected exactly once in worker request'
     assert worker_req['message'].count('【QQMA群管上下文】') == 1, 'group moderation context should be injected exactly once in worker request'
     assert private_message.count('【QQMA群管上下文】') == 0, 'private chat should not receive group moderation context'
+    assert private_sentinel_message.count('【QQMA群管上下文】') == 0, 'private sentinel group_id should not receive group moderation context'
     assert worker_req['message'].count('【QQMA群管动作输出契约】') == 0, 'old split moderation action contract label should be removed'
     assert worker_req['message'].rstrip().endswith(CATGIRL_SPEECH_REMINDER_BLOCK), 'catgirl speech reminder should be the final current-message tail'
     assert '需要工具调用的自然语言请求' not in worker_req['message'], 'tool-call interim rule should not be injected through foreground message reminder'
@@ -246,12 +272,18 @@ def main() -> None:
     assert '当前关系语气参考' not in worker_req.get('message', ''), 'affinity summary leaked into worker request message'
 
     profile_path_text = str(user_profile_path('534612161'))
-    assert f'user_profile_path: {profile_path_text}' in group_message, 'current speaker user profile path should be available for QQMA lookup'
-    assert group_message.count('user_profile_path:') == 1, 'user profile path should have one canonical prompt-facing owner'
-    assert group_message.count('【用户画像】') == 1, 'new user profile block missing or duplicated'
-    assert group_message.count('【用户好感度】') == 1, 'new affinity block missing or duplicated'
+    assert f'user_profile_path: {profile_path_text}' not in group_message, 'user profile path should not be prompt-facing'
+    assert group_message.count('user_profile_path:') == 0, 'user profile path should not be injected'
+    assert group_message.count('【用户画像】') == 0, 'user profile block should not be injected'
+    assert group_message.count('【用户好感度】') == 1, 'affinity block missing or duplicated'
+    assert 'relation_level:' in group_message, 'canonical affinity relation level must be prompt-facing'
+    assert 'affinity_score:' in group_message, 'canonical affinity score must be prompt-facing'
+    assert 'relationship_stage:' in group_message, 'canonical relationship stage must be prompt-facing'
+    assert 'tone_rule:' in group_message, 'relationship tone rule must be prompt-facing'
+    assert '图片生成关系门槛:' in group_message, 'image generation affinity guidance must be prompt-facing'
     assert not group_message.startswith('【当前发言人】'), 'speaker block should not sit at prompt start'
-    assert group_message.index('【群聊上下文】') < group_message.index('【当前发言人】') < group_message.index('【用户画像】') < group_message.index('【当前用户消息】'), 'speaker/profile blocks should sit immediately before current user message area, after context'
+    assert '【群聊上下文】' not in group_message, 'standalone group chat context block must not be injected'
+    assert group_message.index('【QQMA群管上下文】') < group_message.index('【证据】') < group_message.index('【当前发言人】') < group_message.index('【用户好感度】') < group_message.index('【当前用户消息】'), 'speaker/affinity blocks should sit after canonical context blocks'
     assert '【新三国语录】' not in group_message, 'new three kingdoms quote bank should not be injected into per-turn QQMA prompt'
     assert '【新三国语录】' not in main_group_message, 'main group should rely on AGENTS.md style guidance, not per-turn quote-bank injection'
     assert '36. 二言绝句：对酒～当歌～人生～几何～' not in main_group_message, 'new three kingdoms quote entries should not be copied into main-group prompt'
@@ -269,46 +301,22 @@ def main() -> None:
     assert '画像摘要:' not in group_message, 'stored profile_summary should not be injected; impression summary owns profile context'
     assert '兴趣:' not in group_message, 'profile interests should not be injected; impression owns interest-like profile context'
     affinity_summary_lines = [line for line in group_message.splitlines() if line.startswith('affinity_summary:')]
-    assert affinity_summary_lines, 'affinity summary missing from actual message text'
-    assert all('当前galgame关系评价' not in line for line in affinity_summary_lines), 'galgame relationship details should use structured fields, not clipped affinity_summary'
-    assert all('好感分是隐' not in line and '好感分是隐藏内部值' not in line for line in affinity_summary_lines), 'hidden-score sentence should not be clipped inside affinity_summary'
+    assert not affinity_summary_lines, 'raw affinity_summary should not be prompt-facing'
     assert '关系评价:' in group_message, 'structured relationship status missing from actual message text'
-    compact_profile = _compact_profile_summary_for_injection('\n'.join([
-        '画像项目: QQMA排障；用户画像链路；关注系统一致性；QQMA排障；用户画像链路；德国KIT机械硕士；Bosch毕设；工程思维，追根究底；不喜欢patch-on-patch和fallback兜底；重视系统稳定性和数据一致性；强调 clean direct fix：替换坏路径、删除虚假数据源、避免 patch-on-patch 和 fallback-heavy 兜底。',
-        'facts: activity_pattern=经常讨论 WOTB、组队或军团相关话题；activity_pattern=经常讨论 WOTB、组队或军团相关话题',
-    ]), max_chars=620)
-    assert '…' not in compact_profile, 'compact profile must not hard-truncate fields with ellipsis'
-    assert '印象摘要:' not in compact_profile, 'legacy impression summary should not be injected'
-    assert '印象标签:' not in compact_profile and '印象记录:' not in compact_profile, 'legacy tags/notes should not be prompt-facing profile fields'
-    assert compact_profile.count('QQMA排障') == 1, 'duplicate canonical profile items should be deduped'
-    assert '兴趣:' not in compact_profile, 'interests should be omitted from compact profile injection'
-    assert '画像摘要:' not in compact_profile, 'profile summary should be omitted from compact profile injection'
-    assert 'facts:' not in compact_profile and 'activity_pattern' not in compact_profile, 'deprecated auto facts should not be injected into profile summary'
-    assert '画像项目:' in compact_profile and 'clean direct fix' in compact_profile, 'high-value canonical profile items should survive compaction'
-
-    roomy_profile = _compact_profile_summary_for_injection('\n'.join([
-        '画像项目: ' + '；'.join(f'项目{i}' for i in range(1, 22)),
-    ]), max_chars=5000)
-    item_line = next(line for line in roomy_profile.splitlines() if line.startswith('画像项目:'))
-    assert '项目18' in item_line and '项目19' not in item_line, 'compact profile should accept up to 18 canonical profile items when budget allows'
-    assert PROFILE_SUMMARY_COMPACT_CHAR_BUDGET == 1600
-    assert PROFILE_SUMMARY_FIELD_BUDGETS['画像项目']['max_items'] == 18
-    assert '印象标签' not in PROFILE_SUMMARY_FIELD_BUDGETS and '印象记录' not in PROFILE_SUMMARY_FIELD_BUDGETS
-    normal_budget_profile = _compact_profile_summary_for_injection('\n'.join([
-        '画像项目: ' + '；'.join(f'项目{i}' for i in range(1, 22)),
-    ]))
-    assert '印象摘要:' not in normal_budget_profile and '画像项目:' in normal_budget_profile, 'normal profile budget should expose only canonical items'
-    compact_long_items = _compact_profile_summary_for_injection('\n'.join([
-        '画像项目: ' + '；'.join(f'这是一条较长的画像项目{i}，用于确认普通注入预算不会过早截断。' for i in range(1, 19)),
-    ]))
-    assert 0 < len(compact_long_items) <= 1000, 'canonical profile items should stay within low-token prompt budget'
+    assert 'required_relation_level=best_friend/soulmate' in group_message, 'image generation relation threshold missing from actual message text'
     long_payload = build_payload(group_id='987654321')
     long_payload['current_user_message'] = '这条消息必须保留在尾部'
     long_payload['user_profile_context']['affinity'] = {
         'level': 'neutral',
         'summary': '关系摘要' * 80,
+        'tone_rule': '自然稳妥，低强度友好',
+        'key_memories': ['用户第一次认真安抚Alyx', '一起完成一次关键修复并恢复信任', '第三条高置信关系记忆', '第四条不应注入'],
         'status': {
-            'visible_status': '普通',
+            'visible_status': '(好感度: 57 | 普通)',
+            'level': 'neutral',
+            'score_display': '57',
+            'stage': '普通',
+            'tone_rule': '自然稳妥，低强度友好',
             'mood': '平稳',
             'route': '共通线',
             'tags': ['需要修复信任', '投喂常客'],
@@ -353,18 +361,23 @@ def main() -> None:
     assert long_message.count('【猫娘发言提醒】') == 1, 'catgirl speech reminder should be injected once'
     assert long_message.index('【当前用户消息】\n这条消息必须保留在尾部') < long_message.index('【猫娘发言提醒】'), 'catgirl speech reminder should follow current user message'
     assert long_message.rstrip().endswith(CATGIRL_SPEECH_REMINDER_BLOCK), 'catgirl speech reminder should remain at prompt tail'
-    assert '发言偏好: 喜欢短回复、不要重复解释、偏好带验证证据' in long_message, 'speech preference missing from new profile block'
-    assert '中性印象: 普通军团成员、经常讨论 WOTB、组队、军团相关话题' in long_message, 'neutral impression missing from new profile block'
-    assert '正面印象: 喜欢短回复、重视系统稳定性和数据一致性' in long_message, 'positive impression missing from new profile block'
-    assert '负面印象: 不喜欢patch-on-patch和fallback兜底、避免虚假修复' in long_message, 'negative impression missing from new profile block'
-    assert '关系评价: (好感度: 57 | 普通) 今日 +1；信任=62；标签=需要修复信任、投喂常客' in long_message, 'galgame relationship status missing or truncated mid-field'
+    assert '发言偏好: 喜欢短回复、不要重复解释、偏好带验证证据' not in long_message, 'speech preference should not be injected through user profile block'
+    assert '中性印象: 普通军团成员、经常讨论 WOTB、组队、军团相关话题' not in long_message, 'neutral impression should not be injected through user profile block'
+    assert '正面印象: 喜欢短回复、重视系统稳定性和数据一致性' not in long_message, 'positive impression should not be injected through user profile block'
+    assert '负面印象: 不喜欢patch-on-patch和fallback兜底、避免虚假修复' not in long_message, 'negative impression should not be injected through user profile block'
+    assert '关系评价: (好感度: 57 | 普通)' in long_message, 'relationship status missing or truncated mid-field'
+    assert 'relation_level: neutral' in long_message, 'canonical relationship level missing or truncated mid-field'
+    assert 'affinity_score: 57' in long_message, 'affinity score missing or truncated mid-field'
+    assert 'relationship_stage: 普通' in long_message, 'relationship stage missing or truncated mid-field'
+    assert 'tone_rule: 自然稳妥，低强度友好' in long_message, 'relationship tone rule missing or truncated mid-field'
+    assert '图片生成关系门槛: allowed=false; required_relation_level=best_friend/soulmate' in long_message, 'image generation threshold missing or truncated mid-field'
     assert '心情: 平稳' in long_message, 'mood should be a dedicated affinity field'
     assert '路线: 共通线' in long_message, 'route should be a dedicated affinity field'
-    assert '剧情进度: 第 3 章《信任建立》 · 40%' in long_message, 'galgame chapter progress missing from prompt injection'
-    assert '章节主线: 第3章《信任建立》' in long_message, 'chapter storyline missing from prompt injection'
-    assert '章节动画: chapter_3_trust_bridge《信任之桥》（待解锁）' in long_message, 'chapter animation node missing from prompt injection'
-    assert '探索提示:' in long_message and '不要每次回复都提示' in long_message, 'natural exploration hint missing from prompt injection'
-    assert '关键记忆: 用户第一次认真安抚Alyx、一起完成一次关键修复并恢复信任、第三条高置信关系记忆' in long_message, 'explicit relationship key memories missing from prompt injection'
+    assert '剧情进度:' not in long_message, 'galgame chapter progress should not be injected'
+    assert '章节主线:' not in long_message, 'chapter storyline should not be injected'
+    assert '章节动画:' not in long_message, 'chapter animation node should not be injected'
+    assert '探索提示:' not in long_message and '不要每次回复都提示' not in long_message, 'natural exploration hint should not be injected'
+    assert '关键记忆: 用户第一次认真安抚Alyx；一起完成一次关键修复并恢复信任；第三条高置信关系记忆' in long_message, 'explicit relationship key memories missing from prompt injection'
     assert '第四条不应注入' not in long_message, 'prompt injection should only show top three key memories'
     assert 'facts:' not in long_message and 'activity_pattern' not in long_message, 'deprecated auto facts should not bloat long prompt injection'
     assert '用户希望关闭自动回复' not in long_message, 'relationship recent_change must not be used as key memory'
@@ -402,7 +415,7 @@ def main() -> None:
     }
     duplicate_message = _message_text_for_payload(duplicate_payload)
     assert duplicate_message.count('转发这群虫子，今年咬群主') == 1, 'current message should not be repeated in recent contexts'
-    assert '启动立体防御机制' in duplicate_message, 'non-current group context should be preserved'
+    assert '启动立体防御机制' not in duplicate_message, 'standalone group recent context should not be preserved outside memory packet'
     assert '之前另一句' in duplicate_message, 'non-current same-user history should be preserved'
 
     assert '【被引用内容】' in group_message, 'quoted context block missing'
@@ -428,7 +441,8 @@ def main() -> None:
     assert observed_message.rstrip().endswith(CATGIRL_SPEECH_REMINDER_BLOCK), 'observed non-at reminder should be prompt tail'
     assert '【Alyx人设】' not in observed_message, 'observed non-at should not inject full Alyx persona block'
     assert '猫猫士多店库存:' not in observed_message, 'observed non-at should not inject cat-feeding inventory'
-    assert observed_message.index('【群聊上下文】') < observed_message.index('【旁听路径上下文】') < observed_message.index('【当前发言人】') < observed_message.index('【用户画像】') < observed_message.index('【当前用户消息】')
+    assert '【群聊上下文】' not in observed_message, 'observed non-at must not inject standalone group chat context'
+    assert observed_message.index('【旁听路径上下文】') < observed_message.index('【当前发言人】') < observed_message.index('【用户好感度】') < observed_message.index('【当前用户消息】')
     assert 'route: observed_non_at_short_lived' in observed_message, 'observed context bridge lifecycle block missing'
     assert 'subsession_lane: observed_chat_testlane' in observed_message, 'observed context bridge lane missing'
     assert 'ttl_seconds: 180' in observed_message, 'observed lifecycle ttl missing from prompt bridge'
@@ -438,21 +452,19 @@ def main() -> None:
     assert recent_context_path in group_message, 'single-user recent context path missing from actual message text'
     assert '上一次我说喜欢短回复' in group_message, 'single-user previous turns missing from actual message text'
     assert worker_req.get('user_recent_context', {}).get('path') == recent_context_path, 'user recent context missing from worker request'
-    assert '【群聊上下文】' in group_message, 'merged group chat context block missing'
+    assert '【群聊上下文】' not in group_message, 'group context must be owned by memory packet, not a standalone block'
     assert '【群组记忆上下文】' not in group_message and '【近期群聊上下文】' not in group_message, 'old split group context blocks should be merged away'
     assert '【已确认记忆/事实标记】' not in group_message, 'hard-coded fact-mark side channel must not be injected into QQMA prompt'
     assert '已确认记忆/事实标记' not in group_system, 'hard-coded fact-mark side channel must not be injected into QQMA system prompt'
-    assert group_message.index('【群聊上下文】') < group_message.index('【QQMA群管上下文】') < group_message.index('【单用户先前对话记录】') < group_message.index('【被引用内容】') < group_message.index('【当前发言人】'), 'group/moderation/recent/quoted context should precede speaker/profile blocks'
-    between_context_blocks = group_message.split('【群聊上下文】', 1)[1].split('【QQMA群管上下文】', 1)[0]
-    assert '【' not in between_context_blocks, 'no other context block should sit inside the canonical group chat context block'
-    assert group_message.index('别的群友先说了一句') < group_message.index('Leon 接着回答') < group_message.index('Alyx 也回复了一句'), 'group recent context must preserve chronological order'
-    assert 'role=user; user_id=111; message_id=group-msg-001; text=别的群友先说了一句' in group_message, 'group context must expose message_id for quote routing'
+    assert group_message.index('【QQMA群管上下文】') < group_message.index('【单用户先前对话记录】') < group_message.index('【被引用内容】') < group_message.index('【当前发言人】'), 'moderation/recent/quoted context should precede speaker/profile blocks'
+    assert '别的群友先说了一句' not in group_message and 'Leon 接着回答' not in group_message, 'standalone group recent context must not be injected'
+    assert 'role=user; user_id=111; message_id=group-msg-001; text=别的群友先说了一句' not in group_message, 'standalone group context line shape must be removed'
     assert 'role=user; user_id=111; group_id=987654321; text=别的群友先说了一句' not in group_message, 'group context must not route quote candidates by group_id-only line shape'
     assert 'role=user; scope=group; group_id=987654321; message_id=user-recent-001; text=上一次我说喜欢短回复' in group_message, 'single-user recent context must expose message_id'
+    assert 'user-recent-002' not in group_message and '记住了，会短一点' not in group_message, 'single-user recent context must exclude assistant replies'
     assert '说明: 群组记忆地址和近期群聊记录属于同一个群聊上下文' not in group_message, 'old group context explanatory line should be removed'
     assert '不要把其他用户发言当成当前发言人本人' not in group_message, 'old group context explanatory line should be removed'
-    assert '身份边界: 群聊上下文包含多个用户的发言；必须用每条记录的 user_id 区分不同用户' in between_context_blocks, 'group context must end with explicit user_id identity boundary'
-    assert between_context_blocks.strip().splitlines()[-1].startswith('身份边界:'), 'group context identity boundary should be the final group context line'
+    assert '身份边界: 群聊上下文包含多个用户的发言；必须用每条记录的 user_id 区分不同用户' not in group_message, 'standalone group context identity boundary should be removed with the duplicate block'
     token_payload = build_payload(group_id='987654321')
     token_payload['current_speaker'] = dict(token_payload['current_speaker'], user_id='1975618493', card='KV2smasher', nickname='YK')
     token_payload['user_profile_context'] = dict(token_payload['user_profile_context'], user_id='1975618493')
@@ -460,7 +472,7 @@ def main() -> None:
     token_payload['current_user_message'] = 'LT-432 8000伤 4000抵抗 7杀是不是AI生成的'
     token_payload['content'] = token_payload['current_user_message']
     token_message = _message_text_for_payload(token_payload)
-    assert '【当前发言人】' in token_message and '【群聊上下文】' in token_message and '【单用户先前对话记录】' in token_message, 'other-user group prompt should keep canonical context blocks'
+    assert '【当前发言人】' in token_message and '【群聊上下文】' not in token_message and '【单用户先前对话记录】' in token_message, 'other-user group prompt should not inject duplicate group context block'
     assert '【已确认记忆/事实标记】' not in token_message, 'other-user prompt must not get a special hard-coded fact-mark block'
     assert worker_req.get('group_recent_context', {}).get('group_id') == '987654321', 'group recent context missing from worker request'
     assert '猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
@@ -508,10 +520,14 @@ def main() -> None:
     assert worker_req.get('qqma_access_context', {}).get('wallet_available') == 0, 'QQMA access context missing from worker request metadata'
 
     group_memory_text = str(group_memory_path('987654321'))
-    assert group_memory_text in group_message, 'group memory address missing from actual group message text'
-    assert 'group_memory_path:' not in group_message and 'group_memory_address:' in group_message, 'group memory path/address duplicated or label missing'
-    assert '群聊旁听时，Alyx 必须判断发言是否与自己、HHC、群友或群秩序有关' in group_message, 'observed group moderation rule missing'
+    assert group_memory_text not in group_message, 'group memory address should not be injected through standalone group context'
+    assert 'group_memory_path:' not in group_message and 'group_memory_address:' not in group_message, 'standalone group memory path/address labels should be removed'
+    assert '只处理与 Alyx、HHC、群友或群秩序直接相关的明确事件' in group_message, 'observed group moderation rule missing'
+    assert '警告只说边界和后果，不讲大道理' in group_message, 'anti-preach moderation tone missing'
     assert group_message.count('【QQMA群管上下文】') == 1, 'group moderation context should have one canonical owner'
+    assert 'sharp-tongue 嘴炮语气' not in group_message, 'old forced sharp-tongue wording should be removed'
+    assert '按 qqma-ironblood-group-moderation 审查' not in group_message, 'old review-style wording should be removed'
+    assert '{"action":"recall"' not in group_message, 'old long moderation action examples should be removed'
     assert '旁听规则:' not in group_message, 'old group-context embedded moderation wording should be removed'
     assert '是否需要回复' not in group_message, 'old observed reply-need wording should be replaced'
     assert '必须读取上述群组记忆地址内的群组聊天上下文' not in group_message, 'old observed read-before-reply rule should be removed'

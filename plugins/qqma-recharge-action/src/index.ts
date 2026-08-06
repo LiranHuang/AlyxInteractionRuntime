@@ -29,7 +29,7 @@ const TARGET_TYPE_PARAMETER = Type.Union([
   Type.Literal("authorize_button"),
   Type.Literal("verified_steam_authorization_skip_logout"),
 ], {
-  description: "QQMA main-control target_type enum: shop_entry is only the right-top green cart, not popup CTA; close_button is the top-left X on activity/carousel/promo popups; shop_category, target_product, buy_button, authorize_button, verified_steam_authorization_skip_logout.",
+  description: "QQMA main-control target_type enum: shop_entry is only the right-top green cart, not popup CTA; close_button is the same-frame visible in-game close X/control or confirmation button on activity/carousel/promo popups; shop_category, target_product, buy_button, authorize_button, verified_steam_authorization_skip_logout.",
 });
 
 export const configSchema = Type.Object({
@@ -45,15 +45,26 @@ export const ACTION_PARAMETERS = Type.Object({
   action: Type.String({
     enum: [
       "waiting",
-      "close_page",
       "coordinate_click",
       "scroll_store",
       "logout_account",
       "finalize_purchase_success",
       "abort_with_report",
     ],
-    description: "Action to execute. Use close_page for activity/carousel/promo page close X; use coordinate_click only for same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
+    description: "Action to execute. Use coordinate_click with target_type=close_button for activity/carousel/promo close X and confirmation buttons; use same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
   }),
+  task_id: Type.Optional(Type.String({
+    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+  })),
+  source_order_id: Type.Optional(Type.String({
+    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+  })),
+  order_id: Type.Optional(Type.String({
+    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+  })),
+  schema_version: Type.Optional(Type.String({
+    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+  })),
   page_type: Type.Optional(Type.String()),
   relative_point: Type.Optional(Type.Array(Type.Number(), { minItems: 2, maxItems: 2 })),
   grid_json: Type.Optional(Type.String()),
@@ -84,8 +95,11 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
   labels: Type.Array(Type.String(), {
     description: "Visible labels/tags on the detail page.",
   }),
+  contents: Type.Array(Type.String(), {
+    description: "Visible product contents/reward lines from the detail page only. Do not put discount labels, remaining-count labels, delist timers, or generic store-item descriptions here. Use an empty array only when no real content lines are visible.",
+  }),
   price_text: Type.String({
-    description: "Visible USD price such as US$5.99 or $5.99. Gold/non-USD prices are rejected.",
+    description: "Visible USD price such as US$5.99 or $5.99. Gold/non-USD prices are rejected. After a product detail page shows USD, call this tool before any close/back/scroll/category action.",
   }),
   is_family_product: Type.Boolean({
     description: "True only when the detail page clearly shows a family/series product.",
@@ -122,10 +136,11 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
       "coordinate_click",
       "scroll_store",
       "back_to_shop",
+      "category_complete",
       "logout_account",
       "abort_scan",
     ],
-    description: "Action for catalog scanning only: move through pages, inspect product cards/details, record separately.",
+    description: "Action for catalog scanning only: move through pages, inspect product cards/details, mark category boundary, record separately.",
   }),
   run_id: Type.Optional(Type.String({
     description: "Catalog update run id. Omit only when the QQAgent server has one active catalog update run.",
@@ -134,7 +149,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   grid_json: Type.Optional(Type.String()),
   visual_grid_json: Type.Optional(Type.String()),
   grid_cell: Type.Optional(Type.String({
-    description: "Same-frame grid cell id from current_grid_source.",
+    description: "Same-frame grid cell id from current_grid_source. For shop_category, choose the visible left-rail category button cell for source_category.",
   })),
   wheel_delta: Type.Optional(Type.Number({
     description: "scroll_store wheel delta, normally -1800 on shop pages.",
@@ -142,6 +157,20 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   target_type: Type.Optional(ARSENAL_CATALOG_TARGET_TYPE_PARAMETER),
   source_category: Type.Optional(Type.String({
     enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
+    description: "Current or target catalog category. For target_type=shop_category, this is the category QQMA is switching to.",
+  })),
+  product_title: Type.Optional(Type.String({
+    description: "Visible product card title when available. For product_card, click cards with a visible USD price or with no/occluded/uncertain price marker so the detail page can confirm USD.",
+  })),
+  visible_product_title: Type.Optional(Type.String({
+    description: "Alias for product_title when reading a visible product card.",
+  })),
+  price_text: Type.Optional(Type.String({
+    description: "Visible product card price when present. Leave empty for product_card when the card has no price marker, an occluded/partial price, or uncertain USD/gold/free status; those cards must be opened for detail-page USD confirmation. Skip only clear gold/free/non-cash card markers.",
+  })),
+  boundary_status: Type.Optional(Type.String({
+    enum: ["bottom", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"],
+    description: "Optional QQMA boundary evidence for action=category_complete after a scroll_store reaches bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
   })),
   completed_categories: Type.Optional(Type.Array(Type.String({
     enum: ["当红爆款", "优惠", "坦克", "集装箱", "hot", "discount", "tank", "container"],
@@ -218,7 +247,7 @@ export default defineToolPlugin({
           parameters: ACTION_PARAMETERS,
           execute: async (_toolCallId, params, signal) => {
             signal?.throwIfAborted();
-            const { action, ...payload } = params as { action: RechargeAction } & JsonObject;
+            const { action, task_id: _taskId, source_order_id: _sourceOrderId, order_id: _orderId, schema_version: _schemaVersion, ...payload } = params as { action: RechargeAction } & JsonObject;
             const result = await runRechargeTool(action, payload, config, {
               signal,
             });

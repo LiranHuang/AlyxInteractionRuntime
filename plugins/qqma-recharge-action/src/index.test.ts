@@ -32,6 +32,10 @@ describe("qqma recharge plugin metadata", () => {
     expect(TOOL_NAME).toBe("qqma_recharge_action");
     expect((ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("action");
+    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("task_id");
+    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("source_order_id");
+    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("order_id");
+    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("schema_version");
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("relative_point");
     expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("grid_cell");
     expect(Object.keys(ACTION_PARAMETERS.properties)).not.toContain("grid_cell_id");
@@ -39,8 +43,10 @@ describe("qqma recharge plugin metadata", () => {
       enum?: string[];
       description?: string;
     };
-    expect(action.enum).toContain("close_page");
-    expect(action.description).toContain("Use close_page");
+    expect(action.enum).not.toContain("close_page");
+    expect(action.enum).toContain("coordinate_click");
+    expect(action.description).toContain("target_type=close_button");
+    expect(action.description).toContain("confirmation buttons");
     expect(TARGET_TYPE_VALUES).toEqual([
       "shop_entry",
       "close_button",
@@ -52,8 +58,11 @@ describe("qqma recharge plugin metadata", () => {
     ]);
     const targetType = ACTION_PARAMETERS.properties.target_type as unknown as {
       anyOf?: Array<{ const: string }>;
+      description?: string;
     };
     expect(targetType.anyOf?.map((item) => item.const)).toEqual([...TARGET_TYPE_VALUES]);
+    expect(targetType.description).toContain("same-frame visible in-game close X/control");
+    expect(targetType.description).not.toContain("top-left X");
     const wheelDelta = ACTION_PARAMETERS.properties.wheel_delta as unknown as {
       description?: string;
     };
@@ -79,12 +88,16 @@ describe("qqma recharge plugin metadata", () => {
       "run_id",
       "product_title",
       "labels",
+      "contents",
       "price_text",
       "is_family_product",
       "family_members",
       "remaining_delist_time",
       "source_category",
     ]);
+    const recordingPriceText = RECORDING_PRODUCT_PARAMETERS.properties.price_text as unknown as { description?: string };
+    expect(recordingPriceText.description).toContain("After a product detail page shows USD");
+    expect(recordingPriceText.description).toContain("call this tool before any close/back/scroll/category action");
   });
 
   it("exposes arsenal_catalog_action without recharge purchase fields", () => {
@@ -100,13 +113,30 @@ describe("qqma recharge plugin metadata", () => {
       "wheel_delta",
       "target_type",
       "source_category",
+      "product_title",
+      "visible_product_title",
+      "price_text",
+      "boundary_status",
       "completed_categories",
       "reason",
       "waiting",
     ]);
     const action = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.action as unknown as { enum?: string[]; description?: string };
-    expect(action.enum).toEqual(["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "logout_account", "abort_scan"]);
+    expect(action.enum).toEqual(["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "category_complete", "logout_account", "abort_scan"]);
     expect(action.description).not.toContain("purchase");
+    const boundaryStatus = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.boundary_status as unknown as { enum?: string[]; description?: string };
+    expect(boundaryStatus.enum).toContain("next_section_single_offer");
+    expect(boundaryStatus.description).toContain("单人优惠");
+    const gridCell = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_cell as unknown as { description?: string };
+    expect(gridCell.description).toContain("For shop_category");
+    expect(gridCell.description).toContain("visible left-rail category button cell");
+    const sourceCategory = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.source_category as unknown as { description?: string };
+    expect(sourceCategory.description).toContain("For target_type=shop_category");
+    const priceText = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.price_text as unknown as { description?: string };
+    expect(priceText.description).toContain("no price marker");
+    expect(priceText.description).toContain("occluded/partial price");
+    expect(priceText.description).toContain("Skip only clear gold/free/non-cash card markers");
+    expect(priceText.description).not.toContain("Required when target_type=product_card");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("product_name");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
   });
@@ -131,6 +161,7 @@ describe("qqma recharge plugin metadata", () => {
       run_id: "run-1",
       product_title: "测试礼包",
       labels: ["限时"],
+      contents: ["500金币", "1天高级账号"],
       price_text: "US$5.99",
       is_family_product: false,
       family_members: [],
@@ -139,7 +170,7 @@ describe("qqma recharge plugin metadata", () => {
     }, {}, { fetchImpl });
     expect(result).toEqual({ ok: true, recorded: true, run_id: "run-1" });
     const requestInit = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
-    expect(JSON.parse(String(requestInit.body))).toMatchObject({ product_title: "测试礼包", price_text: "US$5.99" });
+    expect(JSON.parse(String(requestInit.body))).toMatchObject({ product_title: "测试礼包", price_text: "US$5.99", contents: ["500金币", "1天高级账号"] });
   });
 
   it("executes arsenal catalog actions through the independent catalog endpoint", async () => {
@@ -279,6 +310,45 @@ describe("qqma recharge client", () => {
         mimeType: "image/png",
         data: imageBytes.toString("base64"),
       });
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+  });
+
+  it("registered runtime tool strips recharge dispatch context echoes before QQAgent execution", async () => {
+    const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "waiting" } }));
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl as unknown as typeof fetch;
+    try {
+      let registeredTool: {
+        execute: (toolCallId: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
+      } | null = null;
+      plugin.register({
+        pluginConfig: {},
+        registerTool: (factory: unknown) => {
+          if (typeof factory !== "function") return;
+          const candidate = factory({
+            api: {},
+            config: {},
+            toolContext: {},
+          });
+          if (candidate?.name === TOOL_NAME) {
+            registeredTool = candidate;
+          }
+        },
+      } as never);
+
+      await registeredTool?.execute("call_1", {
+        action: "waiting",
+        task_id: "qqma-recharge-ARMTEST",
+        source_order_id: "ARMTEST",
+        order_id: "ARMTEST",
+        schema_version: "steam_wotb_qqma_task_v1",
+        reason: "handoff",
+      });
+
+      const requestInit = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
+      expect(JSON.parse(String(requestInit.body))).toEqual({ action: "waiting", reason: "handoff" });
     } finally {
       globalThis.fetch = oldFetch;
     }

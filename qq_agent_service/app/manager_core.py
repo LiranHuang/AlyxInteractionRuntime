@@ -16,11 +16,11 @@ from qq_agent_service.app.knowledge_base_tools import knowledge_base_read, knowl
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
-from qq_agent_service.app.config_service import get_qqmanager_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_DIR = get_qqmanager_memory_root()
-KNOWLEDGE_BASE_DIR = get_qqmanager_knowledge_root()
+KNOWLEDGE_BASE_DIR = get_qqmanager_memory_knowledge_root()
 KNOWLEDGE_MANIFEST_PATH = KNOWLEDGE_BASE_DIR / 'manifest.json'
 KNOWLEDGE_ALIASES_PATH = KNOWLEDGE_BASE_DIR / 'aliases.json'
 LONG_TERM_PATH = MEMORY_DIR / 'long_term_memory.json'
@@ -352,6 +352,7 @@ def _basic_help_reply(expanded: bool) -> str:
             '🎮 游戏与日常\n'
             '├ 鹿 / 看鹿 / 鹿榜 / 补鹿 15\n'
             '├ 我的牛牛 / 牛牛决斗 @用户 / 牛牛榜\n'
+            '├ 我的帕佬 / 捕捉 @用户 帕佬球 / 出战 @帕佬用户 / 帕佬对决 @训练师 / 挑战道馆\n'
             '├ 我的农场 / 种田 / 收获 / 钓鱼\n'
             '└ 末日 / 探索 <区域> / 建设 <设施>\n\n'
             '💎 资产与军团服务\n'
@@ -363,13 +364,13 @@ def _basic_help_reply(expanded: bool) -> str:
             '├ 军团周报 / 入群审核 / 群名片整改（干部）\n'
             '└ 天气、新闻、路线等联网查询\n\n'
             '🔎 展开：help 展开\n'
-            '🧭 专题：help WOTB账号 / 鹿管签到 / 牛牛决斗 / 铁血农场 / 末日 / 军团功勋 / 组队匹配 / 群等级 / 用户画像与好感度 / 军团周报 / 入群审核 / 管理'
+            '🧭 专题：help WOTB账号 / 鹿管签到 / 牛牛决斗 / 口袋帕佬 / 铁血农场 / 末日 / 军团功勋 / 组队匹配 / 群等级 / 用户画像与好感度 / 军团周报 / 入群审核 / 管理'
         )[:1400]
     return (
         '📌【基础指令（展开）】\n\n'
         '1️⃣ 帮助入口\n'
         '├ help / 帮助 / 指令 / 功能 / 菜单\n'
-        '├ help WOTB账号 / 鹿管签到 / 牛牛决斗 / 铁血农场 / 末日\n'
+        '├ help WOTB账号 / 鹿管签到 / 牛牛决斗 / 口袋帕佬 / 铁血农场 / 末日\n'
         '├ help 军团功勋 / 组队匹配 / 群等级 / 用户画像与好感度\n'
         '└ help 副团长 / help 团长 / help master <密钥>\n\n'
         '2️⃣ WOTB 战绩与军团查询\n'
@@ -381,6 +382,7 @@ def _basic_help_reply(expanded: bool) -> str:
         '3️⃣ 游戏与日常\n'
         '├ 鹿 / 看鹿 / 鹿榜 / 补鹿 / 鹿锁\n'
         '├ 我的牛牛 / 牛牛决斗 @用户 / 牛牛商店 / 牛牛通缉 @用户\n'
+        '├ 我的帕佬 / 捕捉 @用户 帕佬球 / 出战 @帕佬用户 / 帕佬商店 / 帕佬对决 @训练师 / 挑战道馆\n'
         '├ 我的农场 / 种田 / 收获 / 钓鱼 / 农场加工 / 农场专精\n'
         '└ 末日 / 基地 / 探索 <区域> / 基地仓库 / 结盟 @用户\n\n'
         '4️⃣ 资产与功勋\n'
@@ -518,6 +520,7 @@ TOPIC_HELP_ALIASES = {
     'wotb': {'wotb', 'wotb账号', '战绩', '坦闪', '闪击战', '军团查询'},
     'deer': {'鹿', '鹿管', '鹿管签到', '鹿签到'},
     'niuniu': {'牛牛', '牛牛决斗', '牛子', '牛子决斗'},
+    'palou': {'口袋帕佬', '帕佬', '帕佬对决', '帕佬商店'},
     'farm': {'铁血农场', '农场'},
     'zombie': {'末日', '最后据点', '基地', '末日基地'},
     'merit': {'军团功勋', '功勋', '资产', '军火库', '我的资产'},
@@ -532,6 +535,11 @@ TOPIC_HELP_ALIASES = {
 
 
 def _topic_help_reply(topic: str, expanded: bool) -> str:
+    if topic == 'palou':
+        from qq_agent_service.skills import pocket_palou
+
+        return pocket_palou.help_text()
+
     replies = {
         'wotb': (
             '🎯【WOTB / 战绩 / 军团】\n'
@@ -570,12 +578,12 @@ def _topic_help_reply(topic: str, expanded: bool) -> str:
             '├ 我的牛牛 / 牛牛 / 查看牛牛：长度、称号、战绩\n'
             '└ 牛牛战绩 / 牛牛记录 / 牛牛战报 / 牛牛历史\n\n'
             '🥊 对战\n'
-            '├ 牛牛决斗 @用户 / 牛牛对决 @用户 / 牛子决斗 @用户\n'
+            '├ 牛牛决斗 @用户 / 牛子决斗 @用户 / 决斗 @用户\n'
             '└ 牛牛通缉 @用户 / 牛牛贴贴 @用户 / 牛牛合体 @用户\n\n'
             '🎒 道具\n'
             '├ 牛牛道具 / 牛子道具：查看道具和下次决斗装备\n'
-            '├ 使用道具 伟哥/护裆/偷牛卡/锁长卡/反转卡\n'
-            '└ 牛牛商店 / 牛子商店 / 购买 <道具>\n\n'
+            '├ 使用道具 伟哥/护裆/偷牛卡/锁长卡/反转卡 / 使用护裆\n'
+            '└ 牛牛商店 / 牛子商店 / 购买 <道具> / 购买护裆\n\n'
             '🏆 排行与帮助\n'
             '├ 牛牛榜 / 牛牛排行 / 牛牛月榜 / 牛牛赛季 / 牛牛冠军 / 牛牛周榜\n'
             '└ 重开牛牛 / 重置牛牛 / 牛牛重开 / 牛牛帮助 / 牛牛决斗帮助 / 牛牛菜单'

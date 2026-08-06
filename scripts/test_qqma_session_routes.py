@@ -34,6 +34,27 @@ def test_observed_group_route_uses_short_lived_isolated_lane():
     assert session_key_for_route(normal) != session_key_for_route(observed)
 
 
+def test_group_route_pending_run_is_detected_until_completed():
+    with tempfile.TemporaryDirectory() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        try:
+            qqma_session_routes.ROUTES_PATH = Path(td) / 'routes.json'
+            route = qqma_session_routes.activate_route_polling(
+                scene='group',
+                group_id='111840729',
+                user_id='1351832451',
+                session_id=session_key_for_route('group:111840729'),
+                run_id='run-direct-1',
+                timeout_ms=60_000,
+            )
+            assert route['route_key'] == 'group:111840729'
+            assert qqma_session_routes.route_has_pending_run(scene='group', group_id='111840729') is True
+            qqma_session_routes.complete_route_runs('group:111840729', ['run-direct-1'])
+            assert qqma_session_routes.route_has_pending_run(scene='group', group_id='111840729') is False
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_path
+
+
 def test_active_routes_does_not_delete_expired_observed_session_files():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

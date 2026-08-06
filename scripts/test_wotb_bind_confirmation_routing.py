@@ -45,6 +45,24 @@ def main() -> None:
     assert wotb_stats._looks_like_bind_selection('选择第1个', allow_generic=True)  # noqa: SLF001
 
     assert wotb_stats.try_handle('76', {'scene': 'group', 'group_id': '111840729', 'user_id': '534612161'}) is None
+    assert wotb_stats.is_unbind_command('解绑账号 @3667897338')
+    assert wotb_stats.is_unbind_command('解除 @3667897338 绑定')
+    assert not wotb_stats.is_unbind_command('解除 @1558650100 禁言')
+
+    original_is_leader = wotb_stats.wotb_binding._is_leader_or_above  # noqa: SLF001
+    original_unbind_target = wotb_stats.wotb_binding._unbind_target  # noqa: SLF001
+    unbind_calls: list[tuple[str, str]] = []
+    try:
+        wotb_stats.wotb_binding._is_leader_or_above = lambda uid: uid == '534612161'  # noqa: SLF001
+        wotb_stats.wotb_binding._unbind_target = lambda ctx, target: (unbind_calls.append((str(ctx.get('user_id')), target)) or (True, True))  # noqa: SLF001
+        assert wotb_stats.try_handle('解除 @3667897338 绑定', {'scene': 'group', 'group_id': '111840729', 'user_id': '534612161'}) == {
+            'handled': True,
+            'reply': '已解除 @3667897338 的 WOTB 账号绑定喵。',
+        }
+        assert unbind_calls == [('534612161', '3667897338')]
+    finally:
+        wotb_stats.wotb_binding._is_leader_or_above = original_is_leader  # noqa: SLF001
+        wotb_stats.wotb_binding._unbind_target = original_unbind_target  # noqa: SLF001
 
     original_has_pass = wotb_stats._has_wotb_stats_daily_pass  # noqa: SLF001
     original_fund_receive = wotb_stats.fund_receive_user

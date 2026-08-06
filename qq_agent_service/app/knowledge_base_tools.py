@@ -5,7 +5,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-KB_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/knowledge_base').resolve()
+from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
+
+KB_ROOT = get_qqmanager_memory_knowledge_root().resolve()
 MANIFEST_PATH = KB_ROOT / 'manifest.json'
 ALIASES_PATH = KB_ROOT / 'aliases.json'
 ALLOWED_SUFFIXES = {'.md', '.txt', '.json'}

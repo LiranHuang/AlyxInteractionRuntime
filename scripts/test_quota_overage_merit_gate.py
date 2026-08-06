@@ -50,19 +50,23 @@ def _run_with(patches, fn):
         return _run_with(patches[1:], fn)
 
 
-def test_paid_member_first_daily_chat_auto_charges_then_appends_notice():
+def test_paid_member_first_daily_chat_auto_charges_without_frontend_notice():
     calls: list[dict] = []
     access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'charged_amount': 1}
     patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-paid', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == 'QQMA回答\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。）'
+    assert reply == 'QQMA回答'
     assert len(calls) == 1
     assert calls[0]['payload']['qqma_access_context']['wallet_available_after'] == 9
     assert calls[0]['payload']['reply_delivery']['direct_bot_mention'] is True
-    assert calls[0]['payload']['reply_delivery']['mention_user_ids'] == ['u1']
     assert calls[0]['payload']['billing_note'] == '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'
     assert any(e.get('event_type') == 'qqma_daily_access_charged' for e in events)
     assert not any(e.get('event_type') == 'quota_overage_confirmation_requested' for e in events)
+
+
+def test_frontend_billing_note_hides_daily_access_but_keeps_extra_usage():
+    note = '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。；图片生成额外扣除 1 功勋。当前可用功勋 8。'
+    assert quota_overage.frontend_billing_note_text(note) == '图片生成额外扣除 1 功勋。当前可用功勋 8。'
 
 
 def test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge():
@@ -219,6 +223,21 @@ def test_private_qqma_access_handler_appends_billing_only_after_free_window():
     assert any(e.get('event_type') == 'private_qqma_daily_access_charged' for e in audit_events)
 
 
+def test_private_qqma_master_access_uses_lightweight_context():
+    audit_events: list[dict] = []
+    with Patch(router, 'is_system_master', lambda *a, **k: True), \
+         Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: (_ for _ in ()).throw(AssertionError('system master bypass must not scan access context before QQMA submit'))):
+        allowed, reply, quota_info = router._handle_private_qqma_access('534612161', '私聊问题', 'm-master', audit_events)
+    assert allowed is True
+    assert reply is None
+    access_context = (quota_info or {}).get('access_context') or {}
+    assert access_context.get('master_quota_bypassed') is True
+    assert access_context.get('master_bypassed') is True
+    assert access_context.get('required_merit') == 0
+    assert any(e.get('event_type') == 'private_qqma_master_quota_bypassed' for e in audit_events)
+    assert any((e.get('payload') or {}).get('access_context_source') == 'master_quota_lightweight' for e in audit_events)
+
+
 def test_global_qqma_access_blocklist_blocks_group_private_and_observed_routes():
     with TemporaryDirectory() as tmp:
         blocklist_path = Path(tmp) / 'qqma_access_blocklist.json'
@@ -258,7 +277,8 @@ def test_global_qqma_access_blocklist_blocks_group_private_and_observed_routes()
 
 
 if __name__ == '__main__':
-    test_paid_member_first_daily_chat_auto_charges_then_appends_notice()
+    test_paid_member_first_daily_chat_auto_charges_without_frontend_notice()
+    test_frontend_billing_note_hides_daily_access_but_keeps_extra_usage()
     test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge()
     test_paid_member_blocks_when_daily_access_charge_fails()
     test_insufficient_text_adds_return_hint_only_for_private_chat()
@@ -267,5 +287,6 @@ if __name__ == '__main__':
     test_charge_daily_qqma_access_charges_first_then_every_five_conversations()
     test_charge_daily_qqma_access_private_first_ten_free_then_every_five()
     test_private_qqma_access_handler_appends_billing_only_after_free_window()
+    test_private_qqma_master_access_uses_lightweight_context()
     test_global_qqma_access_blocklist_blocks_group_private_and_observed_routes()
     print('OK: QQMA daily access merit gate verified')

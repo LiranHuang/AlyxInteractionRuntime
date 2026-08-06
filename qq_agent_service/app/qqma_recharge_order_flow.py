@@ -86,9 +86,9 @@ STEP_SCREEN_CANDIDATE_POLICY = {
 SCREEN_MACROS: dict[str, list[str]] = {
     "login_page": ["coordinate_click"],
     "loading_page": ["waiting"],
-    "news_popup": ["close_page", "coordinate_click"],
-    "task_popup": ["close_page", "coordinate_click"],
-    "product_popup": ["close_page", "coordinate_click"],
+    "news_popup": ["coordinate_click"],
+    "task_popup": ["coordinate_click"],
+    "product_popup": ["coordinate_click"],
     "lobby_page": ["coordinate_click"],
     "profile_page": ["coordinate_click"],
     "shop_page": ["select_product"],

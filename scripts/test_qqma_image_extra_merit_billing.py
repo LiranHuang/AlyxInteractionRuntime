@@ -12,6 +12,7 @@ SERVICE_ROOT = ROOT / 'qq_agent_service'
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
+from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import quota_overage, router
 
 
@@ -162,10 +163,60 @@ def test_image_generation_detection_uses_manager_tool_names():
     assert router._qqma_result_used_image_generation({'profile': {'manager_tools': {'tool_names': ['memory_search']}}}, '好的喵') is False
 
 
+def test_router_no_longer_owns_image_generation_keyword_gate():
+    assert not hasattr(router, '_looks_like_image_generation_request')
+    assert not hasattr(router, '_looks_like_qqma_image_generation_request')
+    assert not hasattr(router, '_image_generation_affinity_allowed')
+
+
+def test_backend_no_longer_owns_image_generation_affinity_gate():
+    assert not hasattr(backend, '_looks_like_qqma_image_generation_request')
+    assert not hasattr(backend, '_qqma_injected_affinity_image_generation_gate')
+    assert not hasattr(backend, 'QQMA_IMAGE_GENERATION_ALLOWED_RELATION_STAGES')
+
+
+def test_persistent_backend_submits_image_generation_to_qqma_llm(monkeypatch):
+    captured = {}
+
+    def fake_run_worker(req, *args):
+        captured['message'] = req['message']
+        return {
+            'reply_suppressed': True,
+            'run_id': 'run-image-generation',
+            'backend_used': 'fake_worker',
+        }
+
+    monkeypatch.setattr(backend, '_run_server_worker', fake_run_worker)
+    monkeypatch.setattr(backend, '_run_subprocess_worker', fake_run_worker)
+    payload = {
+        'message_id': 'm-generate',
+        'current_speaker': {'user_id': '10001', 'group_id': '1138387946'},
+        'user': {'user_id': '10001'},
+        'group': {'group_id': '1138387946'},
+        'current_user_message': '帮我画一张Alyx',
+        'user_profile_context': {
+            'affinity': {
+                'status': {'visible_status': '(好感度: 50 | 普通)'},
+            },
+        },
+        'persistent_submit_only': True,
+    }
+
+    result = backend.generate_reply_via_persistent_session(payload, 5)
+
+    assert result['backend_used'] == 'fake_worker'
+    assert result['reason'] == 'submitted_to_qqma_session'
+    assert '【用户好感度】' in captured['message']
+    assert '【当前用户消息】\n帮我画一张Alyx' in captured['message']
+    assert 'qqma_injected_affinity_image_generation_gate' not in str(result)
+
+
 if __name__ == '__main__':
     test_extra_usage_dedupes_and_does_not_pollute_daily_access_index()
     test_router_master_bypass_reuses_existing_system_master_gate()
     test_router_non_master_extra_charge_appends_billing_note()
     test_router_image_recognition_extra_charge_failure_uses_specific_reply()
     test_image_generation_detection_uses_manager_tool_names()
+    test_router_no_longer_owns_image_generation_keyword_gate()
+    test_backend_no_longer_owns_image_generation_affinity_gate()
     print('OK: QQMA image extra merit billing verified')

@@ -768,6 +768,7 @@ def test_master_confirm_generates_qqma_dispatch_json_for_usd_product():
             assert dispatch['source_order_id'] == oid
             assert dispatch['product_category'] == 'discount'
             assert dispatch['ingame_shop_category_hint'] == 'discount'
+            assert dispatch['shop_category_candidates'] == ['discount']
             assert dispatch['store_entry_hint'] == 'top_right_shop_cart'
             assert dispatch['payment_confirmation']['required_master_reply'] == f'确认收款 {oid}'
             assert dispatch['order_authorization']['authorized'] is True
@@ -867,6 +868,79 @@ def test_limited_bundle_catalog_category_is_not_ingame_rail_hint():
         assert limited_dispatch['ingame_shop_category_hint'] == ''
         assert strangers_dispatch['product_category'] == 'limited_bundle'
         assert strangers_dispatch['ingame_shop_category_hint'] == 'container'
+
+
+def test_qqma_recharge_dispatch_includes_shop_category_candidates_from_catalog():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
+            'version': 1,
+            'products': [{
+                'sku': 'discount_container_bundle',
+                'name': '跨栏集装箱礼包',
+                'category': 'discount',
+                'shop_category_candidates': ['discount', 'container'],
+                'base_price_cny': 68,
+                'usd_price': 9.99,
+                'status': 'available',
+                'order_enabled': True,
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, grant_patch, send_patch:
+            order = arsenal_orders.create_order('10001', 'LeonYellow', 'discount_container_bundle', 0)
+            arsenal_orders.set_account_field(order['order_id'], '10001', 'server', 'asia')
+            arsenal_orders.set_login_credentials(order['order_id'], '10001', 'leon@example.com', 'secret-password')
+            arsenal_orders.confirm_payment(order['order_id'], '534612161')
+            dispatch = arsenal_orders.create_qqma_recharge_dispatch(order['order_id'], '534612161')
+
+    assert dispatch['product_category'] == 'discount'
+    assert dispatch['ingame_shop_category_hint'] == 'discount'
+    assert dispatch['shop_category_candidates'] == ['discount', 'container']
+
+
+def test_qqma_recharge_dispatch_does_not_reuse_legacy_dispatch_without_category_candidates():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
+            'version': 1,
+            'products': [{
+                'sku': 'lorraine_legacy_dispatch',
+                'name': 'VIII Lorraine 40 t',
+                'category': 'discount',
+                'base_price_cny': 47,
+                'usd_price': 8.99,
+                'status': 'available',
+                'order_enabled': True,
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
+        with wallet_patch, deduct_patch, grant_patch, send_patch:
+            order = arsenal_orders.create_order('10001', 'LeonYellow', 'lorraine_legacy_dispatch', 0)
+            arsenal_orders.set_account_field(order['order_id'], '10001', 'server', 'asia')
+            arsenal_orders.set_login_credentials(order['order_id'], '10001', 'leon@example.com', 'secret-password')
+            arsenal_orders.confirm_payment(order['order_id'], '534612161')
+            legacy = {
+                'event_type': 'qqma_recharge_dispatch_ready',
+                'order_id': order['order_id'],
+                'operator_user_id': '534612161',
+                'dispatch_json': {
+                    'task_id': f"qqma-recharge-{order['order_id']}",
+                    'source_order_id': order['order_id'],
+                    'recharge_flow_mode': 'autonomous_full_recharge_flow',
+                    'final_purchase_execution': {'authorized': True, 'mode': 'live'},
+                    'ingame_shop_category_hint': 'discount',
+                },
+                'created_at': arsenal_orders.beijing_iso(),
+            }
+            arsenal_orders.QQMA_DISPATCHES_PATH.write_text(json.dumps(legacy, ensure_ascii=False) + '\n', encoding='utf-8')
+            dispatch = arsenal_orders.create_qqma_recharge_dispatch(order['order_id'], '534612161')
+            rows = arsenal_orders.QQMA_DISPATCHES_PATH.read_text(encoding='utf-8').splitlines()
+
+    assert dispatch['shop_category_candidates'] == ['discount']
+    assert len(rows) == 2
 
 
 def test_push_tagged_product_uses_garage_promo_entry():
@@ -3306,11 +3380,11 @@ def test_shop_front_menu_is_curated_and_series_expandable():
 
 def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.FIXED_USD_RATE_FORMULA_CEILING == 19.99
-    assert arsenal_catalog.FIXED_USD_RATE_K == -41.0
-    assert arsenal_catalog.FIXED_USD_RATE_D == 225.0
+    assert arsenal_catalog.FIXED_USD_RATE_K == -30.0
+    assert arsenal_catalog.FIXED_USD_RATE_D == 170.0
     assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.0
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
-    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'fixed_usd_rate_formula_v3'
+    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'fixed_usd_rate_formula_v4'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
@@ -3324,20 +3398,20 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.usd_price_from_standard_cny(238) == 35.99
     assert arsenal_catalog.usd_price_from_standard_cny(518) == 79.99
     assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
-    assert round(arsenal_catalog.fixed_usd_rate_from_usd(4.99), 4) == 5.3661
-    assert round(arsenal_catalog.fixed_usd_rate_from_usd(19.99), 4) == 5.0002
+    assert round(arsenal_catalog.fixed_usd_rate_from_usd(4.99), 4) == 5.5003
+    assert round(arsenal_catalog.fixed_usd_rate_from_usd(19.99), 4) == 5.0003
     assert arsenal_catalog.fixed_usd_rate_from_usd(24.99) == 5.0
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(0.99) == 5
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(0.99) == 6
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(1.99) == 11
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(2.99) == 16
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(2.99) == 17
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(3.99) == 22
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(4.99) == 27
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(6.99) == 37
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 47
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(9.99) == 52
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(10.99) == 57
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(6.99) == 38
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 48
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(9.99) == 53
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(10.99) == 58
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(14.99) == 77
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(16.99) == 86
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(16.99) == 87
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 100
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == 125
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(29.99) == 150
@@ -3347,7 +3421,7 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(99.99) == 500
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(None) is None
     assert arsenal_catalog.usd_price_from_eur(6.99) == 5.99
-    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 32
+    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 33
     assert arsenal_catalog.usd_price_from_eur(8.99) == 7.49
     assert arsenal_catalog.usd_price_from_eur(23.99) == 19.99
     assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 100
@@ -4908,7 +4982,7 @@ def test_private_qqma_master_bypasses_daily_access_charge():
             assert reply.startswith('主人免扣喵')
             assert charges == []
             assert payloads and not payloads[0].get('billing_note')
-            assert any(e.get('event_type') == 'private_qqma_master_bypassed' for e in events)
+            assert any(e.get('event_type') == 'private_qqma_master_quota_bypassed' for e in events)
             assert not any(e.get('event_type') in {'private_qqma_daily_access_charged', 'private_qqma_daily_access_reused'} for e in events)
 
 
@@ -5310,12 +5384,27 @@ def test_live_shop_front_slots_are_the_product_update_sequence_contract():
     assert 'X M60' not in menu
 
     caernarvon = arsenal_catalog.get_product('wotb_ingame_tank_caernarvon_action_x_usd_20260707')
-    assert caernarvon
-    assert caernarvon['category'] == 'tank'
-    assert caernarvon['usd_price'] == 8.99
-    assert caernarvon['base_price_cny'] == arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 47
-    assert 'VIII Caernarvon Action X' in menu
-    assert '【VIII Caernarvon Action X】¥47' in menu
+    assert caernarvon is None
+    assert 'VIII Caernarvon Action X' not in menu
+    assert 'IX ATAC' not in menu
+    assert '黄金派对集装箱系列' not in menu
+    assert '重坦集装箱系列' not in menu
+    assert '重型坦克集装箱系列' not in menu
+    assert '金币盒推送' not in menu
+    assert '金币盒系列' not in menu
+    assert '金币/金券' in menu
+
+    lorraine = arsenal_catalog.get_product('wotb_ingame_discount_viii_lorraine_40t_bundle_usd_20260803')
+    assert lorraine
+    assert lorraine['category'] == 'discount'
+    assert lorraine['usd_price'] == 8.99
+    assert lorraine['base_price_cny'] == arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 48
+    assert '【VIII Lorraine 40 t】¥48' in menu
+    assert '超大集装箱 x3；超赞集装箱 x3' in menu
+
+    kame_rows = arsenal_catalog.shop_front_series_products('kame_container_20260803')
+    assert [row['base_price_cny'] for row in kame_rows] == [22, 58, 77, 125, 175, 325]
+    assert 'Kame高级集装箱系列' in menu
 
 
 if __name__ == '__main__':

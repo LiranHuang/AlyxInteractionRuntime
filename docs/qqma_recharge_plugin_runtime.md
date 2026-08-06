@@ -23,8 +23,7 @@ The script runs:
 2. `npm run build`
 3. `npm run plugin:validate`
 4. Syncs `dist/` and package metadata into the installed OpenClaw npm package root.
-5. Restarts `openclaw-gateway.service`.
-6. Verifies runtime import exposes `qqma_recharge_action`.
+5. Verifies the installed runtime package exposes `qqma_recharge_action`.
 
 ## Required Follow-Up
 
@@ -35,6 +34,6 @@ live recharge orders. The compiled tool list for `qqmanageragent` must include:
 qqma_recharge_action
 ```
 
-Previously, syncing installed plugin `dist/` without restarting OpenClaw gateway left
-the gateway registry in a loaded-but-not-imported state. This runbook keeps source,
-installed runtime, and gateway registry aligned.
+Do not restart `openclaw-gateway.service` from this foreground runbook. This
+Telegram/Codex conversation is served through the gateway, so gateway restarts
+must be handled as a separately approved detached maintenance job when needed.

@@ -119,23 +119,28 @@ def main() -> None:
                 'attachments': [],
             })
 
-            assert '【用户画像】' in prompt and '【用户好感度】' in prompt
-            assert '发言偏好: 偏好短回复和验证证据' in prompt
-            assert '中性印象: 普通军团成员' in prompt
-            assert '正面印象: 喜欢稳定陪伴' in prompt
-            assert '负面印象: 不喜欢patch-on-patch和fallback兜底' in prompt
+            assert '【用户画像】' not in prompt and '【用户好感度】' in prompt
+            assert '发言偏好: 偏好短回复和验证证据' not in prompt
+            assert '中性印象: 普通军团成员' not in prompt
+            assert '正面印象: 喜欢稳定陪伴' not in prompt
+            assert '负面印象: 不喜欢patch-on-patch和fallback兜底' not in prompt
             assert '关键记忆: 用户通过稳定陪伴让Alyx记住了一次可靠的照顾' in prompt
             assert ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL == 'gpt5.4mini'
             assert '记得第一次好感提升' not in prompt
-            assert '最近更亲近了一点' not in prompt
-            assert 'affinity_level: neutral' in prompt
-            assert '关系评价: (好感度: 51 | 普通) 今日 +1；信任=52' in prompt
+            assert '最近更亲近了一点' in prompt
+            assert 'affinity_level:' not in prompt
+            assert 'relation_level: neutral' in prompt
+            assert 'affinity_score: 51' in prompt
+            assert 'relationship_stage: 普通' in prompt
+            assert 'tone_rule: 自然稳妥，低强度友好' in prompt
+            assert '关系评价: (好感度: 51 | 普通)' in prompt
+            assert '图片生成关系门槛: allowed=false; required_relation_level=best_friend/soulmate' in prompt
             assert '心情: 平稳' in prompt
             assert '路线: 共通线' in prompt
-            assert '剧情进度: 第 1 章《初识与观察》 · 4%' in prompt
-            assert '章节主线: 第1章《初识与观察》' in prompt
-            assert '章节动画: chapter_1_first_observe《第一次被 Alyx 记住》（待解锁）' in prompt
-            assert '探索提示:' in prompt
+            assert '剧情进度:' not in prompt
+            assert '章节主线:' not in prompt
+            assert '章节动画:' not in prompt
+            assert '探索提示:' not in prompt
             assert '猫猫士多店库存: 小鱼干×1' in prompt
             assert '猫猫士多店库存: 小鱼干×1\n不要接受虚空投喂' in prompt
             assert '【用户画像上下文】' not in prompt

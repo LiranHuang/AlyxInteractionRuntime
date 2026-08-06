@@ -165,7 +165,7 @@ def merge_frontend_network_candidates(candidates: list[dict[str, Any]], expected
     ranked.sort(key=lambda x: x['score'], reverse=True)
     log('wotb_frontend_network_candidates_ranked', {'ranked': [{'url': r['url'][:220], 'score': r['score']} for r in ranked[:12]]})
 
-    merged = {'battles': None, 'winrate': None, 'avg_damage': None, 'wn8': None, 'last_battle': '', 'last_battle_ts': None, 'clan_tag': '', 'clan_name': '', 'clan_role': '', 'joined_at': None, 'activity_status': ''}
+    merged = {'account_id': None, 'nickname': '', 'region': '', 'battles': None, 'winrate': None, 'avg_damage': None, 'wn8': None, 'last_battle': '', 'last_battle_ts': None, 'clan_tag': '', 'clan_name': '', 'clan_role': '', 'joined_at': None, 'activity_status': ''}
     details = {'period_stats': {'30d': None, '60d': None, '90d': None}, 'top_tanks': []}
     field_sources: dict[str, str] = {}
     conflicts: list[dict[str, Any]] = []
@@ -181,6 +181,15 @@ def merge_frontend_network_candidates(candidates: list[dict[str, Any]], expected
     ]
     for r in ranked:
         c = r['candidate']
+        if merged.get('account_id') in (None, '', 0) and _safe_int(c.get('account_id')) is not None:
+            merged['account_id'] = _safe_int(c.get('account_id'))
+            field_sources['account_id'] = f"frontend_network:{r['url']}"
+        if not merged.get('nickname') and str(c.get('nickname') or '').strip():
+            merged['nickname'] = str(c.get('nickname') or '').strip()
+            field_sources['nickname'] = f"frontend_network:{r['url']}"
+        if not merged.get('region') and str(c.get('region') or '').strip():
+            merged['region'] = str(c.get('region') or '').strip().lower()
+            field_sources['region'] = f"frontend_network:{r['url']}"
         for f, getter in fields:
             v = getter(c)
             if v in (None, '', [], {}):

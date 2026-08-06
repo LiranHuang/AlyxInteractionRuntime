@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.skills import ironblood_farm, niuniu_duel
+from qq_agent_service.skills import ironblood_farm, niuniu_duel, pocket_palou
 
 PREFIXES = ('使用道具', '用道具')
 
@@ -35,6 +35,15 @@ def _split_item_and_count(body: str) -> tuple[str, int]:
     return re.sub(r'\s+', '', str(match.group('name') or '').strip()), max(1, min(count, 50))
 
 
+def _known_usable_item(item: str) -> bool:
+    name = re.sub(r'\s+', '', str(item or '').strip())
+    return bool(
+        name in niuniu_duel.SHOP_ITEM_ALIASES
+        or name in pocket_palou.usable_item_names()
+        or name in ironblood_farm.usable_item_names()
+    )
+
+
 def _item_request(text: str) -> tuple[str, int] | None:
     raw = str(text or '').strip()
     for prefix in PREFIXES:
@@ -48,6 +57,11 @@ def _item_request(text: str) -> tuple[str, int] | None:
     match = re.match(r'^使用[\s:：]+(.+)$', raw)
     if match:
         return _split_item_and_count(str(match.group(1) or ''))
+    match = re.match(r'^使用(?P<body>.+)$', raw)
+    if match:
+        item, count = _split_item_and_count(str(match.group('body') or ''))
+        if _known_usable_item(item):
+            return item, count
     return None
 
 
@@ -95,6 +109,13 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         if count > 1:
             return {'handled': True, 'reply': '牛牛道具暂不支持批量使用喵。', 'mentions': [user_id], 'action': 'use_item_niuniu'}
         return {'handled': True, 'reply': niuniu_duel._use_item_reply(group_id or niuniu_duel.GLOBAL_GROUP_ID, user_id, name, item), 'mentions': [user_id], 'action': 'use_item_niuniu'}
+
+    if item in pocket_palou.usable_item_names():
+        if scene == 'group' and not is_feature_enabled(group_id, pocket_palou.FEATURE_NAME):
+            return {'handled': True, 'reply': '本群暂未开启口袋帕佬喵。', 'mentions': [user_id], 'action': 'use_item_palou_disabled'}
+        if count > 1:
+            return {'handled': True, 'reply': '帕佬道具暂不支持批量使用喵。', 'mentions': [user_id], 'action': 'use_item_palou'}
+        return {'handled': True, 'reply': pocket_palou.use_global_item(user_id, item, name), 'mentions': [user_id], 'action': 'use_item_palou'}
 
     if item in ironblood_farm.usable_item_names() and scene == 'group' and not is_feature_enabled(group_id, 'ironblood_farm'):
         return {'handled': True, 'reply': '铁血农场暂未在本群开启喵。', 'mentions': [user_id], 'action': 'use_item_farm_disabled'}

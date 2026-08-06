@@ -1,8 +1,38 @@
 {
+  "120技能机": {
+    "file": "palou_tm_120.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
+  "200技能机": {
+    "file": "palou_tm_200.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
+  "40技能机": {
+    "file": "palou_tm_40.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
+  "60技能机": {
+    "file": "palou_tm_60.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
+  "90技能机": {
+    "file": "palou_tm_90.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
   "丰收餐包": {
     "file": "processed_harvest_bread_pack.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_processed_03"
+  },
+  "伟哥": {
+    "file": "niuniu_viagra.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "misc_01"
   },
   "偷牛卡": {
     "file": "niuniu_steal_card.png",
@@ -34,6 +64,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "dex_processed_02"
   },
+  "初级经验秘药": {
+    "file": "palou_level_elixir.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
   "南瓜": {
     "file": "crop_pumpkin.png",
     "model": "openai/gpt-image-2",
@@ -59,6 +94,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "processed_secondary_2026-05-30"
   },
+  "大师帕佬球": {
+    "file": "palou_ball_master.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
   "寒渊鱼王": {
     "file": "fish_king_winter.png",
     "model": "openai/gpt-image-2",
@@ -74,6 +114,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "dex_crops_04"
   },
+  "帕佬球": {
+    "file": "palou_ball_normal.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
   "战地炖菜": {
     "file": "processed_battle_stew.png",
     "model": "openai/gpt-image-2",
@@ -81,11 +126,6 @@
   },
   "护裆": {
     "file": "niuniu_guard.png",
-    "model": "openai/gpt-image-2",
-    "source_batch": "misc_01"
-  },
-  "伟哥": {
-    "file": "niuniu_viagra.png",
     "model": "openai/gpt-image-2",
     "source_batch": "misc_01"
   },
@@ -159,6 +199,31 @@
     "model": "openai/gpt-image-2",
     "source_batch": "rare_01"
   },
+  "牛马120技能机": {
+    "file": "palou_tm_niuma_120.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "牛马200技能机": {
+    "file": "palou_tm_niuma_200.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "牛马40技能机": {
+    "file": "palou_tm_niuma_40.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "牛马60技能机": {
+    "file": "palou_tm_niuma_60.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "牛马90技能机": {
+    "file": "palou_tm_niuma_90.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
   "玉米": {
     "file": "crop_corn.png",
     "model": "openai/gpt-image-2",
@@ -198,6 +263,31 @@
     "file": "processed_assault_ration.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_processed_03"
+  },
+  "耄耋120技能机": {
+    "file": "palou_tm_maodie_120.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "耄耋200技能机": {
+    "file": "palou_tm_maodie_200.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "耄耋40技能机": {
+    "file": "palou_tm_maodie_40.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "耄耋60技能机": {
+    "file": "palou_tm_maodie_60.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "耄耋90技能机": {
+    "file": "palou_tm_maodie_90.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
   },
   "胡萝卜": {
     "file": "crop_carrot.png",
@@ -264,10 +354,20 @@
     "model": "openai/gpt-image-2",
     "source_batch": "processed_secondary_2026-05-30"
   },
+  "赎身契": {
+    "file": "palou_release_contract.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
   "赤晶甜菜": {
     "file": "rare_crystal_beet.png",
     "model": "openai/gpt-image-2",
     "source_batch": "dex_rare_02"
+  },
+  "超级帕佬球": {
+    "file": "palou_ball_super.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
   },
   "辣椒炖鱼": {
     "file": "processed_spicy_fish_stew.png",
@@ -334,6 +434,11 @@
     "model": "openai/gpt-image-2",
     "source_batch": "dex_processed_02"
   },
+  "防御立场": {
+    "file": "palou_defense_stance.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
   "青鱼": {
     "file": "fish_black_carp.png",
     "model": "openai/gpt-image-2",
@@ -343,6 +448,36 @@
     "file": "processed_bluefish_bento.png",
     "model": "openai/gpt-image-2",
     "source_batch": "processed_secondary_2026-05-30"
+  },
+  "高级帕佬球": {
+    "file": "palou_ball_advanced.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_item_icon_sheet"
+  },
+  "魔丸120技能机": {
+    "file": "palou_tm_mowan_120.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "魔丸200技能机": {
+    "file": "palou_tm_mowan_200.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "魔丸40技能机": {
+    "file": "palou_tm_mowan_40.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "魔丸60技能机": {
+    "file": "palou_tm_mowan_60.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
+  },
+  "魔丸90技能机": {
+    "file": "palou_tm_mowan_90.png",
+    "model": "openai/gpt-image-2",
+    "source_batch": "pocket_palou_type_tm_icon_sheet"
   },
   "鲈鱼": {
     "file": "fish_bass.png",

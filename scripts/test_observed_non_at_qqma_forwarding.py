@@ -12,16 +12,21 @@ from qq_agent_service.app.qqma_session_routes import route_key_for, session_key_
 
 
 class Patch:
+    _MISSING = object()
+
     def __init__(self, obj, name, value):
         self.obj = obj
         self.name = name
         self.value = value
-        self.old = getattr(obj, name)
+        self.old = getattr(obj, name, self._MISSING)
 
     def __enter__(self):
         setattr(self.obj, self.name, self.value)
 
     def __exit__(self, *_):
+        if self.old is self._MISSING:
+            delattr(self.obj, self.name)
+            return
         setattr(self.obj, self.name, self.old)
 
 
@@ -43,6 +48,7 @@ def _base_patches(calls: list[dict]):
         Patch(router, 'record_user_recent_context', lambda *a, **k: None),
         Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (audit_events.append({'event_type': 'group_quota_checked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'allowed': True}}) or (True, None, {'allowed': True}))),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': '', 'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:main'}),
+        Patch(router, 'record_qqma_inbound_activity', lambda *a, **k: None),
     ]
 
 
@@ -87,6 +93,31 @@ def test_group_non_at_text_is_tick_owned_and_not_submitted_to_qqma():
     skipped = next(e for e in events if e.get('event_type') == 'observed_non_at_skipped_tick_owned')
     assert skipped['payload']['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
     assert not any(e.get('event_type') == 'group_quota_checked' for e in events)
+
+
+def test_group_non_at_text_records_qqma_inbound_before_tick_owned_return():
+    calls: list[dict] = []
+    inbound_calls: list[dict] = []
+    patches = _base_patches(calls)
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        stack.enter_context(Patch(router, 'record_qqma_inbound_activity', lambda **kwargs: inbound_calls.append(kwargs)))
+        reply, events = router.handle_message(
+            'group', '534612161', '111840729', '这是一条普通群聊入站消息',
+            message_id='731873140', display_name='Leon', raw_text='这是一条普通群聊入站消息', raw_message_id='731873140',
+        )
+
+    assert reply == '__NO_REPLY__'
+    assert calls == []
+    assert inbound_calls == [{
+        'route_scene': 'group',
+        'group_id': '111840729',
+        'user_id': '534612161',
+        'message_id': '731873140',
+        'text': '这是一条普通群聊入站消息',
+    }]
+    assert any(e.get('event_type') == 'observed_non_at_skipped_tick_owned' for e in events)
 
 
 def test_system_master_arsenal_maintenance_observed_non_at_stays_tick_owned():
@@ -173,7 +204,8 @@ def test_current_message_preserves_non_bot_mentions_for_qqma():
     )
 
     assert '@目标用户' in text, text
-    assert '@Alyx' not in text, text
+    assert '@Alyx' in text, text
+    assert '@2267236706' not in text, text
     assert '帮我问问' in text and '今天来不来' in text, text
 
 
@@ -1235,7 +1267,7 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(main)
-    started: list[dict] = []
+    processed: list[tuple] = []
     events: list[tuple[str, dict]] = []
 
     class FakeThread:
@@ -1244,11 +1276,15 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
             self.args = args
             self.daemon = daemon
         def start(self):
-            started.append({'target': self.target, 'args': self.args, 'daemon': self.daemon})
+            raise AssertionError('direct bot mention must not be dispatched through a daemon thread')
+
+    def fake_process(*args, **kwargs):
+        processed.append(args)
 
     patches = [
         Patch(main, 'threading', type('ThreadModule', (), {'Thread': FakeThread})),
         Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
+        Patch(main, '_process_napcat_message_guarded', fake_process),
         Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: False),
@@ -1271,15 +1307,41 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
         })
 
     assert response.status_code == 200, response.text
-    assert response.json().get('queued') is True
+    assert response.json().get('processed') is True
     assert response.json().get('reason') != 'empty_mentioned_message'
-    assert len(started) == 1
-    assert started[0]['target'] is main._process_napcat_message_async
-    assert started[0]['args'][4] == ''
+    assert len(processed) == 1
+    assert processed[0][4] == '@Alyx'
     normalized = next(payload for name, payload in events if name == 'inbound_text_normalized')
     assert normalized['is_at_bot'] is True
-    assert normalized['clean_content'] == ''
+    assert normalized['clean_content'] == '@Alyx'
     assert not any(name == 'empty_mentioned_message_suppressed' for name, _ in events)
+
+
+def test_napcat_processing_guard_logs_exceptions():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_processing_guard_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    events: list[tuple[str, dict]] = []
+
+    def boom(*args, **kwargs):
+        raise RuntimeError('synthetic failure')
+
+    envelope = {
+        'message_id': 'guarded-message',
+        'conversation_ref': {'id': '111840729'},
+        'user_ref': {'id': '1351832451'},
+    }
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))))
+        stack.enter_context(Patch(main, '_process_napcat_message_async', boom))
+        main._process_napcat_message_guarded(envelope)
+
+    failure = next(payload for name, payload in events if name == 'napcat_message_processing_failed')
+    assert failure['message_id'] == 'guarded-message'
+    assert failure['group_id'] == '111840729'
+    assert failure['user_id'] == '1351832451'
+    assert failure['exception_type'] == 'RuntimeError'
 
 
 

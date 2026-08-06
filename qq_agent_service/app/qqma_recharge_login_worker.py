@@ -435,6 +435,23 @@ def _local_artifact_path(value: str) -> Path | None:
     return path if path.is_absolute() else QQAGENT_ROOT / path
 
 
+def _normalize_local_artifact_paths(payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(payload) if isinstance(payload, dict) else {}
+    for key in ('image_path', 'screenshot_path', 'metadata_path'):
+        value = normalized.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        local_path = _local_artifact_path(value)
+        if not local_path:
+            continue
+        local_value = str(local_path)
+        if local_value == value:
+            continue
+        normalized.setdefault(f'windows_{key}', value)
+        normalized[key] = local_value
+    return normalized
+
+
 def _top_left_close_x_point(image_path: str) -> list[int] | None:
     path = _local_artifact_path(image_path)
     if not path or not path.exists():
@@ -1412,7 +1429,7 @@ def _persist_capture_metadata_enrichment(
     *,
     target_product_name: object = "",
 ) -> dict[str, Any]:
-    payload = _normalize_page_type_owner(payload)
+    payload = _normalize_local_artifact_paths(_normalize_page_type_owner(payload))
     metadata_path_raw = str(payload.get('metadata_path') or '').strip()
     screenshot_path = str(payload.get('image_path') or '').strip()
     metadata: dict[str, Any]
@@ -1433,7 +1450,7 @@ def _persist_capture_metadata_enrichment(
             except Exception:
                 loaded = {}
             if isinstance(loaded, dict):
-                metadata = _normalize_page_type_owner(loaded)
+                metadata = _normalize_local_artifact_paths(_normalize_page_type_owner(loaded))
     if local_metadata is None and not screenshot_path:
         return {}
     metadata.setdefault('page_type', _page_type_value(payload))
@@ -1455,7 +1472,7 @@ def _persist_capture_metadata_enrichment(
             raise AttributeError('store page runner missing infer_page_type')
         enriched = infer(enriched_metadata)
         if isinstance(enriched, dict):
-            enriched = _normalize_page_type_owner(enriched)
+            enriched = _normalize_local_artifact_paths(_normalize_page_type_owner(enriched))
         if local_metadata:
             local_metadata.write_text(json.dumps(enriched, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         return enriched if isinstance(enriched, dict) else {}
@@ -1464,7 +1481,7 @@ def _persist_capture_metadata_enrichment(
 
 
 def _raw_capture_metadata(payload: dict[str, Any]) -> dict[str, Any]:
-    payload = _normalize_page_type_owner(payload)
+    payload = _normalize_local_artifact_paths(_normalize_page_type_owner(payload))
     metadata_path_raw = str(payload.get('metadata_path') or '').strip()
     screenshot_path = str(payload.get('image_path') or '').strip()
     metadata: dict[str, Any] = _normalize_page_type_owner({
@@ -1482,7 +1499,7 @@ def _raw_capture_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             except Exception:
                 loaded = {}
             if isinstance(loaded, dict):
-                metadata = _normalize_page_type_owner(loaded)
+                metadata = _normalize_local_artifact_paths(_normalize_page_type_owner(loaded))
     metadata.setdefault('page_type', _page_type_value(payload))
     metadata.setdefault('image_path', screenshot_path)
     metadata.setdefault('metadata_path', metadata_path_raw)
@@ -1728,6 +1745,9 @@ def _capture_payload(
     looks_like_login_page = _looks_like_wotb_login_page(screenshot_path)
     looks_like_logged_out_start = _looks_like_wotb_logged_out_start_page(screenshot_path)
     looks_like_human_verification = _looks_like_wotb_human_verification_page(screenshot_path)
+    if page_type in {'unknown', 'lobby_page', 'news_popup'} and (looks_like_login_page or looks_like_logged_out_start):
+        page_type_inference = 'visual_logout_terminal_page'
+        page_type = 'login_page'
     if (
         enrich_with_ocr
         and page_type in {'unknown', 'lobby_page'}
@@ -2393,8 +2413,7 @@ def _logout_completed(paths: dict[str, Path]) -> bool:
     except Exception:
         return False
     return (
-        str(payload.get('status') or '') == 'store_page_action_executed'
-        and str(payload.get('action') or '') == 'logout_account'
+        str(payload.get('action') or '') == 'logout_account'
         and bool(payload.get('verified_logout'))
     )
 
@@ -2840,7 +2859,7 @@ def _recommended_actions_after_result(result: dict[str, Any]) -> list[str]:
     if status == 'logout_required_before_terminal':
         return ['logout_account']
     if status == 'post_login_not_ready':
-        return ['waiting'] if page_type == 'loading_page' else ['close_page', 'coordinate_click', 'abort_with_report']
+        return ['waiting'] if page_type == 'loading_page' else ['coordinate_click', 'abort_with_report']
     if status == 'aborted_by_qqma':
         return []
     if status.endswith('_failed') or status in {'command_ignored'}:
@@ -2850,14 +2869,14 @@ def _recommended_actions_after_result(result: dict[str, Any]) -> list[str]:
     if action in RUNNER_OBSERVED_STORE_COMMANDS:
         if page_type == 'loading_page':
             return ['waiting']
-        return ['select_product', 'select_product_variant', 'close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+        return ['select_product', 'select_product_variant', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
     if action in SAFE_ACTION_REQUIRED_COMMANDS:
         if page_type == 'loading_page':
             return ['waiting']
-        return ['close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+        return ['coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
     if page_type == 'loading_page':
         return ['waiting']
-    return ['close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+    return ['coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
 
 
 def _is_terminal_command_result(result: dict[str, Any]) -> bool:
@@ -3235,18 +3254,13 @@ def _latest_observation(last_result: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _load_observation_metadata(observation: dict[str, Any]) -> dict[str, Any]:
-    observation = _normalize_page_type_owner(observation)
+    observation = _normalize_local_artifact_paths(_normalize_page_type_owner(observation))
     metadata_path = _local_artifact_path(str(observation.get('metadata_path') or ''))
     if metadata_path and metadata_path.exists():
         try:
             payload = json.loads(metadata_path.read_text(encoding='utf-8'))
             if isinstance(payload, dict):
-                payload = _normalize_page_type_owner(payload)
-                for key in ('image_path', 'metadata_path'):
-                    local_path = _local_artifact_path(str(payload.get(key) or ''))
-                    if local_path:
-                        payload[key] = str(local_path)
-                return payload
+                return _normalize_local_artifact_paths(_normalize_page_type_owner(payload))
         except Exception:
             pass
     metadata: dict[str, Any] = {}
@@ -3261,7 +3275,7 @@ def _load_observation_metadata(observation: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_observation_metadata_raw(observation: dict[str, Any]) -> dict[str, Any]:
-    observation = _normalize_page_type_owner(observation)
+    observation = _normalize_local_artifact_paths(_normalize_page_type_owner(observation))
     metadata_path = _local_artifact_path(str(observation.get('metadata_path') or ''))
     if metadata_path and metadata_path.exists():
         try:
@@ -3269,12 +3283,7 @@ def _load_observation_metadata_raw(observation: dict[str, Any]) -> dict[str, Any
         except Exception:
             payload = {}
         if isinstance(payload, dict):
-            payload = _normalize_page_type_owner(payload)
-            for key in ('image_path', 'metadata_path'):
-                local_path = _local_artifact_path(str(payload.get(key) or ''))
-                if local_path:
-                    payload[key] = str(local_path)
-            return payload
+            return _normalize_local_artifact_paths(_normalize_page_type_owner(payload))
     metadata: dict[str, Any] = {}
     if observation.get('page_type'):
         metadata['page_type'] = _page_type_value(observation)
@@ -4586,11 +4595,10 @@ def _candidate_report(
             'scrolls_by_category': dict(autonomous_state.get('scrolls_by_category') or {}),
             'generated_command_history': list(autonomous_state.get('generated_command_history') or []),
         },
-        'qqma_decision_options': ['waiting', 'close_page', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report'],
+        'qqma_decision_options': ['waiting', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report'],
         'qqma_command_mapping': {
             'waiting': 'use only on loading_page; wait 5 seconds and return a fresh screenshot',
-            'close_page': 'close activity/carousel/promo pages with the fixed top-left X coordinate through the recharge tool',
-            'coordinate_click': 'click one point chosen directly from the current screenshot before the Steam boundary',
+            'coordinate_click': 'click one point chosen directly from the current screenshot before the Steam boundary, including visible close X and “确认” confirmation buttons',
             'scroll_store': 'move the current store viewport vertically and then observe again',
             'logout_account': 'finish verified logout when the boundary/result already requires logout',
             'abort_with_report': 'stop and report when the current screenshot has no safe bounded action',
@@ -5054,7 +5062,7 @@ def run_dispatch(
                 phase='purchase_preparation',
                 screen_class=_page_type_value(post_login.get('first_capture') if isinstance(post_login.get('first_capture'), dict) else {}, default='not_observed'),
                 status='needs_qqma_intervention',
-                recommended_actions=['close_page', 'coordinate_click', 'abort_with_report'],
+                recommended_actions=['coordinate_click', 'abort_with_report'],
                 risk='medium',
                 extra={
                     'post_login_observation': post_login,

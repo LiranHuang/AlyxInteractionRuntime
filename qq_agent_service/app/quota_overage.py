@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -343,6 +344,19 @@ def daily_access_charge_text(amount: int, wallet_available: int | None = None, a
     conversation_count = QQMA_DAILY_ACCESS_CHARGE_INTERVAL
     balance_text = f'可用功勋 {wallet_available}。' if wallet_available is not None else ''
     return f'已自动扣除 {int(amount)} 功勋与Alyx对话。当前可用对话次数{conversation_count}，{balance_text}'.strip()
+
+
+_DAILY_ACCESS_CHARGE_NOTE_RE = re.compile(
+    r'^已自动扣除\s*\d+\s*功勋与Alyx对话。?(?:当前可用对话次数\d+，?(?:可用功勋\s*-?\d+。?)?)?$',
+    re.IGNORECASE,
+)
+
+
+def frontend_billing_note_text(note: str) -> str:
+    """Hide routine QQMA daily-access success charges from user-facing replies."""
+    parts = [part.strip() for part in re.split(r'[；;]', str(note or '')) if part.strip()]
+    visible = [part for part in parts if not _DAILY_ACCESS_CHARGE_NOTE_RE.fullmatch(part)]
+    return '；'.join(visible)
 
 
 def daily_access_insufficient_text(access_context: dict[str, Any] | None = None, *, include_private_menu_return: bool = False) -> str:

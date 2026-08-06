@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT))
+
 from qq_agent_service.app.napcat_client import NapCatClientService
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app.router import _build_current_speaker
+from qq_agent_service.app.router import _build_current_speaker, _recent_identity_from_speaker
 
 
 def test_member_identity_normalizes_title_and_card() -> None:
@@ -63,6 +70,27 @@ def test_current_speaker_prefers_napcat_identity_over_inbound_snapshot() -> None
     assert speaker['member_info_source'] == 'napcat.get_group_member_info'
 
 
+def test_recent_identity_uses_enriched_current_speaker() -> None:
+    speaker = _build_current_speaker(
+        'group',
+        '534612161',
+        '987654321',
+        '',
+        '',
+        '',
+        group_member_identity={
+            'ok': True,
+            'card': 'NapCat群名片',
+            'nickname': 'NapCat昵称',
+            'source': 'napcat.get_group_member_info',
+        },
+    )
+    identity = _recent_identity_from_speaker(speaker)
+    assert identity['sender_card'] == 'NapCat群名片'
+    assert identity['display_name'] == 'NapCat群名片'
+    assert identity['nickname'] == 'NapCat昵称'
+
+
 def test_qqma_prompt_includes_group_title_and_role() -> None:
     message = _message_text_for_payload({
         'task_type': 'chat',
@@ -88,4 +116,5 @@ def test_qqma_prompt_includes_group_title_and_role() -> None:
 if __name__ == '__main__':
     test_member_identity_normalizes_title_and_card()
     test_current_speaker_prefers_napcat_identity_over_inbound_snapshot()
+    test_recent_identity_uses_enriched_current_speaker()
     test_qqma_prompt_includes_group_title_and_role()

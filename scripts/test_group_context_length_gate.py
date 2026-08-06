@@ -4,26 +4,26 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import group_memory_service
-from qq_agent_service.app import group_recent_context_service
+from qq_agent_service.app.qqma_memory_v2 import group_memory
+from qq_agent_service.app.qqma_memory_v2 import group_recent_context
 
 
 def test_group_memory_skips_messages_over_300_chars() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        old_root = group_memory_service.GROUP_MEMORY_ROOT
-        old_log = group_memory_service.LOG_PATH
+        old_root = group_memory.GROUP_MEMORY_ROOT
+        old_log = group_memory.LOG_PATH
         try:
-            group_memory_service.GROUP_MEMORY_ROOT = root / 'group_memory'
-            group_memory_service.LOG_PATH = root / 'qqagent.log'
-            wrote_long = group_memory_service.append_group_memory(
+            group_memory.GROUP_MEMORY_ROOT = root / 'group_memory'
+            group_memory.LOG_PATH = root / 'qqagent.log'
+            wrote_long = group_memory.append_group_memory(
                 '100',
                 '200',
                 '长' * 301,
                 message_id='long-msg',
                 timestamp='2026-06-30 18:00',
             )
-            wrote_exact = group_memory_service.append_group_memory(
+            wrote_exact = group_memory.append_group_memory(
                 '100',
                 '200',
                 '短' * 300,
@@ -31,8 +31,8 @@ def test_group_memory_skips_messages_over_300_chars() -> None:
                 timestamp='2026-06-30 18:01',
             )
         finally:
-            group_memory_service.GROUP_MEMORY_ROOT = old_root
-            group_memory_service.LOG_PATH = old_log
+            group_memory.GROUP_MEMORY_ROOT = old_root
+            group_memory.LOG_PATH = old_log
 
         memory_file = root / 'group_memory' / 'group_memory_100_2026-06-30.md'
         content = memory_file.read_text(encoding='utf-8')
@@ -46,13 +46,13 @@ def test_group_memory_skips_messages_over_300_chars() -> None:
 def test_group_recent_context_skips_messages_over_300_chars() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        old_memory_root = group_recent_context_service.get_qqmanager_memory_root
+        old_memory_root = group_recent_context.get_qqmanager_memory_root
         try:
-            group_recent_context_service.get_qqmanager_memory_root = lambda: root
-            group_recent_context_service.record_group_recent_context('100', '200', role='user', text='长' * 301, message_id='long-msg')
-            group_recent_context_service.record_group_recent_context('100', '200', role='user', text='短' * 300, message_id='exact-msg')
+            group_recent_context.get_qqmanager_memory_root = lambda: root
+            group_recent_context.record_group_recent_context('100', '200', role='user', text='长' * 301, message_id='long-msg')
+            group_recent_context.record_group_recent_context('100', '200', role='user', text='短' * 300, message_id='exact-msg')
         finally:
-            group_recent_context_service.get_qqmanager_memory_root = old_memory_root
+            group_recent_context.get_qqmanager_memory_root = old_memory_root
 
         context_file = root / 'group_recent_context' / '100.md'
         content = context_file.read_text(encoding='utf-8')
@@ -64,13 +64,13 @@ def test_group_recent_context_skips_messages_over_300_chars() -> None:
 def test_group_recent_context_trims_long_assistant_replies_for_next_tick_context() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        old_memory_root = group_recent_context_service.get_qqmanager_memory_root
+        old_memory_root = group_recent_context.get_qqmanager_memory_root
         try:
-            group_recent_context_service.get_qqmanager_memory_root = lambda: root
-            group_recent_context_service.record_group_recent_context('100', '2267236706', role='assistant', text='回' * 364, message_id='bot-long-msg')
-            ctx = group_recent_context_service.get_group_recent_context('100', limit=5)
+            group_recent_context.get_qqmanager_memory_root = lambda: root
+            group_recent_context.record_group_recent_context('100', '2267236706', role='assistant', text='回' * 364, message_id='bot-long-msg')
+            ctx = group_recent_context.get_group_recent_context('100', limit=5)
         finally:
-            group_recent_context_service.get_qqmanager_memory_root = old_memory_root
+            group_recent_context.get_qqmanager_memory_root = old_memory_root
 
         assert len(ctx['entries']) == 1
         item = ctx['entries'][0]

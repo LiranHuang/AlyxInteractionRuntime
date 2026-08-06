@@ -46,8 +46,8 @@ def _patch_state(root: Path):
     merit_economy.ECONOMY_PATH = root / 'economy_accounts.json'
     merit_economy.LOCK_PATH = root / 'economy_accounts.lock'
     ups.MEMORY_ROOT = root / 'memory'
-    ups.PROFILE_ROOT = ups.MEMORY_ROOT / 'user_profiles'
-    ups.ARCHIVE_ROOT = ups.MEMORY_ROOT / 'archive/user_profiles'
+    ups.PROFILE_ROOT = ups.MEMORY_ROOT / 'user_profile_v2'
+    ups.ARCHIVE_ROOT = ups.MEMORY_ROOT / 'archive/user_profile_v2'
     ups.LOG_PATH = root / 'qqagent.log'
     return old
 
@@ -167,7 +167,8 @@ def main() -> None:
             assert affinity['trust_score'] == 51
             assert affinity['chapter_progress'] == 5
             assert affinity['history'][-1]['chapter_progress_delta'] == 5
-            assert any(item.get('text') == '曾认真投喂Alyx小鱼干' for item in profile.get('profile_items', []))
+            saved = json.loads((ups.PROFILE_ROOT / f'{user_id}.json').read_text(encoding='utf-8'))
+            assert saved['runtime_profile']['affinity']['affinity_score'] == 51
         finally:
             _restore_state(old)
     print('OK: QQMA cat-feeding mirror state updates verified')

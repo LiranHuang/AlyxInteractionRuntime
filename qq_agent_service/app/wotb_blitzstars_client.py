@@ -161,6 +161,7 @@ class BlitzStarsClient:
         except BlitzStarsUnavailable:
             if normalized_server not in {None, 'ru'}:
                 pass
+        candidates.extend(self._search_wg_account_candidates(nickname, normalized_server))
         if normalized_server in {None, 'ru'}:
             try:
                 candidates.extend(self._search_blitzstats_candidates(nickname, limit=8))
@@ -168,6 +169,48 @@ class BlitzStarsClient:
                 pass
         candidates = _dedupe_candidates(candidates)
         exact = [c for c in candidates if str(c.get('nickname', '')).lower() == nickname.lower()]
+        return exact or candidates
+
+    def _search_wg_account_candidates(self, nickname: str, normalized_server: str | None = None) -> list[dict[str, Any]]:
+        query = str(nickname or '').strip()
+        if not query:
+            return []
+        app_ids = self._load_public_app_ids()
+        servers = [normalized_server] if normalized_server else ['asia', 'eu', 'na', 'ru']
+        candidates: list[dict[str, Any]] = []
+        for server_code in [s for s in servers if s]:
+            api_region = API_REGION_ALIASES.get(server_code, server_code)
+            app_id = app_ids.get(api_region)
+            if not app_id:
+                continue
+            try:
+                data = self.get_json_url(
+                    f'https://api.wotblitz.{api_region}/wotb/account/list/?application_id={app_id}&search={quote(query)}&limit=20'
+                )
+            except BlitzStarsUnavailable:
+                continue
+            if not isinstance(data, dict) or data.get('status') != 'ok':
+                continue
+            rows = data.get('data') if isinstance(data.get('data'), list) else []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                account_id = _safe_int(item.get('account_id'))
+                player_nickname = str(item.get('nickname') or '').strip()
+                if not account_id or not player_nickname:
+                    continue
+                candidates.append({
+                    'account_id': account_id,
+                    'player_id': str(account_id),
+                    '_id': account_id,
+                    'nickname': player_nickname,
+                    'server': server_code,
+                    'region': server_code,
+                    'statistics': {},
+                    'clan': {},
+                    'source': 'wg_account_list',
+                })
+        exact = [c for c in candidates if str(c.get('nickname', '')).lower() == query.lower()]
         return exact or candidates
 
     def _normalize_blitzstars_candidates(self, data: list[dict[str, Any]], nickname: str, normalized_server: str | None) -> list[dict[str, Any]]:
@@ -270,6 +313,56 @@ class BlitzStarsClient:
         }
         return profile
 
+    def fetch_wg_account_profile(self, server: str, account_id: int | str) -> dict[str, Any]:
+        normalized_server = normalize_server(server) or 'asia'
+        api_region, app_id = self._resolve_api_region_and_app_id(normalized_server)
+        resolved_account_id = _safe_int(account_id)
+        if not app_id or not resolved_account_id:
+            raise BlitzStarsUnavailable('wg_profile_missing_identity')
+        data = self.get_json_url(
+            f'https://api.wotblitz.{api_region}/wotb/account/info/?application_id={app_id}&account_id={resolved_account_id}'
+        )
+        if not isinstance(data, dict) or data.get('status') != 'ok':
+            raise BlitzStarsUnavailable('wg_profile_invalid_response')
+        payload = data.get('data') if isinstance(data.get('data'), dict) else {}
+        item = payload.get(str(resolved_account_id)) if isinstance(payload, dict) else None
+        if not isinstance(item, dict):
+            raise BlitzStarsUnavailable('wg_profile_not_found')
+        nickname = str(item.get('nickname') or '').strip()
+        stats = item.get('statistics') if isinstance(item.get('statistics'), dict) else {}
+        all_stats = stats.get('all') if isinstance(stats.get('all'), dict) else {}
+        battles = _safe_int(all_stats.get('battles')) or 0
+        wins = _safe_int(all_stats.get('wins')) or 0
+        damage = _safe_int(all_stats.get('damage_dealt')) or 0
+        profile = {
+            '_id': resolved_account_id,
+            'account_id': resolved_account_id,
+            'nickname': nickname or str(resolved_account_id),
+            'region': normalized_server,
+            'source': 'wg/account/info',
+            'created_at': item.get('created_at'),
+            'updated_at': item.get('updated_at'),
+            'last_battle_time': _safe_int(item.get('last_battle_time')),
+            'statistics': {
+                'wn8': None,
+                'all': {
+                    'battles': battles,
+                    'wins': wins,
+                    'losses': _safe_int(all_stats.get('losses')),
+                    'draws': _safe_int(all_stats.get('draws')),
+                    'damage_dealt': damage,
+                    'frags': _safe_int(all_stats.get('frags')),
+                    'xp': _safe_int(all_stats.get('xp')),
+                },
+                'special': {
+                    'winrate': (wins / battles * 100.0) if battles else None,
+                    'dpb': (damage / battles) if battles else None,
+                },
+            },
+            'clan': {},
+        }
+        return profile
+
     def fetch_tank_history(self, account_id: int | str) -> list[dict[str, Any]]:
         data = self.get_json(f'/api/tankhistories/for/{account_id}')
         return data if isinstance(data, list) else []
@@ -291,6 +384,11 @@ class BlitzStarsClient:
             if candidate.server == 'ru':
                 try:
                     profile = self.fetch_blitzstats_profile(candidate.account_id)
+                except BlitzStarsUnavailable:
+                    profile = None
+            if not profile:
+                try:
+                    profile = self.fetch_wg_account_profile(candidate.server, candidate.account_id)
                 except BlitzStarsUnavailable:
                     profile = None
             if not profile:

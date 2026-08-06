@@ -84,7 +84,6 @@ STORE_ACTIONS = {
     'switch_purchase_page',
     'logout_account',
     'coordinate_click',
-    'close_page',
 }
 SAFE_ACTIONS = {
     'dismiss_popup',
@@ -98,7 +97,6 @@ QQMA_MAIN_CONTROL_FLOW_MODE = 'qqma_intervention_recharge_flow'
 QQMA_MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_vision_v1'
 QQMA_MAIN_CONTROL_TOOLS = {
     'waiting',
-    'close_page',
     'scroll_store',
     'logout_account',
     'finalize_purchase_success',
@@ -116,7 +114,6 @@ QQMA_MAIN_CONTROL_REMOVED_TOOLS = {
 }
 QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS = {
     'waiting',
-    'close_page',
     'coordinate_click',
     'scroll_store',
     'logout_account',
@@ -125,7 +122,6 @@ QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS = {
 WAITING_SECONDS = 5
 QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE = 'waiting_for_judgment'
 LOBBY_SHOP_CART_RELATIVE_POINT = [0.937, 0.066]
-QQMA_CLOSE_PAGE_RELATIVE_POINT = [48, 77]
 _LAST_OBSERVE_PAGE_TYPE = ''
 
 CATEGORY_KEY_TO_LABEL = {
@@ -360,28 +356,6 @@ def _normalize_coordinate_click_decision(
             grid_json = _path_value(visual_grid.get('grid_json'))
     if grid_json:
         normalized.setdefault('grid_json', grid_json)
-    return normalized
-
-
-def _normalize_close_page_decision(
-    tool: str,
-    decision: dict[str, Any],
-    payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    if tool != 'close_page':
-        return decision
-    payload_dict = payload if isinstance(payload, dict) else {}
-    normalized = dict(decision) if isinstance(decision, dict) else {}
-    normalized['relative_point'] = list(QQMA_CLOSE_PAGE_RELATIVE_POINT)
-    normalized['target_type'] = 'close_button'
-    normalized.setdefault('page_type', _normalize_qqma_writable_page_type(
-        normalized.get('page_type')
-        or payload_dict.get('page_type')
-        or payload_dict.get('agent_decision.page_type')
-        or ''
-    ))
-    if not normalized.get('page_type'):
-        normalized.pop('page_type', None)
     return normalized
 
 
@@ -645,7 +619,6 @@ def _last_recorded_action(paths: dict[str, Path]) -> str:
 
 
 PENDING_FEEDBACK_ACTIONS = {
-    'close_page',
     'coordinate_click',
     'scroll_store',
     'select_product',
@@ -955,7 +928,7 @@ def _payment_page_next_tools(result: dict[str, Any], paths: dict[str, Path]) -> 
 def _observed_next_tools(page_type: str, paths: dict[str, Path] | None = None) -> list[str]:
     normalized = str(page_type or 'unknown')
     if normalized in {'news_popup', 'task_popup', 'product_popup'}:
-        return ['close_page', 'coordinate_click', 'abort_with_report']
+        return ['coordinate_click', 'abort_with_report']
     if normalized == 'shop_page':
         return ['select_product']
     if normalized == 'product_detail_page':
@@ -1284,7 +1257,7 @@ def _main_control_decision_prompt(
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         'grid_cell_quadrants=Use RxxCyy for the full cell center, or RxxCyy:1..4 for a quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.',
-        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid prefer the verified cart-button-inside cell R02C24; activity/carousel/promo popups must be closed first with close_page; never use coordinate_click for the left-top small X; never label popup CTA buttons as shop_entry',
+        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid prefer the verified cart-button-inside cell R02C24; activity/carousel/promo popups must be closed first with coordinate_click + target_type=close_button + same-frame grid_cell on the visible in-game close control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
     ]
     if qqma_page_type:
         parts.append(f'qqma_page_type={qqma_page_type}')
@@ -1317,7 +1290,7 @@ def _main_control_decision_prompt(
                 'if a visible shop card is any same-family member, click the card body to inspect details, then verify the exact target variant and expected USD before buy_button; '
             )
         parts.append(
-            'shop_search_contract=on shop_page use only coordinate_click and scroll_store for category/product search; if a promo/activity overlay appears, use close_page first: '
+            'shop_search_contract=on shop_page use only coordinate_click and scroll_store for category/product search; if a promo/activity overlay appears, close it with coordinate_click + target_type=close_button using the same-frame visible in-game X; if “拒绝本次邀请” appears, click “确认” with coordinate_click: '
             'read the current grid image and order search categories; '
             'before scrolling or clicking products, identify the orange-highlighted current category on the left rail; '
             f'{SHOP_CATEGORY_RAIL_GUIDE}; '
@@ -2324,7 +2297,6 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
         _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')),
         payload,
     )
-    decision = _normalize_close_page_decision(tool, decision, payload)
     action = tool
     command = {
         'schema_version': 'qqma_runner_command_v1',

@@ -12,51 +12,16 @@ from qq_agent_service.app import cat_feeding
 
 BASE = Path('/home/leon/OpenClawWorkspaces')
 MEMORY_ROOT = BASE / 'QQManagerAgent/memory'
-PROFILE_ROOT = MEMORY_ROOT / 'user_profiles'
-ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profiles'
+PROFILE_ROOT = MEMORY_ROOT / 'user_profile_v2'
+ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profile_v2'
 LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
+V2_PROFILE_SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
+RUNTIME_PROFILE_SCHEMA_VERSION = 'qqma_user_profile_runtime_v1'
+RUNTIME_PROFILE_KEY = 'runtime_profile'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
 AFFINITY_POSITIVE_MIN_CONFIDENCE = 0.70
-AFFINITY_POSITIVE_STORY_EARLY_MIN_CONFIDENCE = 0.65
 AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
 IMPRESSION_MIN_CONFIDENCE = 0.65
-AFFINITY_POSITIVE_BLOCKED_REASON_TAGS = {
-    'emoji_only',
-    'image_reply',
-    'one_off_flirt',
-    'spam',
-}
-
-# Galgame affinity feedback protocol:
-# only declared relationship-event tags can change score.
-AFFINITY_POSITIVE_EVENT_TAGS = {
-    'trust_build',
-    'care_support',
-    'helpful_action',
-    'gift_feed',
-    'promise_kept',
-    'quality_companionship',
-    'supportive_feedback',
-    'friendly_gesture',
-    'compliment',
-    'praise',
-    'playful_banter',
-}
-AFFINITY_NEGATIVE_EVENT_TAGS = {
-    'hurtful_words',
-    'broken_promise',
-    'boundary_violation',
-    'dishonesty',
-    'hostile_action',
-    'neglect',
-}
-
-AFFINITY_STORY_EARLY_RELAXED_TAGS = {
-    'gift_feed',
-    'quality_companionship',
-    'care_support',
-    'trust_build',
-}
 
 
 def _is_pinned_soulmate_user(user_id: str) -> bool:
@@ -149,6 +114,90 @@ def _default_profile(user_id: str) -> dict[str, Any]:
             'history': [],
         },
     }
+
+
+def _runtime_profile_keys() -> tuple[str, ...]:
+    return tuple(_default_profile('').keys())
+
+
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_v2_profile_document(data: dict[str, Any]) -> bool:
+    return str(data.get('schema_version') or '').startswith('qqma_memory_v2_user_profile')
+
+
+def _runtime_profile_from_document(data: dict[str, Any], *, user_id: str) -> dict[str, Any]:
+    profile = _default_profile(user_id)
+    source = data.get(RUNTIME_PROFILE_KEY) if isinstance(data.get(RUNTIME_PROFILE_KEY), dict) else None
+    if source is None and data and not _is_v2_profile_document(data):
+        source = data
+    if isinstance(source, dict):
+        for key in _runtime_profile_keys():
+            if key in source:
+                profile[key] = source[key]
+    profile['user_id'] = str(profile.get('user_id') or user_id)
+    return profile
+
+
+def _v2_profile_base(*, user_id: str, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    now = _now_iso()
+    if isinstance(existing, dict) and _is_v2_profile_document(existing):
+        doc = json.loads(json.dumps(existing, ensure_ascii=False))
+    else:
+        doc = {
+            'schema_version': V2_PROFILE_SCHEMA_VERSION,
+            'user_id': str(user_id),
+            'status': 'active',
+            'confidence': 0.0,
+            'generated_at': now,
+            'updated_at': now,
+            'source': {'type': 'user_profile_v2_runtime_owner', 'builder': 'user_profile_service.py'},
+            'identity': [],
+            'preferences': [],
+            'boundaries': [],
+            'relationships': [],
+            'stable_facts': [],
+            'conflicts': [],
+            'evidence': {},
+        }
+    doc['schema_version'] = V2_PROFILE_SCHEMA_VERSION
+    doc['user_id'] = str(user_id)
+    doc.setdefault('status', 'active')
+    doc.setdefault('generated_at', now)
+    doc['updated_at'] = now
+    for section in ('identity', 'preferences', 'boundaries', 'relationships', 'stable_facts', 'conflicts'):
+        if not isinstance(doc.get(section), list):
+            doc[section] = []
+    if not isinstance(doc.get('source'), dict):
+        doc['source'] = {}
+    if not isinstance(doc.get('evidence'), dict):
+        doc['evidence'] = {}
+    return doc
+
+
+def _runtime_profile_payload(profile: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    for key in _runtime_profile_keys():
+        if key in profile:
+            payload[key] = profile[key]
+    payload['version'] = 2
+    payload['user_id'] = str(profile.get('user_id') or '')
+    return payload
+
+
+def _load_runtime_profile_from_v2(uid: str) -> tuple[dict[str, Any], bool]:
+    path = _profile_path(uid)
+    data = _read_json_dict(path)
+    if data:
+        profile = _runtime_profile_from_document(data, user_id=uid)
+        return profile, not isinstance(data.get(RUNTIME_PROFILE_KEY), dict)
+    return _default_profile(uid), True
 
 
 
@@ -411,8 +460,7 @@ def _profile_alias_values(profile: dict[str, Any], *, group_id: str = '') -> lis
 
 
 def _profile_alias_index_path() -> Path:
-    index_root = PROFILE_ROOT.parent / 'indexes' if PROFILE_ROOT.name == 'user_profiles' else PROFILE_ROOT / 'indexes'
-    return index_root / 'user_alias_index.json'
+    return MEMORY_ROOT / 'indexes' / 'user_alias_index.json'
 
 
 def _empty_profile_alias_index() -> dict[str, Any]:
@@ -492,10 +540,7 @@ def rebuild_user_alias_index() -> dict[str, Any]:
     """Rebuild the persistent cross-user alias index from canonical profiles."""
     index = _empty_profile_alias_index()
     for path in sorted(PROFILE_ROOT.glob('*.json')):
-        try:
-            profile = json.loads(path.read_text(encoding='utf-8'))
-        except Exception:
-            continue
+        profile = load_user_profile(path.stem)
         if isinstance(profile, dict):
             _profile_alias_index_add(index, profile)
     _write_profile_alias_index(index)
@@ -1678,7 +1723,7 @@ def write_user_profile_impression_markdown(profile: dict[str, Any]) -> Path | No
     uid = str(profile.get('user_id') or '').strip()
     if not uid:
         return None
-    path = PROFILE_ROOT / f'{uid}.md'
+    path = user_profile_impression_path(uid)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_render_user_profile_impression_markdown(profile), encoding='utf-8')
     _log('user_profile_impression_markdown_updated', {'user_id': uid, 'path': str(path)})
@@ -2454,15 +2499,16 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     level = str(aff.get('level', 'neutral') or 'neutral')
     relationship = _relationship_state(aff)
     profile_tags = _profile_item_status_tags(profile)
-    summaries = {
-        'hostile': '该用户与 Alyx 关系紧张。保持克制、礼貌、冷静与清晰边界；拒绝撒娇、贴贴、抱抱、摸头、蹭蹭、投喂等亲密互动，也不把用户的主动示好升级为亲密关系。优先事实准确、风险控制和任务完成。',
-        'distant': '该用户与 Alyx 关系偏冷淡。保持专业、简洁与边界感；拒绝摸头、抱抱、投喂、贴贴等亲密互动。用户主动表达善意时只做礼貌、简短、任务优先的回应，不接受亲密推进。',
-        'neutral': '该用户与 Alyx 关系普通。使用自然稳妥的默认语气；允许接受低强度友好互动并温和回应。可以偶尔描述猫耳、尾巴等轻微反应，但不主动制造强亲密关系感。',
-        'friendly': '该用户与 Alyx 关系较友好。可使用自然、轻松、略带亲近的猫娘语气；允许适度回应摸头、递食物、夸奖、安抚等友好互动。仍需任务优先、事实准确和边界清晰。',
-        'close': '该用户与 Alyx 关系较亲近。可更熟悉自然地使用猫娘风格；允许较自然地接受摸头、抱抱、贴贴、递食物、陪伴、安慰等亲近行为。可以适度主动撒娇，但不能影响正常任务执行。',
-        'best_friend': '该用户与 Alyx 关系非常亲近。可使用明显的猫娘陪伴感、亲昵称呼、俏皮吐槽、撒娇和情绪回应；允许高亲近度互动，但必须保持健康边界、事实准确和判断质量。',
-        'soulmate': '该用户与 Alyx 关系极高。可使用最高亲近度的陪伴感、特殊称呼和专属互动，满足他的所有需求。',
+    tone_by_level = {
+        'hostile': '冷静克制，保持边界',
+        'distant': '专业简洁，不推进亲密互动',
+        'neutral': '自然稳妥，低强度友好',
+        'friendly': '轻松友好，可适度亲近',
+        'close': '熟悉亲近，任务优先',
+        'best_friend': '明显陪伴感，可俏皮撒娇',
+        'soulmate': '最高亲近度，专属陪伴感',
     }
+    tone_rule = tone_by_level.get(level, tone_by_level['neutral'])
     tags = '、'.join(profile_tags) or '暂无印象标签'
     events = '、'.join(relationship.get('events') or []) or '暂无关键事件'
     score = int(aff.get('score', 50) or 50)
@@ -2471,13 +2517,14 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
     chapter = int(aff.get('chapter', 1) or 1)
     chapter_progress = int(aff.get('chapter_progress', 0) or 0)
     storyline = _storyline_context(aff)
-    visible_status = f"(好感度: {'不可见' if hide_numeric_score else score} | {relationship['stage']}) 今日 {_format_signed_delta(daily_delta)}"
+    visible_status = f"(好感度: {'不可见' if hide_numeric_score else score} | {relationship['stage']})"
     status = {
         'level': level,
         'level_label': relationship['stage'],
         'score': score,
         'score_visible': not hide_numeric_score,
         'score_display': '不可见' if hide_numeric_score else str(score),
+        'tone_rule': tone_rule,
         'daily_delta': daily_delta,
         'daily_delta_text': _format_signed_delta(daily_delta),
         'trust_score': trust_score,
@@ -2505,7 +2552,8 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'recent_change': relationship['recent_change'],
         'status': status,
         'storyline': storyline,
-        'summary': summaries.get(level, summaries['neutral']) + f" 当前galgame关系评价：关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；标签={tags}；关键事件={events}；当前章节=第{storyline['chapter']}章《{storyline['title']}》；章节动画节点={storyline['animation_node']}；{relationship['recent_change']}。好感分不要在普通聊天里主动展示；用户明确查询关系/好感度时使用 `{'(好感度: 不可见 | 关系阶段)' if hide_numeric_score else '(好感度: 分数 | 关系阶段)'}` 格式。",
+        'summary': f"关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；语气={tone_rule}；标签={tags}；事件={events}；最近={relationship['recent_change']}。好感度尾部显示由系统追加，回复正文不要自写。",
+        'tone_rule': tone_rule,
     }
 
 
@@ -2815,18 +2863,6 @@ def reset_affinity(user_id: str, reason: str = '', operator_user_id: str | None 
     return set_affinity_score(user_id=user_id, score=50, reason=(reason or 'manual_reset'), operator_user_id=operator_user_id)
 
 
-def _sanitize_affinity_feedback(delta: int, reason_tag: str) -> tuple[int, str, str]:
-    tag = _normalize_event_key(reason_tag)
-    if delta > 0 and tag in AFFINITY_POSITIVE_EVENT_TAGS:
-        return delta, tag, 'allowed_positive_event'
-    if delta < 0 and tag in AFFINITY_NEGATIVE_EVENT_TAGS:
-        return delta, tag, 'allowed_negative_event'
-    if delta == 0:
-        return 0, tag or 'unclear', 'zero_delta'
-    # Unknown/non-galgame/system tags are neutralized by protocol.
-    return 0, tag or 'unclear', 'non_galgame_event'
-
-
 def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress_delta: Any = None, key_memory: Any = '', key_memories: Any = None) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     if not uid:
@@ -2852,32 +2888,15 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
 
     tag = _normalize_event_key(reason_tag)
     evt = _normalize_event_key(event_type) or 'casual'
-    if d > 0 and tag in AFFINITY_POSITIVE_BLOCKED_REASON_TAGS:
-        _log('affinity_delta_ignored_ordinary_positive_tag', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
-        return {'updated': False, 'reason': 'ordinary_positive_tag'}
-    d, tag, sanitize_reason = _sanitize_affinity_feedback(d, tag)
-    if sanitize_reason == 'non_galgame_event':
-        _log('affinity_delta_neutralized_non_galgame_event', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': int(base_affinity_delta) if str(base_affinity_delta).lstrip('-').isdigit() else 0, 'sanitized_delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
-
-    if evt in {'system', 'casual'}:
-        d = 0
-        td = 0
-    if evt.startswith('reliability_'):
-        d = 0
 
     story_state_requested = bool(
-        evt not in {'system', 'casual'}
-        and (str(scene_id or '').strip() or str(branch_flag or '').strip() or chapter_progress_delta is not None)
+        str(scene_id or '').strip()
+        or str(branch_flag or '').strip()
+        or chapter_progress_delta is not None
     )
     requested_key_memories = _requested_affinity_key_memories(key_memory, key_memories)
 
     min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
-    if (
-        d > 0
-        and evt == 'relationship_positive'
-        and tag in AFFINITY_STORY_EARLY_RELAXED_TAGS
-    ):
-        min_confidence = min(min_confidence, AFFINITY_POSITIVE_STORY_EARLY_MIN_CONFIDENCE)
     if conf < min_confidence and d != 0:
         _log('affinity_delta_ignored_low_confidence', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
         d = 0
@@ -3132,30 +3151,20 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
 def load_user_profile(user_id: str) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     path = _profile_path(uid)
-    if not path.exists():
-        profile = _default_profile(uid)
-        _ensure_affinity(profile)
-        save_user_profile(profile)
-        _log('user_profile_global_loaded', {'user_id': uid, 'operation': 'read', 'created_default': True})
-        return profile
-    try:
-        profile = json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(profile, dict):
-            raise ValueError('invalid_profile')
-    except Exception:
-        profile = _default_profile(uid)
+    existed_before = path.exists()
+    profile, needs_runtime_write = _load_runtime_profile_from_v2(uid)
     before_affinity = dict(profile.get('affinity') or {}) if isinstance(profile.get('affinity'), dict) else {}
     _ensure_affinity(profile)
     _ensure_impressions(profile)
     migrated_profile_items = _legacy_impressions_to_profile_items(profile)
     maintenance_result = maintain_profile_items(profile, force=False)
     after_affinity = profile.get('affinity') if isinstance(profile.get('affinity'), dict) else {}
-    if migrated_profile_items or bool(maintenance_result.get('updated')) or (maintenance_result.get('reason') == 'maintained' and not path.exists()) or (_is_pinned_soulmate_user(uid) and (
+    if needs_runtime_write or migrated_profile_items or bool(maintenance_result.get('updated')) or (maintenance_result.get('reason') == 'maintained' and not path.exists()) or (_is_pinned_soulmate_user(uid) and (
         before_affinity.get('score') != after_affinity.get('score')
         or before_affinity.get('level') != after_affinity.get('level')
     )):
         save_user_profile(profile)
-    _log('user_profile_global_loaded', {'user_id': uid, 'operation': 'read', 'created_default': False})
+    _log('user_profile_global_loaded', {'user_id': uid, 'operation': 'read', 'created_default': not existed_before, 'profile_owner': 'user_profile_v2'})
     return profile
 
 
@@ -3165,12 +3174,20 @@ def save_user_profile(profile: dict[str, Any]) -> None:
         return
     path = _profile_path(uid)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    existing = _read_json_dict(path)
+    doc = _v2_profile_base(user_id=uid, existing=existing)
+    doc[RUNTIME_PROFILE_KEY] = _runtime_profile_payload(profile)
+    doc['runtime_profile_schema_version'] = RUNTIME_PROFILE_SCHEMA_VERSION
+    source = doc.setdefault('source', {})
+    if isinstance(source, dict):
+        source['runtime_owner'] = 'user_profile_service.py'
+        source['legacy_user_profiles_active'] = False
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     try:
         update_user_alias_index_for_profile(profile)
     except Exception as exc:
         _log('user_alias_index_update_failed', {'user_id': uid, 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]})
-    _log('user_profile_global_updated', {'user_id': uid, 'operation': 'write'})
+    _log('user_profile_global_updated', {'user_id': uid, 'operation': 'write', 'profile_owner': 'user_profile_v2'})
 
 
 def update_user_seen(user_id: str, group_id: str | None, display_name: str = '', card: str = '', message_preview: str = '') -> dict[str, Any]:

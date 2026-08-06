@@ -10,7 +10,7 @@
     "topics",
     "member_portraits",
     "high_energy_quotes",
-    "alyx_commentary",
+    "chat_quality_review",
     "alyx_illustration",
     "confidence",
     "reason"
@@ -85,29 +85,36 @@
           "高活跃",
           "整活"
         ],
-        "summary": "自然的总结性画像文案；概括互动风格、群内位置、性格气质或本周状态。不要复读标签，不要写上周发言X条/主要参与X/Y，不摘录具体原话，不列聊天记录证据"
+        "summary": "不超过72字的自然总结性画像文案；概括互动风格、群内位置、性格气质或本周状态。不要复读标签，不要写上周发言X条/主要参与X/Y，不摘录具体原话，不列聊天记录证据"
       }
     ],
     "high_energy_quotes": [
       {
         "user_id": "QQ号或空",
         "speaker": "群友名",
-        "text": "高能发言原文短摘",
-        "context": "可选上下文",
+        "text": "不超过88字的高能发言原文短摘",
+        "comment": "不超过54字的 Alyx 吐槽自大短评；贴住原话荒诞点/反差点/自爆点，放大笑点，禁止温吞总结",
         "date": "YYYY-MM-DD",
         "tone": "left|right|alyx"
       }
     ],
-    "alyx_commentary": {
-      "title": "Alyx点评",
-      "text": "Alyx 的周报点评正文",
-      "mood": "playful|warm|sharp|serious"
+    "chat_quality_review": {
+      "title": "聊天质量锐评",
+      "subtitle": "副标题",
+      "dimensions": [
+        {
+          "name": "根据本周内容动态生成的抽象质量维度名",
+          "percentage": 40.0,
+          "comment": "不超过96字的这一类单独锐评正文；符合当前人格设定，犀利、幽默、毒舌或温情，吐槽精准接地气"
+        }
+      ],
+      "summary": "不超过96字的一句全群总评金句；可以非常具体和生动"
     },
     "alyx_illustration": {
       "required": true,
       "fresh_each_report": true,
       "prompt": "当期 Alyx 插图提示词，不包含真实群友隐私",
-      "placement": "hero|side|footer"
+      "placement": "hero|side"
     },
     "confidence": 0.0,
     "reason": "证据覆盖情况和缺口"

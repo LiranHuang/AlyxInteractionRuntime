@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / 'qq_agent_service'))
 
 import app.main as main
-from qq_agent_service.app import group_memory_service
+from qq_agent_service.app.qqma_memory_v2 import group_memory
 
 
 class Patch:
@@ -116,11 +116,11 @@ def test_group_context_preserves_non_bot_mentions() -> None:
 
 def test_group_memory_allows_only_inbound_image_file_paths() -> None:
     allowed_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
-    clean, sensitive = group_memory_service.sanitize_group_memory_text(f'图片:{allowed_path}')
+    clean, sensitive = group_memory.sanitize_group_memory_text(f'图片:{allowed_path}')
     assert sensitive is False
     assert clean == f'图片:{allowed_path}'
 
-    _clean, sensitive = group_memory_service.sanitize_group_memory_text('/home/leon/.ssh/id_rsa')
+    _clean, sensitive = group_memory.sanitize_group_memory_text('/home/leon/.ssh/id_rsa')
     assert sensitive is True
 
 

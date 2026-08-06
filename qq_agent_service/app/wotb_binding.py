@@ -11,6 +11,7 @@ _OWN_NAMES = {
     'configure', '_inject', '_ENV', '_OWN_NAMES',
     '_load_bindings', '_save_bindings', 'has_user_binding', '_bind_account',
     '_unbind_self', '_unbind_target', '_finalize_bind_candidate',
+    '_select_unambiguous_bind_candidate',
     '_clear_auto_pending_for_user',
     '_maybe_fix_group_card_after_bind', '_desired_group_card_after_bind',
     '_parse_delegate_bind_command', '_handle_delegate_bind_command',
@@ -385,6 +386,17 @@ def _apply_rendered_clan_to_bind_bundle(bundle: dict[str, Any], profile: dict[st
     return bundle
 
 
+def _select_unambiguous_bind_candidate(candidates: list[dict[str, Any]], preferred_region: str | None) -> dict[str, Any] | None:
+    selector = globals().get('_should_auto_select_stats_candidate')
+    if callable(selector):
+        picked = selector(list(candidates or []), preferred_region=preferred_region)
+        if isinstance(picked, dict):
+            return picked
+    if len(candidates or []) == 1:
+        return candidates[0]
+    return None
+
+
 def _bind_account(context: dict[str, Any], arg: str, *, target_user_id: str | None = None, target_display_name: str | None = None, allow_replace: bool = False, bypass_daily_limit: bool = False) -> str:
     _inject()
     actor_user_id = str(context.get('user_id', '') or '')
@@ -422,6 +434,9 @@ def _bind_account(context: dict[str, Any], arg: str, *, target_user_id: str | No
     ) or [])
     if not candidates:
         return '没找到这个玩家喵，请检查昵称或服务器。'
+    auto_selected = _select_unambiguous_bind_candidate(candidates, server)
+    if auto_selected is not None:
+        candidates = [auto_selected]
     if len(candidates) > 1:
         _store_pending_entry(
             'bind',

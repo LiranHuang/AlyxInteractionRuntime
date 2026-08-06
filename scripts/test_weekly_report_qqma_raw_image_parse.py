@@ -1,6 +1,9 @@
 from pathlib import Path
+from datetime import datetime
+import inspect
 import json
 import tempfile
+from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw
 
@@ -82,25 +85,210 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
         assert [x['name'] for x in result['ranking_members']] == ['GZ_Kyson', 'djrm', 'ConquerorFv215bAndBpLol']
 
 
-def test_weekly_quote_bubble_layout_uses_plugin_asset_aspect_and_tail_anchor():
+def test_weekly_quote_bubble_layout_uses_image2_asset_tail_anchor():
     width = 1080
     margin = 54
-    expected_w = min(width - margin * 2 - 120, max(620, int(width * 0.70)))
-    expected_h = round(expected_w * 185 / 620)
+    expected_h = weekly._weekly_quote_bubble_height(width, margin)
 
     left = weekly._weekly_quote_bubble_layout('left', 300, width, margin)
     right = weekly._weekly_quote_bubble_layout('right', 300, width, margin)
 
     assert left['asset'] == 'quote_bubble_left.png'
     assert right['asset'] == 'quote_bubble_right.png'
-    assert left['bubble_box'][2] - left['bubble_box'][0] == expected_w
-    assert right['bubble_box'][2] - right['bubble_box'][0] == expected_w
     assert left['bubble_box'][3] - left['bubble_box'][1] == expected_h
     assert right['bubble_box'][3] - right['bubble_box'][1] == expected_h
     assert left['avatar_box'][0] < left['text_box'][0]
     assert right['avatar_box'][0] > right['text_box'][2] - 180
-    assert left['avatar_box'][1] >= left['bubble_box'][3] - 26
-    assert right['avatar_box'][1] >= right['bubble_box'][3] - 26
+    assert left['avatar_box'][1] > left['bubble_box'][3]
+    assert right['avatar_box'][1] > right['bubble_box'][3]
+
+
+def test_weekly_visual_asset_picker_uses_fresh_assets_before_reuse():
+    picker = weekly._WeeklyVisualAssetPicker()
+    candidates = ['washi_tape_blue.png', 'washi_tape_green.png', 'washi_tape_orange.png']
+
+    picked = [picker.pick('unit:washi', candidates) for _ in range(3)]
+    reused = picker.pick('unit:washi', candidates)
+
+    assert len(set(picked)) == 3
+    assert reused in candidates
+
+
+def test_weekly_active_image2_assets_do_not_include_bad_text_slices():
+    bad = {
+        'commentary_panel_blank.png',
+        'weekly_commentary_panel_blank.png',
+        'weekly_panel_frame_blank.png',
+        'extra_bell_gold.png',
+        'extra_cat_ears.png',
+        'extra_chip_blue_hash.png',
+        'extra_chip_green_hash.png',
+        'extra_chip_orange_hash.png',
+        'extra_chip_purple_hash.png',
+        'extra_chip_yellow_hash.png',
+        'extra_crown_gold.png',
+        'extra_flag_red.png',
+        'extra_label_card_blue.png',
+        'extra_label_card_green.png',
+        'extra_label_card_orange.png',
+        'extra_laurel_green.png',
+        'extra_note_card_blue_corner.png',
+        'extra_note_card_green_tape.png',
+        'extra_note_card_orange_pin.png',
+        'extra_note_card_purple_quote.png',
+        'extra_note_card_yellow_fold.png',
+        'extra_paperclip_green.png',
+        'extra_paperclip_red.png',
+        'extra_paw_stamp.png',
+        'extra_pushpin_blue.png',
+        'extra_pushpin_purple.png',
+        'extra_pushpin_red.png',
+        'extra_red_collar.png',
+        'extra_section_label_blank.png',
+        'extra_sparkle_orange.png',
+        'extra_star_badge.png',
+        'extra_target_mark.png',
+        'extra_washi_gold.png',
+        'extra_washi_lavender.png',
+        'extra_washi_mint.png',
+        'extra_washi_salmon.png',
+        'extra_washi_sky.png',
+    }
+    manifest = json.loads((weekly.WEEKLY_REPORT_PLUGIN_ROOT / 'manifest.json').read_text(encoding='utf-8'))
+    manifest_files = {
+        Path(str(item.get('file') or '')).name
+        for item in list(manifest.get('assets') or [])
+        if isinstance(item, dict)
+    }
+
+    assert not any((weekly.WEEKLY_REPORT_ASSET_ROOT / name).exists() for name in bad)
+    assert not (manifest_files & bad)
+
+
+def test_weekly_quote_alyx_emotion_assets_are_manifested_transparent_pngs():
+    manifest = json.loads((weekly.WEEKLY_REPORT_PLUGIN_ROOT / 'manifest.json').read_text(encoding='utf-8'))
+    manifest_assets = {
+        item.get('file'): item
+        for item in list(manifest.get('assets') or [])
+        if isinstance(item, dict)
+    }
+
+    assert len(weekly.WEEKLY_QUOTE_ALYX_EMOTION_ASSETS) == 4
+    for name in weekly.WEEKLY_QUOTE_ALYX_EMOTION_ASSETS:
+        path = weekly.WEEKLY_REPORT_ASSET_ROOT / name
+        manifest_key = f'assets/{name}'
+        assert path.exists(), name
+        assert manifest_assets[manifest_key]['kind'] == 'alyx_quote_emotion_sticker'
+        with Image.open(path) as img:
+            assert img.mode == 'RGBA'
+            assert img.getchannel('A').getbbox() is not None
+            assert min(img.getchannel('A').getextrema()) == 0
+
+
+def test_weekly_quote_bubble_reserves_space_for_alyx_emotion_sticker():
+    canvas = Image.new('RGBA', (1080, 300), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(canvas)
+    body_font = weekly._weekly_font(23)
+    small_font = weekly._weekly_font(20)
+    no_comment = weekly._weekly_quote_bubble_layout(
+        'left',
+        0,
+        1080,
+        82,
+        draw=draw,
+        speaker='群友',
+        date='2026-07-28',
+        text='这一句高能发言足够长，用来撑开普通原话文本宽度。',
+        comment='',
+        header_font=small_font,
+        body_font=body_font,
+        comment_font=small_font,
+    )
+    with_comment = weekly._weekly_quote_bubble_layout(
+        'left',
+        0,
+        1080,
+        82,
+        draw=draw,
+        speaker='群友',
+        date='2026-07-28',
+        text='这一句高能发言足够长，用来撑开普通原话文本宽度。',
+        comment='Alyx 这句点评要带情绪贴图，所以文本排版必须让出贴图空间。',
+        header_font=small_font,
+        body_font=body_font,
+        comment_font=small_font,
+    )
+
+    assert with_comment['bubble_box'][3] - with_comment['bubble_box'][1] >= no_comment['bubble_box'][3] - no_comment['bubble_box'][1]
+    text_x, _, text_right, _ = with_comment['text_box']
+    assert text_right - text_x > weekly.WEEKLY_QUOTE_ALYX_EMOTION_SIZE + weekly.WEEKLY_QUOTE_ALYX_EMOTION_GAP
+
+
+def test_weekly_renderer_pastes_alyx_emotion_sticker_in_quote_commentary():
+    reply = json.dumps({
+        'schema_version': 'weekly_report_content_v1',
+        'week_id': '2026-W99',
+        'title': '高能贴图测试',
+        'summary': '验证高能发言点评旁边会贴 Alyx 情绪贴图。',
+        'stats': [],
+        'subgroups': [],
+        'topics': [],
+        'member_portraits': [],
+        'high_energy_quotes': [
+            {
+                'user_id': '',
+                'speaker': '测试群友',
+                'text': '这句发言离谱到 Alyx 都要探头。',
+                'comment': '啊？这也能算战术发明，真有你的。',
+                'date': '2026-07-28',
+                'tone': 'left',
+            }
+        ],
+        'chat_quality_review': {'title': '聊天质量锐评', 'subtitle': '', 'dimensions': [], 'summary': ''},
+        'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': '测试', 'placement': 'hero'},
+        'confidence': 1.0,
+        'reason': 'unit test',
+    }, ensure_ascii=False)
+    original_paste = weekly._paste_weekly_asset
+    pasted: list[str] = []
+    try:
+        def record_paste(canvas, asset_name, box, *args, **kwargs):
+            pasted.append(str(asset_name))
+            return original_paste(canvas, asset_name, box, *args, **kwargs)
+
+        weekly._paste_weekly_asset = record_paste
+        out = weekly._render_weekly_plugin_template_report('2026-W99', '1072756612', reply, {}, '')
+    finally:
+        weekly._paste_weekly_asset = original_paste
+
+    assert Path(out).exists()
+    assert any(name in weekly.WEEKLY_QUOTE_ALYX_EMOTION_ASSETS for name in pasted)
+    assert 'rounded_rectangle' not in inspect.getsource(weekly._draw_weekly_quote_bubble)
+
+
+def test_weekly_large_card_candidates_exclude_small_note_and_legacy_panel_assets():
+    large_card_candidates = set(weekly.WEEKLY_PANEL_ASSETS) | set(weekly.WEEKLY_TOPIC_CARD_ASSETS)
+    small_note_assets = set(weekly.WEEKLY_EXTRA_NOTE_CARD_ASSETS)
+
+    assert 'page_panel_frame_blank.png' not in large_card_candidates
+    assert not (large_card_candidates & small_note_assets)
+
+
+def test_weekly_frame_asset_uses_nine_slice_instead_of_whole_image_distortion():
+    asset = Image.new('RGBA', (40, 40), (40, 120, 220, 255))
+    draw = ImageDraw.Draw(asset)
+    draw.rectangle((0, 0, 9, 9), fill=(250, 50, 50, 255))
+    draw.rectangle((30, 0, 39, 9), fill=(50, 250, 50, 255))
+    draw.rectangle((0, 30, 9, 39), fill=(50, 50, 250, 255))
+    draw.rectangle((30, 30, 39, 39), fill=(250, 200, 50, 255))
+    canvas = Image.new('RGBA', (160, 120), (0, 0, 0, 0))
+
+    assert weekly._paste_weekly_frame_asset(canvas, asset, (20, 20, 140, 100)) is True
+    assert canvas.getpixel((25, 25))[:3] == (250, 50, 50)
+    assert canvas.getpixel((135, 25))[:3] == (50, 250, 50)
+    assert canvas.getpixel((25, 95))[:3] == (50, 50, 250)
+    assert canvas.getpixel((135, 95))[:3] == (250, 200, 50)
+    assert canvas.getpixel((80, 60))[:3] == (40, 120, 220)
 
 
 def test_weekly_quote_text_box_fits_three_lines_inside_plugin_bubble_safe_area():
@@ -153,6 +341,99 @@ def test_weekly_quote_bubble_adapts_to_short_and_long_text():
     assert text_y + 34 + text_h <= text_bottom
 
 
+def test_weekly_quote_bubble_reserves_space_for_alyx_comment():
+    probe = Image.new('RGBA', (1080, 500), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(probe)
+    small_font = weekly._weekly_font(20)
+    body_font = weekly._weekly_font(23)
+    tiny_font = weekly._weekly_font(18)
+    layout = weekly._weekly_quote_bubble_layout(
+        'left',
+        80,
+        1080,
+        54,
+        draw=draw,
+        speaker='群友',
+        date='2026-07-24',
+        text='这句发言把全群都看沉默了。',
+        comment='Alyx评价：离谱但确实是本周最有画面感的一句。',
+        header_font=small_font,
+        body_font=body_font,
+        comment_font=tiny_font,
+    )
+
+    text_x, text_y, text_right, text_bottom = layout['text_box']
+    body_bottom = text_y + 34 + weekly._weekly_wrapped_height(draw, '这句发言把全群都看沉默了。', body_font, text_right - text_x, max_lines=3)
+    comment_h = weekly._weekly_wrapped_height(draw, 'Alyx评价：离谱但确实是本周最有画面感的一句。', tiny_font, text_right - text_x, max_lines=2)
+    assert body_bottom + 8 + comment_h <= text_bottom
+    assert layout['bubble_box'][3] - layout['bubble_box'][1] > 156
+
+
+def test_weekly_quote_text_block_is_vertically_centered_in_bubble_safe_area():
+    probe = Image.new('RGBA', (1080, 500), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(probe)
+    small_font = weekly._weekly_font(20)
+    body_font = weekly._weekly_font(23)
+    tiny_font = weekly._weekly_font(18)
+    layout = weekly._weekly_quote_bubble_layout(
+        'right',
+        80,
+        1080,
+        54,
+        draw=draw,
+        speaker='群友',
+        date='2026-07-28',
+        text='短句也不能贴在气泡上沿。',
+        comment='这句点评也要跟着居中。',
+        header_font=small_font,
+        body_font=body_font,
+        comment_font=tiny_font,
+    )
+
+    text_x, text_y, text_right, text_bottom = layout['text_box']
+    bubble_top = layout['bubble_box'][1]
+    bubble_bottom = layout['bubble_box'][3]
+    body_h = weekly._weekly_wrapped_height(draw, '短句也不能贴在气泡上沿。', body_font, text_right - text_x, max_lines=3)
+    comment_x = text_x + weekly.WEEKLY_QUOTE_ALYX_EMOTION_SIZE + weekly.WEEKLY_QUOTE_ALYX_EMOTION_GAP
+    comment_h = weekly._weekly_wrapped_height(draw, '这句点评也要跟着居中。', tiny_font, text_right - comment_x, max_lines=2)
+    content_bottom = text_y + 34 + body_h + max(6 + weekly.WEEKLY_QUOTE_ALYX_EMOTION_SIZE, 10 + comment_h)
+    top_slack = text_y - (bubble_top + 28)
+    bottom_slack = text_bottom - content_bottom
+
+    assert top_slack > 0
+    assert abs(top_slack - bottom_slack) <= 2
+    assert content_bottom <= bubble_bottom - 30
+
+
+def test_weekly_quote_section_forces_alternating_sides_even_when_payload_tone_repeats():
+    probe = Image.new('RGBA', (1080, 500), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(probe)
+    sections = weekly._weekly_dynamic_section_heights(
+        draw,
+        width=1080,
+        margin=54,
+        section_gap=28,
+        stats=[],
+        subgroups=[],
+        topics=[],
+        portraits=[],
+        quotes=[
+            {'tone': 'left', 'speaker': 'A', 'text': '第一条'},
+            {'tone': 'left', 'speaker': 'B', 'text': '第二条'},
+            {'tone': 'left', 'speaker': 'C', 'text': '第三条'},
+        ],
+        chat_quality_review={},
+        alyx_image_path='',
+    )
+    quote_section = next(section for section in sections if section['key'] == 'quotes')
+    left = weekly._weekly_quote_bubble_layout('left', 0, 1080, 54)
+    right = weekly._weekly_quote_bubble_layout('right', 0, 1080, 54)
+
+    assert left['bubble_box'][0] < right['bubble_box'][0]
+    assert quote_section['count'] == 3
+    assert Path(weekly.__file__).read_text(encoding='utf-8').count("tone = 'right' if idx % 2 else 'left'") >= 2
+
+
 def test_weekly_hero_height_grows_for_long_mini_report_summary():
     probe = Image.new('RGBA', (1080, 500), (255, 255, 255, 0))
     draw = ImageDraw.Draw(probe)
@@ -168,7 +449,7 @@ def test_weekly_hero_height_grows_for_long_mini_report_summary():
         topics=[],
         portraits=[],
         quotes=[],
-        commentary={},
+        chat_quality_review={},
         alyx_image_path='/tmp/alyx.png',
         hero_title='本周军团小报',
         hero_summary='短摘要',
@@ -185,7 +466,7 @@ def test_weekly_hero_height_grows_for_long_mini_report_summary():
         topics=[],
         portraits=[],
         quotes=[],
-        commentary={},
+        chat_quality_review={},
         alyx_image_path='/tmp/alyx.png',
         hero_title='本周军团小报',
         hero_summary='2026-07-20 至 2026-07-26 的上周素材：分团周任务截图从 W30 干部记录转为活跃、群内内容覆盖主线、干部群和周报制作细节，整体需要完整展示。',
@@ -194,6 +475,13 @@ def test_weekly_hero_height_grows_for_long_mini_report_summary():
     )[0]
 
     assert long['height'] > short['height']
+
+
+def test_weekly_hero_section_does_not_double_count_title_header_height():
+    source = Path(weekly.__file__).read_text(encoding='utf-8')
+
+    assert 'y += title_box_h - 104 + section_gap' in source
+    assert 'y += title_box_h + section_gap' not in source
 
 
 def test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output():
@@ -233,6 +521,54 @@ def test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output():
         assert result['detected_progress'] == '7/10'
         assert result['subgroup_from_image'] == 'HHC-A'
         assert result['ranking_members'][0]['name'] == 'Ace'
+
+
+def test_weekly_summary_wait_sees_json_after_many_interim_outputs():
+    calls = []
+    original_post = weekly._post_worker_json
+    try:
+        final_json = json.dumps({
+            'schema_version': 'weekly_report_content_v1',
+            'week_id': '2026-W31',
+            'title': '2026年31周军团周报放送中~',
+            'summary': '周报总评',
+            'stats': [],
+            'subgroups': [],
+            'topics': [],
+            'member_portraits': [],
+            'high_energy_quotes': [],
+            'chat_quality_review': {'title': '聊天质量锐评', 'summary': '完成'},
+            'report_text': '周报正文',
+            'confidence': 0.9,
+            'reason': 'test',
+        }, ensure_ascii=False)
+
+        def fake_post(_url, payload, timeout_seconds=20):
+            calls.append(payload)
+            outputs = [
+                {'id': f'noise-{idx}', 'text': 'NO_REPLY' if idx % 2 else '我还在整理。', 'timestamp_ms': idx}
+                for idx in range(49)
+            ]
+            outputs.append({'id': 'final-json', 'text': final_json, 'timestamp_ms': 50})
+            return {'outputs': outputs}
+
+        weekly._post_worker_json = fake_post
+        reply = weekly._resolve_qqma_json_reply(
+            {
+                'reply_suppressed': True,
+                'reply': '',
+                'session_key': weekly.WEEKLY_QQMA_SESSION_KEY,
+            },
+            submitted_after_ms=1000,
+            timeout_seconds=2,
+            event_prefix='weekly_qqma_summary_test',
+        )
+    finally:
+        weekly._post_worker_json = original_post
+
+    assert json.loads(reply)['schema_version'] == 'weekly_report_content_v1'
+    assert calls
+    assert calls[0]['limit'] >= 50
 
 
 def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
@@ -446,6 +782,32 @@ def test_weekly_explicit_upload_still_prompts_for_missing_image():
     assert result == '请同时发送军团任务进度截图喵。'
 
 
+def test_weekly_qqma_session_model_is_pinned_to_5_5():
+    with tempfile.TemporaryDirectory() as td:
+        sessions_path = Path(td) / 'sessions.json'
+        sessions_path.write_text(json.dumps({
+            weekly.WEEKLY_QQMA_SESSION_KEY: {
+                'model': 'gpt-5.5',
+                'modelProvider': 'openai',
+                'modelOverride': None,
+            },
+        }, ensure_ascii=False), encoding='utf-8')
+        original_sessions_path = weekly.OPENCLAW_QQMA_SESSIONS_PATH
+        try:
+            weekly.OPENCLAW_QQMA_SESSIONS_PATH = sessions_path
+            result = weekly._ensure_weekly_qqma_session_model()
+            entry = json.loads(sessions_path.read_text(encoding='utf-8'))[weekly.WEEKLY_QQMA_SESSION_KEY]
+        finally:
+            weekly.OPENCLAW_QQMA_SESSIONS_PATH = original_sessions_path
+
+    assert result['ok'] is True
+    assert result['model'] == 'gpt-5.5'
+    assert entry['model'] == 'gpt-5.5'
+    assert entry['modelProvider'] == 'openai'
+    assert entry['modelOverride'] == 'gpt-5.5'
+    assert 'gpt-5.4-mini' not in json.dumps(entry, ensure_ascii=False)
+
+
 def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -456,6 +818,7 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
         (memory_root / 'group_memory_894271601_2026-05-10.md').write_text('- external group hot event\n', encoding='utf-8')
         (memory_root / 'group_memory_469117293_2026-05-10.md').write_text('- cadre group hot event\n', encoding='utf-8')
+        (memory_root / 'group_memory_1072756612_2026-05-10.md').write_text('- excluded main chat event\n', encoding='utf-8')
         original_state = weekly.STATE_BASE
         original_memory_root = weekly.get_qqmanager_group_memory_root
         original_allowed_groups = weekly._weekly_allowed_group_ids
@@ -466,53 +829,106 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
             weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
             weekly.get_qqmanager_group_memory_root = lambda: memory_root
             weekly._weekly_allowed_group_ids = lambda: {'111840729', '894271601', '469117293'}
-            captured = {}
+            captured = {'payloads': [], 'timeouts': []}
             def fake_generate(payload, timeout_seconds):
-                captured['payload'] = payload
-                captured['timeout_seconds'] = timeout_seconds
-                assert payload['task_type'] == 'weekly_report_summary'
+                captured['payloads'].append(payload)
+                captured['timeouts'].append(timeout_seconds)
+                assert payload['task_type'] in {
+                    'weekly_report_topics_analyzer',
+                    'weekly_report_high_energy_quotes_analyzer',
+                    'weekly_report_member_portraits_analyzer',
+                    'weekly_report_chat_quality_review_analyzer',
+                    'weekly_report_alyx_illustration_analyzer',
+                }
                 assert 'attachments' not in payload
-                assert payload['source_facts'][2]['path'] == str(collage.resolve())
+                assert payload['source_facts'][3]['path'] == str(collage.resolve())
                 assert f'weekly_collage_path: {collage.resolve()}' in payload['content']
-                assert 'weekly_report_content_schema.json' in payload['content']
-                assert '"topics":[{"title":"热点标题"' in payload['content']
-                assert '不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接' in payload['content']
-                assert '不要只读取 source_group_id 单一群' in payload['content']
+                assert '周报 Alyx 点评人格锚点来自 QQManagerAgent/SOUL.md' in payload['content']
+                assert '像 Alyx 本喵在现场吐槽和撒娇' in payload['content']
+                assert '禁止写成“作为AI/模型/助手”的自我说明' in payload['content']
+                assert payload['content'].count('周报 Alyx 点评人格锚点') == 1
+                if payload['task_type'] == 'weekly_report_topics_analyzer':
+                    assert '"topics":[{"title":"热点标题"' in payload['content']
+                    assert 'TopicAnalyzer' in payload['content']
+                    assert '不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接' in payload['content']
+                    assert f'热点目标输出 {weekly.WEEKLY_TOPIC_TARGET_RANGE} 个' in payload['content']
+                    assert '不要压成关键词短句' in payload['content']
+                    assert payload['content'].count('热点目标输出') == 1
+                if payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
+                    assert 'GoldenQuoteAnalyzer' in payload['content']
+                    assert '不要复述热点话题摘要' in payload['content']
+                    assert f'目标输出 {weekly.WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT} 条高能发言' in payload['content']
+                    assert '不要只给 3-5 条保守摘要' in payload['content']
+                    assert '“🤣👉 Alyx猫娘锐评”式短评' in payload['content']
+                    assert '荒诞点、反差点、自爆点或离谱逻辑' in payload['content']
+                    assert 'Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻' in payload['content']
+                    assert '禁止温吞总结、正经复盘或空泛夸奖' in payload['content']
+                    assert payload['content'].count('Alyx 对这条发言') == 1
+                    assert payload['content'].count('目标输出') == 1
+                if payload['task_type'] == 'weekly_report_member_portraits_analyzer':
+                    assert 'UserTitleAnalyzer' in payload['content']
+                    assert '本栏目不摘原话、不生成话题、不生成锐评分类' in payload['content']
+                    assert f'画像目标输出 {weekly.WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE} 个' in payload['content']
+                    assert '不要只挑少数熟面孔' in payload['content']
+                    assert '带一点 Alyx 本喵的亲近观察感' in payload['content']
+                    assert payload['content'].count('画像目标输出') == 1
+                if payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
+                    assert 'ChatQualityAnalyzer' in payload['content']
+                    assert '本栏目是下游质量归纳，不再重新读取或全量扫描 group_memory' in payload['content']
+                    assert '需要原始聊天证据的栏目才使用可用的 memory_search' in payload['content']
+                    assert f'划分为 {weekly.WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度' in payload['content']
+                    assert '符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评' in payload['content']
+                    assert '不要像 AI 报告' in payload['content']
+                    assert '不要复述 TopicAnalyzer 的热点标题' in payload['content']
+                assert '只能覆盖其中 group_ids/groups 列出的 weekly_report 启用群' in payload['content']
+                assert '不要把触发/干部群当作语料边界' in payload['content']
+                assert 'source_group_id' not in payload['content']
+                assert '1072756612' not in payload['content']
                 assert '周报标题建议：2026年20周军团周报放送中~' in payload['content']
-                assert '动态周报 JSON' in payload['content']
+                assert '每个板块只负责自己的扩展输出' in payload['content']
                 assert '"二、第一贡献"' not in payload['content']
                 assert payload['content'].count('top_contributors') >= 1
                 assert f'贡献分数＞{weekly.CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE}过滤' in payload['content']
                 assert '第1名3功勋、第2名2功勋、第3名1功勋' in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
-                assert payload['group_memory_context']['status'] == 'previous_week_all_weekly_report_group_window'
+                assert 'group_id' not in payload['group_memory_context']
+                assert payload['group_memory_context']['status'] == 'previous_week_weekly_report_enabled_groups_window'
                 assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
                 assert len(payload['group_memory_context']['groups']) == 3
                 assert payload['source_facts'][1]['type'] == 'group_memory_topic_request'
                 structured = payload['source_facts'][0]['data']
                 assert structured['request_type'] == 'weekly_report_dynamic_content_v1'
-                assert structured['group_memory_scope'] == 'all_weekly_report_groups'
+                assert 'source_group_id' not in structured
+                assert structured['group_memory_scope'] == 'weekly_report_enabled_groups'
                 assert structured['group_memory_group_ids'] == ['111840729', '469117293', '894271601']
                 assert 'hot_events' not in structured
                 topic_request = structured['group_memory_topic_request']
-                assert topic_request['scope'] == 'previous_week_all_weekly_report_group_memory'
+                assert topic_request['scope'] == 'previous_week_weekly_report_enabled_groups'
                 assert topic_request['scope'] != 'previous_week_group_memory'
+                assert 'source_group_id' not in topic_request
                 assert topic_request['required'] is True
                 assert topic_request['owner'] == 'qqma'
                 assert str(memory_root) == topic_request['group_memory_root']
                 assert topic_request['group_ids'] == ['111840729', '469117293', '894271601']
                 assert len(topic_request['groups']) == 3
                 assert len(topic_request['files']) == 3
-                assert not all('group_memory_111840729_' in p for p in topic_request['files'])
-                return {'reply': json.dumps({
-                    'report_text': '本周汇报：各分团进度如下。\n本周话题：群里完成了战术复盘。',
-                    'subgroups': [],
-                    'hot_events_summary': [{'title': '战术复盘', 'detail': '群内围绕打法做了讨论', 'evidence_date': '2026-05-10'}],
-                    'confidence': 0.88,
-                    'reason': '',
-                }, ensure_ascii=False)}
+                assert all('group_memory_1072756612_' not in p for p in topic_request['files'])
+                assert any('group_memory_111840729_' in p for p in topic_request['files'])
+                assert any('group_memory_469117293_' in p for p in topic_request['files'])
+                assert any('group_memory_894271601_' in p for p in topic_request['files'])
+                if payload['task_type'] == 'weekly_report_topics_analyzer':
+                    body = {'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。', 'tags': ['军团'], 'evidence_dates': ['2026-05-10']}], 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.88}
+                elif payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
+                    body = {'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}], 'confidence': 0.8}
+                elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
+                    body = {'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
+                elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
+                    body = {'chat_quality_review': {'title': '聊天质量锐评', 'subtitle': '复盘浓度观察', 'summary': '本周话题：群里完成了战术复盘。', 'dimensions': [{'name': '复盘浓度', 'percentage': 100.0, 'comment': '讨论集中在打法复盘，信息密度不错。'}]}, 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.86}
+                else:
+                    body = {'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx 军团周报插图', 'placement': 'hero'}, 'confidence': 0.7}
+                return {'reply': json.dumps(body, ensure_ascii=False)}
             weekly.generate_model_reply = fake_generate
-            result = weekly._request_qqma_weekly_summary('2026-W20', '111840729', str(collage))
+            result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
         finally:
             weekly.STATE_BASE = original_state
             weekly.get_qqmanager_group_memory_root = original_memory_root
@@ -522,7 +938,127 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         assert result['ok'] is True
         assert result['summary_text'].startswith('2026年20周军团周报放送中~\n')
         assert '本周话题' in result['summary_text']
-        assert captured['timeout_seconds'] == 180
+        assert [p['source_facts'][4]['section'] for p in captured['payloads']] == list(weekly.WEEKLY_ANALYZER_SECTION_ORDER)
+        assert captured['timeouts'][0] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
+        assert captured['timeouts'][1] == weekly.WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
+
+
+def test_weekly_summary_requires_all_core_analyzer_sections():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        collage = root / 'weekly_report_collage.jpg'
+        collage.write_bytes(b'fake collage')
+        memory_root = root / 'group_memory'
+        memory_root.mkdir()
+        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
+        original_state = weekly.STATE_BASE
+        original_memory_root = weekly.get_qqmanager_group_memory_root
+        original_allowed_groups = weekly._weekly_allowed_group_ids
+        original_generate = weekly.generate_model_reply
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly.get_qqmanager_group_memory_root = lambda: memory_root
+            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
+
+            def fake_generate(payload, timeout_seconds):
+                if payload['task_type'] == 'weekly_report_topics_analyzer':
+                    return {'reply': 'NO_REPLY'}
+                if payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
+                    body = {'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}], 'confidence': 0.8}
+                elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
+                    body = {'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
+                elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
+                    body = {'chat_quality_review': {'title': '聊天质量锐评', 'summary': '有料'}, 'summary': '有料', 'confidence': 0.8}
+                else:
+                    body = {'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx', 'placement': 'hero'}, 'confidence': 0.7}
+                return {'reply': json.dumps(body, ensure_ascii=False)}
+
+            weekly.generate_model_reply = fake_generate
+            result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly.get_qqmanager_group_memory_root = original_memory_root
+            weekly._weekly_allowed_group_ids = original_allowed_groups
+            weekly.generate_model_reply = original_generate
+
+        assert result['ok'] is False
+        assert result['reply'] == ''
+        assert result['raw']['failed_required_sections'] == ['topics']
+
+
+def test_weekly_report_uses_current_week_uploads_and_previous_week_group_memory():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        current_now = datetime(2026, 7, 27, 9, 30, tzinfo=ZoneInfo('Europe/Berlin'))
+        current_week = '2026-W31'
+        previous_week_days = [f'2026-07-{day:02d}' for day in range(20, 27)]
+        out_of_window_days = ['2026-07-13', '2026-07-19', '2026-07-27']
+        memory_root = root / 'group_memory'
+        memory_root.mkdir()
+        for day in previous_week_days + out_of_window_days:
+            (memory_root / f'group_memory_111840729_{day}.md').write_text(f'- memory {day}\n', encoding='utf-8')
+
+        original_state = weekly.STATE_BASE
+        original_now = weekly._berlin_now
+        original_memory_root = weekly.get_qqmanager_group_memory_root
+        original_allowed_groups = weekly._weekly_allowed_group_ids
+        original_load_subgroups = weekly._load_subgroups
+        original_allowed_subgroups = weekly._allowed_subgroup_names
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly._berlin_now = lambda: current_now
+            weekly.get_qqmanager_group_memory_root = lambda: memory_root
+            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
+            weekly._load_subgroups = lambda: [{'name': 'HHC-A'}]
+            weekly._allowed_subgroup_names = lambda: ['HHC-A']
+            upload_path = weekly.uploads_dir(weekly.current_week_id(), '111840729') / 'current-week-upload.jpg'
+            upload_path.parent.mkdir(parents=True, exist_ok=True)
+            upload_path.write_bytes(b'current week upload')
+            metadata = {
+                'week_id': current_week,
+                'group_id': '111840729',
+                'items': [{
+                    'submission_id': 'current-week-submission',
+                    'message_id': 'current-week-message',
+                        'subgroup': 'HHC-A',
+                        'image_path': str(upload_path),
+                        'download_status': 'downloaded',
+                        'received_at': current_now.isoformat(),
+                        'uploaded_at': current_now.isoformat(),
+                        'image_validation': {
+                            'is_valid': True,
+                            'image_validation_status': 'validated',
+                            'screenshot_kind': 'weekly_task_progress',
+                            'visible_evidence': ['军团任务', '奖励进度 7/10'],
+                            'detected_progress': '7/10',
+                            'completed_rewards': 7,
+                        'total_rewards': 10,
+                        'ranking_members': [{'rank': 1, 'name': 'Ace', 'score': 120}],
+                    },
+                }],
+            }
+            weekly.metadata_path(current_week, '111840729').parent.mkdir(parents=True, exist_ok=True)
+            weekly._save_json(weekly.metadata_path(current_week, '111840729'), metadata)
+
+            structured = weekly._structured_weekly_report_payload(current_week, '111840729')
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly._berlin_now = original_now
+            weekly.get_qqmanager_group_memory_root = original_memory_root
+            weekly._weekly_allowed_group_ids = original_allowed_groups
+            weekly._load_subgroups = original_load_subgroups
+            weekly._allowed_subgroup_names = original_allowed_subgroups
+
+    assert structured['week_id'] == current_week
+    assert structured['subgroups'][0]['name'] == 'HHC-A'
+    assert structured['subgroups'][0]['progress'] == '7/10'
+    topic_request = structured['group_memory_topic_request']
+    assert topic_request['start_date'] == '2026-07-20'
+    assert topic_request['end_date'] == '2026-07-26'
+    assert {Path(path).name for path in topic_request['files']} == {
+        f'group_memory_111840729_{day}.md' for day in previous_week_days
+    }
+    assert not any(day in json.dumps(topic_request, ensure_ascii=False) for day in out_of_window_days)
 
 
 def test_weekly_report_top_contributors_filters_reward_threshold():
@@ -545,19 +1081,53 @@ def test_weekly_quote_bubble_layout_anchors_avatar_to_asset_tail():
     assert left['bubble_box'][2] < right['bubble_box'][2]
     assert left['bubble_box'][3] - left['bubble_box'][1] == weekly._weekly_quote_bubble_height(1080, 54)
 
-    left_tail_x = left['bubble_box'][0] + round(84 * (left['bubble_box'][2] - left['bubble_box'][0]) / 620)
-    right_tail_x = right['bubble_box'][0] + round(535 * (right['bubble_box'][2] - right['bubble_box'][0]) / 620)
+    left_tail_x, left_tail_y = left['tail_anchor']
+    right_tail_x, right_tail_y = right['tail_anchor']
     left_avatar_center = (left['avatar_box'][0] + left['avatar_box'][2]) // 2
     right_avatar_center = (right['avatar_box'][0] + right['avatar_box'][2]) // 2
 
     assert abs(left_avatar_center - left_tail_x) <= 1
     assert abs(right_avatar_center - right_tail_x) <= 1
-    assert left['avatar_box'][1] >= left['bubble_box'][3] - 32
-    assert right['avatar_box'][1] >= right['bubble_box'][3] - 32
+    assert left['avatar_box'][1] > left_tail_y
+    assert right['avatar_box'][1] > right_tail_y
+    assert left_tail_y == left['bubble_box'][3]
+    assert right_tail_y == right['bubble_box'][3]
     assert left['avatar_box'][1] > left['text_box'][3]
     assert right['avatar_box'][1] > right['text_box'][3]
     assert left['text_box'][0] > left['bubble_box'][0]
     assert right['text_box'][2] < right['bubble_box'][2]
+
+
+def test_weekly_quote_bubble_renderer_has_no_script_drawn_frame_fallback():
+    source = inspect.getsource(weekly._draw_weekly_quote_bubble)
+
+    assert '_paste_weekly_asset' in source
+    assert 'rounded_rectangle' not in source
+    assert 'polygon' not in source
+    assert 'draw.line' not in source
+
+
+def test_weekly_commentary_layout_uses_tight_independent_note_row():
+    image = Image.new('RGBA', (1080, 600), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(image)
+    metrics = weekly._weekly_commentary_layout_metrics(
+        draw,
+        width=1080,
+        margin=54,
+        categories=[
+            {'title': '版本讨论', 'percentage': '60%', 'comment': '质量较高。'},
+            {'title': '军团协调', 'percentage': '40%', 'comment': '节奏清楚。'},
+        ],
+        comment_text='本周总评短句。',
+        h3_font=weekly._weekly_font(27, bold=True),
+        small_font=weekly._weekly_font(21),
+        body_font=weekly._weekly_font(23),
+    )
+
+    assert metrics['row_heights'] == [150]
+    assert metrics['note_h'] < 150
+    assert metrics['block_h'] < 390
+    assert metrics['note_w'] == 748
 
 
 
@@ -583,10 +1153,31 @@ def test_chat_screenshot_with_progress_text_is_rejected_before_cache_write():
         finally:
             weekly.generate_model_reply = original_generate
         assert result['is_valid'] is False
-        assert result['image_validation_status'] == 'qqma_parse_failed'
+        assert result['image_validation_status'] == 'invalid_image'
         assert result['screenshot_kind'] == 'chat_screenshot'
         assert result['reason'] == 'not_weekly_task_screenshot:chat_screenshot'
         assert result['detected_progress'] == '0/10'
+
+def test_invalid_chat_screenshot_cache_is_terminal_not_rerun_pending():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'chat.jpg'
+        image.write_bytes(b'qq chat screenshot')
+        validation = weekly._empty_validation('not_weekly_task_screenshot:chat_screenshot', 'invalid_image')
+        item = {
+            'message_id': 'invalid-chat',
+            'image_validation': validation,
+            'image_validation_cache': {
+                **weekly._image_stat_signature(str(image)),
+                'validated_at': '2026-07-29T10:00:00+00:00',
+                'validator_version': weekly.VALIDATOR_VERSION,
+            },
+        }
+
+        cache_hit, reason = weekly._validation_cache_matches(item, str(image))
+
+        assert cache_hit is True
+        assert reason == 'cache_valid'
+        assert 'invalid_image' not in weekly.QQMA_PARSE_PENDING_STATUSES
 
 def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
     with tempfile.TemporaryDirectory() as td:
@@ -732,13 +1323,21 @@ if __name__ == '__main__':
     test_weekly_embedded_generate_command_does_not_trigger_upload_prompt()
     test_weekly_embedded_upload_command_does_not_trigger_upload_prompt()
     test_weekly_explicit_upload_still_prompts_for_missing_image()
+    test_weekly_qqma_session_model_is_pinned_to_5_5()
     test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
     test_weekly_report_top_contributors_filters_reward_threshold()
-    test_weekly_quote_bubble_layout_uses_plugin_asset_aspect_and_tail_anchor()
+    test_weekly_quote_bubble_layout_uses_image2_asset_tail_anchor()
+    test_weekly_quote_alyx_emotion_assets_are_manifested_transparent_pngs()
+    test_weekly_quote_bubble_reserves_space_for_alyx_emotion_sticker()
+    test_weekly_renderer_pastes_alyx_emotion_sticker_in_quote_commentary()
     test_weekly_quote_text_box_fits_three_lines_inside_plugin_bubble_safe_area()
+    test_weekly_large_card_candidates_exclude_small_note_and_legacy_panel_assets()
+    test_weekly_frame_asset_uses_nine_slice_instead_of_whole_image_distortion()
     test_weekly_quote_bubble_adapts_to_short_and_long_text()
+    test_weekly_quote_bubble_reserves_space_for_alyx_comment()
     test_weekly_hero_height_grows_for_long_mini_report_summary()
     test_weekly_quote_bubble_layout_anchors_avatar_to_asset_tail()
+    test_weekly_commentary_layout_uses_tight_independent_note_row()
     test_chat_screenshot_with_progress_text_is_rejected_before_cache_write()
     test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
     test_weekly_upload_rejected_after_report_finalized_without_cache_write()

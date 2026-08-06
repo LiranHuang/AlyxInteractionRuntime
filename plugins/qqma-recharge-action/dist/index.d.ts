@@ -14,6 +14,10 @@ export declare const configSchema: Type.TObject<{
 }>;
 export declare const ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
+    task_id: Type.TOptional<Type.TString>;
+    source_order_id: Type.TOptional<Type.TString>;
+    order_id: Type.TOptional<Type.TString>;
+    schema_version: Type.TOptional<Type.TString>;
     page_type: Type.TOptional<Type.TString>;
     relative_point: Type.TOptional<Type.TArray<Type.TNumber>>;
     grid_json: Type.TOptional<Type.TString>;
@@ -33,6 +37,7 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
     run_id: Type.TString;
     product_title: Type.TString;
     labels: Type.TArray<Type.TString>;
+    contents: Type.TArray<Type.TString>;
     price_text: Type.TString;
     is_family_product: Type.TBoolean;
     family_members: Type.TArray<Type.TString>;
@@ -49,6 +54,10 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     wheel_delta: Type.TOptional<Type.TNumber>;
     target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"close_button">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
     source_category: Type.TOptional<Type.TString>;
+    product_title: Type.TOptional<Type.TString>;
+    visible_product_title: Type.TOptional<Type.TString>;
+    price_text: Type.TOptional<Type.TString>;
+    boundary_status: Type.TOptional<Type.TString>;
     completed_categories: Type.TOptional<Type.TArray<Type.TString>>;
     reason: Type.TOptional<Type.TString>;
     waiting: Type.TOptional<Type.TBoolean>;

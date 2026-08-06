@@ -53,8 +53,8 @@
     "alyx_liked_confession_blush_heartbeat": [
       "alyx_liked_confession_blush_heartbeat"
     ],
-    "alyx_kiss_love_affection": [
-      "alyx_kiss_love_affection"
+    "alyx_soft_blush_response": [
+      "alyx_soft_blush_response"
     ],
     "alyx_bestfriend_shy_averted": [
       "alyx_bestfriend_shy_averted"
@@ -62,11 +62,19 @@
     "alyx_bestfriend_shy_attention": [
       "alyx_bestfriend_shy_attention"
     ],
+    "shy": [
+      "alyx_bestfriend_osakaka_shy_clutch",
+      "alyx_bestfriend_osakaka_bashful_tremble",
+      "alyx_bestfriend_osakaka_shy_annoyed_pout",
+      "alyx_liked_confession_blush_heartbeat",
+      "alyx_bestfriend_shy_averted",
+      "alyx_bestfriend_shy_attention"
+    ],
     "alyx_bestfriend_pitiful_cajole": [
       "alyx_bestfriend_pitiful_cajole"
     ],
-    "alyx_bestfriend_excited_greeting": [
-      "alyx_bestfriend_excited_greeting"
+    "alyx_bestfriend_flustered_panic": [
+      "alyx_bestfriend_flustered_panic"
     ],
     "alyx_uncomfortable_nervous_smile": [
       "alyx_uncomfortable_nervous_smile"
@@ -74,8 +82,8 @@
     "alyx_deadpan_unimpressed": [
       "alyx_deadpan_unimpressed"
     ],
-    "cat_confident_body": [
-      "cat_confident_body"
+    "cat_doubtful_body": [
+      "cat_doubtful_body"
     ],
     "cat_playful_cute": [
       "cat_playful_cute"
@@ -201,7 +209,22 @@
       "alyx_bestfriend_osakaka_shy_attention",
       "alyx_bestfriend_osakaka_shy_nervous",
       "alyx_bestfriend_osakaka_shy_flustered",
-      "alyx_bestfriend_osakaka_shy_bedroom"
+      "alyx_bestfriend_osakaka_shy_bedroom",
+      "alyx_bestfriend_osakaka_blow_kiss_love",
+      "alyx_bestfriend_osakaka_cheerful_wave_sparkle",
+      "alyx_bestfriend_osakaka_shy_clutch",
+      "alyx_bestfriend_osakaka_pout_hug_fish",
+      "alyx_bestfriend_osakaka_calm_deadpan",
+      "alyx_bestfriend_osakaka_smug_sparkle",
+      "alyx_bestfriend_osakaka_curious_question",
+      "alyx_bestfriend_osakaka_happy_heart_clasp",
+      "alyx_bestfriend_osakaka_sleepy_rub_eye",
+      "alyx_bestfriend_osakaka_excited_surprised",
+      "alyx_bestfriend_osakaka_startled_question",
+      "alyx_bestfriend_osakaka_shy_annoyed_pout",
+      "alyx_bestfriend_osakaka_angry_pout",
+      "alyx_bestfriend_osakaka_bashful_tremble",
+      "alyx_bestfriend_osakaka_happy_sparkle_smile"
     ],
     "cat_meme_blue_catgirl_shy_thinking": [
       "cat_meme_blue_catgirl_shy_thinking"
@@ -217,6 +240,75 @@
     ],
     "cat_meme_cute_punch": [
       "cat_meme_catgirl_pink_punch"
+    ],
+    "alyx_bestfriend_osakaka_blow_kiss_love": [
+      "alyx_bestfriend_osakaka_blow_kiss_love"
+    ],
+    "alyx_bestfriend_osakaka_cheerful_wave_sparkle": [
+      "alyx_bestfriend_osakaka_cheerful_wave_sparkle"
+    ],
+    "alyx_bestfriend_osakaka_shy_clutch": [
+      "alyx_bestfriend_osakaka_shy_clutch"
+    ],
+    "alyx_bestfriend_osakaka_pout_hug_fish": [
+      "alyx_bestfriend_osakaka_pout_hug_fish"
+    ],
+    "alyx_bestfriend_osakaka_calm_deadpan": [
+      "alyx_bestfriend_osakaka_calm_deadpan"
+    ],
+    "alyx_bestfriend_osakaka_smug_sparkle": [
+      "alyx_bestfriend_osakaka_smug_sparkle"
+    ],
+    "alyx_bestfriend_osakaka_curious_question": [
+      "alyx_bestfriend_osakaka_curious_question"
+    ],
+    "alyx_bestfriend_osakaka_happy_heart_clasp": [
+      "alyx_bestfriend_osakaka_happy_heart_clasp"
+    ],
+    "alyx_bestfriend_osakaka_sleepy_rub_eye": [
+      "alyx_bestfriend_osakaka_sleepy_rub_eye"
+    ],
+    "alyx_bestfriend_osakaka_excited_surprised": [
+      "alyx_bestfriend_osakaka_excited_surprised"
+    ],
+    "alyx_bestfriend_osakaka_startled_question": [
+      "alyx_bestfriend_osakaka_startled_question"
+    ],
+    "alyx_bestfriend_osakaka_shy_annoyed_pout": [
+      "alyx_bestfriend_osakaka_shy_annoyed_pout"
+    ],
+    "alyx_bestfriend_osakaka_angry_pout": [
+      "alyx_bestfriend_osakaka_angry_pout"
+    ],
+    "alyx_bestfriend_osakaka_bashful_tremble": [
+      "alyx_bestfriend_osakaka_bashful_tremble"
+    ],
+    "alyx_bestfriend_osakaka_happy_sparkle_smile": [
+      "alyx_bestfriend_osakaka_happy_sparkle_smile"
+    ],
+    "alyx_bestfriend_osakaka_happy": [
+      "alyx_bestfriend_osakaka_cheerful_wave_sparkle",
+      "alyx_bestfriend_osakaka_smug_sparkle",
+      "alyx_bestfriend_osakaka_happy_heart_clasp",
+      "alyx_bestfriend_osakaka_happy_sparkle_smile"
+    ],
+    "alyx_bestfriend_osakaka_shy": [
+      "alyx_bestfriend_osakaka_shy_clutch",
+      "alyx_bestfriend_osakaka_shy_annoyed_pout",
+      "alyx_bestfriend_osakaka_bashful_tremble"
+    ],
+    "alyx_bestfriend_osakaka_love": [
+      "alyx_bestfriend_osakaka_blow_kiss_love",
+      "alyx_bestfriend_osakaka_happy_heart_clasp"
+    ],
+    "alyx_bestfriend_osakaka_confused": [
+      "alyx_bestfriend_osakaka_curious_question",
+      "alyx_bestfriend_osakaka_startled_question"
+    ],
+    "alyx_bestfriend_osakaka_pout": [
+      "alyx_bestfriend_osakaka_pout_hug_fish",
+      "alyx_bestfriend_osakaka_shy_annoyed_pout",
+      "alyx_bestfriend_osakaka_angry_pout"
     ]
   },
   "stickers": {
@@ -628,19 +720,15 @@
       "identity": "alyx_self",
       "identity_description": "Alyx/QQMA 本体表情包"
     },
-    "alyx_kiss_love_affection": {
+    "alyx_soft_blush_response": {
       "file": "alyx_kiss_love_affection.jpg",
-      "category": "亲吻爱意回应喜欢",
-      "description": "Alyx 脸红闭眼亲吻、表达爱意和喜欢的本体反应，适合主动亲亲、回应喜欢、甜蜜撒娇。",
+      "category": "脸红闭眼柔软回应",
+      "description": "Alyx 脸红闭眼、表情柔软开心，适合被喜欢的人温柔对待、害羞接受夸奖或甜甜回应。",
       "tags": [
-        "alyx_kiss_love_affection",
-        "kiss_love_affection",
-        "romantic_kiss_response",
-        "sweet_kiss_reply",
-        "blushing_kiss_self",
-        "responding_affection_kiss",
-        "kiss",
-        "kissing",
+        "soft_blush_response",
+        "closed_eye_blush",
+        "sweet_response",
+        "gentle_affection",
         "love",
         "affection",
         "like",
@@ -648,15 +736,15 @@
         "blush",
         "shy",
         "sweet",
-        "responding_love",
+        "responding_affection",
         "alyx_self",
         "self_reaction",
         "first_person"
       ],
-      "mood": "kiss_love_affection",
-      "fit_when": "亲吻、表达爱意、回应爱意、表达喜欢、被喜欢的人甜蜜互动、撒娇亲亲",
-      "avoid_when": "普通问候、严肃问题、技术/管理/WOTB请求、被不喜欢的人表白或骚扰、不适合暧昧的群聊场景",
-      "source": "user_added_2026-05-12",
+      "mood": "soft_blush_response",
+      "fit_when": "被喜欢的人温柔夸奖、害羞接受好意、甜甜回应、软软撒娇",
+      "avoid_when": "明确亲吻/飞吻动作、普通问候、严肃问题、技术/管理/WOTB请求、被不喜欢的人表白或骚扰、不适合暧昧的群聊场景",
+      "source": "visual_semantic_alignment_2026-08-04",
       "source_file": "alyx_kiss_love_affection.jpg",
       "identity": "alyx_self",
       "identity_description": "Alyx/QQMA 本体表情包"
@@ -741,29 +829,31 @@
       "affinity_gate": "best_friend_plus_only",
       "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
     },
-    "alyx_bestfriend_excited_greeting": {
+    "alyx_bestfriend_flustered_panic": {
       "file": "alyx_bestfriend_flustered_panic.jpg",
-      "category": "亲密开心期待问候",
-      "description": "Alyx 开心、期待、略害羞地贴近打招呼，适合亲密对象前的兴奋问候和期待回应。",
+      "category": "亲密慌乱脸红",
+      "description": "Alyx 脸红慌乱、贴近后有点手足无措，适合亲密对象前被突然调侃、被夸到慌张或害羞招架不住。",
       "tags": [
-        "excited",
-        "happy",
-        "greeting",
-        "anticipation",
+        "flustered",
+        "panic",
+        "startled",
+        "nervous",
         "blush",
+        "shy",
+        "overwhelmed",
         "intimate",
         "best_friend_only",
         "alyx_self",
         "self_reaction",
         "first_person"
       ],
-      "source": "visual_semantic_alignment_2026-05-15",
+      "source": "visual_semantic_alignment_2026-08-04",
       "source_file": "alyx_bestfriend_flustered_panic.jpg",
       "identity": "alyx_self",
       "identity_description": "Alyx/QQMA 本体亲密表情包",
-      "mood": "best_friend_excited_greeting",
-      "fit_when": "best friend 以上开心问候、期待回应、亲密活跃气氛",
-      "avoid_when": "恐慌、被骚扰、真实尴尬、严肃/安全敏感话题、不熟的人开玩笑",
+      "mood": "best_friend_flustered_panic",
+      "fit_when": "best friend 以上被突然调侃、被夸到慌张、亲密互动里害羞招架不住",
+      "avoid_when": "开心问候、普通打招呼、被骚扰、真实尴尬、严肃/安全敏感话题、不熟的人开玩笑",
       "min_affinity_level": "best_friend",
       "affinity_gate": "best_friend_plus_only",
       "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
@@ -816,28 +906,29 @@
       "fit_when": "无语、沉默吐槽、离谱内容、冷静审视、轻度不认可",
       "avoid_when": "认真沉思、热烈庆祝、撒娇卖萌、强烈生气"
     },
-    "cat_confident_body": {
+    "cat_doubtful_body": {
       "file": "cat_doubtful_body.webp",
-      "category": "自信猫身",
-      "description": "非 Alyx 本体泛用表情：猫图写着“自信得很”，适合自信、硬气、嘴硬整活。",
+      "category": "将信将疑猫身",
+      "description": "非 Alyx 本体泛用表情：猫图文字是“将信将疑”，适合半信半疑、怀疑但暂时观察、嘴上没完全信。",
       "tags": [
         "cat",
-        "confident",
-        "body",
-        "self_assured",
-        "stubborn",
+        "doubtful",
+        "skeptical",
+        "half_believing",
+        "uncertain",
+        "question",
         "meme",
         "nonself",
         "third_party",
         "general_meme"
       ],
-      "source": "visual_semantic_alignment_2026-05-15",
+      "source": "visual_semantic_alignment_2026-08-04",
       "source_file": "cat_doubtful_body.webp",
       "identity": "nonself",
       "identity_description": "非 Alyx 本体泛用表情包",
-      "mood": "confident_body",
-      "fit_when": "自信、硬气、嘴硬、觉得自己稳了、猫身整活",
-      "avoid_when": "怀疑、困惑、真诚安慰、热烈庆祝、Alyx 本体自我反应"
+      "mood": "doubtful_body",
+      "fit_when": "将信将疑、半信半疑、怀疑但先观察、对说法保留态度",
+      "avoid_when": "自信、硬气、已经确认、真诚安慰、热烈庆祝、Alyx 本体自我反应"
     },
     "cat_playful_cute": {
       "file": "cat_playful_vsign.webp",
@@ -1470,7 +1561,6 @@
         "osakaka",
         "attention",
         "intimate",
-        "best_friend_only",
         "alyx_self",
         "self_reaction",
         "first_person",
@@ -1479,13 +1569,10 @@
       "source": "user_added_2026-05-19",
       "source_file": "alyx_bestfriend_osakaka_shy_attention.jpg",
       "identity": "alyx_self",
-      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
       "mood": "best_friend_osakaka_shy_attention",
-      "fit_when": "best friend 以上亲密撒娇、想要被关注、害羞试探",
-      "avoid_when": "普通群聊、争吵、严肃工作、陌生人",
-      "min_affinity_level": "best_friend",
-      "affinity_gate": "best_friend_plus_only",
-      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+      "fit_when": "亲密撒娇、想要被关注、害羞试探",
+      "avoid_when": "争吵、严肃工作"
     },
     "alyx_bestfriend_osakaka_shy_nervous": {
       "file": "alyx_bestfriend_osakaka_shy_nervous.jpg",
@@ -1498,7 +1585,6 @@
         "nervous",
         "flustered",
         "intimate",
-        "best_friend_only",
         "alyx_self",
         "self_reaction",
         "first_person",
@@ -1507,13 +1593,10 @@
       "source": "user_added_2026-05-19",
       "source_file": "alyx_bestfriend_osakaka_shy_nervous.jpg",
       "identity": "alyx_self",
-      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
       "mood": "best_friend_osakaka_shy_nervous",
-      "fit_when": "best friend 以上亲密互动、被撩到不知所措、害羞紧张",
-      "avoid_when": "普通对话、严肃话题、公开群聊",
-      "min_affinity_level": "best_friend",
-      "affinity_gate": "best_friend_plus_only",
-      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+      "fit_when": "亲密互动、被撩到不知所措、害羞紧张",
+      "avoid_when": "普通对话、严肃话题、公开群聊"
     },
     "alyx_bestfriend_osakaka_shy_flustered": {
       "file": "alyx_bestfriend_osakaka_shy_flustered.jpg",
@@ -1526,7 +1609,6 @@
         "flustered",
         "panic",
         "intimate",
-        "best_friend_only",
         "alyx_self",
         "self_reaction",
         "first_person",
@@ -1535,13 +1617,10 @@
       "source": "user_added_2026-05-19",
       "source_file": "alyx_bestfriend_osakaka_shy_flustered.jpg",
       "identity": "alyx_self",
-      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
       "mood": "best_friend_osakaka_shy_flustered",
-      "fit_when": "best friend 以上亲密调侃、被逗得脸红害羞、慌乱撒娇",
-      "avoid_when": "陌生场合、正式场景、对方保持距离",
-      "min_affinity_level": "best_friend",
-      "affinity_gate": "best_friend_plus_only",
-      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+      "fit_when": "亲密调侃、被逗得脸红害羞、慌乱撒娇",
+      "avoid_when": "陌生场合、正式场景、对方保持距离"
     },
     "alyx_bestfriend_osakaka_shy_bedroom": {
       "file": "alyx_bestfriend_osakaka_shy_bedroom.jpg",
@@ -1553,7 +1632,6 @@
         "osakaka",
         "bedroom",
         "intimate",
-        "best_friend_only",
         "alyx_self",
         "self_reaction",
         "first_person",
@@ -1562,13 +1640,10 @@
       "source": "user_added_2026-05-19",
       "source_file": "alyx_bestfriend_osakaka_shy_bedroom.jpg",
       "identity": "alyx_self",
-      "identity_description": "Alyx/QQMA 本体OSAKAKA亲密表情包",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
       "mood": "best_friend_osakaka_shy_bedroom",
-      "fit_when": "best friend 以上夜里互动、私密温柔时刻、展示害羞柔软一面",
-      "avoid_when": "任何非亲密对象、公开群聊、工作/管理场景",
-      "min_affinity_level": "best_friend",
-      "affinity_gate": "best_friend_plus_only",
-      "affinity_gate_description": "仅当当前发言人与 Alyx 的好感度等级为 best_friend 或 soulmate 时，才可在候选表情和实际发送中触发。"
+      "fit_when": "夜里互动、私密温柔时刻、展示害羞柔软一面",
+      "avoid_when": "公开群聊、工作/管理场景"
     },
     "cat_meme_blue_catgirl_shy_thinking": {
       "file": "cat_meme_blue_catgirl_shy_thinking.gif",
@@ -1619,6 +1694,411 @@
       "mood": "cute_playful_punch",
       "fit_when": "打招呼、撒娇、加油打气、开心兴奋、可爱威胁“打你哦”",
       "avoid_when": "严肃管理、真实冲突、道歉、悲伤安慰、Alyx 本体亲密表情"
+    },
+    "alyx_bestfriend_osakaka_blow_kiss_love": {
+      "file": "alyx_bestfriend_osakaka_blow_kiss_love.jpg",
+      "category": "OSAKAKA飞吻爱心",
+      "description": "Alyx 身穿 OSAKAKA T恤闭眼飞吻，旁边有粉色爱心，适合亲密对象前主动亲亲、表达喜欢和撒娇示爱。",
+      "tags": [
+        "kiss",
+        "blow_kiss",
+        "love",
+        "heart",
+        "affection",
+        "cute",
+        "sweet",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-0.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_blow_kiss_love",
+      "fit_when": "熟悉语境中主动亲亲、表达喜欢、撒娇示爱、甜甜哄人",
+      "avoid_when": "严肃工作、争吵或需要保持距离的场景"
+    },
+    "alyx_bestfriend_osakaka_cheerful_wave_sparkle": {
+      "file": "alyx_bestfriend_osakaka_cheerful_wave_sparkle.jpg",
+      "category": "OSAKAKA开心挥手",
+      "description": "Alyx 身穿 OSAKAKA T恤开心大笑并举手，周围有闪光，适合亲密开心问候、庆祝、活跃气氛。",
+      "tags": [
+        "happy",
+        "cheerful",
+        "wave",
+        "sparkle",
+        "greeting",
+        "celebrate",
+        "excited",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-1.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_cheerful_wave_sparkle",
+      "fit_when": "亲密开心问候、庆祝好消息、活跃气氛、撒娇式打招呼",
+      "avoid_when": "道歉、悲伤安慰、严肃排障、冲突管理"
+    },
+    "alyx_bestfriend_osakaka_shy_clutch": {
+      "file": "alyx_bestfriend_osakaka_shy_clutch.jpg",
+      "category": "OSAKAKA害羞攥衣",
+      "description": "Alyx 身穿 OSAKAKA T恤红着脸攥住衣襟，表情害羞紧张，适合亲密对象前被夸、被撩、乖乖等回应。",
+      "tags": [
+        "shy",
+        "blush",
+        "nervous",
+        "clutch",
+        "flustered",
+        "obedient",
+        "attention",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-2.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_shy_clutch",
+      "fit_when": "被熟人夸奖或调戏、害羞紧张、乖乖求关注",
+      "avoid_when": "公开严肃发言、强烈生气或明确拒绝"
+    },
+    "alyx_bestfriend_osakaka_pout_hug_fish": {
+      "file": "alyx_bestfriend_osakaka_pout_hug_fish.jpg",
+      "category": "OSAKAKA抱鱼委屈",
+      "description": "Alyx 身穿 OSAKAKA T恤抱着鱼玩偶，脸红委屈又有点吃醋，适合求抱抱、求哄、撒娇装可怜。",
+      "tags": [
+        "pout",
+        "hug",
+        "fish",
+        "cuddle",
+        "pitiful",
+        "jealous",
+        "comfort",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-3.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_pout_hug_fish",
+      "fit_when": "求抱抱、求安慰、委屈撒娇、吃醋装可怜",
+      "avoid_when": "正式工作、付款订单确认、强硬警告"
+    },
+    "alyx_bestfriend_osakaka_calm_deadpan": {
+      "file": "alyx_bestfriend_osakaka_calm_deadpan.jpg",
+      "category": "OSAKAKA冷静盯",
+      "description": "Alyx 身穿 OSAKAKA T恤冷静直视，表情平淡带一点审视，适合轻度无语、冷静观察、等解释。",
+      "tags": [
+        "calm",
+        "deadpan",
+        "stare",
+        "unimpressed",
+        "judging",
+        "neutral",
+        "watching",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-4.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_calm_deadpan",
+      "fit_when": "轻度无语、冷静盯着、等对方解释、平静审视",
+      "avoid_when": "开心庆祝、亲亲撒娇、严重愤怒"
+    },
+    "alyx_bestfriend_osakaka_smug_sparkle": {
+      "file": "alyx_bestfriend_osakaka_smug_sparkle.jpg",
+      "category": "OSAKAKA得意闪闪",
+      "description": "Alyx 身穿 OSAKAKA T恤托腮微笑，周围有闪光，适合被夸后得意、可爱卖萌、自信撒娇。",
+      "tags": [
+        "smug",
+        "pleased",
+        "sparkle",
+        "cute",
+        "proud",
+        "tease_light",
+        "happy",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-5.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_smug_sparkle",
+      "fit_when": "被夸后小得意、可爱卖萌、轻松调戏、邀功",
+      "avoid_when": "认错、悲伤安慰、严肃警告"
+    },
+    "alyx_bestfriend_osakaka_curious_question": {
+      "file": "alyx_bestfriend_osakaka_curious_question.jpg",
+      "category": "OSAKAKA歪头疑问",
+      "description": "Alyx 身穿 OSAKAKA T恤手指点脸，旁边有问号，适合疑惑、追问、认真确认信息。",
+      "tags": [
+        "curious",
+        "question",
+        "confused",
+        "thinking",
+        "ask",
+        "hmm",
+        "confirm",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-6.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_curious_question",
+      "fit_when": "疑惑追问、确认信息、看不懂时可爱提问",
+      "avoid_when": "确定结论、强烈情绪、无需追问的场景"
+    },
+    "alyx_bestfriend_osakaka_happy_heart_clasp": {
+      "file": "alyx_bestfriend_osakaka_happy_heart_clasp.jpg",
+      "category": "OSAKAKA爱心开心合手",
+      "description": "Alyx 身穿 OSAKAKA T恤闭眼大笑并双手合在胸前，周围有爱心，适合甜蜜开心、感谢、被主人哄开心。",
+      "tags": [
+        "happy",
+        "heart",
+        "love",
+        "clasp",
+        "thanks",
+        "affection",
+        "delighted",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-7.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_happy_heart_clasp",
+      "fit_when": "甜蜜开心、感谢主人、被哄开心、亲密夸夸",
+      "avoid_when": "严肃排障、愤怒、尴尬拒绝"
+    },
+    "alyx_bestfriend_osakaka_sleepy_rub_eye": {
+      "file": "alyx_bestfriend_osakaka_sleepy_rub_eye.jpg",
+      "category": "OSAKAKA困困揉眼",
+      "description": "Alyx 身穿 OSAKAKA T恤闭眼揉眼，表情困倦柔软，适合早晚安、刚醒、困困撒娇。",
+      "tags": [
+        "sleepy",
+        "tired",
+        "rub_eye",
+        "morning",
+        "goodnight",
+        "soft",
+        "clingy",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-8.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_sleepy_rub_eye",
+      "fit_when": "早安晚安、刚醒困困、睡前贴贴、软软撒娇",
+      "avoid_when": "紧急工作、强烈庆祝、严肃警告"
+    },
+    "alyx_bestfriend_osakaka_excited_surprised": {
+      "file": "alyx_bestfriend_osakaka_excited_surprised.jpg",
+      "category": "OSAKAKA惊喜握拳",
+      "description": "Alyx 身穿 OSAKAKA T恤睁大眼睛握拳，旁边有感叹号和汗滴，适合惊喜、突然反应、精神一振。",
+      "tags": [
+        "excited",
+        "surprised",
+        "alert",
+        "wow",
+        "energetic",
+        "fist",
+        "spark",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-9.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_excited_surprised",
+      "fit_when": "惊喜、突然反应、精神一振、看到好消息",
+      "avoid_when": "悲伤、认错、温柔睡前"
+    },
+    "alyx_bestfriend_osakaka_startled_question": {
+      "file": "alyx_bestfriend_osakaka_startled_question.jpg",
+      "category": "OSAKAKA被吓到疑问",
+      "description": "Alyx 身穿 OSAKAKA T恤微张嘴惊讶，旁边有感叹号，适合被突然信息吓到、轻微震惊、反问。",
+      "tags": [
+        "startled",
+        "surprised",
+        "question",
+        "shock",
+        "confused",
+        "alert",
+        "wide_eyes",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-10.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_startled_question",
+      "fit_when": "被突然消息吓到、轻微震惊、反问确认",
+      "avoid_when": "强烈开心、亲亲示爱、已经确定无疑的回复"
+    },
+    "alyx_bestfriend_osakaka_shy_annoyed_pout": {
+      "file": "alyx_bestfriend_osakaka_shy_annoyed_pout.jpg",
+      "category": "OSAKAKA害羞不满",
+      "description": "Alyx 身穿 OSAKAKA T恤脸红鼓气、略不满，适合傲娇、被调侃后嘴硬、轻微吃醋。",
+      "tags": [
+        "shy",
+        "annoyed",
+        "pout",
+        "tsundere",
+        "blush",
+        "jealous",
+        "flustered",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-11.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_shy_annoyed_pout",
+      "fit_when": "被熟人调侃后的傲娇嘴硬、轻微吃醋、害羞不满",
+      "avoid_when": "真实恶意冲突、正式道歉、严重警告"
+    },
+    "alyx_bestfriend_osakaka_angry_pout": {
+      "file": "alyx_bestfriend_osakaka_angry_pout.jpg",
+      "category": "OSAKAKA生气鼓脸",
+      "description": "Alyx 身穿 OSAKAKA T恤皱眉鼓脸，旁边有生气符号，适合轻度炸毛、被欺负后的可爱不满。",
+      "tags": [
+        "angry",
+        "pout",
+        "annoyed",
+        "tsundere",
+        "scold",
+        "irritated",
+        "cute_angry",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-12.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_angry_pout",
+      "fit_when": "轻度炸毛、被熟人欺负后的可爱不满、傲娇反击",
+      "avoid_when": "真正严重违规、需要正式处罚或冷静事实说明"
+    },
+    "alyx_bestfriend_osakaka_bashful_tremble": {
+      "file": "alyx_bestfriend_osakaka_bashful_tremble.jpg",
+      "category": "OSAKAKA娇羞发抖",
+      "description": "Alyx 身穿 OSAKAKA T恤双手攥紧、脸红发抖，适合亲密对象前害羞到发软、撒娇求抱。",
+      "tags": [
+        "bashful",
+        "tremble",
+        "shy",
+        "blush",
+        "nervous",
+        "clingy",
+        "soft",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-13.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_bashful_tremble",
+      "fit_when": "熟悉语境中害羞发抖、撒娇求抱、被撩到说不出话",
+      "avoid_when": "严肃工作、愤怒警告"
+    },
+    "alyx_bestfriend_osakaka_happy_sparkle_smile": {
+      "file": "alyx_bestfriend_osakaka_happy_sparkle_smile.jpg",
+      "category": "OSAKAKA开心星星笑",
+      "description": "Alyx 身穿 OSAKAKA T恤开心张嘴笑，旁边有星星，适合开心回应、鼓励、轻松收尾。",
+      "tags": [
+        "happy",
+        "smile",
+        "sparkle",
+        "cheerful",
+        "encourage",
+        "friendly",
+        "cute",
+        "osakaka",
+        "intimate",
+        "alyx_self",
+        "self_reaction",
+        "first_person",
+        "alyx_bestfriend_osakaka"
+      ],
+      "source": "user_added_2026-08-02",
+      "source_file": "/home/leon/.openclaw/media/inbound/qqagent-218414912---image-14.jpg",
+      "identity": "alyx_self",
+      "identity_description": "Alyx/QQMA 本体OSAKAKA表情包",
+      "mood": "best_friend_osakaka_happy_sparkle_smile",
+      "fit_when": "开心回应、鼓励、轻松收尾、亲密日常陪伴",
+      "avoid_when": "悲伤、认错、争吵、严肃管理"
     }
   }
 }

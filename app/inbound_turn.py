@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qq_agent_service.app.mention_rendering import render_text_preserving_non_bot_mentions
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 
 
 def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
@@ -75,7 +75,7 @@ def build_inbound_turn(envelope: dict[str, Any], body: dict[str, Any], bridge_cf
             for seg in message_segments
         )
         if qq_at_segment_hit:
-            clean_content = render_text_preserving_non_bot_mentions(raw_text, message_segments, self_id)
+            clean_content = render_text_preserving_context_mentions(raw_text, message_segments, self_id)
             mention_source = 'qq_at_segment'
         else:
             textual_hit, textual_source, matched_prefix, textual_clean = extract_textual_bot_mention(raw_text)

@@ -3581,8 +3581,77 @@ def test_store_page_runner_logout_execution_uses_agent_page_type_for_initial_bac
 
     assert report.ok is True
     assert report.executed is True
-    assert calls[:2] == [("click", [155, 276], 1), ("click", [155, 276], 1)]
+    assert calls[:1] == [("click", [155, 276], 1)]
     assert wait_from_page_types[0] == "product_detail_page"
+    assert rail_calls == ["lobby_page"]
+
+
+def test_store_page_runner_logout_stops_back_clicks_after_reaching_lobby_from_weak_shop_capture() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "weak_shop.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
+        metadata = {
+            "page_type": "shop_page",
+            "screen_inference": {"method": "window_capture_fallback"},
+            "window_rect": [100, 200, 1300, 1100],
+            "image_path": str(image_path),
+        }
+
+        calls: list[tuple[str, list[int], int | None]] = []
+        wait_from_page_types: list[str] = []
+        rail_calls: list[str] = []
+        original_focus_window = runner.focus_window
+        original_execution_absolute_point = runner.execution_absolute_point
+        original_click_point_repeated = runner.click_point_repeated
+        original_wait_for_logout_back_transition = runner.wait_for_logout_back_transition
+        original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
+        original_time_sleep = runner.time.sleep
+        try:
+            runner.focus_window = lambda _title: None
+            runner.execution_absolute_point = (
+                lambda metadata, point, hwnd=None: [int(metadata["window_rect"][0]) + int(point[0]), int(metadata["window_rect"][1]) + int(point[1])]
+                if point else None
+            )
+            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", list(point), int(count)))
+            runner.wait_for_logout_back_transition = lambda staged_metadata, from_page_type: (
+                wait_from_page_types.append(str(from_page_type))
+                or {
+                    "page_type": "lobby_page",
+                    "window_rect": staged_metadata.get("window_rect"),
+                    "image_path": staged_metadata.get("image_path"),
+                }
+            )
+            runner.execute_game_logout_rail_sequence = lambda staged_metadata, decision, hwnd=None: rail_calls.append(str(staged_metadata.get("page_type") or ""))
+            runner.time.sleep = lambda _seconds: None
+
+            report = runner.build_store_page_action(
+                {},
+                {
+                    "action": "logout_account",
+                    "agent_decision": {"page_type": "shop_page"},
+                    "reason": "weak shop capture should not over-click lobby avatar",
+                },
+                metadata,
+                execute=True,
+            )
+        finally:
+            runner.focus_window = original_focus_window
+            runner.execution_absolute_point = original_execution_absolute_point
+            runner.click_point_repeated = original_click_point_repeated
+            runner.wait_for_logout_back_transition = original_wait_for_logout_back_transition
+            runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
+            runner.time.sleep = original_time_sleep
+
+    assert report.ok is True
+    assert report.executed is True
+    assert calls == [("click", [155, 276], 1)]
+    assert wait_from_page_types == ["shop_page"]
     assert rail_calls == ["lobby_page"]
 
 
@@ -9455,6 +9524,61 @@ def test_login_worker_write_logout_marker_overwrites_stale_capture() -> None:
     assert payload["post_action_capture"]["metadata_path"] == "/tmp/new.json"
 
 
+def test_login_worker_capture_payload_promotes_logged_out_start_page() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        image_path = root / "logged_out_start.png"
+        image = Image.new("RGB", (2074, 1607), (36, 42, 38))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([670, 1110, 1400, 1225], fill=(38, 152, 36))
+        draw.text((980, 1152), "play", fill=(245, 245, 245))
+        draw.rectangle([670, 1300, 1400, 1390], fill=(86, 86, 86))
+        draw.text((1000, 1330), "login", fill=(245, 245, 245))
+        image.save(image_path)
+        payload = {
+            "ok": True,
+            "page_type": "unknown",
+            "image_path": str(image_path),
+            "metadata_path": str(root / "logged_out_start.json"),
+        }
+
+        result = worker._capture_payload(
+            SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr=""),
+            enrich_with_ocr=False,
+        )
+
+    assert result["page_type"] == "login_page"
+    assert result["page_type_inference"] == "visual_logout_terminal_page"
+
+
+def test_login_worker_logout_completed_trusts_verified_terminal_page() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = {"logout_marker": root / "logout_marker.json"}
+        paths["logout_marker"].write_text(
+            json.dumps(
+                {
+                    "status": "store_page_action_failed",
+                    "action": "logout_account",
+                    "verified_logout": True,
+                    "post_action_capture": {"page_type": "login_page"},
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        assert worker._logout_completed(paths) is True
+
+
 def test_login_worker_write_current_selection_state_strips_store_stage_planner_guidance() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
@@ -10894,6 +11018,20 @@ def test_store_page_runner_normalizes_wsl_unc_capture_paths() -> None:
     assert metadata["windows_metadata_path"].startswith(r"\\wsl$")
 
 
+def test_store_page_runner_normalizes_bare_windows_slash_wsl_paths() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    metadata = runner.normalize_metadata_paths({
+        "page_type": "unknown",
+        "image_path": r"\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.png",
+        "metadata_path": r"\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.json",
+    })
+
+    assert metadata["image_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.png"
+    assert metadata["metadata_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.json"
+    assert metadata["windows_image_path"].startswith(r"\home\leon")
+    assert metadata["windows_metadata_path"].startswith(r"\home\leon")
+
+
 def test_store_page_runner_infers_spaced_hot_heading_as_shop_page() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     metadata = runner.infer_page_type({"page_type": "unknown", "ocr_text": "久生 生 当红 爆 款"})
@@ -12054,7 +12192,7 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "movement_rule=" not in prompt
     assert "target_type_enum:" in prompt
     assert "shop_entry=only the right-top green button with the white cart icon" in prompt
-    assert "close_button=top-left X on activity/carousel/promo popup" in prompt
+    assert "close_button=visible in-game X/close control on activity/carousel/promo popup" in prompt
     assert "shop_category=visible left-rail shop category" in prompt
     assert "target_product=exact target product card or same product_family member card on shop_page" in prompt
     assert "buy_button=green purchase button on product_detail_page" in prompt
@@ -12062,7 +12200,9 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "shop_search_categories=优惠, 集装箱" in prompt
     assert "pre_shop_entry_contract=" in prompt
     assert "verified cart-button-inside cell R02C24" in prompt
-    assert "activity/carousel/promo popups must be closed first with the top-left X" in prompt
+    assert "activity/carousel/promo popups must be closed first with coordinate_click + target_type=close_button" in prompt
+    assert "拒绝本次邀请" in prompt
+    assert "visible “确认” button with coordinate_click" in prompt
     assert "never label popup CTA buttons as shop_entry" in prompt
     assert "shop_search_contract=" in prompt
     assert "wheel_delta=-1800" in prompt
@@ -12195,7 +12335,8 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     assert "与 ATAC 商品卡点击共用同一套 raw coordinate_click 能力" not in content
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in content
     assert "R02C24" in content
-    assert "活动/轮播/促销 popup 必须优先用 close_page 关闭" in content
+    assert "关闭活动/轮播/促销页统一使用 action=coordinate_click + target_type=close_button" in content
+    assert "若弹出“拒绝本次邀请”，用 coordinate_click 点击“确认”" in content
     assert "左侧竖栏箱子图标" in content
 
 
@@ -12457,22 +12598,25 @@ def test_recharge_dispatcher_initial_screenshot_fact_normalizes_unc_capture_path
         metadata = root / "first.json"
         metadata.write_text("{}", encoding="utf-8")
         status = root / "status.json"
-        status.write_text("{}", encoding="utf-8")
         unc_screenshot = str(screenshot).replace("/", "\\")
         unc_metadata = str(metadata).replace("/", "\\")
         unc_screenshot = f"\\\\wsl.localhost\\Ubuntu-22.04{unc_screenshot}"
         unc_metadata = f"\\\\wsl.localhost\\Ubuntu-22.04{unc_metadata}"
+        status.write_text(json.dumps({
+            "post_login_observation": {
+                "ready_for_first_qqma_decision": True,
+                "first_capture": {
+                    "screenshot_path": unc_screenshot,
+                    "metadata_path": unc_metadata,
+                    "page_type": "unknown",
+                },
+            },
+        }), encoding="utf-8")
 
         original_artifact_paths = worker._artifact_paths
-        original_observe_current_page = worker._observe_current_page
         original_visual_grid_for_screenshot = worker._visual_grid_for_screenshot
         try:
             worker._artifact_paths = lambda _task_id: {"status": status}
-            worker._observe_current_page = lambda _paths, target_product_name="", enrich_with_ocr=False: {
-                "screenshot_path": unc_screenshot,
-                "metadata_path": unc_metadata,
-                "page_type": "unknown",
-            }
             worker._visual_grid_for_screenshot = lambda _path: {}
             fact = dispatcher._main_control_initial_screenshot_source_fact({
                 "task_id": "qqma-recharge-ARMTEST",
@@ -12480,12 +12624,54 @@ def test_recharge_dispatcher_initial_screenshot_fact_normalizes_unc_capture_path
             })
         finally:
             worker._artifact_paths = original_artifact_paths
-            worker._observe_current_page = original_observe_current_page
             worker._visual_grid_for_screenshot = original_visual_grid_for_screenshot
 
     assert fact["path"] == str(screenshot)
     assert fact["metadata_path"] == str(metadata)
-    assert fact["page_type"] == "unknown"
+    assert fact["page_type"] == worker.QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE
+
+
+def test_recharge_dispatcher_initial_screenshot_fact_normalizes_bare_windows_slash_paths() -> None:
+    import importlib
+
+    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    worker = importlib.import_module("qq_agent_service.app.qqma_recharge_login_worker")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        screenshot = root / "first.png"
+        screenshot.write_bytes(b"png")
+        metadata = root / "first.json"
+        metadata.write_text("{}", encoding="utf-8")
+        status = root / "status.json"
+        windows_screenshot = str(screenshot).replace("/", "\\")
+        windows_metadata = str(metadata).replace("/", "\\")
+        status.write_text(json.dumps({
+            "post_login_observation": {
+                "ready_for_first_qqma_decision": True,
+                "first_capture": {
+                    "screenshot_path": windows_screenshot,
+                    "metadata_path": windows_metadata,
+                    "page_type": "unknown",
+                },
+            },
+        }), encoding="utf-8")
+
+        original_artifact_paths = worker._artifact_paths
+        original_visual_grid_for_screenshot = worker._visual_grid_for_screenshot
+        try:
+            worker._artifact_paths = lambda _task_id: {"status": status}
+            worker._visual_grid_for_screenshot = lambda _path: {}
+            fact = dispatcher._main_control_initial_screenshot_source_fact({
+                "task_id": "qqma-recharge-ARMTEST",
+                "target_product_name": "IX ATAC",
+            })
+        finally:
+            worker._artifact_paths = original_artifact_paths
+            worker._visual_grid_for_screenshot = original_visual_grid_for_screenshot
+
+    assert fact["path"] == str(screenshot)
+    assert fact["metadata_path"] == str(metadata)
 
 
 def test_recharge_dispatcher_initial_screenshot_fact_waits_past_wrong_surface_capture() -> None:
@@ -12767,11 +12953,11 @@ def test_store_page_runner_allows_verified_payment_page_authorize_coordinate_cli
     assert plan.flow_state["authorization_button_verified"] is True
 
 
-def test_store_page_runner_close_page_reuses_current_page_click_executor() -> None:
+def test_store_page_runner_coordinate_click_close_button_uses_current_page_executor() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
     command = {
-        "action": "close_page",
+        "action": "coordinate_click",
         "agent_decision": {
             "target_type": "close_button",
             "relative_point": [48, 77],
@@ -12786,7 +12972,7 @@ def test_store_page_runner_close_page_reuses_current_page_click_executor() -> No
     plan = runner.build_store_page_action({}, command, metadata, execute=False)
 
     assert plan.ok is True
-    assert plan.action == "close_page"
+    assert plan.action == "coordinate_click"
     assert plan.relative_point == [48, 77]
     assert plan.absolute_point == [679, 293]
     assert plan.flow_state["current_page_coordinate_click"]["owner"] == "runner_store_page_executor"
@@ -13805,8 +13991,13 @@ def test_coordinate_click_normalizes_legacy_relative_point_shapes() -> None:
     assert "page_type" not in top_level_form["agent_decision"]
 
 
-def test_qqma_recharge_tool_close_page_uses_fixed_close_point_without_grid_cell() -> None:
+def test_qqma_recharge_tool_hides_close_page_and_uses_coordinate_click_close_button() -> None:
     tool = load_script("qqma_recharge_tool.py")
+    wrapper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+
+    assert "close_page" not in tool.QQMA_MAIN_CONTROL_TOOLS
+    assert "close_page" not in tool.QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS
+    assert "close_page" not in wrapper.RECHARGE_ACTIONS
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -13826,22 +14017,25 @@ def test_qqma_recharge_tool_close_page_uses_fixed_close_point_without_grid_cell(
         }
         try:
             command = tool._command_for(
-                "close_page",
+                "coordinate_click",
                 {
                     "task_id": "qqma-recharge-ARMTEST",
                     "source_order_id": "ARMTEST",
                     "recharge_flow_mode": "qqma_intervention_recharge_flow",
-                    "reason": "close promo",
+                    "agent_decision": {
+                        "target_type": "close_button",
+                        "relative_point": [48, 77],
+                        "reason": "close visible in-game popup X",
+                    },
                 },
                 dispatch,
             )
         finally:
             tool._artifact_paths = original_artifact_paths
 
-    assert command["action"] == "close_page"
+    assert command["action"] == "coordinate_click"
     assert command["agent_decision"]["target_type"] == "close_button"
     assert command["agent_decision"]["relative_point"] == [48, 77]
-    assert "grid_cell" not in command["agent_decision"]
 
 
 def test_coordinate_click_preserves_normalized_relative_point_precision() -> None:
@@ -14624,7 +14818,7 @@ def test_qqma_recharge_tool_main_control_coordinate_click_requires_grid_cell_not
     assert blockers == []
 
 
-def test_qqma_recharge_runner_allows_main_control_close_page_without_grid_cell() -> None:
+def test_qqma_recharge_runner_rejects_archived_main_control_close_page() -> None:
     runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
@@ -14645,8 +14839,8 @@ def test_qqma_recharge_runner_allows_main_control_close_page_without_grid_cell()
 
     ok, blockers, normalized = runner.validate_runner_command(command, dispatch)
 
-    assert ok is True
-    assert blockers == []
+    assert ok is False
+    assert "action is not allowed: close_page" in blockers
     assert normalized["action"] == "close_page"
 
 
@@ -15250,7 +15444,8 @@ def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
 
     assert text.count("右上角绿色底白色购物车按钮") == 1
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in text
-    assert "活动/轮播/促销 popup 必须优先用 close_page 关闭" in text
+    assert "活动/轮播/促销 popup 必须先用 coordinate_click 点击可见关闭 X" in text
+    assert "拒绝本次邀请" in text
     assert "popup 绿色 CTA" in text
     assert "左侧竖栏箱子图标" in text
     assert "右侧活动卡、新闻卡、抽奖卡或推送商品卡" in text

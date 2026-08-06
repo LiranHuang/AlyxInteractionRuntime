@@ -4,11 +4,12 @@ import re
 from typing import Any
 
 
-def _segment_at_label(seg: dict[str, Any]) -> tuple[str, str]:
+def _segment_at_label(seg: dict[str, Any], *, user_id_labels: dict[str, str] | None = None) -> tuple[str, str]:
     data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
     qq = str(data.get('qq') or '').strip()
+    labels = {str(k).strip(): str(v).strip() for k, v in (user_id_labels or {}).items() if str(k).strip() and str(v).strip()}
     name = str(data.get('name') or data.get('display') or '').strip()
-    return qq, name or qq
+    return qq, labels.get(qq) or name or qq
 
 
 def render_text_with_at_mentions(
@@ -16,6 +17,7 @@ def render_text_with_at_mentions(
     message_segments: list[dict] | None,
     *,
     exclude_user_ids: set[str] | None = None,
+    user_id_labels: dict[str, str] | None = None,
 ) -> str:
     excluded = {str(x).strip() for x in (exclude_user_ids or set()) if str(x).strip()}
     parts: list[str] = []
@@ -27,7 +29,7 @@ def render_text_with_at_mentions(
         if seg_type == 'text':
             parts.append(str(data.get('text') or ''))
         elif seg_type == 'at':
-            qq, label = _segment_at_label(seg)
+            qq, label = _segment_at_label(seg, user_id_labels=user_id_labels)
             if qq and qq in excluded:
                 continue
             if label:
@@ -52,4 +54,25 @@ def render_text_preserving_non_bot_mentions(
     if sid:
         rendered = rendered.replace(f'@{sid}', ' ')
     rendered = re.sub(r'@\s*alyx\b', ' ', rendered, flags=re.I)
+    return re.sub(r'\s+', ' ', rendered).strip()
+
+
+def render_text_preserving_context_mentions(
+    text: str,
+    message_segments: list[dict] | None,
+    self_id: str,
+    *,
+    self_label: str = 'Alyx',
+) -> str:
+    sid = str(self_id or '').strip()
+    labels = {sid: str(self_label or 'Alyx').strip() or 'Alyx'} if sid else {}
+    rendered = render_text_with_at_mentions(
+        text,
+        message_segments,
+        user_id_labels=labels,
+    )
+    if not rendered:
+        return ''
+    if sid:
+        rendered = rendered.replace(f'@{sid}', f'@{labels[sid]}')
     return re.sub(r'\s+', ' ', rendered).strip()

@@ -104,6 +104,8 @@ def format_profile_reply(bundle: dict[str, Any], *, clan_change_text: str = '军
         lines.append('数据来源：BlitzStars 前端实时渲染（页面文本）')
     elif src == 'blitzstars_current_api_fallback':
         lines.append('数据来源：BlitzStars API 实时查询')
+    elif src == 'wg_account_info':
+        lines.append('数据来源：WG 官方 API 实时查询')
     lines.append('详细战绩数据请回复：详细战绩')
     lines.append(f"链接：{profile_link or '暂无'}")
     return '\n'.join(lines)[:1400]

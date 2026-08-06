@@ -439,6 +439,8 @@ def _buy_asset_item(user_id: str, text: str) -> str | None:
     try:
         wallet, _tx, product = asset_market.purchase(user_id, product_name, count=count)
     except asset_service.AssetError as exc:
+        if 'insufficient palou coins' in str(exc):
+            return f'帕佬币不足喵。{product.get("name")}×{count} 需要 {int(product.get("price") or 0) * count} 帕佬币。发送“帕佬币充值 <功勋数>”兑换。'
         if 'insufficient available merit' in str(exc):
             return append_merit_balance_hint(f'功勋不足喵。{product.get("name")}×{count} 需要 {int(product.get("price") or 0) * count} 功勋。')
         if 'niuniu item cap reached' in str(exc):
@@ -447,7 +449,10 @@ def _buy_asset_item(user_id: str, text: str) -> str | None:
     actual_count = int(product.get('purchased_count') or count)
     requested_count = int(product.get('requested_count') or count)
     cap_text = f' 每人最多 {asset_market.NIUNIU_ITEM_CAP} 个，本次只购买 {actual_count} 个。' if actual_count < requested_count and str(product.get('kind') or '') == 'niuniu' else ''
-    reply = f'购买成功：{product.get("name")}×{actual_count} 已放入“我的资产”的【{product.get("category")}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。{cap_text}'
+    if str(product.get('kind') or '') == 'palou':
+        reply = f'购买成功：{product.get("name")}×{actual_count} 已放入“我的资产”的【{product.get("category")}】。剩余帕佬币：{int(product.get("palou_coin_balance", wallet.get("palou_coins", 0)) or 0)}。{cap_text}'
+    else:
+        reply = f'购买成功：{product.get("name")}×{actual_count} 已放入“我的资产”的【{product.get("category")}】。剩余功勋：{int(wallet.get("available", 0) or 0)}。{cap_text}'
     return _with_purchase_icon(reply, product)[0]
 
 

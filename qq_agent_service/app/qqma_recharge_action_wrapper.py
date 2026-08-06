@@ -13,7 +13,6 @@ QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'
 RECHARGE_ACTIONS = {
     'waiting',
-    'close_page',
     'coordinate_click',
     'scroll_store',
     'logout_account',
@@ -67,7 +66,7 @@ def _followup_content_from_bridge(bridge: dict[str, Any]) -> str:
     return (
         '【QQMA recharge action result v1】\n'
         '同一会话继续：current_grid_source 网格图是唯一真实界面参考；只按该图判断当前画面并选择同帧 grid_cell，不要把动作回包状态当作页面变化证据。\n'
-        '关闭活动/轮播/促销页优先使用 action=close_page；不要再用 coordinate_click 猜左上小 X。\n'
+        '关闭活动/轮播/促销页统一使用 action=coordinate_click + target_type=close_button + 同帧 grid_cell；若弹出“拒绝本次邀请”，点击可见“确认”。\n'
         'grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。\n'
         + json.dumps(payload, ensure_ascii=False, indent=2)
         + '\n'

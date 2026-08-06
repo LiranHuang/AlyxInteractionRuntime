@@ -58,6 +58,7 @@ def test_segmented_reply_test_request_keeps_message_tool_interim_contract() -> N
 def test_machine_tasks_keep_narrow_system_prompt() -> None:
     join_prompt = backend._extra_system_prompt_for_payload({'task_type': 'join_request_review'})
     runner_prompt = backend._extra_system_prompt_for_payload({'task_type': 'qqma_recharge_dispatch'})
+    catalog_prompt = backend._extra_system_prompt_for_payload({'task_type': 'arsenal_catalog_update_dispatch'})
     main_control_prompt = backend._extra_system_prompt_for_payload({
         'task_type': 'qqma_recharge_dispatch',
         'recharge_prompt_mode': 'qqma_main_control_runner_vision_v1',
@@ -72,6 +73,12 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'No image tool, action JSON, shell, or command_path.' in main_control_prompt
     assert 'runner executes and returns fresh screenshots/tool guidance' in main_control_prompt
     assert len(main_control_prompt) < 420
+    assert 'Product-card handling has exactly three branches' in catalog_prompt
+    assert 'the next tool call must be recording_product' in catalog_prompt
+    assert 'Do not claim a USD detail was recorded in an arsenal_catalog_action reason' in catalog_prompt
+    assert 'target_type=shop_category' in catalog_prompt
+    assert 'grid_cell=visible left-rail category button' in catalog_prompt
+    assert 'Before opening a product card, its visible title and USD price must both be readable' not in catalog_prompt
 
 
 def test_recharge_payload_bypasses_normal_context_wrapping() -> None:

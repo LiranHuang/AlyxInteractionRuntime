@@ -1,7 +1,7 @@
 {
-  "version": "2026-07-27-image2-redo-v3",
-  "source_reference": "current weekly report reference image + image2 refined notebook template + image2 generated component sheets",
-  "generation_note": "Runtime component PNG templates are image2-derived; the renderer now follows the refined image2 notebook template structure with code-owned text, chart, avatar, and progress overlays. File names and sizes stay compatible with weekly_report_plugin_template.",
+  "version": "2026-07-28-notebook-rhythm-commentary-ending",
+  "source_reference": "weekly_report_image2_wide_bubbles_20260728.png + current weekly report reference image + six-row high-energy quote section redesign + notebook rhythm repair",
+  "generation_note": "Runtime section headers, speech/text boxes, and section panels are canonical blank PNG assets; renderer owns dynamic text/data, spacing, and per-section rhythm. Formal reports end at the Alyx commentary section.",
   "contracts": {
     "layout": "layout_contract.json",
     "content_schema": "weekly_report_content_schema.json",
@@ -54,15 +54,6 @@
       ]
     },
     {
-      "file": "assets/chart_bar_frame_blank.png",
-      "kind": "chart",
-      "notes": "Legacy plugin chart crop. Do not use for weekly heat because it contains baked 24H/activity-frame remnants.",
-      "size": [
-        680,
-        270
-      ]
-    },
-    {
       "file": "assets/weekly_heat_frame_blank.png",
       "kind": "chart",
       "notes": "Clean blank weekly heat frame; code draws real weekly topic heat bars and labels.",
@@ -74,7 +65,7 @@
     {
       "file": "assets/section_header_topics.png",
       "kind": "section_header",
-      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "notes": "Redone blank section subtitle text box with icon slot and centered runtime label safe area.",
       "size": [
         520,
         90
@@ -83,7 +74,7 @@
     {
       "file": "assets/section_header_portraits.png",
       "kind": "section_header",
-      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "notes": "Redone blank section subtitle text box with icon slot and centered runtime label safe area.",
       "size": [
         520,
         90
@@ -92,7 +83,7 @@
     {
       "file": "assets/section_header_quotes.png",
       "kind": "section_header",
-      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "notes": "Redone blank section subtitle text box with icon slot and centered runtime label safe area.",
       "size": [
         520,
         90
@@ -101,7 +92,7 @@
     {
       "file": "assets/section_header_commentary.png",
       "kind": "section_header",
-      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "notes": "Redone blank section subtitle text box with icon slot and centered runtime label safe area.",
       "size": [
         520,
         90
@@ -110,7 +101,7 @@
     {
       "file": "assets/section_header_progress.png",
       "kind": "section_header",
-      "notes": "Reusable section title plate; label may be replaced by code if needed.",
+      "notes": "Redone blank section subtitle text box with icon slot and centered runtime label safe area.",
       "size": [
         520,
         90
@@ -164,10 +155,55 @@
     {
       "file": "assets/topic_card_blank.png",
       "kind": "card",
-      "notes": "Dynamic topic summary card; code fills title/body/tags.",
+      "notes": "Wide image2-redone blank speech/text frame; code only overlays dynamic text/data and keeps layout close to the asset aspect ratio.",
       "size": [
-        640,
+        759,
         260
+      ]
+    },
+    {
+      "file": "assets/section_panel_stats.png",
+      "kind": "section_panel",
+      "notes": "Unique image-generated blank panel base for the data overview section; renderer nine-slices and overlays dynamic text/data.",
+      "size": [
+        540,
+        537
+      ]
+    },
+    {
+      "file": "assets/section_panel_heat.png",
+      "kind": "section_panel",
+      "notes": "Unique image-generated blank panel base for the hero and weekly heat sections; renderer nine-slices and overlays dynamic text/data.",
+      "size": [
+        552,
+        545
+      ]
+    },
+    {
+      "file": "assets/section_panel_subgroups.png",
+      "kind": "section_panel",
+      "notes": "Unique image-generated blank panel base for the subgroup progress section; renderer nine-slices and overlays dynamic text/data.",
+      "size": [
+        542,
+        564
+      ]
+    },
+    {
+      "file": "assets/section_panel_quotes.png",
+      "kind": "section_panel",
+      "notes": "Dedicated six-row high-energy quote section panel; renderer nine-slices it only as the owner for high_energy_quotes.",
+      "size": [
+        720,
+        1040
+      ]
+    },
+    {
+      "file": "assets/section_panel_commentary.png",
+      "kind": "section_panel",
+      "notes": "Unique image-generated blank panel base for the chat quality commentary section; renderer nine-slices and overlays dynamic text/data.",
+      "size": [
+        558,
+        525
       ]
     },
     {
@@ -209,37 +245,28 @@
     {
       "file": "assets/quote_bubble_left.png",
       "kind": "bubble",
-      "notes": "Blank quote/speech bubble for extracted chat lines or Alyx notes.",
+      "notes": "Wide image2-redone blank speech/text frame; code only overlays dynamic text/data and keeps layout close to the asset aspect ratio.",
       "size": [
-        620,
-        185
+        782,
+        330
       ]
     },
     {
       "file": "assets/quote_bubble_right.png",
       "kind": "bubble",
-      "notes": "Blank quote/speech bubble for extracted chat lines or Alyx notes.",
+      "notes": "Wide image2-redone blank speech/text frame; code only overlays dynamic text/data and keeps layout close to the asset aspect ratio.",
       "size": [
-        620,
-        185
+        781,
+        331
       ]
     },
     {
       "file": "assets/alyx_note_bubble.png",
       "kind": "bubble",
-      "notes": "Blank quote/speech bubble for extracted chat lines or Alyx notes.",
+      "notes": "Wide image2-redone blank speech/text frame; code only overlays dynamic text/data and keeps layout close to the asset aspect ratio.",
       "size": [
-        620,
-        185
-      ]
-    },
-    {
-      "file": "assets/weekly_commentary_panel_blank.png",
-      "kind": "panel",
-      "notes": "Clean blank Alyx commentary panel without baked labels, chips, or subcards; code fills dynamic content.",
-      "size": [
-        690,
-        520
+        799,
+        300
       ]
     },
     {
@@ -342,24 +369,6 @@
       ]
     },
     {
-      "file": "assets/page_panel_frame_blank.png",
-      "kind": "frame",
-      "notes": "Legacy panel crop. Do not use for formal weekly report sections because it contains baked blue/pink tape strips.",
-      "size": [
-        740,
-        220
-      ]
-    },
-    {
-      "file": "assets/weekly_panel_frame_blank.png",
-      "kind": "frame",
-      "notes": "Clean blank weekly panel frame without baked tape strips; code fills dynamic content.",
-      "size": [
-        740,
-        220
-      ]
-    },
-    {
       "file": "assets/ref_crop_title_area.png",
       "kind": "reference_crop",
       "notes": "Source title/header style crop.",
@@ -441,12 +450,57 @@
       ]
     },
     {
-      "file": "assets/alyx_weekly_hero_image2.png",
-      "kind": "alyx_illustration",
-      "notes": "Image2-generated Alyx hero sticker for weekly report; silver-white short hair, green eyes, white cat ears, red collar with gold bell, off-shoulder white outfit.",
+      "file": "assets/alyx_weekly_header_expression.png",
+      "kind": "alyx_hero_sticker",
+      "notes": "Transparent, tight-cropped image2/Wan-generated top-card Alyx expression sticker derived from the canonical Alyx reference image.",
       "size": [
-        232,
-        282
+        768,
+        985
+      ]
+    },
+    {
+      "file": "assets/alyx_weekly_commentary_sitting.png",
+      "kind": "alyx_commentary_illustration",
+      "notes": "Transparent, tight-cropped image2/Wan-generated seated Alyx illustration for the bottom commentary panel.",
+      "size": [
+        768,
+        1163
+      ]
+    },
+    {
+      "file": "assets/alyx_quote_emotion_smug.png",
+      "kind": "alyx_quote_emotion_sticker",
+      "notes": "Image2/OpenAI-generated Alyx smug teasing sticker for high-energy quote commentary; transparent PNG cropped from weekly_alyx_quote_emotion_sticker_sheet_20260728.",
+      "size": [
+        512,
+        512
+      ]
+    },
+    {
+      "file": "assets/alyx_quote_emotion_shocked.png",
+      "kind": "alyx_quote_emotion_sticker",
+      "notes": "Image2/OpenAI-generated Alyx shocked吐槽 sticker for high-energy quote commentary; transparent PNG cropped from weekly_alyx_quote_emotion_sticker_sheet_20260728.",
+      "size": [
+        512,
+        512
+      ]
+    },
+    {
+      "file": "assets/alyx_quote_emotion_laugh.png",
+      "kind": "alyx_quote_emotion_sticker",
+      "notes": "Image2/OpenAI-generated Alyx laughing-proud sticker for high-energy quote commentary; transparent PNG cropped from weekly_alyx_quote_emotion_sticker_sheet_20260728.",
+      "size": [
+        512,
+        512
+      ]
+    },
+    {
+      "file": "assets/alyx_quote_emotion_pout.png",
+      "kind": "alyx_quote_emotion_sticker",
+      "notes": "Image2/OpenAI-generated Alyx annoyed pouting sticker for high-energy quote commentary; transparent PNG cropped from weekly_alyx_quote_emotion_sticker_sheet_20260728.",
+      "size": [
+        512,
+        512
       ]
     }
   ],

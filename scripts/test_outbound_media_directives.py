@@ -90,7 +90,20 @@ class SendMsgTimeoutNapcat(FakeNapcat):
         }
 
 
-def test_private_file_upload_uses_base64_payload_resource():
+class FileUploadEventCheckerNapcat(FakeNapcat):
+    _event_checker = 'EventChecker Failed: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate'
+
+    def upload_private_file(self, user_id, file_path, name):
+        self.private_calls.append((user_id, file_path, name))
+        return {
+            'ok': False,
+            'status_code': 200,
+            'duration_ms': 60,
+            'body': {'retcode': 200, 'status': 'failed', 'message': self._event_checker, 'wording': self._event_checker},
+        }
+
+
+def test_private_file_upload_uses_file_uri_payload_resource():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         fake = FakeNapcat()
@@ -106,9 +119,29 @@ def test_private_file_upload_uses_base64_payload_resource():
         uid, file_ref, name = fake.private_calls[0]
         assert uid == '534612161'
         assert name == doc.name
-        assert file_ref.startswith('base64://')
-        assert _decode_base64_media(file_ref) == b'content'
-        assert not file_ref.startswith('file://')
+        assert file_ref == doc.resolve().as_uri()
+        assert file_ref.startswith('file://')
+        assert not file_ref.startswith('base64://')
+        assert not file_ref.startswith(str(doc.resolve()))
+
+
+def test_private_file_upload_eventchecker_reports_unknown_success():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        fake = FileUploadEventCheckerNapcat()
+        doc = Path(td) / '铁血信条.txt'
+        doc.write_text('content', encoding='utf-8')
+        try:
+            outbound.get_napcat_client = lambda: fake
+            result = outbound.send_private_file('534612161', doc, name=doc.name, source='main_menu_creed_file')
+        finally:
+            outbound.get_napcat_client = old_client
+        assert result['success'] is True
+        assert result['delivery_status'] == 'unknown'
+        assert result['delivery_status_unknown'] is True
+        assert result['delivery_status_reason'] == 'napcat_sendmsg_timeout_false_negative'
+        assert result['napcat_duration_ms'] == 60
+        assert len(fake.private_calls) == 1
 
 
 def test_napcat_media_segments_use_longer_transport_timeout():
@@ -850,10 +883,11 @@ if __name__ == '__main__':
     test_private_media_directives_are_sent_as_image_segments()
     test_local_images_are_sent_as_original_file_without_jpeg_conversion()
     test_local_image_original_file_uses_base64_media_payload()
-    test_private_file_upload_uses_base64_payload_resource()
+    test_private_file_upload_uses_file_uri_payload_resource()
     test_private_forward_text_sends_chunked_nodes()
     test_private_media_directives_use_original_local_file_payload()
     test_group_and_private_media_use_same_original_segment_path()
+    test_private_file_upload_eventchecker_reports_unknown_success()
     test_failed_private_media_send_does_not_poison_dedupe()
     test_unknown_private_media_send_preserves_claim_and_suppresses_retry()
     test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry()

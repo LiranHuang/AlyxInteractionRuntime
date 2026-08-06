@@ -890,6 +890,21 @@ def _recorded_ingame_category(product: dict[str, Any]) -> str:
     return str(product.get('category') or '').strip()
 
 
+def _shop_category_candidates(product: dict[str, Any], ingame_shop_category_hint: str, product_category: str) -> list[str]:
+    candidates: list[str] = []
+    raw_candidates = product.get('shop_category_candidates')
+    if isinstance(raw_candidates, list):
+        for raw in raw_candidates:
+            value = str(raw or '').strip()
+            if value in INGAME_SHOP_RAIL_CATEGORIES and value not in candidates:
+                candidates.append(value)
+    for raw in (ingame_shop_category_hint, product_category):
+        value = str(raw or '').strip()
+        if value in INGAME_SHOP_RAIL_CATEGORIES and value not in candidates:
+            candidates.append(value)
+    return candidates
+
+
 def qqma_recharge_product_dispatch_blocker(order: dict[str, Any]) -> str:
     if str(order.get('order_type') or '') == 'merit_recharge':
         return 'merit recharge orders do not dispatch to QQMA recharge'
@@ -930,6 +945,7 @@ def build_qqma_recharge_dispatch(
     usd_price = _fmt_usd(product.get('usd_price'))
     ingame_shop_category_hint = _ingame_shop_category_hint(product)
     product_category = _recorded_ingame_category(product)
+    shop_category_candidates = _shop_category_candidates(product, ingame_shop_category_hint, product_category)
     product_family = arsenal_catalog.product_family_info(product)
     store_entry_hint = 'gold_balance_plus' if product_category == 'gold' else 'top_right_shop_cart'
     if ingame_shop_category_hint == 'push':
@@ -956,6 +972,7 @@ def build_qqma_recharge_dispatch(
         'target_product_name': str(order.get('item_name') or ''),
         'product_category': product_category,
         'ingame_shop_category_hint': ingame_shop_category_hint,
+        'shop_category_candidates': shop_category_candidates,
         'product_family': product_family,
         'store_entry_hint': store_entry_hint,
         'expected_usd_price': usd_price,
@@ -1024,6 +1041,7 @@ def create_qqma_recharge_dispatch(
     existing = _existing_qqma_recharge_dispatch(str(order_id or ''))
     if (
         existing
+        and isinstance(existing.get('shop_category_candidates'), list)
         and _dispatch_skip_click_enabled(existing) == bool(effective_skip_final_authorization_click)
         and str(existing.get('recharge_flow_mode') or 'autonomous_full_recharge_flow') == str(flow_mode or 'autonomous_full_recharge_flow')
     ):
