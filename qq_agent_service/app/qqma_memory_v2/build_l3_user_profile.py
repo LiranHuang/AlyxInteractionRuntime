@@ -34,6 +34,7 @@ L3_KG_SCHEMA_VERSION = 'qqma_memory_v2_l3_kg_v2'
 PROFILE_DIR_NAME = 'user_profile_v2'
 GROUP_PROFILE_DIR_NAME = 'group_profile_v2'
 L3_KG_DB_NAME = 'qqma_memory_v2_l3_kg.sqlite3'
+PROFILE_ITEM_DELETIONS_KEY = 'profile_item_deletions'
 L3_BUILDER_SESSION_KEY = 'agent:qqmanageragent:qqma-memory-v2-l3-user-profile-gpt-5-4-mini'
 L3_GRAPH_SESSION_KEY = 'agent:qqmanageragent:qqma-memory-v2-l3-graph-extractor-gpt-5-4-mini'
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
@@ -2722,6 +2723,7 @@ def _build_profile_document(
     evidence_by_id = {item.id: item for item in items}
     sections: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
     seen_text: set[str] = set()
+    deletion_records = _profile_item_deletion_records(existing_profile or {})
     accepted = 0
     rejected = 0
     returned = 0
@@ -2741,6 +2743,9 @@ def _build_profile_document(
                 updated_at=now,
             )
             if normalized is None:
+                rejected += 1
+                continue
+            if _profile_item_is_deleted(normalized, deletion_records):
                 rejected += 1
                 continue
             key = f"{section}:{_norm(normalized['text'])}"
@@ -2782,6 +2787,8 @@ def _build_profile_document(
             'source_ids': source_ids[:80],
         },
     }
+    if deletion_records:
+        profile[PROFILE_ITEM_DELETIONS_KEY] = deletion_records
     preserved_legacy_items = _preserve_existing_legacy_profile_items(
         profile=profile,
         existing=existing_profile or {},
@@ -2962,6 +2969,112 @@ def _normalize_profile_item(
         'evidence_l2_ids': evidence_l2_ids,
         'evidence_source_ids': source_ids[:16],
         'group_ids': group_ids[:12],
+    }
+
+
+def _profile_item_fingerprint(*, section: str, text: str) -> str:
+    payload = f'{section}\0{_norm(text)}'.encode('utf-8')
+    return 'sha256:' + hashlib.sha256(payload).hexdigest()
+
+
+def _profile_item_deletion_records(profile: dict[str, Any]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, tuple[str, ...]]] = set()
+    raw_records = profile.get(PROFILE_ITEM_DELETIONS_KEY)
+    if not isinstance(raw_records, list):
+        return records
+    for raw in raw_records:
+        if not isinstance(raw, dict):
+            continue
+        section = str(raw.get('section') or '').strip()
+        fingerprint = str(raw.get('text_fingerprint') or '').strip()
+        evidence_l2_ids = sorted(set(_string_list(raw.get('evidence_l2_ids'))))
+        if section not in SECTIONS or not fingerprint.startswith('sha256:'):
+            continue
+        key = (section, fingerprint, tuple(evidence_l2_ids))
+        if key in seen:
+            continue
+        seen.add(key)
+        records.append({
+            'item_id': _safe_id(raw.get('item_id')),
+            'section': section,
+            'text_fingerprint': fingerprint,
+            'evidence_l2_ids': evidence_l2_ids,
+            'deleted_at': str(raw.get('deleted_at') or ''),
+        })
+    return records
+
+
+def _profile_item_is_deleted(item: dict[str, Any], deletion_records: list[dict[str, Any]]) -> bool:
+    section = str(item.get('type') or '')
+    fingerprint = _profile_item_fingerprint(section=section, text=str(item.get('text') or ''))
+    evidence_ids = set(_string_list(item.get('evidence_l2_ids')))
+    for record in deletion_records:
+        if record['section'] != section:
+            continue
+        if record['text_fingerprint'] == fingerprint:
+            return True
+        deleted_evidence_ids = set(_string_list(record.get('evidence_l2_ids')))
+        if evidence_ids and deleted_evidence_ids and evidence_ids.issubset(deleted_evidence_ids):
+            return True
+    return False
+
+
+def delete_l3_profile_item(
+    *,
+    user_id: str,
+    item_id: str,
+    profile_root: Path | None = None,
+    kg_path: Path | None = None,
+) -> dict[str, Any]:
+    uid = _safe_id(user_id)
+    target_item_id = _safe_id(item_id)
+    if not uid or not target_item_id:
+        return {'ok': False, 'error': 'user_id_and_item_id_required'}
+    path = user_profile_path(uid, root=profile_root or user_profile_root())
+    profile = _read_profile(path, user_id=uid)
+    found: dict[str, Any] | None = None
+    found_section = ''
+    for section in SECTIONS:
+        for item in profile.get(section, []):
+            if isinstance(item, dict) and _safe_id(item.get('id')) == target_item_id:
+                found = item
+                found_section = section
+                break
+        if found is not None:
+            break
+    if found is None:
+        return {'ok': False, 'error': 'profile_item_not_found', 'user_id': uid, 'item_id': target_item_id}
+
+    now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+    records = _profile_item_deletion_records(profile)
+    records.append({
+        'item_id': target_item_id,
+        'section': found_section,
+        'text_fingerprint': _profile_item_fingerprint(section=found_section, text=str(found.get('text') or '')),
+        'evidence_l2_ids': sorted(set(_string_list(found.get('evidence_l2_ids')))),
+        'deleted_at': now,
+    })
+    profile[PROFILE_ITEM_DELETIONS_KEY] = _profile_item_deletion_records({PROFILE_ITEM_DELETIONS_KEY: records})
+    profile[found_section] = [
+        item for item in profile.get(found_section, [])
+        if not isinstance(item, dict) or _safe_id(item.get('id')) != target_item_id
+    ]
+    profile['confidence'] = _profile_confidence(profile)
+    profile['updated_at'] = now
+    _attach_entity_index(profile, sections=SECTIONS, subject_type='user')
+    _write_json_atomic(path, profile)
+    kg_result = delete_l3_kg_node(
+        node_id=_kg_profile_item_node_id(target_item_id),
+        kg_path=kg_path,
+        hard=True,
+    )
+    return {
+        'ok': True,
+        'user_id': uid,
+        'item_id': target_item_id,
+        'profile_path': str(path),
+        'kg': kg_result,
     }
 
 
@@ -3615,6 +3728,7 @@ def main() -> int:
     parser.add_argument('--kg-correct-node', default='', help='Correct one KG node id.')
     parser.add_argument('--kg-delete-node', default='', help='Archive or hard-delete one KG node id.')
     parser.add_argument('--kg-delete-hard', action='store_true')
+    parser.add_argument('--delete-profile-item', default='', help='Permanently delete one user L3 profile item and suppress its regeneration.')
     parser.add_argument('--kg-merge-keep', default='')
     parser.add_argument('--kg-merge-drop', default='')
     parser.add_argument('--kg-node-id', default='')
@@ -3634,7 +3748,14 @@ def main() -> int:
     parser.add_argument('--max-llm-calls', type=int, default=DEFAULT_MAX_LLM_CALLS)
     parser.add_argument('--timeout-seconds', type=int, default=DEFAULT_L3_TIMEOUT_SECONDS)
     args = parser.parse_args()
-    if args.kg_status:
+    if args.delete_profile_item:
+        result = delete_l3_profile_item(
+            user_id=args.user_id,
+            item_id=args.delete_profile_item,
+            profile_root=Path(args.output_root) if args.output_root else None,
+            kg_path=Path(args.kg_path) if args.kg_path else None,
+        )
+    elif args.kg_status:
         result = l3_kg_status(kg_path=Path(args.kg_path) if args.kg_path else None)
     elif args.kg_health:
         result = l3_kg_health_report(
