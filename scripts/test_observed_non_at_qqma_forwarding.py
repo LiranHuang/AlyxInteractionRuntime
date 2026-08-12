@@ -237,12 +237,48 @@ def test_group_bot_at_only_forwards_to_qqma_with_blank_current_message():
     payload = calls[0]['payload']
     assert payload['current_user_message'] == ''
     assert payload['user_input_with_user_id'].endswith('当前用户消息：')
+    assert payload['message_id'] == 'group-at-only'
     assert payload['reply_delivery']['direct_bot_mention'] is True
     assert payload['reply_delivery']['mention_source'] == 'qq_at_segment'
+    assert payload['reply_delivery']['quote_message_id'] == ''
     assert any(e.get('event_type') == 'persistent_direct_dispatch' for e in events)
     current_event = next(e for e in events if e.get('event_type') == 'persistent_payload_current_message')
     assert current_event['payload']['preview'] == ''
     assert not any(e.get('event_type') == 'help_path_hit' for e in events)
+
+
+def test_group_bot_at_reply_delivery_quotes_raw_qq_message_id():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    bot_id = router._bot_self_id()
+    segments = [
+        {'type': 'at', 'data': {'qq': bot_id, 'name': 'Alyx'}},
+        {'type': 'text', 'data': {'text': ' 测试消息'}},
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group',
+            '534612161',
+            '1072756612',
+            '@Alyx 测试消息',
+            message_id='napcat-in-envelope-id',
+            raw_message_id='464816450',
+            display_name='Leon',
+            raw_text=f'[CQ:at,qq={bot_id}] 测试消息',
+            message_segments=segments,
+            debug_sync=True,
+            debug_skip_cache=True,
+        )
+
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['message_id'] == '464816450'
+    assert payload['reply_delivery']['direct_bot_mention'] is True
+    assert payload['reply_delivery']['quote_message_id'] == '464816450'
+    assert any(e.get('event_type') == 'persistent_direct_dispatch' for e in events)
 
 
 

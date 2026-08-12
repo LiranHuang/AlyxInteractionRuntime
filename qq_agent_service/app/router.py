@@ -2822,9 +2822,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
         _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():
+            payload['message_id'] = str(raw_message_id or message_id or '').strip()
             payload['reply_delivery'] = {
                 'direct_bot_mention': True,
                 'mention_source': mention_source,
+                'quote_message_id': str(raw_message_id or '').strip(),
             }
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
