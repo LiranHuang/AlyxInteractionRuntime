@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -56,6 +57,8 @@ DREAM_DECAY_CONFIDENCE_THRESHOLD = 0.62
 L3_KG_PENDING_STATUS = 'pending'
 L3_KG_PROCESSED_STATUS = 'processed'
 L3_KG_FAILED_STATUS = 'failed'
+L2_RECALL_BACKEND_ENV = 'QQMA_L2_RECALL_BACKEND'
+L2_HYBRID_LIFECYCLE_MODES = {'dual_debug', 'qqma_hybrid_v2'}
 
 SENSITIVE_MARKERS = (
     '密码',
@@ -368,7 +371,11 @@ def build_l2_memory(
         total = int(con.execute("SELECT COUNT(*) FROM l2_items WHERE status = 'active'").fetchone()[0])
     finally:
         con.close()
-    index_result = rebuild_l2_vector_index(db_path=target_db_path) if not staging else {'ok': True, 'skipped': True, 'reason': 'staging_db'}
+    derived_indexes = (
+        _refresh_l2_derived_indexes(db_path=target_db_path)
+        if not staging
+        else _skipped_l2_derived_indexes('staging_db')
+    )
     return {
         'ok': True,
         'schema_version': SCHEMA_VERSION,
@@ -394,7 +401,7 @@ def build_l2_memory(
         'path': str(target_db_path),
         'active_db_path': str(l2_db_path()),
         'active_db_untouched': str(target_db_path) != str(l2_db_path()),
-        'l2_vector_index': index_result,
+        **derived_indexes,
         'llm_calls_attempted': stats.calls_attempted,
         'llm_calls_succeeded': stats.calls_succeeded,
         'llm_parse_failures': stats.parse_failures,
@@ -1329,6 +1336,40 @@ def l2_vector_index_status(*, db_path: Path | None = None, index_path: Path | No
     }
 
 
+def _skipped_l2_derived_indexes(reason: str) -> dict[str, dict[str, Any]]:
+    skipped = {'ok': True, 'skipped': True, 'reason': reason}
+    return {'l2_vector_index': dict(skipped), 'l2_hybrid_index': dict(skipped)}
+
+
+def _refresh_l2_derived_indexes(*, db_path: Path) -> dict[str, dict[str, Any]]:
+    vector_result = rebuild_l2_vector_index(db_path=db_path)
+    mode = str(os.environ.get(L2_RECALL_BACKEND_ENV) or '').strip().lower()
+    if mode not in L2_HYBRID_LIFECYCLE_MODES:
+        return {
+            'l2_vector_index': vector_result,
+            'l2_hybrid_index': {'ok': True, 'skipped': True, 'reason': 'hybrid_backend_inactive'},
+        }
+
+    from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory_hybrid as hybrid
+
+    status_before = hybrid.l2_hybrid_index_status(db_path=db_path)
+    if status_before.get('fresh'):
+        hybrid_result = {**status_before, 'ok': True, 'skipped': True, 'reason': 'already_fresh'}
+    else:
+        rebuilt = hybrid.rebuild_l2_hybrid_index(db_path=db_path)
+        status_after = hybrid.l2_hybrid_index_status(db_path=db_path)
+        is_fresh = bool(rebuilt.get('ok') and status_after.get('fresh'))
+        hybrid_result = {
+            **rebuilt,
+            'ok': is_fresh,
+            'fresh': bool(status_after.get('fresh')),
+            'status': str(status_after.get('status') or 'unknown'),
+        }
+        if rebuilt.get('ok') and not is_fresh:
+            hybrid_result['reason'] = 'post_rebuild_freshness_failed'
+    return {'l2_vector_index': vector_result, 'l2_hybrid_index': hybrid_result}
+
+
 def _write_faiss_vector_index(*, matrix: Any, index_path: Path) -> dict[str, Any]:
     try:
         import faiss  # type: ignore
@@ -1447,7 +1488,11 @@ def run_l2_dream_maintenance(
         }
     finally:
         con.close()
-    index_result = {'ok': True, 'skipped': True, 'reason': 'dry_run'} if dry_run else rebuild_l2_vector_index(db_path=target_db_path)
+    derived_indexes = (
+        _skipped_l2_derived_indexes('dry_run')
+        if dry_run
+        else _refresh_l2_derived_indexes(db_path=target_db_path)
+    )
     return {
         'ok': True,
         'version': DREAM_MAINTENANCE_VERSION,
@@ -1462,7 +1507,7 @@ def run_l2_dream_maintenance(
         'conflict_candidates_tagged': len(conflict_ids),
         'active_after': active_after,
         'statuses': statuses,
-        'l2_vector_index': index_result,
+        **derived_indexes,
     }
 
 
