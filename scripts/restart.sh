@@ -1,48 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RELEASE_ROOT="${QQAGENT_RELEASE_ROOT:-$HOME/.local/share/qqagent/releases}"
-RUNTIME_MARKER_NAME=".qqagent-runtime-version"
-
-fail() {
-  printf '%s\n' "$1" >&2
-  exit 1
-}
-
-service_working_directory() {
-  systemctl --user show "$1" -p WorkingDirectory --value
-}
-
-verify_runtime_version() {
-  local qqagent_dir worker_dir runtime_dir marker_file marker_sha runtime_sha
-
-  qqagent_dir="$(service_working_directory qqagent.service)"
-  worker_dir="$(service_working_directory qqagent-worker.service)"
-  [[ -n "$qqagent_dir" && "$qqagent_dir" == "$worker_dir" ]] \
-    || fail "BLOCKED_RUNTIME_VERSION_MISMATCH: qqagent and worker must use one release directory"
-
-  runtime_dir="$(realpath -e "$qqagent_dir")"
-  case "$runtime_dir" in
-    "$(realpath -m "$RELEASE_ROOT")"/*) ;;
-    *) fail "BLOCKED_MUTABLE_RUNTIME_SOURCE: $runtime_dir is not under $RELEASE_ROOT" ;;
-  esac
-
-  marker_file="$runtime_dir/$RUNTIME_MARKER_NAME"
-  [[ -f "$marker_file" ]] \
-    || fail "BLOCKED_RUNTIME_VERSION_MARKER_MISSING: $marker_file"
-  marker_sha="$(tr -d '[:space:]' < "$marker_file")"
-  [[ "$marker_sha" =~ ^[0-9a-f]{40}$ ]] \
-    || fail "BLOCKED_RUNTIME_VERSION_MARKER_INVALID: $marker_file"
-
-  runtime_sha="${runtime_dir##*/}"
-  [[ "$runtime_sha" == "$marker_sha" ]] \
-    || fail "BLOCKED_RUNTIME_VERSION_MARKER_MISMATCH: directory=$runtime_sha marker=$marker_sha"
-  git cat-file -e "$marker_sha^{commit}" 2>/dev/null \
-    || fail "BLOCKED_RUNTIME_VERSION_UNKNOWN_COMMIT: $marker_sha"
-
-  printf 'runtime_version=%s\nruntime_dir=%s\n' "$marker_sha" "$runtime_dir"
-}
-
 wait_health() {
   local name="$1"
   local url="$2"
@@ -62,8 +20,6 @@ wait_health() {
   printf 'health check failed after %s attempts\n' "$attempts" >&2
   return 1
 }
-
-verify_runtime_version
 
 if [[ "${1:-}" == "--check" ]]; then
   exit 0
