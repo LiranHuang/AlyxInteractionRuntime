@@ -651,7 +651,6 @@ def _main_menu_response(user_id: str) -> dict[str, Any]:
         'handled': True,
         'reply': private_main_menu_reply(),
         'action': 'arsenal_main_menu',
-        'proactive_qqma_after_menu': True,
     }
 
 

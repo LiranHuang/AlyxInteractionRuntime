@@ -297,6 +297,17 @@ def item_story_targets_from_changes(changes: Any) -> list[dict[str, Any]]:
     return targets
 
 
+def item_story_unlock_decision(changes: Any, *, next_chapter: int) -> dict[str, Any]:
+    target_chapter = int(next_chapter or 0)
+    targets = item_story_targets_from_changes(changes)
+    if target_chapter <= 1:
+        return {'allowed': True, 'reason': 'first_chapter_unlocked', 'targets': targets, 'unlock_targets': []}
+    unlock_targets = [t for t in targets if int(t.get('chapter') or 0) == target_chapter]
+    if unlock_targets:
+        return {'allowed': True, 'reason': 'chapter_unlock_item_consumed', 'targets': targets, 'unlock_targets': unlock_targets}
+    return {'allowed': False, 'reason': 'missing_chapter_unlock_item', 'targets': targets, 'unlock_targets': []}
+
+
 def item_story_progress_decision(changes: Any, *, current_progress: int, max_delta: int = 10) -> dict[str, Any]:
     targets = item_story_targets_from_changes(changes)
     if not targets:
@@ -367,4 +378,5 @@ def injection_lines(ctx: dict[str, Any]) -> list[str]:
         summaries = [summary for summary in (_v3_item_event_summary(x) for x in items[:8] if isinstance(x, dict)) if summary]
         if summaries:
             lines.append(('可用V3事件: ' + '；'.join(summaries))[:600])
+    lines.append('猫猫士多店道具: 不接受虚空投喂和互动；只有当前库存中存在并被 item_changes 消耗的道具，才算真实投喂/陪玩证据。')
     return lines

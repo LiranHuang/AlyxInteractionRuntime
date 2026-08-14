@@ -372,6 +372,11 @@ def main() -> None:
                 "SELECT COUNT(*) FROM nodes WHERE name = 'entity_index_poison_runtime_source'"
             ).fetchone()[0]
             assert poison_count == 0
+            profile_path_count = kg_con.execute("SELECT COUNT(*) FROM nodes WHERE profile_path != ''").fetchone()[0]
+            assert profile_path_count == 0, 'L3 KG must not inject local profile file paths'
+            legacy_node_count = kg_con.execute("SELECT COUNT(*) FROM nodes WHERE node_type = 'legacy_evidence'").fetchone()[0]
+            legacy_edge_count = kg_con.execute("SELECT COUNT(*) FROM edges WHERE edge_type = 'profile_item_evidence_legacy'").fetchone()[0]
+            assert legacy_node_count == 0 and legacy_edge_count == 0, 'L3 KG owner is L2-backed profile items only'
         finally:
             kg_con.close()
         lifecycle_before = l3.l2_kg_lifecycle_status(db_path=db_path)

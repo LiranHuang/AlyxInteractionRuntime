@@ -20,23 +20,97 @@ RECENT_STICKER_TTL_SECONDS = 20 * 60
 RECENT_STICKER_MAX = 8
 _RECENT_STICKERS: deque[tuple[float, str, str]] = deque(maxlen=RECENT_STICKER_MAX * 2)
 LEGACY_STICKER_ALIASES = {
-    # Old prompt/session tokens kept only as compatibility shims. The resolved target
-    # must still pass the current manifest + file-exists validation before sending.
-    'alyx_tsundere_pout': 'alyx_pout_tsundere_speechless',
-    'tsundere_pout': 'alyx_pout_tsundere_speechless',
-    'alyx_angry_pout': 'alyx_pout_tsundere_speechless',
-    'alyx_pout': 'alyx_pout_tsundere_speechless',
+    # Old prompt/session tokens kept only as compatibility shims. Formal
+    # sticker ids and physical files live in manifest variants under two layers.
+    'alyx_bestfriend_excited_greeting': 'alyx_flustered_panic',
+    'alyx_bestfriend_flustered_panic': 'alyx_flustered_panic',
+    'alyx_bestfriend_osakaka': 'alyx_self',
+    'alyx_bestfriend_osakaka_angry_pout': 'alyx_angry_pout',
+    'alyx_bestfriend_osakaka_bashful_tremble': 'alyx_bashful_tremble',
+    'alyx_bestfriend_osakaka_blow_kiss_love': 'alyx_blow_kiss_love',
+    'alyx_bestfriend_osakaka_calm_deadpan': 'alyx_calm_deadpan',
+    'alyx_bestfriend_osakaka_cheerful_wave_sparkle': 'alyx_cheerful_wave',
+    'alyx_bestfriend_osakaka_confused': 'curious',
+    'alyx_bestfriend_osakaka_curious_question': 'alyx_curious_confused',
+    'alyx_bestfriend_osakaka_excited_surprised': 'alyx_excited_surprised',
+    'alyx_bestfriend_osakaka_happy': 'happy',
+    'alyx_bestfriend_osakaka_happy_heart_clasp': 'alyx_happy_heart_clasp',
+    'alyx_bestfriend_osakaka_happy_sparkle_smile': 'alyx_happy_sparkle_smile',
+    'alyx_bestfriend_osakaka_love': 'heart',
+    'alyx_bestfriend_osakaka_pout': 'pout',
+    'alyx_bestfriend_osakaka_pout_hug_fish': 'alyx_pout_hug_fish',
+    'alyx_bestfriend_osakaka_shy': 'shy',
+    'alyx_bestfriend_osakaka_shy_annoyed_pout': 'alyx_shy_annoyed_pout',
+    'alyx_bestfriend_osakaka_shy_attention': 'alyx_shy_attention',
+    'alyx_bestfriend_osakaka_shy_bedroom': 'alyx_shy_bedroom',
+    'alyx_bestfriend_osakaka_shy_clutch': 'alyx_shy_clutch',
+    'alyx_bestfriend_osakaka_shy_flustered': 'alyx_flustered_panic',
+    'alyx_bestfriend_osakaka_shy_nervous': 'alyx_shy_nervous',
+    'alyx_bestfriend_osakaka_sleepy_rub_eye': 'alyx_sleepy_rub_eye',
+    'alyx_bestfriend_osakaka_smug_sparkle': 'alyx_smug_sparkle',
+    'alyx_bestfriend_osakaka_startled_question': 'alyx_startled_question',
+    'alyx_bestfriend_pitiful_cajole': 'alyx_pitiful_cajole',
+    'alyx_bestfriend_shy_attention': 'alyx_shy_attention',
+    'alyx_bestfriend_shy_averted': 'alyx_shy_averted',
+    'alyx_blush_shy_love': 'alyx_soft_blush_response',
+    'alyx_happy_tail': 'happy',
+    'alyx_heart_overflow': 'heart',
     'alyx_kiss_love_affection': 'alyx_soft_blush_response',
-    'alyx_bestfriend_excited_greeting': 'alyx_bestfriend_flustered_panic',
-    'alyx_unwanted_confession_panic_harassment': 'alyx_uncomfortable_nervous_smile',
-    'alyx_thinking_speechless': 'alyx_deadpan_unimpressed',
-    'cat_confident_body': 'cat_doubtful_body',
-    'cat_playful_vsign': 'cat_playful_cute',
-    'cat_tsundere_pout': 'cat_pleased_blush',
-    'cat_turn_warning': 'cat_turn_transform_ominous',
-    'group_meme_blue_catgirl_shy_thinking': 'cat_meme_blue_catgirl_shy_thinking',
-    'group_meme_catgirl_pink_punch': 'cat_meme_catgirl_pink_punch',
-    '认真点头': 'cat_meme_thanks',
+    'alyx_pout': 'alyx_pout_tsundere_speechless',
+    'alyx_shy_blush': 'shy',
+    'alyx_tsundere_pout': 'alyx_pout_tsundere_speechless',
+    'cat_confident_body': 'meme_doubtful',
+    'cat_confused_question': 'meme_confused_question',
+    'cat_cute_cuddle': 'meme_cute_cuddle',
+    'cat_cute_dance': 'meme_cute_dance',
+    'cat_despair_panic': 'meme_despair_panic',
+    'cat_doubtful_body': 'meme_doubtful',
+    'cat_meme': 'generic_meme',
+    'cat_meme_alert': 'meme_shocked',
+    'cat_meme_angry': 'meme_angry',
+    'cat_meme_blame': 'meme_blame',
+    'cat_meme_blue_catgirl_shy_thinking': 'meme_shy_thinking',
+    'cat_meme_catgirl_pink_punch': 'meme_playful_punch',
+    'cat_meme_cute_punch': 'meme_playful_punch',
+    'cat_meme_cute_shy_thinking': 'meme_shy_thinking',
+    'cat_meme_doubt': 'meme_question_doubt',
+    'cat_meme_mocking': 'meme_mocking_happy',
+    'cat_meme_mocking_happy_schadenfreude': 'meme_mocking_happy',
+    'cat_meme_question_doubt': 'meme_question_doubt',
+    'cat_meme_shocked': 'meme_shocked',
+    'cat_meme_shocked_1': 'meme_shocked',
+    'cat_meme_shocked_alert': 'meme_shocked',
+    'cat_meme_shy': 'meme_shy_thinking',
+    'cat_meme_speechless_helpless_angry': 'meme_angry',
+    'cat_meme_surprised': 'meme_surprised',
+    'cat_meme_surprised_1': 'meme_surprised',
+    'cat_meme_surprised_thinking': 'meme_surprised',
+    'cat_meme_tease': 'meme_tease',
+    'cat_meme_tease_1': 'meme_tease',
+    'cat_meme_tease_2': 'meme_tease',
+    'cat_meme_thinking': 'meme_thinking_speechless',
+    'cat_meme_thinking_helpless_speechless': 'meme_thinking_speechless',
+    'cat_meme_thinking_speechless': 'meme_thinking_speechless',
+    'cat_peek': 'curious',
+    'cat_playful_cute': 'meme_playful_cute',
+    'cat_playful_vsign': 'meme_playful_cute',
+    'cat_pleased_blush': 'meme_pleased_blush',
+    'cat_poor_sad': 'meme_poor_sad',
+    'cat_ready': 'alyx_cute_playful_greeting',
+    'cat_shy': 'shy',
+    'cat_smile': 'happy',
+    'cat_smug': 'alyx_smug_sparkle',
+    'cat_speechless_blank': 'meme_speechless_blank',
+    'cat_tsundere_pout': 'meme_pleased_blush',
+    'cat_turn_transform_ominous': 'meme_turn_transform_ominous',
+    'cat_turn_warning': 'meme_turn_transform_ominous',
+    'cat_welcome_hug': 'meme_welcome_hug',
+    'group_meme_blue_catgirl_shy_thinking': 'meme_shy_thinking',
+    'group_meme_catgirl_pink_punch': 'meme_playful_punch',
+    'tsundere_pout': 'alyx_pout_tsundere_speechless',
+    '可爱': 'cute',
+    '害羞': 'shy',
+    '笑哭': 'meme_mocking_happy',
 }
 AFFINITY_LEVEL_ORDER = {
     'hostile': 0,
@@ -133,6 +207,25 @@ def _safe_sticker_file_path(file_name: str, *, sticker_id: str, source: str) -> 
     return candidate
 
 
+def _item_files(item: Any) -> list[str]:
+    if isinstance(item, str):
+        value = str(item or '').strip()
+        return [value] if value else []
+    if not isinstance(item, dict):
+        return []
+    values: list[str] = []
+    file_name = str(item.get('file') or '').strip()
+    if file_name:
+        values.append(file_name)
+    variants = item.get('variants')
+    if isinstance(variants, list):
+        for variant in variants:
+            value = str(variant or '').strip()
+            if value and value not in values:
+                values.append(value)
+    return values
+
+
 def _category_candidates(category_id: str, *, affinity_level: str | None = None) -> list[tuple[str, str]]:
     category = str(category_id or '').strip().lower()
     if not re.fullmatch(r'[a-z0-9_-]{1,64}', category):
@@ -149,8 +242,7 @@ def _category_candidates(category_id: str, *, affinity_level: str | None = None)
         item = stickers.get(sid)
         if isinstance(item, dict) and not _affinity_allowed(item, affinity_level):
             continue
-        file_name = str((item.get('file') if isinstance(item, dict) else item) or '').strip()
-        if file_name:
+        for file_name in _item_files(item):
             out.append((sid, file_name))
     return out
 
@@ -170,8 +262,7 @@ def _tag_candidates(tag_id: str, *, affinity_level: str | None = None) -> list[t
         tags = item.get('tags') if isinstance(item.get('tags'), list) else []
         normalized_tags = {str(x or '').strip().lower() for x in tags if str(x or '').strip()}
         if tag in normalized_tags:
-            file_name = str(item.get('file') or '').strip()
-            if file_name:
+            for file_name in _item_files(item):
                 out.append((str(sid), file_name))
     return out
 
@@ -271,7 +362,7 @@ def sticker_catalog(max_items: int = 20, *, affinity_level: str | None = None) -
             'id': cid,
             'description': ' / '.join(descriptions),
             'tags': tags_seen,
-            'candidate_count': len(allowed_ids),
+            'candidate_count': sum(len(_item_files(stickers.get(sid))) for sid in allowed_ids),
             'examples': allowed_ids[:4],
             'identity_label': identity_label,
             'semantic_type': 'category',
@@ -297,7 +388,7 @@ def sticker_catalog(max_items: int = 20, *, affinity_level: str | None = None) -
             if not re.fullmatch(r'[a-z0-9_-]{1,64}', tag):
                 continue
             group = tag_groups.setdefault(tag, {'id': tag, 'description': '', 'tags': [], 'candidate_count': 0, 'examples': [], 'identity_labels': []})
-            group['candidate_count'] = int(group.get('candidate_count', 0) or 0) + 1
+            group['candidate_count'] = int(group.get('candidate_count', 0) or 0) + max(1, len(_item_files(item)))
             if desc and not group.get('description'):
                 group['description'] = desc
             if sid not in group['examples'] and len(group['examples']) < 4:
@@ -331,12 +422,13 @@ def sticker_catalog(max_items: int = 20, *, affinity_level: str | None = None) -
             if not _affinity_allowed(item, affinity_level):
                 continue
             tags = item.get('tags') if isinstance(item.get('tags'), list) else []
+            files = _item_files(item)
             out.append({
                 'id': sid,
-                'file': str(item.get('file') or ''),
+                'file': files[0] if files else '',
                 'description': '；'.join(part for part in [str(item.get('description') or '').strip(), f"适用：{str(item.get('fit_when') or '').strip()}" if str(item.get('fit_when') or '').strip() else '', f"避免：{str(item.get('avoid_when') or '').strip()}" if str(item.get('avoid_when') or '').strip() else ''] if part),
                 'tags': [str(x) for x in tags[:8] if str(x or '').strip()],
-                'candidate_count': 1,
+                'candidate_count': max(1, len(files)),
             })
     return out
 
@@ -386,11 +478,13 @@ def resolve_sticker_path(sticker_id: str, *, affinity_level: str | None = None) 
         if not _affinity_allowed(item, affinity_level):
             audit('sticker_id_rejected', sticker_id=sid, reason='affinity_gate', required_affinity=_min_affinity_level(item), current_affinity=str(affinity_level or 'neutral'))
             return None
-        file_name = str(item.get('file') or '')
-        # Direct manifest IDs are explicit user/LLM choices: [sticker:specific_id]
-        # must resolve to that exact sticker. Recent-use substitution belongs only
-        # to semantic/category aliases below, where the caller intentionally asked
-        # for a broad mood/tag rather than a concrete asset.
+        files = _item_files(item)
+        if not files:
+            audit('sticker_id_rejected', sticker_id=sid, reason='no_manifest_file_or_variants')
+            return None
+        recent_files = _recent_files()
+        fresh_files = [file_name for file_name in files if file_name not in recent_files]
+        file_name = random.choice(fresh_files or files)
         path = _safe_sticker_file_path(file_name, sticker_id=sid, source='manifest_id')
         if path:
             _remember_sticker(sid, file_name)

@@ -5,13 +5,12 @@ import json
 import re
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query, render_front_evidence, select_prompt_evidence
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_segments
+from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query, render_front_memory_sections
+from qq_agent_service.app.qqma_memory_v2.build_l1_packet import select_l1_prompt_messages
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
-from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 
 DEFAULT_GROUP_RECENT_LIMIT = 16
 DEFAULT_CANDIDATE_LIMIT = 3
@@ -37,10 +36,10 @@ def assemble_qqma_tick_memory_prompt(
         return _empty_packet(task_type=task_type)
     group_ctx = group_recent_context if isinstance(group_recent_context, dict) else get_group_recent_context(gid, limit=DEFAULT_GROUP_RECENT_LIMIT)
     group_entries = _normalize_group_entries(group_ctx.get('entries') if isinstance(group_ctx, dict) else [], current_group_id=gid)
-    candidates = _candidate_user_ids(candidate_user_ids or [], group_entries, limit=DEFAULT_CANDIDATE_LIMIT)
     topic_query = _topic_query(group_entries, fallback=current_text)
+    selected_group_entries = _select_group_prompt_entries(group_entries, topic_query=topic_query, current_group_id=gid)
+    candidates = _candidate_user_ids(candidate_user_ids or [], selected_group_entries, limit=DEFAULT_CANDIDATE_LIMIT)
     recall_query = build_memory_recall_query(user_id='', current_text=topic_query, include_user_profile_terms=False)
-    candidate_recent = _candidate_user_recent(candidates, current_group_id=gid)
     group_l2 = recall_l2_memory(
         user_id='',
         group_id=gid,
@@ -55,15 +54,13 @@ def assemble_qqma_tick_memory_prompt(
         *recall_l3_group_profile(group_id=gid, query=recall_query, top_k=3, prompt_budget_chars=520, seed_l2_items=stable),
         *_candidate_l3(candidates, query=recall_query, seed_l2_items=candidate_l2),
     ], text_key='text', limit=6)
-    temporary = _temporary_candidates(group_entries, candidate_recent)
-    selected_evidence = select_prompt_evidence(
+    temporary = _temporary_candidates_from_selected_l1(selected_group_entries, current_group_id=gid)
+    prompt_text = render_front_memory_sections(
         l1_candidates=temporary,
         l2_candidates=stable,
         l3_candidates=long_term,
         current_group_id=gid,
-        limit=14,
     )
-    prompt_text = render_front_evidence(selected_evidence)
     return {
         'schema_version': 'qqma_memory_v2_tick_prompt_v1',
         'task_type': str(task_type or 'group_proactive_topic')[:80],
@@ -74,21 +71,19 @@ def assemble_qqma_tick_memory_prompt(
         'l2_query_rewrite': {'enabled': True, 'query': recall_query},
         'sections': {
             'temporary_memory': {
-                'source': 'group_recent_context_plus_candidate_user_recent_context',
+                'source': 'group_recent_context',
                 'items': len(temporary),
-                'group_recent_items': len(group_entries),
-                'candidate_user_recent_items': sum(len(items) for items in candidate_recent.values()),
+                'group_recent_items': len(selected_group_entries),
             },
             'stable_memory': {'source': 'recall_l2_memory_tick', 'items': len(stable)},
             'long_term_memory': {'source': 'recall_l3_group_profile_plus_candidate_user_profile', 'items': len(long_term)},
         },
-        'selected_evidence': selected_evidence,
         'prompt_text': prompt_text,
     }
 
 
 def _empty_packet(*, task_type: str) -> dict[str, Any]:
-    prompt_text = render_front_evidence([])
+    prompt_text = render_front_memory_sections()
     return {
         'schema_version': 'qqma_memory_v2_tick_prompt_v1',
         'task_type': str(task_type or 'group_proactive_topic')[:80],
@@ -96,7 +91,7 @@ def _empty_packet(*, task_type: str) -> dict[str, Any]:
         'candidate_user_ids': [],
         'topic_query': '',
         'sections': {
-            'temporary_memory': {'source': 'none', 'group_recent_items': 0, 'candidate_user_recent_items': 0},
+            'temporary_memory': {'source': 'none', 'group_recent_items': 0},
             'stable_memory': {'source': 'none', 'items': 0},
             'long_term_memory': {'source': 'none', 'items': 0},
         },
@@ -122,6 +117,7 @@ def _normalize_group_entries(entries: Any, *, current_group_id: str) -> list[dic
             continue
         seen.add(key)
         out.append({
+            'source': 'group_recent_context',
             'ts': str(raw.get('ts') or '')[:40],
             'role': role,
             'user_id': uid,
@@ -151,40 +147,13 @@ def _candidate_user_ids(explicit: list[str], group_entries: list[dict[str, str]]
     return out
 
 
-def _candidate_user_recent(candidate_user_ids: list[str], *, current_group_id: str) -> dict[str, list[dict[str, str]]]:
-    out: dict[str, list[dict[str, str]]] = {}
-    for uid in candidate_user_ids[:DEFAULT_CANDIDATE_LIMIT]:
-        ctx = get_user_recent_context(uid, limit=DEFAULT_USER_RECENT_LIMIT)
-        entries = ctx.get('entries') if isinstance(ctx, dict) else []
-        rows: list[dict[str, str]] = []
-        for raw in entries if isinstance(entries, list) else []:
-            if not isinstance(raw, dict):
-                continue
-            gid = _safe_id(raw.get('group_id'))
-            if gid != current_group_id:
-                continue
-            role = str(raw.get('role') or '').strip().lower()[:20] or 'user'
-            if role != 'user':
-                continue
-            text = _clean_text(raw.get('text'))
-            if not text:
-                continue
-            rows.append({
-                'ts': str(raw.get('ts') or '')[:40],
-                'role': role,
-                'user_id': uid,
-                'message_id': prompt_message_id(raw.get('message_id')),
-                'text': text,
-            })
-        segments = build_l1_segments(
-            rows,
-            segment_1_length=3,
-            segment_3_length=0,
-            inject_queue_length=3,
-        )
-        inject = segments.get('inject_messages') if isinstance(segments.get('inject_messages'), list) else []
-        out[uid] = inject
-    return out
+def _select_group_prompt_entries(group_entries: list[dict[str, str]], *, topic_query: str, current_group_id: str) -> list[dict[str, Any]]:
+    return select_l1_prompt_messages(
+        group_entries,
+        current_text=topic_query,
+        current_user_id='',
+        current_group_id=current_group_id,
+    )
 
 
 def _topic_query(group_entries: list[dict[str, str]], *, fallback: str) -> str:
@@ -250,38 +219,27 @@ def _is_global_knowledge_item(item: dict[str, Any]) -> bool:
     )
 
 
-def _temporary_candidates(
+def _temporary_candidates_from_selected_l1(
     group_entries: list[dict[str, str]],
-    candidate_recent: dict[str, list[dict[str, str]]],
+    *,
+    current_group_id: str,
 ) -> list[dict[str, Any]]:
-    l1_segments = build_l1_segments(group_entries)
-    inject_entries = l1_segments.get('inject_messages') if isinstance(l1_segments.get('inject_messages'), list) else []
     out: list[dict[str, Any]] = []
-    if inject_entries:
-        for entry in inject_entries:
-            out.append({
-                'source': 'group_recent_context',
-                'content': entry.get('text'),
-                'role': entry.get('role') or 'user',
-                'user_id': entry.get('user_id'),
-                'group_id': entry.get('group_id'),
-                'message_id': entry.get('message_id'),
-                'confidence': 0.52,
-                'score': 0.52,
-            })
-    for uid, entries in candidate_recent.items():
-        for entry in entries:
-            out.append({
-                'source': 'candidate_user_recent_context',
-                'content': entry.get('text'),
-                'role': entry.get('role') or 'user',
-                'subject_user_id': uid,
-                'user_id': entry.get('user_id') or uid,
-                'group_id': entry.get('group_id'),
-                'message_id': entry.get('message_id'),
-                'confidence': 0.56,
-                'score': 0.56,
-            })
+    for entry in group_entries[:4]:
+        if not isinstance(entry, dict):
+            continue
+        out.append({
+            'source': 'group_recent_context',
+            'content': entry.get('text'),
+            'role': entry.get('role') or 'user',
+            'user_id': entry.get('user_id'),
+            'group_id': entry.get('group_id') or current_group_id,
+            'message_id': entry.get('message_id'),
+            'age_minutes': entry.get('age_minutes'),
+            'l1_bucket': entry.get('l1_bucket'),
+            'confidence': 0.52,
+            'score': entry.get('l1_score') or 0.52,
+        })
     return out
 
 

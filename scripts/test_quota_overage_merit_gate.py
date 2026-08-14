@@ -67,6 +67,8 @@ def test_paid_member_first_daily_chat_auto_charges_without_frontend_notice():
 def test_frontend_billing_note_hides_daily_access_but_keeps_extra_usage():
     note = '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。；图片生成额外扣除 1 功勋。当前可用功勋 8。'
     assert quota_overage.frontend_billing_note_text(note) == '图片生成额外扣除 1 功勋。当前可用功勋 8。'
+    image_note = '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。；图片识别额外扣除 1 功勋。当前可用功勋 8。'
+    assert quota_overage.frontend_billing_note_text(image_note) == ''
 
 
 def test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge():

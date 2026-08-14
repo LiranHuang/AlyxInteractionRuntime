@@ -59,6 +59,7 @@ from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
+from qq_agent_service.app.telegram_recharge_bot import handle_telegram_update  # type: ignore
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -185,6 +186,25 @@ async def internal_arsenal_catalog_action(request: Request):
         terminal=bool(result.get('terminal')),
     )
     return {'ok': bool(result.get('ok')), 'result': result}
+
+
+@app.post('/api/v1/webhooks/telegram/recharge')
+async def telegram_recharge_webhook(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        dry_run = str(request.query_params.get('dry_run') or '').strip().lower() in {'1', 'true', 'yes'}
+        result = handle_telegram_update(body if isinstance(body, dict) else {}, dry_run=dry_run)
+    except Exception as exc:
+        unified_audit(
+            'telegram_recharge_webhook_failed',
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    return result
 
 
 def _wotb_news_cfg() -> dict[str, Any]:
@@ -514,6 +534,13 @@ def _merge_mentioned_image_with_text(text_envelope: dict[str, Any], text_body: d
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
     global WEEKLY_AUTO_THREAD, WOTB_NEWS_THREAD
+    try:
+        repair_result = weekly_legion_report.repair_interrupted_generation_statuses_on_startup()
+        audit('weekly_report_generation_startup_repair_result', repair_result)
+    except Exception as exc:
+        audit('weekly_report_generation_startup_repair_error', {
+            'error': f'{exc.__class__.__name__}: {str(exc)[:240]}',
+        })
     if WEEKLY_AUTO_THREAD and WEEKLY_AUTO_THREAD.is_alive():
         return
     WEEKLY_AUTO_STOP.clear()

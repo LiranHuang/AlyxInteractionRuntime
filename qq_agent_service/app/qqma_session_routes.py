@@ -603,16 +603,25 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
                 continue
             if str(route.get('qqma_poll_state') or '').strip() != 'pending':
                 continue
-            if int(route.get('qqma_poll_until_ms') or 0) > current_ms:
-                continue
             if not _response_window_binding_matches(route):
                 continue
-            route['route_key'] = route_key
-            route['active_run_ids'] = pending_run_ids
-            expired.append(route)
+            route_window_expired = int(route.get('qqma_poll_until_ms') or 0) <= current_ms
             final_by_run = _final_delivery_by_run(raw)
-            now = now_iso()
+            expired_run_ids: list[str] = []
+            live_run_ids: list[str] = []
             for rid in pending_run_ids:
+                entry = final_by_run.get(rid) if isinstance(final_by_run.get(rid), dict) else {}
+                deadline_ms = int(entry.get('deadline_ms') or 0)
+                if route_window_expired or (deadline_ms > 0 and deadline_ms <= current_ms):
+                    expired_run_ids.append(rid)
+                else:
+                    live_run_ids.append(rid)
+            if not expired_run_ids:
+                continue
+            route['route_key'] = route_key
+            route['active_run_ids'] = expired_run_ids
+            now = now_iso()
+            for rid in expired_run_ids:
                 entry = final_by_run.get(rid) if isinstance(final_by_run.get(rid), dict) else {}
                 entry.update({
                     'required': bool(entry.get('required', True)),
@@ -622,12 +631,19 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
                 })
                 final_by_run[rid] = entry
             raw['qqma_final_delivery_by_run'] = final_by_run
-            raw['qqma_poll_active'] = False
-            raw['qqma_poll_state'] = 'idle'
-            raw['qqma_poll_until_ms'] = 0
-            raw['qqma_observe_until_ms'] = 0
-            raw['active_run_ids'] = []
-            raw['qqma_typing_until_ms'] = 0
+            expired_set = set(expired_run_ids)
+            remaining_active = [rid for rid in active_run_ids if rid not in expired_set]
+            raw['active_run_ids'] = remaining_active
+            if remaining_active:
+                raw['qqma_poll_active'] = True
+                raw['qqma_poll_state'] = 'pending'
+            else:
+                expired.append(route)
+                raw['qqma_poll_active'] = False
+                raw['qqma_poll_state'] = 'idle'
+                raw['qqma_poll_until_ms'] = 0
+                raw['qqma_observe_until_ms'] = 0
+                raw['qqma_typing_until_ms'] = 0
             raw['updated_at'] = now_iso()
             data[raw_key] = raw
             changed = True

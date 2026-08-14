@@ -157,6 +157,32 @@ def test_router_image_recognition_extra_charge_failure_uses_specific_reply():
     assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charge_failed'
 
 
+def test_router_image_recognition_extra_charge_keeps_backend_note_hidden_frontend():
+    def fake_charge(*args, **kwargs):
+        return {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-image'}
+
+    audit_events: list[dict] = []
+    quota_info = {'billing_note': ''}
+    with Patch(router, 'charge_qqma_extra_usage', fake_charge), Patch(router, 'is_system_master', lambda user_id: False):
+        ok, reply = router._charge_qqma_extra_usage_for_turn(
+            charge_type='image_recognition',
+            label='图片识别',
+            amount=1,
+            scene='private',
+            user_id='10001',
+            group_id='',
+            message_id='m-image-ok',
+            quota_info=quota_info,
+            audit_events=audit_events,
+        )
+
+    assert ok is True
+    assert reply is None
+    assert quota_info['billing_note'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
+    assert router.frontend_billing_note_text(quota_info['billing_note']) == ''
+    assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charged'
+
+
 def test_image_generation_detection_uses_manager_tool_names():
     result = {'profile': {'manager_tools': {'tool_names': ['image_generate']}}}
     assert router._qqma_result_used_image_generation(result, '好的喵') is True
@@ -173,6 +199,28 @@ def test_backend_no_longer_owns_image_generation_affinity_gate():
     assert not hasattr(backend, '_looks_like_qqma_image_generation_request')
     assert not hasattr(backend, '_qqma_injected_affinity_image_generation_gate')
     assert not hasattr(backend, 'QQMA_IMAGE_GENERATION_ALLOWED_RELATION_STAGES')
+
+
+def test_private_affinity_prompt_does_not_inherit_group_image_generation_gate():
+    payload = {
+        'current_speaker': {'user_id': '10001', 'group_id': 'private'},
+        'user_profile_context': {
+            'affinity': {
+                'level': 'neutral',
+                'status': {
+                    'level': 'neutral',
+                    'stage': '普通',
+                    'tone_rule': '普通友好交流',
+                },
+            },
+        },
+    }
+
+    prompt = '\n'.join(backend._user_affinity_prompt_lines(payload))
+
+    assert '关系: level=neutral；stage=普通' in prompt
+    assert '图片生成关系门槛' not in prompt
+    assert 'required_relation_level=best_friend/soulmate' not in prompt
 
 
 def test_persistent_backend_submits_image_generation_to_qqma_llm(monkeypatch):
@@ -216,7 +264,9 @@ if __name__ == '__main__':
     test_router_master_bypass_reuses_existing_system_master_gate()
     test_router_non_master_extra_charge_appends_billing_note()
     test_router_image_recognition_extra_charge_failure_uses_specific_reply()
+    test_router_image_recognition_extra_charge_keeps_backend_note_hidden_frontend()
     test_image_generation_detection_uses_manager_tool_names()
     test_router_no_longer_owns_image_generation_keyword_gate()
     test_backend_no_longer_owns_image_generation_affinity_gate()
+    test_private_affinity_prompt_does_not_inherit_group_image_generation_gate()
     print('OK: QQMA image extra merit billing verified')

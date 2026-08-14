@@ -43,6 +43,7 @@ class ActionPlan:
     action: str
     cell_id: str | None
     relative_center: list[int] | None
+    coordinate_origin_offset: list[int]
     absolute_point: list[int] | None
     page_type: str
     blockers: list[str] = field(default_factory=list)
@@ -117,6 +118,18 @@ def find_cell(grid: dict, cell_id: str) -> dict | None:
     return None
 
 
+def coordinate_origin_offset(grid: dict) -> list[int]:
+    raw = grid.get("coordinate_origin_offset") if isinstance(grid, dict) else None
+    if not isinstance(raw, list) or len(raw) != 2:
+        return [0, 0]
+    try:
+        x = int(raw[0])
+        y = int(raw[1])
+    except (TypeError, ValueError):
+        return [0, 0]
+    return [max(0, x), max(0, y)]
+
+
 def joined_metadata_text(metadata: dict, action: str) -> str:
     fields = [
         action,
@@ -168,13 +181,21 @@ def validate_plan(action: str, metadata: dict, allow_login_clicks: bool = False)
     return blockers
 
 
-def absolute_point(metadata: dict, relative_center: list[int] | None) -> list[int] | None:
+def absolute_point(
+    metadata: dict,
+    relative_center: list[int] | None,
+    origin_offset: list[int] | None = None,
+) -> list[int] | None:
     if not relative_center:
         return None
     rect = metadata.get("window_rect")
     if not rect or len(rect) < 2:
         return None
-    return [int(rect[0]) + int(relative_center[0]), int(rect[1]) + int(relative_center[1])]
+    offset = origin_offset if isinstance(origin_offset, list) and len(origin_offset) == 2 else [0, 0]
+    return [
+        int(rect[0]) + int(offset[0]) + int(relative_center[0]),
+        int(rect[1]) + int(offset[1]) + int(relative_center[1]),
+    ]
 
 
 def execute_click(point: list[int]) -> None:
@@ -260,7 +281,8 @@ def build_plan(
     if not cell_id and not relative_point:
         blockers.append("either --cell or --relative-point is required")
     relative_center = relative_point or (cell.get("center") if cell else None)
-    point = absolute_point(metadata, relative_center)
+    origin_offset = coordinate_origin_offset(grid) if cell_id else [0, 0]
+    point = absolute_point(metadata, relative_center, origin_offset=origin_offset)
     if relative_center and not point:
         blockers.append("sample metadata has no window_rect for absolute coordinate mapping")
 
@@ -270,6 +292,7 @@ def build_plan(
         action=action,
         cell_id=cell_id,
         relative_center=relative_center,
+        coordinate_origin_offset=origin_offset,
         absolute_point=point,
         page_type=str(metadata.get("page_type") or "unknown"),
         blockers=blockers,

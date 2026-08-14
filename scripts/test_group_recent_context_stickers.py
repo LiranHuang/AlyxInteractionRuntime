@@ -30,7 +30,7 @@ class Patch:
 def test_group_recent_context_records_sticker_placeholder() -> None:
     calls: list[dict] = []
 
-    def fake_recent(group_id, user_id, *, role, text, message_id=''):
+    def fake_recent(group_id, user_id, *, role, text, message_id='', source_facts=None):
         calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
 
     segments = [{'type': 'mface', 'data': {'url': 'https://example.invalid/sticker.png'}}]
@@ -53,8 +53,8 @@ def test_group_context_records_image_file_path_in_recent_and_memory() -> None:
     memory_calls: list[dict] = []
     image_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
 
-    def fake_recent(group_id, user_id, *, role, text, message_id=''):
-        recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
+    def fake_recent(group_id, user_id, *, role, text, message_id='', source_facts=None):
+        recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id, 'source_facts': source_facts or []})
 
     def fake_memory(group_id, user_id, text, **kwargs):
         memory_calls.append({'group_id': group_id, 'user_id': user_id, 'text': text, 'kwargs': kwargs})
@@ -76,8 +76,9 @@ def test_group_context_records_image_file_path_in_recent_and_memory() -> None:
         ret = main._capture_group_memory('1072756612', '1002', '9003', '[图片]', segments, '2267236706', media={'images': [{'url': 'https://example.invalid/img.jpg'}]})
 
     assert ret is True
-    assert recent_calls[0]['text'] == f'图片:{image_path}'
-    assert memory_calls[0]['text'] == f'图片:{image_path}'
+    assert recent_calls[0]['text'] == '图片:[media_ref=qq_image:9003:0]'
+    assert recent_calls[0]['source_facts'][0]['path'] == image_path
+    assert memory_calls[0]['text'] == '图片:[media_ref=qq_image:9003:0]'
 
 
 def test_group_context_preserves_non_bot_mentions() -> None:
@@ -90,7 +91,7 @@ def test_group_context_preserves_non_bot_mentions() -> None:
         {'type': 'text', 'data': {'text': ' 今天来不来'}},
     ]
 
-    def fake_recent(group_id, user_id, *, role, text, message_id=''):
+    def fake_recent(group_id, user_id, *, role, text, message_id='', source_facts=None):
         recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
 
     def fake_memory(group_id, user_id, text, **kwargs):

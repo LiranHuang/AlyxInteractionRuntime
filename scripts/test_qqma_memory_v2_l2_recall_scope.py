@@ -503,10 +503,10 @@ def main() -> None:
             ],
             recalled_l3=[],
         )['prompt_text']
-        assert prompt.count('【证据】') == 1
-        assert '【临时记忆】' not in prompt
-        assert '【稳定记忆】' not in prompt
-        assert '【长期记忆】' not in prompt
+        assert '【证据】' not in prompt
+        assert prompt.count('【临时记忆】') == 1
+        assert prompt.count('【稳定记忆】') == 1
+        assert prompt.count('【长期记忆】') == 1
         assert '当前用户当前群记忆' in prompt
         assert 'subject_user_id=u1' not in prompt, 'front evidence should not repeat current user id'
         assert 'group_id=g1' not in prompt, 'front evidence should not repeat current group id'

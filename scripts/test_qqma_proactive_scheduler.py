@@ -71,6 +71,18 @@ def _recent_one_user_message(group_id: str = '1072756612', *, now: float = 10_00
     }
 
 
+def _recent_latest_user_already_answered(group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
+    return {
+        'enabled': True,
+        'group_id': group_id,
+        'path': '/tmp/group_recent_context.md',
+        'entries': [
+            {'ts': _iso(now - 180), 'role': 'user', 'user_id': '534612161', 'text': '@Alyx 有什么早间新闻', 'message_id': '1316'},
+            {'ts': _iso(now - 120), 'role': 'assistant', 'user_id': '2267236706', 'text': '主人，早间新闻简版喵：AP 最新头条...', 'message_id': '3077'},
+        ],
+    }
+
+
 def _user_recent(user_id: str = '534612161', *, now: float = 10_000.0) -> dict:
     return {
         'enabled': True,
@@ -212,10 +224,12 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert 'action_weights:' not in payload['current_user_message']
     assert 'preferred_poke_user_id:' in payload['current_user_message']
     fake_tick_prompt = '\n'.join([
-        '【证据】',
+        '【临时记忆】',
         '- role=user; user_id=1001; message_id=9001: 这车今天又被秒了',
         '- role=user; user_id=1002; message_id=9002: 刚才那个话题还没说完 {sticker}',
+        '【稳定记忆】',
         '- subject_user_id=1002; confidence=0.90; score=0.70: 群里最近在聊接旧话题',
+        '【长期记忆】',
         '- subject_user_id=1002; type=preferences; confidence=0.88; score=0.60: 该用户常接着未完话题继续聊',
     ])
     with Patch(openclaw_persistent_backend, 'assemble_qqma_tick_memory_prompt', lambda **kwargs: {'prompt_text': fake_tick_prompt}):
@@ -223,6 +237,8 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '{sticker}' in message_text_for_payload
     assert message_text_for_payload.count('【QQMA群管上下文】') == 1
     assert '只处理与 Alyx、HHC、群友或群秩序直接相关的明确事件' in message_text_for_payload
+    assert '如果有上述言语攻击的行为则使用毒舌技能回击' in message_text_for_payload
+    assert message_text_for_payload.count('毒舌技能回击') == 1
     assert '警告只说边界和后果，不讲大道理' in message_text_for_payload
     assert 'sharp-tongue 嘴炮语气' not in message_text_for_payload
     assert '旁听规则:' not in message_text_for_payload
@@ -251,15 +267,15 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '引用该用户最新群消息发送' not in prompt
     assert '不会 @ 用户' not in prompt
     assert '真实 @ segment' not in prompt
-    assert message_text_for_payload.count('【证据】') == 1
-    assert message_text_for_payload.count('【临时记忆】') == 0
-    assert message_text_for_payload.count('【稳定记忆】') == 0
-    assert message_text_for_payload.count('【长期记忆】') == 0
+    assert '【证据】' not in message_text_for_payload
+    assert message_text_for_payload.count('【临时记忆】') == 1
+    assert message_text_for_payload.count('【稳定记忆】') == 1
+    assert message_text_for_payload.count('【长期记忆】') == 1
     assert '【记忆包】' not in message_text_for_payload
     assert 'short_term.group_recent_context:' not in message_text_for_payload
     assert 'short_term.group_topic_chain:' not in message_text_for_payload
     assert '【群聊上下文】' not in message_text_for_payload
-    assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【证据】')
+    assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【临时记忆】') < message_text_for_payload.index('【稳定记忆】') < message_text_for_payload.index('【长期记忆】')
     assert '【QQA主动协作任务】' in message_text_for_payload
     assert message_text_for_payload.count('【猫娘发言提醒】') == 1
     assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【猫娘发言提醒】')
@@ -268,9 +284,9 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '近期群上下文：' not in message_text_for_payload
     assert 'message_id=9001' in message_text_for_payload
     assert 'message_id=9002' in message_text_for_payload
-    assert '【记忆构建触发评估】' in message_text_for_payload
-    assert 'memory_build_evidence' in message_text_for_payload
-    assert '低于 0.84' in message_text_for_payload
+    assert '【记忆构建触发评估】' not in message_text_for_payload
+    assert 'memory_build_evidence' not in message_text_for_payload
+    assert '低于 0.84' not in message_text_for_payload
 
 
 def test_topic_payload_reuses_image_tool_source_facts_without_prompt_paths() -> None:
@@ -425,6 +441,32 @@ def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
     assert len(calls) == 2
     assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:9003'
     assert any(name == 'qqma_group_topic_probe_skipped_no_new_group_message' for name, _ in events)
+
+
+def test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply() -> None:
+    calls: list[dict] = []
+    events: list[tuple[str, dict]] = []
+    now = {'value': 10_000.0}
+
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        state_path = Path(td) / 'state.json'
+        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
+        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
+        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
+        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_latest_user_already_answered(gid, now=now['value'])))
+        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
+        stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        _patch_noop_non_topic_ticks(stack)
+        result = scheduler.run_once()
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+
+    assert result['topic_probes_submitted'] == 0
+    assert calls == []
+    assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:1316'
+    assert any(name == 'qqma_group_topic_probe_skipped_latest_user_already_answered' for name, _ in events)
 
 
 def test_topic_probe_skips_when_only_old_context_exists() -> None:
@@ -595,6 +637,48 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
     assert queued['subtype'] == 'private_direct_reply'
 
 
+def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None:
+    payload = {
+        'task_type': 'group_proactive_topic',
+        'group': {'group_id': '111840729'},
+        'group_proactive_topic': {'poke_candidates': ['1535228564']},
+    }
+    lines = openclaw_persistent_backend._memory_build_evidence_contract_lines(payload)
+    assert lines == []
+
+    evidence = {'candidate_user_id': '1535228564', 'group_id': '111840729', 'evidence_message_ids': ['1105581681'], 'confidence': 0.99}
+    ret = scheduler.evaluate_memory_build_trigger(
+        {
+            'source_kind': 'model_final',
+            'subtype': 'tick_candidate',
+            'evidence': evidence,
+            'reply_text': '接一下话题',
+            'task_type': 'group_proactive_topic',
+            'route_scene': 'group',
+            'group_id': '111840729',
+        },
+        now=1000.0,
+    )
+    assert ret['enqueued'] == 0 and ret['reason'] == 'invalid_subtype'
+
+    calls: list[dict] = []
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler, 'evaluate_memory_build_trigger', lambda signal: calls.append(signal) or {'enqueued': 1}))
+        openclaw_persistent_backend._enqueue_memory_build_from_metadata(
+            {'memory_build_evidence': evidence},
+            {'task_type': 'group_proactive_topic', 'group': {'group_id': '111840729'}},
+            reply_text='接一下话题',
+        )
+        qqma_session_mirror._enqueue_memory_build_from_output(
+            {'memory_build_evidence': evidence},
+            {'scene': 'group', 'group_id': '111840729'},
+            {'task_type': 'group_proactive_topic'},
+            reply_text='接一下话题',
+            output_is_interim=False,
+        )
+    assert calls == []
+
+
 def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:
     ctx = {
         'entries': [
@@ -728,7 +812,7 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
 
     def fake_assemble(**kwargs):
         captured.update(kwargs)
-        return {'prompt_text': '【证据】\n- layer=L3: z', 'front_prompt': {'owner': 'assemble_front_prompt', 'items': 1}}
+        return {'prompt_text': '【临时记忆】\n- 无\n【稳定记忆】\n- 无\n【长期记忆】\n- z', 'front_prompt': {'owner': 'assemble_front_prompt'}}
 
     payload = {
         'current_speaker': {'user_id': '534612161', 'group_id': ''},
@@ -741,10 +825,10 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
     assert captured['user_id'] == '534612161'
     assert captured['group_id'] == ''
     assert captured['recalled_l3'] is None
-    assert lines.count('【证据】') == 1
-    assert '【临时记忆】' not in lines
-    assert '【稳定记忆】' not in lines
-    assert '【长期记忆】' not in lines
+    assert '【证据】' not in lines
+    assert lines.count('【临时记忆】') == 1
+    assert lines.count('【稳定记忆】') == 1
+    assert lines.count('【长期记忆】') == 1
 
 
 def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
@@ -1094,6 +1178,65 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
     assert state['memory_build']['queue']['1072756612:1001']['evidence_message_ids'] == ['9002']
 
 
+def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
+    now = {'value': 30_000.0}
+    builds: list[dict] = []
+
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        state_path = Path(td) / 'state.json'
+        state_path.write_text(
+            json.dumps({
+                'memory_build': {
+                    'queue': {
+                        '1072756612:1001': {
+                            'subject_user_id': '1001',
+                            'group_id': '1072756612',
+                            'source_kind': 'recent_observation',
+                            'subtype': 'l1_recent_candidate',
+                            'source_scope': 'group_recent_context',
+                            'route_scene': 'group',
+                            'evidence_message_ids': ['9001'],
+                            'confidence': 0.9,
+                            'first_enqueued_at': now['value'] - 3600,
+                            'last_enqueued_at': now['value'] - 3600,
+                            'attempts': 0,
+                        },
+                    },
+                    'wake_until_at': 0.0,
+                    'next_drain_at': now['value'] - 3600,
+                    'wake_processed_count': scheduler.MEMORY_BUILD_MAX_PER_WAKE,
+                },
+            }),
+            encoding='utf-8',
+        )
+        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
+        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
+        _patch_noop_non_topic_ticks(stack)
+
+        ret = scheduler.evaluate_memory_build_trigger(
+            {
+                'source_kind': 'model_final',
+                'subtype': 'active_mention_reply',
+                'evidence': {'subject_user_id': '1001', 'group_id': '1072756612', 'evidence_message_ids': ['9002'], 'confidence': 0.9},
+                'route_scene': 'group',
+                'reply_text': '收到',
+            },
+            now=now['value'],
+        )
+        drained = scheduler.run_once()
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+
+    assert ret['enqueued'] == 1
+    assert len(builds) == 1
+    assert builds[0]['evidence_message_ids'] == ['9001', '9002']
+    assert drained['memory_build']['processed'] is True
+    assert state['memory_build']['queue'] == {}
+    assert state['memory_build']['wake_processed_count'] == 0
+
+
 if __name__ == '__main__':
     test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes()
     test_obsolete_user_followup_state_is_purged_without_submit()
@@ -1101,6 +1244,7 @@ if __name__ == '__main__':
     test_topic_payload_reuses_image_tool_source_facts_without_prompt_paths()
     test_topic_probe_submits_with_one_recent_user_message()
     test_topic_probe_waits_for_new_group_message_after_one_tick()
+    test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply()
     test_topic_probe_skips_when_only_old_context_exists()
     test_topic_probe_skips_context_older_than_30_minutes()
     test_weekly_user_asset_tax_runs_once_per_week_without_model_submit()
@@ -1109,6 +1253,7 @@ if __name__ == '__main__':
     test_preferred_poke_user_weights_latest_speaker()
     test_memory_build_evidence_normalizer_preserves_short_numeric_ids()
     test_private_direct_memory_build_contract_and_enqueue()
+    test_proactive_tick_memory_build_contract_and_enqueue_are_disabled()
     test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound()
     test_inbound_activity_enqueues_l1_candidate_every_five_group_messages()
     test_private_inbound_activity_enqueues_private_l1_candidate_every_five_messages()
@@ -1121,4 +1266,5 @@ if __name__ == '__main__':
     test_recent_observation_has_no_hard_coded_active_topic_policy()
     test_private_triggered_memory_build_uses_private_source_scope()
     test_memory_build_cooldown_merges_without_immediate_rebuild()
+    test_memory_build_new_event_resets_exhausted_wake_window()
     print('OK: QQMA proactive scheduler verified')

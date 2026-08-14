@@ -186,6 +186,7 @@ DIRECT_SUBGROUP_UPLOAD_CANCEL_KEYWORDS = ('删除', '删掉', '移除', '清除'
 WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', '上传周报', '提交周报', '上传本周汇报', '提交本周汇报')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
 WEEKLY_QQMA_SESSION_KEY = 'agent:qqmanageragent:weekly-report-vision-v2'
+WEEKLY_QQMA_SESSION_PREFIX = 'agent:qqmanageragent:weekly-report'
 WEEKLY_QQMA_MODEL = 'gpt-5.5'
 WEEKLY_QQMA_MODEL_PROVIDER = 'openai'
 WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS = 300
@@ -249,7 +250,23 @@ def _log(event_type: str, payload: dict) -> None:
         f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
 
 
-def _ensure_weekly_qqma_session_model() -> dict[str, Any]:
+def _weekly_session_key_part(value: Any, fallback: str = 'na') -> str:
+    text = re.sub(r'[^A-Za-z0-9_-]+', '-', str(value or '').strip()).strip('-')
+    return text[:64] or fallback
+
+
+def _weekly_qqma_session_key(kind: str, *, week_id: str = '', section: str = '', discriminator: str = '') -> str:
+    parts = [WEEKLY_QQMA_SESSION_PREFIX, _weekly_session_key_part(kind, 'task'), 'v3']
+    if week_id:
+        parts.append(_weekly_session_key_part(week_id))
+    if section:
+        parts.append(_weekly_session_key_part(section))
+    if discriminator:
+        parts.append(_weekly_session_key_part(discriminator))
+    return ':'.join(parts)
+
+
+def _ensure_weekly_qqma_session_model(session_key: str = WEEKLY_QQMA_SESSION_KEY) -> dict[str, Any]:
     try:
         sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
     except FileNotFoundError:
@@ -258,9 +275,10 @@ def _ensure_weekly_qqma_session_model() -> dict[str, Any]:
         return {'ok': False, 'reason': f'weekly_qqma_session_store_error:{exc.__class__.__name__}'}
     if not isinstance(sessions, dict):
         return {'ok': False, 'reason': 'weekly_qqma_session_store_invalid'}
-    entry = sessions.get(WEEKLY_QQMA_SESSION_KEY)
+    target_session_key = str(session_key or WEEKLY_QQMA_SESSION_KEY)
+    entry = sessions.get(target_session_key)
     if not isinstance(entry, dict):
-        return {'ok': False, 'reason': 'weekly_qqma_session_not_initialized'}
+        return {'ok': False, 'reason': 'weekly_qqma_session_not_initialized', 'session_key': target_session_key}
     before = {
         'model': entry.get('model'),
         'modelProvider': entry.get('modelProvider'),
@@ -269,7 +287,7 @@ def _ensure_weekly_qqma_session_model() -> dict[str, Any]:
     entry['model'] = WEEKLY_QQMA_MODEL
     entry['modelProvider'] = WEEKLY_QQMA_MODEL_PROVIDER
     entry['modelOverride'] = WEEKLY_QQMA_MODEL
-    sessions[WEEKLY_QQMA_SESSION_KEY] = entry
+    sessions[target_session_key] = entry
     after = {
         'model': entry.get('model'),
         'modelProvider': entry.get('modelProvider'),
@@ -283,8 +301,8 @@ def _ensure_weekly_qqma_session_model() -> dict[str, Any]:
             )
         except Exception as exc:
             return {'ok': False, 'reason': f'weekly_qqma_session_pin_error:{exc.__class__.__name__}'}
-        _log('weekly_qqma_session_model_pinned', {'session_key': WEEKLY_QQMA_SESSION_KEY, 'before': before, 'after': after})
-    return {'ok': True, 'session_key': WEEKLY_QQMA_SESSION_KEY, **after}
+        _log('weekly_qqma_session_model_pinned', {'session_key': target_session_key, 'before': before, 'after': after})
+    return {'ok': True, 'session_key': target_session_key, **after}
 
 
 def _load_qqagent_cfg() -> dict:
@@ -461,7 +479,7 @@ def _load_json(path: Path, default: Any) -> Any:
 
 def _save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + '.tmp')
+    tmp_path = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp')
     tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     os.replace(tmp_path, path)
     _log('weekly_metadata_atomic_write', {'path_name': path.name})
@@ -1872,12 +1890,26 @@ def _parse_qqma_weekly_json(reply: str) -> dict[str, Any]:
     for candidate in candidates:
         try:
             parsed = json.loads(candidate)
-            return parsed if isinstance(parsed, dict) else {}
+            if not isinstance(parsed, dict):
+                return {}
+            nested_reply = str(parsed.get('reply') or '').strip()
+            if nested_reply and nested_reply != candidate:
+                nested = _parse_qqma_weekly_json(nested_reply)
+                if nested:
+                    return nested
+            return parsed
         except Exception:
             pass
         try:
             parsed = ast.literal_eval(candidate)
-            return parsed if isinstance(parsed, dict) else {}
+            if not isinstance(parsed, dict):
+                return {}
+            nested_reply = str(parsed.get('reply') or '').strip()
+            if nested_reply and nested_reply != candidate:
+                nested = _parse_qqma_weekly_json(nested_reply)
+                if nested:
+                    return nested
+            return parsed
         except Exception:
             pass
     return {}
@@ -2055,6 +2087,11 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         f'Alyx已知分团线索：{str(subgroup_hint or "")[:80] or "unknown"}\n'
         f'raw_image_path: {candidate}'
     )
+    session_key = _weekly_qqma_session_key(
+        'image-parse',
+        week_id=current_week_id(),
+        discriminator=compute_image_checksum(str(candidate))[:16] or candidate.stem,
+    )
     payload = {
         'content': content,
         'task_type': 'weekly_report_image_parse',
@@ -2063,13 +2100,13 @@ def _request_qqma_weekly_image_parse(image_path: str, raw_text: str = '', subgro
         'conversation_context': {'recent': [], 'summary': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
-        'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
+        'persistent_session_key': session_key,
         'disable_route_polling': True,
         'source_facts': [{'type': 'weekly_report_raw_image_path', 'path': str(candidate), 'name': candidate.name}],
         'knowledge_context': [],
     }
     try:
-        _ensure_weekly_qqma_session_model()
+        _ensure_weekly_qqma_session_model(session_key)
         raw_result = generate_model_reply(payload, 90)
     except Exception as exc:
         result = _empty_validation(str(exc)[:120], 'qqma_parse_failed')
@@ -3186,9 +3223,27 @@ def _weekly_member_portrait_summary(value: Any, tags: list[str] | None = None) -
 
 
 def _weekly_quote_alyx_comment(item: dict[str, Any]) -> str:
-    return _weekly_clean_text(
+    text = _weekly_clean_text(
         item.get('comment') or item.get('alyx_comment') or item.get('evaluation') or item.get('context') or '',
         max_chars=WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS,
+    )
+    for _ in range(2):
+        stripped = re.sub(
+            r'^[^\w\u4e00-\u9fff]*(?:Alyx|Ａｌｙｘ)\s*(?:猫娘)?\s*(?:锐评|点评|吐槽)?\s*[:：]\s*',
+            '',
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        if stripped == text:
+            break
+        text = stripped
+    return _weekly_clean_text(text, max_chars=WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS)
+
+
+def _weekly_quote_text(item: dict[str, Any]) -> str:
+    return _weekly_clean_text(
+        item.get('text') or item.get('quote') or item.get('content') or '',
+        max_chars=WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS,
     )
 
 
@@ -3309,89 +3364,6 @@ def _weekly_group_memory_daily_activity(memory_window: dict[str, Any]) -> list[d
     ]
 
 
-def _weekly_group_memory_candidate_users(memory_window: dict[str, Any], *, limit: int = 12) -> list[dict[str, Any]]:
-    stats: dict[str, dict[str, Any]] = {}
-    files = [Path(str(p)) for p in list(memory_window.get('files') or []) if str(p).strip()]
-    entry_pattern = re.compile(r'(?ms)^###\s+([^\n]+)\n(.*?)(?=^---\s*$|^###\s+|\Z)')
-    field_pattern = re.compile(r'(?m)^\[([^:\]]+):\s*(.*?)\s*\]\s*$')
-    for path in files:
-        try:
-            text = path.read_text(encoding='utf-8', errors='ignore')
-        except Exception as exc:
-            _log('weekly_report_group_memory_candidate_read_failed', {'path': str(path), 'error': str(exc)[:160]})
-            continue
-        for match in entry_pattern.finditer(text):
-            body = match.group(2)
-            fields = {m.group(1).strip(): m.group(2).strip() for m in field_pattern.finditer(body)}
-            user_id = str(fields.get('user_id') or '').strip()
-            if not user_id or user_id == BOT_USER_ID:
-                continue
-            row = stats.setdefault(user_id, {
-                'user_id': user_id,
-                'display_name': '',
-                'message_count': 0,
-                'char_count': 0,
-            })
-            row['message_count'] = int(row.get('message_count') or 0) + 1
-            content = field_pattern.sub('', body).strip()
-            row['char_count'] = int(row.get('char_count') or 0) + len(content)
-            display_name = str(fields.get('sender_card') or fields.get('nickname') or '').strip()
-            if display_name and not str(row.get('display_name') or '').strip():
-                row['display_name'] = _weekly_clean_text(display_name, max_chars=24)
-    rows = sorted(stats.values(), key=lambda item: (int(item.get('message_count') or 0), int(item.get('char_count') or 0)), reverse=True)
-    return rows[:max(1, int(limit))]
-
-
-def _weekly_user_profile_items(user_id: str, *, max_items: int = 6) -> list[dict[str, Any]]:
-    uid = str(user_id or '').strip()
-    if not uid:
-        return []
-    path = get_qqmanager_memory_root() / 'user_profiles' / f'{uid}.json'
-    try:
-        profile = json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return []
-    except Exception as exc:
-        _log('weekly_report_user_profile_read_failed', {'user_id': safe_user_id(uid), 'error': str(exc)[:160]})
-        return []
-    if not isinstance(profile, dict):
-        return []
-    items = []
-    for item in list(profile.get('profile_items') or []):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('status') or 'active').strip() not in {'', 'active'}:
-            continue
-        text = _weekly_clean_text(item.get('text') or '', max_chars=56)
-        if not text:
-            continue
-        items.append({
-            'category': _weekly_clean_text(item.get('category') or '', max_chars=24),
-            'polarity': _weekly_clean_text(item.get('polarity') or 'neutral', max_chars=12),
-            'text': text,
-            'confidence': round(_weekly_float(item.get('confidence'), 0.0), 2),
-            'importance': _weekly_int(item.get('importance'), 0),
-        })
-    items.sort(key=lambda item: (_weekly_float(item.get('confidence'), 0.0), _weekly_int(item.get('importance'), 0)), reverse=True)
-    return items[:max(1, int(max_items))]
-
-
-def _weekly_member_profile_context(memory_window: dict[str, Any]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for candidate in _weekly_group_memory_candidate_users(memory_window):
-        profile_items = _weekly_user_profile_items(str(candidate.get('user_id') or ''))
-        if not profile_items:
-            continue
-        rows.append({
-            'user_id': str(candidate.get('user_id') or ''),
-            'display_name': _weekly_clean_text(candidate.get('display_name') or '', max_chars=24),
-            'weekly_message_count': _weekly_int(candidate.get('message_count'), 0),
-            'profile_source': 'profile_items[]',
-            'profile_items': profile_items,
-        })
-    return rows
-
-
 def _weekly_top_counter_stats(content: dict[str, Any], structured: dict[str, Any]) -> list[dict[str, str]]:
     existing_stats = content.get('stats') if isinstance(content.get('stats'), list) else []
     topic_tags = {
@@ -3462,13 +3434,13 @@ def _normalize_weekly_dynamic_content(content: dict[str, Any], structured: dict[
         {
             'user_id': _weekly_clean_text(item.get('user_id') or '', max_chars=24),
             'speaker': _weekly_clean_text(item.get('speaker') or '群友', max_chars=24),
-            'text': _weekly_clean_text(item.get('text') or '', max_chars=WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS),
+            'text': _weekly_quote_text(item),
             'comment': _weekly_quote_alyx_comment(item),
             'date': _weekly_clean_text(item.get('date') or '', max_chars=12),
             'tone': _weekly_clean_text(item.get('tone') or '', max_chars=8),
         }
         for item in _weekly_list_of_dicts(normalized.get('high_energy_quotes'), limit=6)
-        if _weekly_clean_text(item.get('text') or '', max_chars=WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS)
+        if _weekly_quote_text(item)
     ]
     normalized['subgroups'] = _weekly_list_of_dicts(normalized.get('subgroups')) or _weekly_list_of_dicts(source_subgroups)
     normalized['stats'] = _weekly_default_dynamic_stats(normalized, structured)
@@ -3942,7 +3914,7 @@ def _generate_weekly_alyx_illustration(week_id: str, group_id: str, illustration
             proc = subprocess.run(
                 [
                     'python3', str(WEEKLY_ALYX_IMAGE_GENERATOR), '--provider', 'comfyui', 'generate',
-                    '--model', 'pony-diffusion-v6-xl',
+                    '--model', 'wai-illustrious-v17',
                     '--prompt', full_prompt,
                     '--negative-prompt', negative,
                     '--output', str(out_dir),
@@ -3999,6 +3971,16 @@ def _weekly_heat_days(structured: dict[str, Any], topics: list[dict[str, Any]], 
 
 def _render_weekly_plugin_template_report(week_id: str, group_id: str, qqma_reply: str, structured: dict[str, Any], evidence_collage_path: str) -> str:
     content = _weekly_dynamic_content_from_reply(qqma_reply, structured, week_id)
+    content_path = week_dir(week_id, group_id) / 'final_report.content.json'
+    _save_json(content_path, content)
+    _log('weekly_report_dynamic_content_saved', {
+        'week_id': week_id,
+        'group_id': _normalized_group_id(group_id),
+        'content_path': str(content_path),
+        'topics': len(_weekly_list_of_dicts(content.get('topics'))),
+        'portraits': len(_weekly_list_of_dicts(content.get('member_portraits'))),
+        'quotes': len(_weekly_list_of_dicts(content.get('high_energy_quotes'))),
+    })
     contract = _weekly_layout_contract()
     width = _weekly_layout_int('canvas_width', 1080)
     margin = _weekly_layout_int('outer_margin', 58)
@@ -4577,31 +4559,28 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     memory_window = _weekly_group_memory_window(week_id, group_id)
     group_memory_counters = _weekly_group_memory_counters(memory_window)
     group_memory_daily_activity = _weekly_group_memory_daily_activity(memory_window)
-    member_profile_context = _weekly_member_profile_context(memory_window)
+    memory_retrieval_request = {
+        'scope': 'previous_week_weekly_report_enabled_groups',
+        'group_ids': list(memory_window.get('group_ids') or []),
+        'group_memory_root': memory_window['root'],
+        'start_date': memory_window['start_date'],
+        'end_date': memory_window['end_date'],
+        'groups': list(memory_window.get('groups') or []),
+        'files': memory_window['files'],
+        'required': True,
+        'owner': 'qqma',
+        'contract': 'qqma_memory_retrieval_then_section_json',
+    }
     return {
         'type': 'weekly_report_dynamic_content_request',
         'request_type': 'weekly_report_dynamic_content_v1',
         'week_id': week_id,
-        'content_schema_path': str(SERVICE_ROOT / 'assets/weekly_report_plugin/weekly_report_content_schema.json'),
-        'layout_contract_path': str(SERVICE_ROOT / 'assets/weekly_report_plugin/layout_contract.json'),
-        'visual_asset_root': str(SERVICE_ROOT / 'assets/weekly_report_plugin'),
         'group_memory_scope': 'weekly_report_enabled_groups',
         'group_memory_group_ids': list(memory_window.get('group_ids') or []),
         'group_memory_counters': group_memory_counters,
         'group_memory_daily_activity': group_memory_daily_activity,
-        'member_profile_context': member_profile_context,
         'subgroups': list(grouped.values()),
-        'group_memory_topic_request': {
-            'scope': 'previous_week_weekly_report_enabled_groups',
-            'group_ids': list(memory_window.get('group_ids') or []),
-            'group_memory_root': memory_window['root'],
-            'start_date': memory_window['start_date'],
-            'end_date': memory_window['end_date'],
-            'groups': list(memory_window.get('groups') or []),
-            'files': memory_window['files'],
-            'required': True,
-            'owner': 'qqma',
-        },
+        'group_memory_retrieval_request': memory_retrieval_request,
     }
 
 
@@ -4704,50 +4683,95 @@ def _weekly_qqma_analyzer_base_context(
     memory_window: dict[str, Any],
     report_title: str,
     contribution_rule_text: str,
-    collage_path_value: str,
 ) -> str:
+    scope = {
+        'week_id': structured.get('week_id'),
+        'report_title': report_title,
+        'group_memory_scope': structured.get('group_memory_scope'),
+        'group_memory_group_ids': structured.get('group_memory_group_ids'),
+        'group_memory_counters': structured.get('group_memory_counters'),
+        'group_memory_daily_activity': structured.get('group_memory_daily_activity'),
+        'subgroups': structured.get('subgroups'),
+        'group_memory_retrieval_request': structured.get('group_memory_retrieval_request'),
+    }
+    memory_context = {
+        'group_ids': list(memory_window.get('group_ids') or []),
+        'groups': list(memory_window.get('groups') or []),
+        'path': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
+        'status': 'previous_week_weekly_report_enabled_groups_window',
+    }
     return (
-        '你是 QQManagerAgent 专用周报栏目 analyzer。请复用 astrbot_plugin_qq_group_daily_analysis 的栏目隔离方法：'
-        '每个板块只负责自己的扩展输出，最后由 QQAgent 组装器拼成 weekly_report_content_v1；不要在一个回复里同时生成所有正文板块。\n'
-        'group memory 范围见 source_facts.type=group_memory_topic_request 和 group_memory_context；只能覆盖其中 group_ids/groups 列出的 weekly_report 启用群，不要把触发/干部群当作语料边界，也不要读取未列出的群；需要原始聊天证据的栏目才使用可用的 memory_search / memory_get / 文件读取能力核对这些日期范围内的群记忆。\n'
+        '通用边界：你是 QQManagerAgent 的单栏目周报 analyzer。QQAgent 只编排、验收和渲染；栏目内容必须由 QQMA 自己检索 memory 后生成。\n'
+        '禁止调用 message 或发送任何可见群/私聊消息；本任务只把严格 JSON 返回给调用方。\n'
+        '禁止读取 QQAgent 代码、周报 schema/layout/asset 文件或渲染器实现；这些不属于内容证据。\n'
+        '只能检索/读取 group_memory_retrieval_request 列出的 group_memory 文件；不要读取未列出的群，不要把触发群/干部群当作语料边界。\n'
+        'QQAgent 不提供话题候选池、高能发言候选池或群友画像答案；统计元数据只用于理解范围和验收辅助，不能替代 memory 证据。\n'
         f'周报标题建议：{report_title}\n'
         f'分团贡献规则：{contribution_rule_text}\n'
         f'{WEEKLY_ALYX_COMMENTARY_STYLE}\n'
-        '顶部统计卡固定为四项：消息数、活跃成员、关键词、名场面。消息数/活跃成员优先使用结构元数据 group_memory_counters；关键词统计本周主要话题标签/关键词数量；名场面统计 high_energy_quotes 数量。\n'
-        f'结构元数据：{json.dumps(structured, ensure_ascii=False)}\n'
-        f'weekly_collage_path: {Path(str(collage_path_value)).resolve()}（仅作为进度截图证据，不是最终模板）\n'
-        f'group_memory_context: {json.dumps({"group_ids": list(memory_window.get("group_ids") or []), "groups": list(memory_window.get("groups") or []), "path": str(memory_window.get("root") or get_qqmanager_group_memory_root()), "status": "previous_week_weekly_report_enabled_groups_window"}, ensure_ascii=False)}'
+        f'weekly_report_structured_scope: {json.dumps(scope, ensure_ascii=False)}\n'
+        f'group_memory_context: {json.dumps(memory_context, ensure_ascii=False)}'
     )
 
 
-def _weekly_analyzer_section_prompt(section: str, base_context: str, previous_sections: dict[str, dict[str, Any]]) -> str:
+def _weekly_analyzer_section_schema_text(section: str) -> str:
+    if section == 'topics':
+        return '{"section":"topics","topics":[{"title":"热点标题","summary":"一句话总结","tags":["军团"],"heat":0.8,"evidence_dates":["YYYY-MM-DD"]}],"summary":"热点总体一句话","confidence":0.0,"reason":"证据覆盖情况"}'
+    if section == 'high_energy_quotes':
+        return '{"section":"high_energy_quotes","high_energy_quotes":[{"user_id":"可空","speaker":"群友名","text":"短摘原文","comment":"Alyx吐槽自大短评","date":"YYYY-MM-DD","tone":"left"}],"confidence":0.0,"reason":"证据覆盖情况"}'
+    if section == 'member_portraits':
+        return '{"section":"member_portraits","member_portraits":[{"user_id":"可空","name":"群友名","tags":["高活跃","整活"],"summary":"经常把话题接热，既能补充军团信息也会顺手整活，是本周气氛和讨论节奏的稳定发动机。"}],"confidence":0.0,"reason":"证据覆盖情况"}'
+    if section == 'chat_quality_review':
+        return '{"section":"chat_quality_review","chat_quality_review":{"title":"聊天质量锐评","subtitle":"副标题","dimensions":[{"name":"抽象质量维度","percentage":40.0,"comment":"这一类的单独锐评"}],"summary":"一句全群总评"},"summary":"整份周报总评","confidence":0.0,"reason":"证据覆盖情况"}'
+    if section == 'alyx_illustration':
+        return '{"section":"alyx_illustration","alyx_illustration":{"required":true,"fresh_each_report":true,"prompt":"当期全新 Alyx 插图提示词","placement":"hero"},"confidence":0.0,"reason":"证据覆盖情况"}'
+    return '{"section":"unknown"}'
+
+
+def _weekly_analyzer_section_header(section: str) -> str:
+    schema = _weekly_analyzer_section_schema_text(section)
+    return (
+        f'当前唯一栏目：{section}。\n'
+        f'只允许返回 {section} 这一栏的严格 JSON；不要 markdown，不要解释，不要生成完整周报，不要生成其他栏目。\n'
+        f'必须返回 JSON 形状：{schema}\n'
+    )
+
+
+def _weekly_analyzer_section_prompt(
+    section: str,
+    base_context: str,
+    previous_sections: dict[str, dict[str, Any]],
+    structured: dict[str, Any] | None = None,
+) -> str:
+    header = _weekly_analyzer_section_header(section)
     if section == 'topics':
         return (
-            f'{base_context}\n\n'
+            f'{header}\n'
             '当前栏目：TopicAnalyzer / 热点话题抓取。\n'
             '实现逻辑必须与原插件 TopicAnalyzer 对齐：先把群记忆消息清洗成 "[HH:MM] [用户ID]: 内容" 的纯文本序列，再从这个序列中抽取主要话题；不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接。\n'
             f'热点目标输出 {WEEKLY_TOPIC_TARGET_RANGE} 个，除非证据确实不足，否则要吃满不同讨论线：军团事务、WOTB版本/游戏内容、活动收益、评级/组队、群务复盘、军火库或其他高热度分支都应分别成卡；每张卡的 summary 要讲清前因后果和本周变化，不要压成关键词短句。\n'
             '热点优先选讨论深、参与多、能讲清前因后果的内容，忽略闲聊、表情和灌水；热点必须围绕军团事务、WOTB版本/游戏内容、群内高热度讨论话题；禁止把猫娘/姐妹出道/个人关系类狭窄话题列入周报热点。\n'
-            '只返回严格 JSON，不要 markdown，不要解释：{"topics":[{"title":"热点标题","summary":"一句话总结","tags":["军团"],"heat":0.8,"evidence_dates":["YYYY-MM-DD"]}],"summary":"热点总体一句话","confidence":0.0,"reason":"证据覆盖情况"}'
+            f'{base_context}'
         )
     if section == 'high_energy_quotes':
         return (
-            f'{base_context}\n\n'
+            f'{header}\n'
             '当前栏目：GoldenQuoteAnalyzer / 高能发言抓取。\n'
-            '实现逻辑必须与原插件 GoldenQuoteAnalyzer 对齐：先把候选消息清洗成 "[HH:MM] [用户ID]: 内容" 的纯文本序列，再挑选最具冲击力的原话短摘；不要复述热点话题摘要，不要编造发言。\n'
+            '实现逻辑必须与原插件 GoldenQuoteAnalyzer 对齐：QQMA 自己先检索/读取本周 group_memory 原始聊天证据，再从原始发言中挑选最具冲击力的原话短摘并写 Alyx 锐评；不要复述热点话题摘要，不要编造发言，不要使用 QQAgent 预筛候选池。\n'
+            '如果 group_memory_counters.message_count 大于 0，禁止未经检索就返回空数组；只有你实际检索后确认没有合格原话时才允许返回空数组，并在 reason 写明检索范围和空结果原因。\n'
             f'目标输出 {WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT} 条高能发言，优先覆盖不同日期、不同发言人和不同笑点/争议点；如果候选足够，不要只给 3-5 条保守摘要。\n'
-            f'高能发言优先选逆天、反常识、争议性、幽默或冲击力强的原话短摘；text 不超过 {WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS} 字；comment 是 Alyx 对这条发言的“🤣👉 Alyx猫娘锐评”式短评，不超过 {WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS} 字：必须贴住原话里的荒诞点、反差点、自爆点或离谱逻辑，用 Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻放大笑点；禁止温吞总结、正经复盘或空泛夸奖；没有足够内容就返回空数组。\n'
-            '只返回严格 JSON，不要 markdown，不要解释：{"high_energy_quotes":[{"user_id":"可空","speaker":"群友名","text":"短摘原文","comment":"Alyx吐槽自大短评","date":"YYYY-MM-DD","tone":"left"}],"confidence":0.0,"reason":"证据覆盖情况"}'
+            f'高能发言优先选逆天、反常识、争议性、幽默或冲击力强的原话短摘；text 不超过 {WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS} 字；comment 是 Alyx 对这条发言的短评正文，不超过 {WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS} 字，禁止带 "Alyx："、"Alyx猫娘锐评："、冒号标签或开场表情前缀；必须贴住原话里的荒诞点、反差点、自爆点或离谱逻辑，用 Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻放大笑点；禁止温吞总结、正经复盘或空泛夸奖。\n'
+            f'{base_context}'
         )
     if section == 'member_portraits':
         return (
-            f'{base_context}\n\n'
+            f'{header}\n'
             '当前栏目：UserTitleAnalyzer / 群友画像。\n'
             '实现逻辑必须与原插件 UserTitleAnalyzer 对齐：只基于 weekly_report 启用群 group_memory_group_ids/groups 中列出的群聊用户统计和活跃用户表现形成用户摘要，再给每个用户生成展示卡；禁止用进度截图 OCR 玩家名、未列出的群记忆、跨群常识或非候选用户资料生成群友画像；本栏目不摘原话、不生成话题、不生成锐评分类。\n'
-            '升级后的画像上下文主路径：先从当前 group_memory 确定本周候选用户，再读取这些候选用户的长期 profile_items[]，与本周 group_memory 表现一起生成画像。长期画像只能作为候选用户的背景气质/稳定偏好参考，不能替代本周群聊证据，不能读取 legacy tags/notes/facts/interests，不能给非候选用户生成卡。\n'
+            '画像上下文主路径：QQMA 自己先从当前 group_memory 检索本周候选用户，再按需要读取这些候选用户的长期 profile_items[]，与本周 group_memory 表现一起生成画像。长期画像只能作为候选用户的背景气质/稳定偏好参考，不能替代本周群聊证据，不能读取 legacy tags/notes/facts/interests，不能给非候选用户生成卡。QQAgent 不提供预装候选用户或画像答案。\n'
             f'画像目标输出 {WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE} 个，优先覆盖本周高活跃、团务贡献、技术复盘、整活热场、信息搬运、争议复盘等不同角色；除非证据确实不足，不要只挑少数熟面孔。\n'
             f'群友画像只按卡片格式生成：name + 1-2 个 tags + 一段 summary；tags 只负责角色定位，summary 必须写成不超过 {WEEKLY_MEMBER_PORTRAIT_SUMMARY_MAX_CHARS} 字的自然总结性画像文案，概括这个人的互动风格、群内位置、性格气质或本周状态，并带一点 Alyx 本喵的亲近观察感。summary 禁止复读标签，禁止写“上周发言X条/主要参与X/Y”这种统计说明，禁止摘录具体原话、禁止列聊天记录证据、禁止写“曾说/原话/他说过”这类发言摘录说明。需要摘原文的内容只能放入 high_energy_quotes。\n'
-            '只返回严格 JSON，不要 markdown，不要解释：{"member_portraits":[{"user_id":"可空","name":"群友名","tags":["高活跃","整活"],"summary":"经常把话题接热，既能补充军团信息也会顺手整活，是本周气氛和讨论节奏的稳定发动机。"}],"confidence":0.0,"reason":"证据覆盖情况"}'
+            f'{base_context}'
         )
     if section == 'chat_quality_review':
         previous_payload = {
@@ -4756,19 +4780,19 @@ def _weekly_analyzer_section_prompt(section: str, base_context: str, previous_se
             'member_portraits': _weekly_section_list(previous_sections, 'member_portraits', 'member_portraits'),
         }
         return (
-            f'{base_context}\n\n'
+            f'{header}\n'
             '当前栏目：ChatQualityAnalyzer / 聊天质量锐评。\n'
-            '本栏目是下游质量归纳，不再重新读取或全量扫描 group_memory；只使用结构元数据、group_memory_counters 和前置栏目输出做综合判断，避免和 TopicAnalyzer / GoldenQuoteAnalyzer / UserTitleAnalyzer 重复取材。\n'
+            '本栏目是下游质量归纳：优先使用前置栏目输出和结构元数据做综合判断；如前置栏目证据不足，由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据。QQAgent 不为本栏目预筛内容。\n'
             f'使用 AstrBot 原插件 quality_v2_prompt 同一套任务结构和 Alyx 人格口吻：输出一份"聊天质量锐评"；将聊天内容划分为 {WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度；严禁在维度名称 name 中出现任何具体群聊人物名、项目名、具体报错内容或细碎事件点，标题必须高度抽象且字数简练；为每个维度计算大致百分比占位（总和小于等于 100%）；为每个维度写一句符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评，具体吐槽内容和具体细节事件描述放在 comment；给出一句总结性的评价，作为总结标题对应的“金句”；设定本次报告的主题标题和副标题。点评风格指南：语言要接地气，多用互联网黑话；吐槽要精准，避重就轻；只有维度名称 name 需要抽象，点评 comment 和总结 summary 可以非常具体和生动，但必须像 Alyx 贴近主人和群友说出来的话，可以有喵、括号反应和可爱的坏笑，不要像 AI 报告。comment 不超过 {WEEKLY_CHAT_QUALITY_DIMENSION_COMMENT_MAX_CHARS} 字，summary 不超过 {WEEKLY_CHAT_QUALITY_SUMMARY_MAX_CHARS} 字。不要复述 TopicAnalyzer 的热点标题，不要把 topics 原样改写成点评卡。\n'
             f'可参考但不能照抄的前置栏目输出：{json.dumps(previous_payload, ensure_ascii=False)}\n'
-            '只返回严格 JSON，不要 markdown，不要解释：{"chat_quality_review":{"title":"聊天质量锐评","subtitle":"副标题","dimensions":[{"name":"抽象质量维度","percentage":40.0,"comment":"这一类的单独锐评"}],"summary":"一句全群总评"},"summary":"整份周报总评","confidence":0.0,"reason":"证据覆盖情况"}'
+            f'{base_context}'
         )
     if section == 'alyx_illustration':
         return (
-            f'{base_context}\n\n'
+            f'{header}\n'
             '当前栏目：AlyxIllustrationAnalyzer / 当期插图提示词。\n'
             '只为最终周报 hero 生成一条当期全新 Alyx 插图提示词，不生成正文分析。\n'
-            '只返回严格 JSON，不要 markdown，不要解释：{"alyx_illustration":{"required":true,"fresh_each_report":true,"prompt":"当期全新 Alyx 插图提示词","placement":"hero"},"confidence":0.0,"reason":"证据覆盖情况"}'
+            f'{base_context}'
         )
     return f'{base_context}\n只返回严格 JSON：{{}}'
 
@@ -4780,8 +4804,16 @@ def _weekly_analyzer_payload(
     group_id: str,
     structured: dict[str, Any],
     memory_window: dict[str, Any],
-    collage_path_value: str,
+    session_key: str,
 ) -> dict[str, Any]:
+    structured_scope = {
+        'week_id': structured.get('week_id'),
+        'group_memory_scope': structured.get('group_memory_scope'),
+        'group_memory_group_ids': structured.get('group_memory_group_ids'),
+        'group_memory_counters': structured.get('group_memory_counters'),
+        'group_memory_daily_activity': structured.get('group_memory_daily_activity'),
+        'subgroups': structured.get('subgroups'),
+    }
     return {
         'content': content,
         'task_type': f'weekly_report_{section}_analyzer',
@@ -4790,13 +4822,18 @@ def _weekly_analyzer_payload(
         'conversation_context': {'recent': [], 'summary': ''},
         'raw_content': content,
         'debug_backend': 'persistent',
-        'persistent_session_key': WEEKLY_QQMA_SESSION_KEY,
+        'persistent_session_key': session_key,
         'disable_route_polling': True,
         'source_facts': [
-            {'type': 'weekly_report_structured_payload', 'data': structured},
-            {'type': 'group_memory_topic_request', 'data': memory_window},
-            {'type': 'weekly_report_member_profile_context', 'data': structured.get('member_profile_context') if isinstance(structured, dict) else []},
-            {'type': 'weekly_report_collage_path', 'path': str(Path(str(collage_path_value)).resolve())},
+            {
+                'type': 'weekly_report_section_request',
+                'section': section,
+                'required_json_schema': _weekly_analyzer_section_schema_text(section),
+                'owner': 'qqma',
+                'contract': 'memory_retrieval_then_single_section_json',
+            },
+            {'type': 'group_memory_retrieval_request', 'data': memory_window},
+            {'type': 'weekly_report_structured_scope', 'data': structured_scope},
             {'type': 'weekly_report_analyzer_section', 'section': section},
         ],
         'knowledge_context': [],
@@ -4810,6 +4847,30 @@ def _weekly_analyzer_payload(
     }
 
 
+def _weekly_analyzer_section_contract_error(section: str, parsed: Any) -> str:
+    if not isinstance(parsed, dict):
+        return section
+    declared = _weekly_clean_text(parsed.get('section') or parsed.get('column_key') or '', max_chars=80)
+    if declared and declared != section:
+        return f'{section}:wrong_section'
+    if section == 'topics':
+        if not isinstance(parsed.get('topics'), list):
+            return 'topics:missing_topics'
+    elif section == 'high_energy_quotes':
+        if not isinstance(parsed.get('high_energy_quotes'), list):
+            return 'high_energy_quotes:missing_high_energy_quotes'
+    elif section == 'member_portraits':
+        if not isinstance(parsed.get('member_portraits'), list):
+            return 'member_portraits:missing_member_portraits'
+    elif section == 'chat_quality_review':
+        if not isinstance(parsed.get('chat_quality_review'), dict):
+            return 'chat_quality_review:missing_chat_quality_review'
+    elif section == 'alyx_illustration':
+        if not isinstance(parsed.get('alyx_illustration'), dict):
+            return 'alyx_illustration:missing_alyx_illustration'
+    return ''
+
+
 def _request_qqma_weekly_analyzer_section(
     *,
     section: str,
@@ -4817,22 +4878,27 @@ def _request_qqma_weekly_analyzer_section(
     group_id: str,
     structured: dict[str, Any],
     memory_window: dict[str, Any],
-    collage_path_value: str,
     base_context: str,
     previous_sections: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    content = _weekly_analyzer_section_prompt(section, base_context, previous_sections)
+    content = _weekly_analyzer_section_prompt(section, base_context, previous_sections, structured)
+    submitted_after_ms = int(time.time() * 1000)
+    session_key = _weekly_qqma_session_key(
+        'analyzer',
+        week_id=week_id,
+        section=section,
+        discriminator=str(submitted_after_ms),
+    )
     payload = _weekly_analyzer_payload(
         section=section,
         content=content,
         group_id=group_id,
         structured=structured,
         memory_window=memory_window,
-        collage_path_value=collage_path_value,
+        session_key=session_key,
     )
-    submitted_after_ms = int(time.time() * 1000)
-    timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS if section in {'topics', 'chat_quality_review'} else WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
-    _ensure_weekly_qqma_session_model()
+    timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS if section in {'topics', 'high_energy_quotes', 'chat_quality_review'} else WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
+    _ensure_weekly_qqma_session_model(session_key)
     result = generate_model_reply(payload, timeout)
     reply = _resolve_qqma_json_reply(
         result if isinstance(result, dict) else {},
@@ -4841,13 +4907,20 @@ def _request_qqma_weekly_analyzer_section(
         event_prefix=f'weekly_qqma_{section}',
     ) if isinstance(result, dict) else str(result or '').strip()
     parsed = _parse_qqma_weekly_json(reply)
+    contract_error = _weekly_analyzer_section_contract_error(section, parsed) if parsed else section
+    item_count = _weekly_analyzer_section_item_count(section, parsed)
     _log('weekly_report_analyzer_section_completed', {
         'week_id': week_id,
         'group_id': group_id,
         'section': section,
-        'ok': bool(parsed),
+        'ok': bool(parsed) and not contract_error,
+        'item_count': item_count,
+        'contract_error': contract_error,
+        'session_key': session_key,
+        'memory_retrieval_owner': 'qqma',
+        'qqagent_content_prefilter_used': False,
     })
-    return {'ok': bool(parsed), 'reply': reply, 'parsed': parsed, 'raw': result}
+    return {'ok': bool(parsed) and not contract_error, 'reply': reply, 'parsed': parsed, 'raw': result, 'contract_error': contract_error}
 
 
 def _weekly_section_list(section_results: dict[str, dict[str, Any]], section: str, key: str) -> list[dict[str, Any]]:
@@ -4855,6 +4928,50 @@ def _weekly_section_list(section_results: dict[str, dict[str, Any]], section: st
     if not isinstance(parsed, dict):
         return []
     return _weekly_list_of_dicts(parsed.get(key))
+
+
+def _weekly_analyzer_section_item_count(section: str, parsed: Any) -> int:
+    if not isinstance(parsed, dict):
+        return 0
+    if section in {'topics', 'high_energy_quotes', 'member_portraits'}:
+        return len(_weekly_list_of_dicts(parsed.get(section)))
+    if section == 'chat_quality_review':
+        review = parsed.get('chat_quality_review') if isinstance(parsed.get('chat_quality_review'), dict) else {}
+        return 1 if _weekly_clean_text(review.get('summary') or parsed.get('summary') or '', max_chars=32) or _weekly_list_of_dicts(review.get('dimensions')) else 0
+    if section == 'alyx_illustration':
+        return 1 if isinstance(parsed.get('alyx_illustration'), dict) else 0
+    return 1 if parsed else 0
+
+
+def _weekly_required_analyzer_section_error(section_results: dict[str, dict[str, Any]], section: str) -> str:
+    result = section_results.get(section, {})
+    if not bool(result.get('ok')):
+        contract_error = str(result.get('contract_error') or '').strip()
+        if contract_error:
+            return contract_error
+        return section
+    parsed = result.get('parsed')
+    if not isinstance(parsed, dict):
+        return section
+    if section == 'topics':
+        topics = _weekly_section_list(section_results, 'topics', 'topics')
+        if not any(_weekly_clean_text(item.get('title') or item.get('summary') or '', max_chars=80) for item in topics):
+            return 'topics:empty'
+    elif section == 'high_energy_quotes':
+        quotes = _weekly_section_list(section_results, 'high_energy_quotes', 'high_energy_quotes')
+        if not any(_weekly_quote_text(item) for item in quotes):
+            return 'high_energy_quotes:empty'
+    elif section == 'member_portraits':
+        portraits = _weekly_section_list(section_results, 'member_portraits', 'member_portraits')
+        if not any(_weekly_clean_text(item.get('summary') or item.get('name') or '', max_chars=80) for item in portraits):
+            return 'member_portraits:empty'
+    elif section == 'chat_quality_review':
+        review = parsed.get('chat_quality_review') if isinstance(parsed.get('chat_quality_review'), dict) else {}
+        summary = _weekly_clean_text(review.get('summary') or parsed.get('summary') or '', max_chars=WEEKLY_CHAT_QUALITY_SUMMARY_MAX_CHARS)
+        dimensions = _weekly_normalize_chat_quality_dimensions(review)
+        if not summary and not dimensions:
+            return 'chat_quality_review:empty'
+    return ''
 
 
 def _compose_weekly_dynamic_content_from_analyzer_sections(
@@ -4904,7 +5021,7 @@ def _compose_weekly_dynamic_content_from_analyzer_sections(
 
 def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
     structured = _structured_weekly_report_payload(week_id, group_id)
-    memory_window = structured.get('group_memory_topic_request') if isinstance(structured.get('group_memory_topic_request'), dict) else {}
+    memory_window = structured.get('group_memory_retrieval_request') if isinstance(structured.get('group_memory_retrieval_request'), dict) else {}
     report_title = _weekly_report_broadcast_title(week_id)
     contribution_rule_text = _contribution_reward_rule_text()
     base_context = _weekly_qqma_analyzer_base_context(
@@ -4912,7 +5029,6 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
         memory_window=memory_window,
         report_title=report_title,
         contribution_rule_text=contribution_rule_text,
-        collage_path_value=collage_path_value,
     )
     section_results: dict[str, dict[str, Any]] = {}
     for section in WEEKLY_ANALYZER_SECTION_ORDER:
@@ -4922,13 +5038,14 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
             group_id=group_id,
             structured=structured,
             memory_window=memory_window,
-            collage_path_value=collage_path_value,
             base_context=base_context,
             previous_sections=section_results,
         )
     failed_required_sections = [
-        section for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
-        if not bool(section_results.get(section, {}).get('ok'))
+        error
+        for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
+        for error in [_weekly_required_analyzer_section_error(section_results, section)]
+        if error
     ]
     if failed_required_sections:
         _log('weekly_report_analyzer_required_sections_failed', {
@@ -5001,7 +5118,46 @@ def _read_generation_status(group_id: str, week_id: str) -> dict[str, Any]:
     return _load_json(_generation_status_file(group_id, week_id), {}) if True else {}
 
 
-def _collect_weekly_output_images(group_id: str, week_id: str, result: dict[str, Any] | None = None) -> list[str]:
+def repair_interrupted_generation_statuses_on_startup() -> dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    repaired: list[dict[str, str]] = []
+    if not GEN_STATUS_PATH.exists():
+        return {'ok': True, 'repaired_count': 0, 'items': []}
+    for path in sorted(GEN_STATUS_PATH.glob('*/**/generation_status.json')):
+        status = _load_json(path, {})
+        if not isinstance(status, dict) or str(status.get('status') or '') != 'running':
+            continue
+        try:
+            week_id = str(status.get('week_id') or path.parent.name).strip()
+            group_id = _normalized_group_id(str(status.get('group_id') or path.parent.parent.name))
+            updated = dict(status)
+            updated.update({
+                'group_id': group_id,
+                'week_id': week_id,
+                'status': 'failed',
+                'finished_at': now,
+                'message': 'weekly generation was interrupted by service restart',
+                'error': 'service_restarted_during_generation',
+                'error_type': 'service_restarted_during_generation',
+                'image_send_status': 'interrupted_before_send',
+            })
+            updated.setdefault('requested_by', '')
+            updated.setdefault('started_at', '')
+            updated.setdefault('result_summary', '')
+            updated.setdefault('output_files', [])
+            _write_generation_status(group_id, week_id, updated)
+            repaired.append({'group_id': group_id, 'week_id': week_id})
+        except Exception as exc:
+            _log('weekly_report_generation_startup_repair_failed', {
+                'path': str(path),
+                'error': str(exc)[:240],
+            })
+    result = {'ok': True, 'repaired_count': len(repaired), 'items': repaired}
+    _log('weekly_report_generation_startup_repair_finished', result)
+    return result
+
+
+def _collect_weekly_output_images(group_id: str, week_id: str, result: dict[str, Any] | None = None, *, include_existing: bool = True) -> list[str]:
     out: list[str] = []
     r = result or {}
     dynamic_report = str(r.get('dynamic_report_path') or '').strip()
@@ -5010,27 +5166,28 @@ def _collect_weekly_output_images(group_id: str, week_id: str, result: dict[str,
     collage = str(r.get('collage_path') or '').strip()
     if collage:
         out.append(collage)
-    status = _read_generation_status(group_id, week_id)
-    if isinstance(status, dict):
-        for x in list(status.get('output_files', []) or []):
-            p = str(x or '').strip()
-            if p:
-                out.append(p)
-    wd = week_dir(week_id, group_id)
-    if wd.exists():
-        for name in ('weekly_report_collage.jpg', 'weekly_report_collage.png'):
-            p = wd / name
-            if p.exists():
-                out.append(str(p))
-        for pat in ('*collage*.jpg', '*collage*.png', '*weekly_report*.jpg', '*weekly_report*.png'):
-            for p in wd.glob(pat):
-                out.append(str(p))
-        for ext in ('*.png', '*.jpg', '*.jpeg', '*.webp'):
-            for p in wd.glob(ext):
-                out.append(str(p))
-        for ext in ('*.png', '*.jpg', '*.jpeg', '*.webp'):
-            for p in (wd / 'images').glob(ext):
-                out.append(str(p))
+    if include_existing:
+        status = _read_generation_status(group_id, week_id)
+        if isinstance(status, dict):
+            for x in list(status.get('output_files', []) or []):
+                p = str(x or '').strip()
+                if p:
+                    out.append(p)
+        wd = week_dir(week_id, group_id)
+        if wd.exists():
+            for name in ('weekly_report_collage.jpg', 'weekly_report_collage.png'):
+                p = wd / name
+                if p.exists():
+                    out.append(str(p))
+            for pat in ('*collage*.jpg', '*collage*.png', '*weekly_report*.jpg', '*weekly_report*.png'):
+                for p in wd.glob(pat):
+                    out.append(str(p))
+            for ext in ('*.png', '*.jpg', '*.jpeg', '*.webp'):
+                for p in wd.glob(ext):
+                    out.append(str(p))
+            for ext in ('*.png', '*.jpg', '*.jpeg', '*.webp'):
+                for p in (wd / 'images').glob(ext):
+                    out.append(str(p))
     uniq: list[str] = []
     for p in out:
         if p and p not in uniq:
@@ -5041,6 +5198,7 @@ def _collect_weekly_output_images(group_id: str, week_id: str, result: dict[str,
         'week_id': week_id,
         'output_file_count': len(valid),
         'output_files': [Path(x).name for x in valid[:10]],
+        'include_existing': include_existing,
     })
     return valid
 
@@ -5065,7 +5223,7 @@ def _is_current_week_final_report(path: str, group_id: str, week_id: str) -> boo
         return False
 
 
-def _select_final_report_image(group_id: str, week_id: str, output_files: list[str]) -> tuple[str, list[str]]:
+def _select_final_report_image(group_id: str, week_id: str, output_files: list[str], *, include_existing: bool = False) -> tuple[str, list[str]]:
     candidates: list[Path] = []
     filtered_out: list[str] = []
     for p in list(output_files or []):
@@ -5078,7 +5236,7 @@ def _select_final_report_image(group_id: str, week_id: str, output_files: list[s
         if _is_current_week_final_report(s, group_id, week_id):
             candidates.append(Path(s))
     wd = week_dir(week_id, group_id)
-    if wd.exists():
+    if include_existing and wd.exists():
         for name in ('final_report.jpg', 'final_report.png'):
             p = wd / name
             if _is_current_week_final_report(str(p), group_id, week_id):
@@ -5107,6 +5265,7 @@ def _select_final_report_image(group_id: str, week_id: str, output_files: list[s
         'week_id': week_id,
         'final_image_path': final_path,
         'candidate_count': len(uniq),
+        'include_existing': include_existing,
     })
     return final_path, filtered_out
 
@@ -5142,7 +5301,7 @@ def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_f
     final_image_path, filtered_out = _select_final_report_image(group_id, week_id, output_files)
     if not final_image_path:
         _log('weekly_report_unexpected_source_image_send_blocked', {'group_id': _normalized_group_id(group_id), 'week_id': week_id, 'reason': 'no_final_report', 'filtered_count': len(filtered_out)})
-        return False, 'no_image_outputs'
+        return False, 'no_final_report'
     path = Path(final_image_path)
     ref = _image_send_ref(str(path))
     payload_type = 'url' if str(ref).startswith('http') else ('file' if str(ref).startswith('file://') else 'segment')
@@ -5287,7 +5446,7 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 result = run_weekly_report_job(group_id=group_id, dry_run=False, trigger_reason=trigger_reason, trigger_user_id=str(requested_by or ''), allow_regenerate=allow_regenerate)
                 collage_ok = bool(result.get('collage_generated'))
                 summary = f"有效汇报：{result.get('collage_input_count', 0)}，未下载：{result.get('pending_download_count', 0)}，无效：{result.get('rejected_invalid_image_count', 0)}"
-                output_files = _collect_weekly_output_images(group_id, wid, result)
+                output_files = _collect_weekly_output_images(group_id, wid, result, include_existing=False)
                 if output_files:
                     s = _read_generation_status(group_id, wid)
                     if isinstance(s, dict):
@@ -5299,21 +5458,28 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 qqma_text = str(result.get('qqma_summary_text') or '').strip()
                 final_report_text = qqma_text or f"本周汇报已生成完成喵。\n{summary}"
                 summary_text = _with_weekly_followup_prompt(final_report_text)
-                image_ok, image_err = _send_weekly_images(group_id, wid, requested_by, output_files, summary_text=summary_text)
+                if bool(result.get('qqma_summary_ok')):
+                    image_ok, image_err = _send_weekly_images(group_id, wid, requested_by, output_files, summary_text=summary_text)
+                else:
+                    image_ok, image_err = False, 'qqma_summary_failed'
+                    _log('weekly_report_image_send_skipped_summary_failed', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                 result['explicit_image_sent'] = bool(image_ok)
                 result['image_send_success'] = bool(image_ok)
                 result['image_sent'] = bool(image_ok)
                 if image_ok:
                     send_group_text(_normalized_group_id(group_id), "本周汇报发送完成喵。", source='weekly_report_generate_finished', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                 else:
-                    if str(image_err or '') == 'no_image_outputs':
+                    if str(image_err or '') == 'qqma_summary_failed':
+                        send_group_text(_normalized_group_id(group_id), "本周汇报内容生成失败喵。核心栏目没有通过验收，已停止发送旧长图；请稍后重新生成。", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+                    elif str(image_err or '') == 'no_image_outputs':
                         _log('weekly_report_no_image_outputs', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                         _log('weekly_report_generation_blocked_no_images', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                         send_group_text(_normalized_group_id(group_id), "本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。", source='weekly_report_generate_blocked_no_images', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
                     else:
                         send_group_text(_normalized_group_id(group_id), "本周汇报文字版已生成，但长图发送失败喵。\n你可以稍后发送：重发本周汇报长图", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                final_ok = bool(collage_ok) and bool(image_ok)
+                final_ok = bool(collage_ok) and bool(result.get('qqma_summary_ok')) and bool(image_ok)
                 business_no_images = (str(image_err or '') == 'no_image_outputs')
+                summary_failed = (str(image_err or '') == 'qqma_summary_failed')
                 _write_generation_status(group_id, wid, {
                     'group_id': _normalized_group_id(group_id),
                     'week_id': wid,
@@ -5326,12 +5492,13 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                     'summary_text': summary_text,
                     'final_report_text': final_report_text,
                     'output_files': output_files,
+                    'dynamic_content_path': str(result.get('dynamic_content_path') or ''),
                     'error': _short_error_text(image_err or result.get('image_send_error') or ''),
-                    'error_type': 'business_no_image_outputs' if business_no_images else ('send_failed' if not final_ok else ''),
+                    'error_type': 'business_no_image_outputs' if business_no_images else ('qqma_summary_failed' if summary_failed else ('send_failed' if not final_ok else '')),
                     'mixed_text_sent': bool(result.get('mixed_text_sent', False)),
                     'mixed_image_attempted': bool(result.get('mixed_image_attempted', False)),
                     'explicit_image_sent': bool(image_ok),
-                    'image_send_status': 'success' if image_ok else ('no_outputs' if business_no_images else 'failed'),
+                    'image_send_status': 'success' if image_ok else ('no_outputs' if business_no_images else ('skipped_summary_failed' if summary_failed else 'failed')),
                 })
                 if final_ok:
                     meta_path = metadata_path(wid, _normalized_group_id(group_id))
@@ -5341,6 +5508,7 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                     meta['finalized_by'] = str(requested_by or trigger_reason or 'system')
                     meta['final_report_text'] = final_report_text
                     meta['final_image_path'] = final_image_path
+                    meta['dynamic_content_path'] = str(result.get('dynamic_content_path') or '')
                     meta['followup_commands'] = ['转发到主群', '结算本周功勋奖励']
                     _save_json(meta_path, meta)
                     _log('weekly_report_finalized', {'week_id': wid, 'group_id': _normalized_group_id(group_id), 'trigger_reason': trigger_reason, 'trigger_user_id': str(requested_by or '')})
@@ -5454,6 +5622,8 @@ def run_weekly_report_job(week_id: str | None = None, dry_run: bool = False, gro
                     collage,
                 )
                 result['dynamic_report_path'] = final_report_path
+                content_path = week_dir(wid, target_group_id) / 'final_report.content.json'
+                result['dynamic_content_path'] = str(content_path) if content_path.exists() else ''
             except Exception as exc:
                 _log('weekly_report_dynamic_renderer_failed', {'week_id': wid, 'group_id': target_group_id, 'error': str(exc)[:240]})
             result['mixed_text_sent'] = False

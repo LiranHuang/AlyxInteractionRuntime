@@ -281,6 +281,40 @@ def test_group_bot_at_reply_delivery_quotes_raw_qq_message_id():
     assert any(e.get('event_type') == 'persistent_direct_dispatch' for e in events)
 
 
+def test_group_bot_at_reply_delivery_prefers_current_numeric_message_id():
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    bot_id = router._bot_self_id()
+    segments = [
+        {'type': 'at', 'data': {'qq': bot_id, 'name': 'Alyx'}},
+        {'type': 'text', 'data': {'text': ' 新消息'}},
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, events = router.handle_message(
+            'group',
+            '534612161',
+            '1072756612',
+            '@Alyx 新消息',
+            message_id='464816452',
+            raw_message_id='464816450',
+            display_name='Leon',
+            raw_text=f'[CQ:at,qq={bot_id}] 新消息',
+            message_segments=segments,
+            debug_sync=True,
+            debug_skip_cache=True,
+        )
+
+    assert reply == '__NO_REPLY__'
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    assert payload['message_id'] == '464816452'
+    assert payload['reply_delivery']['direct_bot_mention'] is True
+    assert payload['reply_delivery']['quote_message_id'] == '464816452'
+    assert any(e.get('event_type') == 'persistent_direct_dispatch' for e in events)
+
+
 
 def test_observed_non_at_short_text_is_tick_owned():
     calls: list[dict] = []
@@ -1886,6 +1920,7 @@ if __name__ == '__main__':
     test_target_user_group_recall_unlock_requires_private_hhc_story_confession()
     test_main_group_target_user_text_is_not_recalled()
     test_napcat_at_bot_message_is_not_queued_as_observed_non_at()
+    test_group_bot_at_reply_delivery_prefers_current_numeric_message_id()
     test_napcat_non_at_group_path_ignores_pure_image_without_image_branch()
     test_observed_image_text_is_tick_owned_without_image_branch()
     test_napcat_non_at_group_path_skips_ten_chars_text_for_tick()

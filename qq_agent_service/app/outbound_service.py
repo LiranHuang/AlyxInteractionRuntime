@@ -117,19 +117,6 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
     return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
 
 
-def _private_file_uri_for_upload(candidate: Path, *, source: str = '') -> tuple[str, int]:
-    resolved = candidate.resolve()
-    file_size = resolved.stat().st_size
-    file_uri = resolved.as_uri()
-    audit(
-        'outbound_private_file_uri_prepared',
-        source=str(source or ''),
-        original_path=preview_text(str(resolved), 200),
-        file_size=file_size,
-    )
-    return file_uri, file_size
-
-
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
     return f"{str(target_id or '').strip()}:{str(source or '').strip()}:{_hash_text(text)}"
 
@@ -795,8 +782,8 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
         return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
     upload_name = str(name or candidate.name).strip() or candidate.name
-    file_ref, file_size = _private_file_uri_for_upload(candidate, source=source)
-    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type='file_uri')
+    file_ref, file_size = _base64_local_media_for_outbound(candidate, source=source)
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type='base64')
     res = get_napcat_client().upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}

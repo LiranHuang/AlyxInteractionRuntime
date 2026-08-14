@@ -32,7 +32,7 @@ def test_private_sticker_resolves_to_image_segment() -> None:
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         path = Path(str(images[0].get('data', {}).get('file') or ''))
-        assert path.name == 'alyx_bestfriend_osakaka_shy_bedroom.jpg'
+        assert path.name == 'alyx_shy_bedroom_01.jpg'
         assert path.exists()
     _with_affinity('best_friend', run)
 
@@ -48,21 +48,54 @@ def test_neutral_private_sticker_resolves_to_image_segment() -> None:
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         path = Path(str(images[0].get('data', {}).get('file') or ''))
-        assert path.name == 'alyx_bestfriend_osakaka_shy_bedroom.jpg'
+        assert path.name == 'alyx_shy_bedroom_01.jpg'
         assert path.exists()
     _with_affinity('neutral', run)
 
 
-def test_legacy_chinese_sticker_alias_resolves_to_image_segment() -> None:
-    assert sticker_service.has_sticker_token('收到喵 [sticker:认真点头]')
-    parts = sticker_service.split_text_and_stickers('收到喵 [sticker:认真点头]', affinity_level='neutral')
-    stickers = [part for part in parts if part.get('type') == 'sticker']
-    assert len(stickers) == 1
-    assert Path(stickers[0]['path']).name == 'cat_meme_thanks.jpg'
+def test_live_cat_shy_alias_resolves_to_image_segment() -> None:
+    assert sticker_service.has_sticker_token('害羞喵 [sticker:cat_shy]')
+    segments = outbound.build_reply_segments(
+        '害羞喵 [sticker:cat_shy]',
+        source='test_sticker_no_gate',
+        target_id='3234387608',
+        is_group=True,
+    )
+    images = [seg for seg in segments if seg.get('type') == 'image']
+    assert len(images) == 1
+    assert Path(str(images[0].get('data', {}).get('file') or '')).exists()
+
+
+def test_observed_legacy_sticker_tokens_resolve_to_image_segments() -> None:
+    observed = [
+        'cat_smug',
+        'cat_smile',
+        'cat_peek',
+        'cat_ready',
+        'alyx_blush_shy_love',
+        'alyx_shy_blush',
+        'alyx_heart_overflow',
+        'alyx_happy_tail',
+        '害羞',
+        '可爱',
+        '笑哭',
+    ]
+    for sticker_id in observed:
+        segments = outbound.build_reply_segments(
+            f'收到 [sticker:{sticker_id}]',
+            source='test_sticker_no_gate',
+            target_id='3234387608',
+            is_group=True,
+        )
+        images = [seg for seg in segments if seg.get('type') == 'image']
+        assert len(images) == 1, sticker_id
+        assert Path(str(images[0].get('data', {}).get('file') or '')).exists(), sticker_id
 
 
 if __name__ == '__main__':
     test_private_sticker_resolves_to_image_segment()
     test_neutral_private_sticker_resolves_to_image_segment()
     test_legacy_chinese_sticker_alias_resolves_to_image_segment()
+    test_live_cat_shy_alias_resolves_to_image_segment()
+    test_observed_legacy_sticker_tokens_resolve_to_image_segments()
     print('OK: sticker no-gate delivery verified')

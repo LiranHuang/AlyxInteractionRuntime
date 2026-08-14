@@ -614,6 +614,59 @@ def test_store_runner_grid_cell_quadrants_map_to_subcell_centers() -> None:
         assert runner.grid_cell_relative_point(str(grid_path), "R02C01:5") is None
 
 
+def test_store_runner_grid_cell_adds_client_area_origin_offset() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    with tempfile.TemporaryDirectory() as td:
+        grid_path = Path(td) / "grid.json"
+        grid_path.write_text(
+            json.dumps(
+                {
+                    "coordinate_origin_offset": [0, 37],
+                    "cells": [
+                        {
+                            "id": "R01C01",
+                            "rect": [0, 0, 100, 80],
+                            "center": [50, 40],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert runner.grid_cell_relative_point(str(grid_path), "R01C01") == [50, 77]
+
+
+def test_login_worker_visual_grid_excludes_window_title_bar_client_area() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        image_path = root / "raw_observation.png"
+        Image.new("RGB", (120, 100), (20, 20, 20)).save(image_path)
+        image_path.with_suffix(".json").write_text(
+            json.dumps(
+                {
+                    "capture_mode": "window",
+                    "window_title": "WoT Blitz",
+                    "window_rect": [100, 200, 120, 100],
+                    "client_rect_in_window": [0, 30, 120, 70],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        visual_grid = worker._visual_grid_for_screenshot(str(image_path))
+
+        assert visual_grid["ok"] is True
+        assert visual_grid["original_source_image"] == str(image_path)
+        assert visual_grid["coordinate_origin_offset"] == [0, 30]
+        assert visual_grid["excluded_regions"][0]["name"] == "window_non_client_area"
+        with Image.open(visual_grid["source_image"]) as cropped:
+            assert cropped.size == (120, 70)
+
+
 def test_batch_summary_flags_unknown_samples() -> None:
     batch = load_script("steam_wotb_recognize_samples.py")
     with tempfile.TemporaryDirectory() as td:
@@ -1654,6 +1707,20 @@ def test_safe_action_plan_maps_grid_cell_to_window_point() -> None:
     assert plan.ok is True
     assert plan.relative_center == [10, 20]
     assert plan.absolute_point == [110, 220]
+
+
+def test_safe_action_plan_maps_client_area_grid_cell_to_window_point() -> None:
+    planner = load_script("steam_wotb_safe_action_plan.py")
+    grid = {
+        "coordinate_origin_offset": [0, 37],
+        "cells": [{"id": "R01C01", "center": [10, 20]}],
+    }
+    metadata = {"page_type": "shop_page", "window_rect": [100, 200, 800, 600], "note": "shop landing"}
+    plan = planner.build_plan("open_shop_filter", "R01C01", grid, metadata, dry_run=True)
+    assert plan.ok is True
+    assert plan.relative_center == [10, 20]
+    assert plan.coordinate_origin_offset == [0, 37]
+    assert plan.absolute_point == [110, 257]
 
 
 def test_safe_action_plan_maps_relative_point_to_window_point() -> None:
@@ -2757,6 +2824,53 @@ def test_store_page_runner_allows_shop_entry_from_unknown_lobby_when_grid_point_
     assert "agent decision page_type missing" not in report.blockers
 
 
+def test_qqma_main_control_action_guard_does_not_reinfer_page_type_with_ocr() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_image_size = runner.image_size
+    original_infer_page_type = runner.infer_page_type
+    original_enrich_metadata_with_ocr = runner.enrich_metadata_with_ocr
+    try:
+        runner.image_size = lambda _path: (2074, 1607)
+
+        def forbidden_infer_page_type(_metadata):
+            raise AssertionError("QQMA main-control action guard must not infer page type")
+
+        def forbidden_enrich_metadata_with_ocr(_metadata, **_kwargs):
+            raise AssertionError("QQMA main-control action guard must not run OCR")
+
+        runner.infer_page_type = forbidden_infer_page_type
+        runner.enrich_metadata_with_ocr = forbidden_enrich_metadata_with_ocr
+        report = runner.build_store_page_action(
+            {
+                "target_product_name": "VIII Lorraine 40 t",
+                "max_usd_price": "8.99",
+                "recharge_flow_mode": "qqma_intervention_recharge_flow",
+            },
+            {
+                "action": "coordinate_click",
+                "agent_decision": {
+                    "target_type": "shop_entry",
+                    "relative_point": [2019, 202],
+                },
+            },
+            {
+                "page_type": "unknown",
+                "image_path": "dummy.png",
+                "window_rect": [499, 156, 2074, 1607],
+            },
+            execute=False,
+        )
+    finally:
+        runner.image_size = original_image_size
+        runner.infer_page_type = original_infer_page_type
+        runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
+
+    assert report.ok is True
+    assert report.page_type == "unknown"
+    assert report.relative_point == [2019, 202]
+    assert report.flow_state["shop_entry_click"]["owner"] == "qqma_target_type_and_same_frame_grid_region"
+
+
 def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_adjacent_to_cart() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     original_image_size = runner.image_size
@@ -3238,141 +3352,85 @@ def test_store_page_runner_builds_logout_account_sequence_from_window_size() -> 
         )
 
     assert report.ok is True
-    assert report.relative_point == [55, 76]
-    assert report.absolute_point == [155, 276]
+    assert report.relative_point == [60, 831]
+    assert report.absolute_point == [160, 1031]
     assert report.flow_state["logout_sequence"]["left_rail_scroll_start"] == [59, 738]
     assert report.flow_state["logout_sequence"]["left_rail_scroll_end"] == [59, 495]
     assert report.flow_state["logout_sequence"]["settings_gear"] == [60, 831]
     assert report.flow_state["logout_sequence"]["disconnect_button"] == [990, 580]
+    assert "garage_back_arrow" not in report.flow_state["logout_sequence"]
     assert "payment_overlay_close" not in report.flow_state["logout_sequence"]
     assert "left_rail_expand" not in report.flow_state["logout_sequence"]
-    assert report.flow_state["logout_return_back_clicks"] == 0
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
+    assert "logout_return_back_clicks" not in report.flow_state
 
 
-def test_store_page_runner_logout_back_clicks_follow_screen_id_contract() -> None:
+def test_store_page_runner_logout_has_no_page_type_back_click_contract() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
-    assert runner.logout_return_back_clicks("product_detail_page") == 2
-    assert runner.logout_return_back_clicks("shop_page") == 1
-    assert runner.logout_return_back_clicks("lobby_page") == 0
-    assert runner.logout_return_back_clicks("profile_page") == 1
-    assert runner.logout_return_back_clicks("training_room_page") == 1
-    assert runner.logout_return_back_clicks("payment_page") == 0
+    assert not hasattr(runner, "logout_return_back_clicks")
+    assert not hasattr(runner, "planned_logout_return_back_clicks")
+    assert not hasattr(runner, "logout_page_type")
 
 
-def test_store_page_runner_logout_page_type_corrects_unknown_to_profile_page_by_visual_signal() -> None:
+def test_store_page_runner_logout_does_not_run_ocr_or_visual_page_inference() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
-    metadata = {"page_type": "unknown", "image_path": "/tmp/profile.png"}
-    original_profile = runner.looks_like_profile_frame
-    original_training = runner.training_room_visible
-    original_lobby = runner.looks_like_lobby_frame
-    original_garage = runner.garage_home_visible
-    original_cancel = runner.steam_cancel_transaction_dialog_visible
     try:
-        runner.looks_like_profile_frame = lambda _path: True
-        runner.training_room_visible = lambda _path: False
-        runner.looks_like_lobby_frame = lambda _path: False
-        runner.garage_home_visible = lambda _metadata: False
-        runner.steam_cancel_transaction_dialog_visible = lambda _metadata: False
-        page_type = runner.logout_page_type({}, metadata)
-        back_clicks = runner.planned_logout_return_back_clicks(page_type, metadata)
-    finally:
-        runner.looks_like_profile_frame = original_profile
-        runner.training_room_visible = original_training
-        runner.looks_like_lobby_frame = original_lobby
-        runner.garage_home_visible = original_garage
-        runner.steam_cancel_transaction_dialog_visible = original_cancel
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+    original_enrich = runner.enrich_metadata_with_ocr
+    original_infer = runner.infer_page_type
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "profile.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
+        metadata = {"page_type": "unknown", "image_path": str(image_path), "window_rect": [100, 200, 1200, 900]}
+        try:
+            runner.enrich_metadata_with_ocr = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("logout must not OCR"))
+            runner.infer_page_type = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("logout must not infer page"))
+            report = runner.build_store_page_action({}, {"action": "logout_account"}, metadata, execute=False)
+        finally:
+            runner.enrich_metadata_with_ocr = original_enrich
+            runner.infer_page_type = original_infer
 
-    assert page_type == "profile_page"
-    assert back_clicks == 1
+    assert report.ok is True
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
 
 
-def test_store_page_runner_logout_dismisses_task_popup_before_back_sequence() -> None:
+def test_store_page_runner_logout_replay_runs_only_rail_script() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
-
-    clicked: list[tuple[list[int], int]] = []
-    original_click_point_repeated = runner.click_point_repeated
-    original_execution_absolute_point = runner.execution_absolute_point
-    original_capture_current_page_like = runner.capture_current_page_like
-    original_popup_dismiss_relative_point = runner.popup_dismiss_relative_point
-    original_sleep = runner.time.sleep
     try:
-        runner.popup_dismiss_relative_point = lambda metadata: [640, 700] if str(metadata.get("page_type") or "") == "task_popup" else None
-        runner.execution_absolute_point = lambda metadata, point, hwnd=None: [100 + int(point[0]), 200 + int(point[1])] if point else None
-        runner.click_point_repeated = lambda point, count, hwnd=None: clicked.append((list(point), int(count)))
-        runner.capture_current_page_like = lambda metadata: {
-            "page_type": "lobby_page",
-            "window_rect": metadata.get("window_rect"),
-            "image_path": str(metadata.get("image_path") or ""),
-        }
-        runner.time.sleep = lambda _seconds: None
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
 
-        refreshed = runner.dismiss_logout_overlay_if_present(
-            {"page_type": "task_popup", "window_rect": [100, 200, 1200, 900], "image_path": "/tmp/reward.png"}
-        )
-    finally:
-        runner.click_point_repeated = original_click_point_repeated
-        runner.execution_absolute_point = original_execution_absolute_point
-        runner.capture_current_page_like = original_capture_current_page_like
-        runner.popup_dismiss_relative_point = original_popup_dismiss_relative_point
-        runner.time.sleep = original_sleep
-
-    assert clicked == [([740, 900], 1)]
-    assert refreshed["page_type"] == "lobby_page"
-
-
-def test_store_page_runner_logout_replay_dismisses_real_login_reward_popup_before_rail() -> None:
-    runner = load_script("steam_wotb_store_page_runner.py")
-    image_path = ROOT / "artifacts/steam_wotb_samples/task_popup_angry_connor_birthday_20260713.png"
-    metadata = runner.infer_page_type(runner.enrich_metadata_with_ocr({
-        "page_type": "unknown",
-        "image_path": str(image_path),
-        "window_rect": [499, 156, 2074, 1607],
-    }))
-
-    clicked: list[tuple[list[int], int]] = []
     rail_calls: list[str] = []
     original_focus_window = runner.focus_window
-    original_execution_absolute_point = runner.execution_absolute_point
-    original_click_point_repeated = runner.click_point_repeated
-    original_capture_current_page_like = runner.capture_current_page_like
     original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
     original_sleep = runner.time.sleep
-    try:
-        runner.focus_window = lambda _title: None
-        runner.execution_absolute_point = (
-            lambda metadata, point, hwnd=None: [int(metadata["window_rect"][0]) + int(point[0]), int(metadata["window_rect"][1]) + int(point[1])]
-            if point else None
-        )
-        runner.click_point_repeated = lambda point, count, hwnd=None: clicked.append((list(point), int(count)))
-        runner.capture_current_page_like = lambda staged_metadata: {
-            "page_type": "lobby_page",
-            "window_rect": staged_metadata.get("window_rect"),
-            "image_path": str(staged_metadata.get("image_path") or ""),
-        }
-        runner.execute_game_logout_rail_sequence = lambda staged_metadata, decision, hwnd=None: rail_calls.append(str(staged_metadata.get("page_type") or "unknown"))
-        runner.time.sleep = lambda _seconds: None
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "task_popup.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
+        metadata = {"page_type": "task_popup", "image_path": str(image_path), "window_rect": [499, 156, 2074, 1607]}
+        try:
+            runner.focus_window = lambda _title: None
+            runner.execute_game_logout_rail_sequence = lambda staged_metadata, decision, hwnd=None: rail_calls.append(str(staged_metadata.get("page_type") or "unknown"))
+            runner.time.sleep = lambda _seconds: None
 
-        report = runner.build_store_page_action(
-            {},
-            {"action": "logout_account", "reason": "real login reward popup replay"},
-            metadata,
-            execute=True,
-        )
-    finally:
-        runner.focus_window = original_focus_window
-        runner.execution_absolute_point = original_execution_absolute_point
-        runner.click_point_repeated = original_click_point_repeated
-        runner.capture_current_page_like = original_capture_current_page_like
-        runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
-        runner.time.sleep = original_sleep
+            report = runner.build_store_page_action(
+                {},
+                {"action": "logout_account", "reason": "real login reward popup replay"},
+                metadata,
+                execute=True,
+            )
+        finally:
+            runner.focus_window = original_focus_window
+            runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
+            runner.time.sleep = original_sleep
 
-    expected_relative = runner.popup_dismiss_relative_point(metadata)
-    assert expected_relative is not None
     assert report.ok is True
     assert report.executed is True
-    assert clicked == [([499 + expected_relative[0], 156 + expected_relative[1]], 1)]
-    assert rail_calls == ["lobby_page"]
+    assert rail_calls == ["task_popup"]
 
 
 def test_store_page_runner_post_purchase_reward_popup_uses_ocr_confirm_point_fixture() -> None:
@@ -3395,264 +3453,42 @@ def test_store_page_runner_post_purchase_reward_popup_uses_ocr_confirm_point_fix
     assert 1000 <= point[1] <= 1180
 
 
-def test_store_page_runner_logout_dismisses_post_purchase_reward_popup_after_back_transition() -> None:
-    runner = load_script("steam_wotb_store_page_runner.py")
-    reward_image_path = ROOT / "artifacts/qqma_recharge_runs/qqma-recharge-ARM2026072419462354F6/store_scans/raw_observation_20260724T115554Z.png"
-    if not reward_image_path.exists():
-        return
-    try:
-        from PIL import Image
-    except Exception as exc:
-        raise AssertionError(f"PIL is required for this test: {exc}") from exc
-
-    with tempfile.TemporaryDirectory() as td:
-        initial_image_path = Path(td) / "shop.png"
-        Image.new("RGB", (1200, 900), (25, 28, 30)).save(initial_image_path)
-        metadata = {
-            "page_type": "shop_page",
-            "window_rect": [100, 200, 1300, 1100],
-            "image_path": str(initial_image_path),
-        }
-        reward_metadata = {
-            "page_type": "unknown",
-            "window_rect": [100, 200, 1300, 1100],
-            "image_path": str(reward_image_path),
-            "ocr_text": "恭喜！ 已获得收藏坦克： AC-09V Sterope 确认！",
-        }
-
-        calls: list[tuple[str, list[int], int | None]] = []
-        rail_calls: list[str] = []
-        original_focus_window = runner.focus_window
-        original_execution_absolute_point = runner.execution_absolute_point
-        original_click_point_repeated = runner.click_point_repeated
-        original_wait_for_logout_back_transition = runner.wait_for_logout_back_transition
-        original_capture_current_page_like = runner.capture_current_page_like
-        original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
-        original_time_sleep = runner.time.sleep
-        try:
-            runner.focus_window = lambda _title: None
-            runner.execution_absolute_point = (
-                lambda metadata, point, hwnd=None: [int(metadata["window_rect"][0]) + int(point[0]), int(metadata["window_rect"][1]) + int(point[1])]
-                if point else None
-            )
-            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", list(point), int(count)))
-            runner.wait_for_logout_back_transition = lambda staged_metadata, from_page_type: dict(reward_metadata)
-            runner.capture_current_page_like = lambda staged_metadata: {
-                "page_type": "lobby_page",
-                "window_rect": staged_metadata.get("window_rect"),
-                "image_path": str(initial_image_path),
-            }
-            runner.execute_game_logout_rail_sequence = lambda staged_metadata, decision, hwnd=None: rail_calls.append(str(staged_metadata.get("page_type") or ""))
-            runner.time.sleep = lambda _seconds: None
-
-            report = runner.build_store_page_action(
-                {},
-                {"action": "logout_account", "agent_decision": {"page_type": "shop_page"}, "reason": "post-purchase reward close"},
-                metadata,
-                execute=True,
-            )
-        finally:
-            runner.focus_window = original_focus_window
-            runner.execution_absolute_point = original_execution_absolute_point
-            runner.click_point_repeated = original_click_point_repeated
-            runner.wait_for_logout_back_transition = original_wait_for_logout_back_transition
-            runner.capture_current_page_like = original_capture_current_page_like
-            runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
-            runner.time.sleep = original_time_sleep
-
-        confirm_relative = runner.post_purchase_reward_confirm_relative_point(reward_metadata)
-        assert confirm_relative is not None
-        assert report.ok is True
-        assert report.executed is True
-        assert ("click", [100 + confirm_relative[0], 200 + confirm_relative[1]], 1) in calls
-        assert rail_calls == ["lobby_page"]
-
-
-def test_store_page_runner_logout_execution_back_click_counts_by_screen_id() -> None:
+def test_store_page_runner_logout_execution_ignores_page_type_and_runs_rail_only() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
         from PIL import Image
     except Exception as exc:
         raise AssertionError(f"PIL is required for this test: {exc}") from exc
 
-    cases = {
-        "product_detail_page": 2,
-        "shop_page": 1,
-        "lobby_page": 0,
-        "profile_page": 1,
-        "training_room_page": 1,
-    }
     with tempfile.TemporaryDirectory() as td:
         image_path = Path(td) / "logout_screen.png"
         Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
+        calls: list[tuple[str, list[int], int | None]] = []
         original_drag_point = runner.drag_point
         original_click_point_repeated = runner.click_point_repeated
         original_sleep = runner.time.sleep
         try:
-            for screen_id, expected_back_clicks in cases.items():
-                calls: list[tuple[str, list[int], int | None]] = []
-                runner.drag_point = lambda start, end, hwnd=None, **_kwargs: calls.append(("drag", start, end))
-                runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
-                runner.time.sleep = lambda _seconds: None
-
+            runner.drag_point = lambda start, end, hwnd=None, **_kwargs: calls.append(("drag", start, end))
+            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
+            runner.time.sleep = lambda _seconds: None
+            for screen_id in ("product_detail_page", "shop_page", "lobby_page", "profile_page", "payment_page"):
+                calls.clear()
                 metadata = {
                     "page_type": screen_id,
                     "window_rect": [100, 200, 1300, 1100],
                     "image_path": str(image_path),
                 }
                 runner.execute_game_logout_sequence(metadata, {"page_type": screen_id}, hwnd=None)
-
-                first_drag = next(index for index, call in enumerate(calls) if call[0] == "drag")
-                assert calls[:first_drag] == [("click", [160, 293], 1)] * expected_back_clicks
-                assert calls[first_drag:first_drag + 2] == [
+                assert calls == [
                     ("drag", [164, 1102], [164, 805]),
                     ("drag", [164, 1102], [164, 805]),
+                    ("click", [165, 1216], 1),
+                    ("click", [1172, 909], 1),
                 ]
-                assert calls[-2:] == [("click", [165, 1216], 1), ("click", [1172, 909], 1)]
         finally:
             runner.drag_point = original_drag_point
             runner.click_point_repeated = original_click_point_repeated
             runner.time.sleep = original_sleep
-
-
-def test_store_page_runner_logout_execution_uses_agent_page_type_for_initial_back_plan() -> None:
-    runner = load_script("steam_wotb_store_page_runner.py")
-    try:
-        from PIL import Image
-    except Exception as exc:
-        raise AssertionError(f"PIL is required for this test: {exc}") from exc
-
-    with tempfile.TemporaryDirectory() as td:
-        image_path = Path(td) / "post_authorize_detail.png"
-        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
-        metadata = {
-            "page_type": "shop_page",
-            "window_rect": [100, 200, 1300, 1100],
-            "image_path": str(image_path),
-        }
-
-        calls: list[tuple[str, list[int], int | None]] = []
-        wait_from_page_types: list[str] = []
-        rail_calls: list[str] = []
-        original_focus_window = runner.focus_window
-        original_execution_absolute_point = runner.execution_absolute_point
-        original_click_point_repeated = runner.click_point_repeated
-        original_wait_for_logout_back_transition = runner.wait_for_logout_back_transition
-        original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
-        original_time_sleep = runner.time.sleep
-        try:
-            runner.focus_window = lambda _title: None
-            runner.execution_absolute_point = (
-                lambda metadata, point, hwnd=None: [int(metadata["window_rect"][0]) + int(point[0]), int(metadata["window_rect"][1]) + int(point[1])]
-                if point else None
-            )
-            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", list(point), int(count)))
-            runner.wait_for_logout_back_transition = lambda staged_metadata, from_page_type: (
-                wait_from_page_types.append(str(from_page_type))
-                or {
-                    "page_type": "lobby_page",
-                    "window_rect": staged_metadata.get("window_rect"),
-                    "image_path": staged_metadata.get("image_path"),
-                }
-            )
-            runner.execute_game_logout_rail_sequence = lambda staged_metadata, decision, hwnd=None: rail_calls.append(str(decision.get("page_type") or ""))
-            runner.time.sleep = lambda _seconds: None
-
-            report = runner.build_store_page_action(
-                {},
-                {
-                    "action": "logout_account",
-                    "agent_decision": {
-                        "page_type": "product_detail_page",
-                        "target_type": "verified_steam_authorization_skip_logout",
-                    },
-                    "reason": "post-authorize product detail success page",
-                },
-                metadata,
-                execute=True,
-            )
-        finally:
-            runner.focus_window = original_focus_window
-            runner.execution_absolute_point = original_execution_absolute_point
-            runner.click_point_repeated = original_click_point_repeated
-            runner.wait_for_logout_back_transition = original_wait_for_logout_back_transition
-            runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
-            runner.time.sleep = original_time_sleep
-
-    assert report.ok is True
-    assert report.executed is True
-    assert calls[:1] == [("click", [155, 276], 1)]
-    assert wait_from_page_types[0] == "product_detail_page"
-    assert rail_calls == ["lobby_page"]
-
-
-def test_store_page_runner_logout_stops_back_clicks_after_reaching_lobby_from_weak_shop_capture() -> None:
-    runner = load_script("steam_wotb_store_page_runner.py")
-    try:
-        from PIL import Image
-    except Exception as exc:
-        raise AssertionError(f"PIL is required for this test: {exc}") from exc
-
-    with tempfile.TemporaryDirectory() as td:
-        image_path = Path(td) / "weak_shop.png"
-        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
-        metadata = {
-            "page_type": "shop_page",
-            "screen_inference": {"method": "window_capture_fallback"},
-            "window_rect": [100, 200, 1300, 1100],
-            "image_path": str(image_path),
-        }
-
-        calls: list[tuple[str, list[int], int | None]] = []
-        wait_from_page_types: list[str] = []
-        rail_calls: list[str] = []
-        original_focus_window = runner.focus_window
-        original_execution_absolute_point = runner.execution_absolute_point
-        original_click_point_repeated = runner.click_point_repeated
-        original_wait_for_logout_back_transition = runner.wait_for_logout_back_transition
-        original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
-        original_time_sleep = runner.time.sleep
-        try:
-            runner.focus_window = lambda _title: None
-            runner.execution_absolute_point = (
-                lambda metadata, point, hwnd=None: [int(metadata["window_rect"][0]) + int(point[0]), int(metadata["window_rect"][1]) + int(point[1])]
-                if point else None
-            )
-            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", list(point), int(count)))
-            runner.wait_for_logout_back_transition = lambda staged_metadata, from_page_type: (
-                wait_from_page_types.append(str(from_page_type))
-                or {
-                    "page_type": "lobby_page",
-                    "window_rect": staged_metadata.get("window_rect"),
-                    "image_path": staged_metadata.get("image_path"),
-                }
-            )
-            runner.execute_game_logout_rail_sequence = lambda staged_metadata, decision, hwnd=None: rail_calls.append(str(staged_metadata.get("page_type") or ""))
-            runner.time.sleep = lambda _seconds: None
-
-            report = runner.build_store_page_action(
-                {},
-                {
-                    "action": "logout_account",
-                    "agent_decision": {"page_type": "shop_page"},
-                    "reason": "weak shop capture should not over-click lobby avatar",
-                },
-                metadata,
-                execute=True,
-            )
-        finally:
-            runner.focus_window = original_focus_window
-            runner.execution_absolute_point = original_execution_absolute_point
-            runner.click_point_repeated = original_click_point_repeated
-            runner.wait_for_logout_back_transition = original_wait_for_logout_back_transition
-            runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
-            runner.time.sleep = original_time_sleep
-
-    assert report.ok is True
-    assert report.executed is True
-    assert calls == [("click", [155, 276], 1)]
-    assert wait_from_page_types == ["shop_page"]
-    assert rail_calls == ["lobby_page"]
 
 
 def test_store_page_runner_logout_left_rail_uses_mouse_drag_before_settings_click() -> None:
@@ -3749,7 +3585,8 @@ def test_store_page_runner_does_not_backtrack_when_garage_home_visible() -> None
         )
 
     assert report.ok is True
-    assert report.flow_state["logout_return_back_clicks"] == 0
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
+    assert "logout_return_back_clicks" not in report.flow_state
 
 
 def test_store_page_runner_logout_from_payment_page_closes_overlay_first() -> None:
@@ -3785,13 +3622,12 @@ def test_store_page_runner_logout_from_payment_page_closes_overlay_first() -> No
         )
 
     assert report.ok is True
-    assert report.page_type == "payment_page"
-    assert report.relative_point == [649, 504]
-    assert report.flow_state["logout_stage"] == "cancel_steam_transaction_then_game_logout"
-    assert report.flow_state["logout_input_method"] == "escape_key_then_cancel_button"
-    assert report.flow_state["logout_sequence"]["payment_overlay_close"] == [649, 504]
-    assert report.flow_state["logout_return_back_clicks"] == 0
-    assert report.flow_state["post_steam_close_logout_delay_seconds"] == 5.0
+    assert report.relative_point == [65, 929]
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
+    assert report.flow_state["logout_input_method"] == "mouse_drag_then_click"
+    assert "payment_overlay_close" not in report.flow_state["logout_sequence"]
+    assert "logout_return_back_clicks" not in report.flow_state
+    assert "post_steam_close_logout_delay_seconds" not in report.flow_state
 
 
 def test_store_page_runner_logout_from_cancel_modal_clicks_left_cancel_button() -> None:
@@ -3831,11 +3667,9 @@ def test_store_page_runner_logout_from_cancel_modal_clicks_left_cancel_button() 
         )
 
     assert report.ok is True
-    assert report.page_type == "payment_page"
-    assert report.relative_point == [780, 803]
-    assert report.flow_state["logout_stage"] == "cancel_steam_transaction_confirm_then_game_logout"
-    assert report.flow_state["logout_input_method"] == "mouse_click"
-    assert report.flow_state["logout_sequence"]["payment_overlay_close"] == [780, 803]
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
+    assert report.flow_state["logout_input_method"] == "mouse_drag_then_click"
+    assert "payment_overlay_close" not in report.flow_state["logout_sequence"]
 
 
 def test_store_page_runner_payment_logout_waits_then_runs_game_logout_sequence() -> None:
@@ -3860,21 +3694,13 @@ def test_store_page_runner_payment_logout_waits_then_runs_game_logout_sequence()
             "window_rect": [499, 156, 2074, 1607],
             "image_path": str(image_path),
         }
-        captures = [
-            {"page_type": "payment_page", "window_rect": [499, 156, 2074, 1607], "image_path": str(image_path)},
-            {"page_type": "unknown", "window_rect": [499, 156, 2074, 1607], "image_path": str(garage_path)},
-        ]
         calls: list[tuple[str, object]] = []
         original_focus_window = runner.focus_window
-        original_click_point_repeated = runner.click_point_repeated
-        original_capture_current_page_like = runner.capture_current_page_like
-        original_execute_game_logout_sequence = runner.execute_game_logout_sequence
+        original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
         original_sleep = runner.time.sleep
         try:
             runner.focus_window = lambda _title: None
-            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point))
-            runner.capture_current_page_like = lambda _metadata: captures.pop(0)
-            runner.execute_game_logout_sequence = lambda next_metadata, decision, hwnd=None, **kwargs: calls.append(("game_logout", next_metadata.get("page_type"), kwargs.get("force_initial_back")))
+            runner.execute_game_logout_rail_sequence = lambda next_metadata, decision, hwnd=None: calls.append(("rail", next_metadata.get("page_type")))
             runner.time.sleep = lambda _seconds: None
             report = runner.build_store_page_action(
                 {"target_product_name": "强化器战令", "max_usd_price": "19.99"},
@@ -3890,14 +3716,11 @@ def test_store_page_runner_payment_logout_waits_then_runs_game_logout_sequence()
             )
         finally:
             runner.focus_window = original_focus_window
-            runner.click_point_repeated = original_click_point_repeated
-            runner.capture_current_page_like = original_capture_current_page_like
-            runner.execute_game_logout_sequence = original_execute_game_logout_sequence
+            runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
             runner.time.sleep = original_sleep
 
     assert report.ok is True
-    assert ("click", [1406, 1083]) in calls
-    assert calls[-1] == ("game_logout", "unknown", True)
+    assert calls == [("rail", "unknown")]
 
 
 def test_store_page_runner_profile_logout_recaptures_before_rail_sequence() -> None:
@@ -3909,30 +3732,18 @@ def test_store_page_runner_profile_logout_recaptures_before_rail_sequence() -> N
 
     with tempfile.TemporaryDirectory() as td:
         profile_path = Path(td) / "profile.png"
-        lobby_path = Path(td) / "lobby.png"
         Image.new("RGB", (1298, 1007), (25, 28, 30)).save(profile_path)
-        Image.new("RGB", (1298, 1007), (35, 38, 42)).save(lobby_path)
         profile_metadata = {
             "page_type": "profile_page",
             "window_rect": [631, 216, 1298, 1007],
             "image_path": str(profile_path),
         }
-        lobby_metadata = {
-            "page_type": "lobby_page",
-            "window_rect": [631, 216, 1298, 1007],
-            "image_path": str(lobby_path),
-        }
-        captures = [lobby_metadata]
         calls: list[tuple[str, object]] = []
         original_focus_window = runner.focus_window
-        original_click_point_repeated = runner.click_point_repeated
-        original_capture_current_page_like = runner.capture_current_page_like
         original_execute_game_logout_rail_sequence = runner.execute_game_logout_rail_sequence
         original_sleep = runner.time.sleep
         try:
             runner.focus_window = lambda _title: None
-            runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point))
-            runner.capture_current_page_like = lambda _metadata: captures.pop(0)
             runner.execute_game_logout_rail_sequence = lambda next_metadata, decision, hwnd=None: calls.append(("rail", next_metadata.get("page_type")))
             runner.time.sleep = lambda _seconds: None
             report = runner.build_store_page_action(
@@ -3950,14 +3761,11 @@ def test_store_page_runner_profile_logout_recaptures_before_rail_sequence() -> N
             )
         finally:
             runner.focus_window = original_focus_window
-            runner.click_point_repeated = original_click_point_repeated
-            runner.capture_current_page_like = original_capture_current_page_like
             runner.execute_game_logout_rail_sequence = original_execute_game_logout_rail_sequence
             runner.time.sleep = original_sleep
 
     assert report.ok is True
-    assert calls[0] == ("click", [691, 302])
-    assert calls[-1] == ("rail", "lobby_page")
+    assert calls == [("rail", "profile_page")]
 
 
 def test_store_page_runner_forced_logout_back_precedes_left_rail_scroll() -> None:
@@ -3972,28 +3780,21 @@ def test_store_page_runner_forced_logout_back_precedes_left_rail_scroll() -> Non
         Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
         metadata = {"page_type": "lobby_page", "window_rect": [100, 200, 1200, 900], "image_path": str(image_path)}
         calls: list[tuple[str, list[int], int | None]] = []
-        original_garage_home_visible = runner.garage_home_visible
-        original_capture_current_page_like = runner.capture_current_page_like
         original_drag_point = runner.drag_point
         original_click_point_repeated = runner.click_point_repeated
         original_sleep = runner.time.sleep
         try:
-            runner.garage_home_visible = lambda _metadata: True
-            runner.capture_current_page_like = lambda _metadata: metadata
             runner.drag_point = lambda start, end, hwnd=None, **_kwargs: calls.append(("drag", start, end))
             runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
             runner.time.sleep = lambda _seconds: None
             runner.execute_game_logout_sequence(metadata, {}, hwnd=None, force_initial_back=True)
         finally:
-            runner.garage_home_visible = original_garage_home_visible
-            runner.capture_current_page_like = original_capture_current_page_like
             runner.drag_point = original_drag_point
             runner.click_point_repeated = original_click_point_repeated
             runner.time.sleep = original_sleep
 
-    assert calls[0] == ("click", [155, 276], 1)
-    assert calls[1:3] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[3:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+    assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
+    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_fallback_lobby_logout_forces_back_before_settings() -> None:
@@ -4014,15 +3815,11 @@ def test_store_page_runner_fallback_lobby_logout_forces_back_before_settings() -
         }
         calls: list[tuple[str, list[int], int | None]] = []
         original_focus_window = runner.focus_window
-        original_garage_home_visible = runner.garage_home_visible
-        original_capture_current_page_like = runner.capture_current_page_like
         original_drag_point = runner.drag_point
         original_click_point_repeated = runner.click_point_repeated
         original_sleep = runner.time.sleep
         try:
             runner.focus_window = lambda _title: None
-            runner.garage_home_visible = lambda _metadata: True
-            runner.capture_current_page_like = lambda _metadata: metadata
             runner.drag_point = lambda start, end, hwnd=None, **_kwargs: calls.append(("drag", start, end))
             runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
             runner.time.sleep = lambda _seconds: None
@@ -4034,16 +3831,13 @@ def test_store_page_runner_fallback_lobby_logout_forces_back_before_settings() -
             )
         finally:
             runner.focus_window = original_focus_window
-            runner.garage_home_visible = original_garage_home_visible
-            runner.capture_current_page_like = original_capture_current_page_like
             runner.drag_point = original_drag_point
             runner.click_point_repeated = original_click_point_repeated
             runner.time.sleep = original_sleep
 
     assert report.ok is True
-    assert calls[0] == ("click", [155, 276], 1)
-    assert calls[1:3] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[3:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+    assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
+    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_forced_logout_still_scrolls_when_garage_detection_is_weak() -> None:
@@ -4058,32 +3852,21 @@ def test_store_page_runner_forced_logout_still_scrolls_when_garage_detection_is_
         Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
         metadata = {"page_type": "lobby_page", "window_rect": [100, 200, 1200, 900], "image_path": str(image_path)}
         calls: list[tuple[str, list[int], int | None]] = []
-        original_garage_home_visible = runner.garage_home_visible
-        original_capture_current_page_like = runner.capture_current_page_like
         original_drag_point = runner.drag_point
         original_click_point_repeated = runner.click_point_repeated
         original_sleep = runner.time.sleep
         try:
-            runner.garage_home_visible = lambda _metadata: False
-            runner.capture_current_page_like = lambda _metadata: metadata
             runner.drag_point = lambda start, end, hwnd=None, **_kwargs: calls.append(("drag", start, end))
             runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
             runner.time.sleep = lambda _seconds: None
             runner.execute_game_logout_sequence(metadata, {}, hwnd=None, force_initial_back=True)
         finally:
-            runner.garage_home_visible = original_garage_home_visible
-            runner.capture_current_page_like = original_capture_current_page_like
             runner.drag_point = original_drag_point
             runner.click_point_repeated = original_click_point_repeated
             runner.time.sleep = original_sleep
 
-    assert calls[:4] == [
-        ("click", [155, 276], 1),
-        ("drag", [159, 938], [159, 695]),
-        ("drag", [159, 938], [159, 695]),
-        ("click", [160, 1031], 1),
-    ]
-    assert calls[4:] == [("click", [1090, 780], 1)]
+    assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
+    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_uncertain_logout_plan_uses_two_back_clicks() -> None:
@@ -4102,21 +3885,17 @@ def test_store_page_runner_uncertain_logout_plan_uses_two_back_clicks() -> None:
             "window_rect": [100, 200, 1200, 900],
             "image_path": str(image_path),
         }
-        original_garage_home_visible = runner.garage_home_visible
-        try:
-            runner.garage_home_visible = lambda _metadata: False
-            report = runner.build_store_page_action(
-                {"target_product_name": "SPHT集装箱 x5", "max_usd_price": "19.99"},
-                {"action": "logout_account", "reason": "post-purchase logout"},
-                metadata,
-                execute=False,
-            )
-        finally:
-            runner.garage_home_visible = original_garage_home_visible
+        report = runner.build_store_page_action(
+            {"target_product_name": "SPHT集装箱 x5", "max_usd_price": "19.99"},
+            {"action": "logout_account", "reason": "post-purchase logout"},
+            metadata,
+            execute=False,
+        )
 
     assert report.ok is True
-    assert report.flow_state["logout_return_back_clicks"] == 2
-    assert report.flow_state["logout_min_back_clicks"] == 2
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
+    assert "logout_return_back_clicks" not in report.flow_state
+    assert "logout_min_back_clicks" not in report.flow_state
 
 
 def test_store_page_runner_training_room_is_not_garage_home() -> None:
@@ -4426,12 +4205,11 @@ def test_store_page_runner_logout_uses_payment_decision_when_metadata_is_weak_sh
     )
 
     assert report.ok is True
-    assert report.relative_point == [649, 504]
-    assert report.flow_state["logout_stage"] == "cancel_steam_transaction_then_game_logout"
-    assert report.flow_state["logout_input_method"] == "escape_key_then_cancel_button"
-    assert report.flow_state["logout_sequence"]["payment_overlay_close"] == [649, 504]
-    assert report.flow_state["logout_return_back_clicks"] == 0
-    assert report.flow_state["post_steam_close_logout_delay_seconds"] == 5.0
+    assert report.flow_state["logout_stage"] == "game_logout_rail_script"
+    assert report.flow_state["logout_input_method"] == "mouse_drag_then_click"
+    assert "payment_overlay_close" not in report.flow_state["logout_sequence"]
+    assert "logout_return_back_clicks" not in report.flow_state
+    assert "post_steam_close_logout_delay_seconds" not in report.flow_state
 
 
 def test_store_page_runner_infers_steam_checkout_visual_as_payment_page() -> None:
@@ -4572,7 +4350,7 @@ def test_store_page_runner_post_checkout_reveal_scrolls_before_ocr_recapture() -
     assert calls == [
         ("wait", 3.0),
         ("click", (700, 500), 1, 42),
-        ("mouse_wheel", (700, 500), -360, True, True),
+        ("mouse_wheel", (700, 500), -120, True, True),
         ("capture", "/tmp/pre_scroll_payment.png"),
     ]
     assert payload["post_buy_payment_reveal"]["executed"] is True
@@ -4582,7 +4360,7 @@ def test_store_page_runner_post_checkout_reveal_scrolls_before_ocr_recapture() -
     assert payload["post_buy_payment_reveal"]["input_method"] == "mouse_wheel"
     assert payload["post_buy_payment_reveal"]["window_activation"] == "shared_with_scroll_store"
     assert payload["post_buy_payment_reveal"]["pre_scroll_click"] == "canonical_payment_page_scroll_origin_single_left_click"
-    assert payload["post_buy_payment_reveal"]["wheel_delta"] == -360
+    assert payload["post_buy_payment_reveal"]["wheel_delta"] == -120
     assert payload["post_buy_payment_reveal"]["focus_relative_point"] == [727, 584]
     assert payload["post_buy_payment_reveal"]["movement_verified"] is True
     assert payload["post_buy_payment_reveal"]["movement_signal"] == "scroll_thumb_shift"
@@ -4749,7 +4527,7 @@ def test_store_page_runner_variant_purchase_reveals_payment_in_same_operation() 
 
     assert report.ok is True
     assert report.executed is True
-    assert calls == [("click", [838, 1001], 1), ("scroll", [700, 650], -360)]
+    assert calls == [("click", [838, 1001], 1), ("scroll", [700, 650], -120)]
     assert report.flow_state["post_variant_payment_reveal"]["executed"] is True
     assert report.flow_state["post_variant_payment_reveal"]["page_type"] == "payment_page"
     assert report.flow_state["post_variant_payment_reveal"]["post_action_observe_delay_seconds"] == 1.0
@@ -4785,7 +4563,7 @@ def test_store_page_runner_post_buy_reveal_trigger_uses_detail_buy_button_only()
     )
 
 
-def test_store_page_runner_payment_close_logout_uses_two_back_clicks() -> None:
+def test_store_page_runner_payment_close_logout_ignores_back_click_flags() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
         from PIL import Image
@@ -4797,23 +4575,20 @@ def test_store_page_runner_payment_close_logout_uses_two_back_clicks() -> None:
         Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
         metadata = {"page_type": "shop_page", "window_rect": [100, 200, 1200, 900], "image_path": str(image_path)}
         calls: list[tuple[str, object, object]] = []
-        original_garage_home_visible = runner.garage_home_visible
         original_drag_point = runner.drag_point
         original_click_point_repeated = runner.click_point_repeated
         original_sleep = runner.time.sleep
         try:
-            runner.garage_home_visible = lambda _metadata: False
             runner.drag_point = lambda start, end, hwnd=None, **_kwargs: calls.append(("drag", start, end))
             runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
             runner.time.sleep = lambda _seconds: None
             runner.execute_game_logout_sequence(metadata, {}, hwnd=None, force_initial_back=True, min_back_clicks=2)
         finally:
-            runner.garage_home_visible = original_garage_home_visible
             runner.drag_point = original_drag_point
             runner.click_point_repeated = original_click_point_repeated
             runner.time.sleep = original_sleep
 
-    assert calls[:2] == [("click", [155, 276], 1), ("click", [155, 276], 1)]
+    assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
 
 
 def test_store_page_runner_switches_detail_purchase_page_command() -> None:
@@ -6964,6 +6739,7 @@ def test_capture_sample_refreshes_window_rect_after_focus_move() -> None:
         original_find_window = capture.find_window
         original_focus_window = capture.focus_window
         original_window_rect = capture._window_rect_from_hwnd
+        original_client_rect = capture._client_rect_in_window_from_hwnd
         original_capture_image = capture.capture_image
         try:
             capture.enable_dpi_awareness = lambda: None
@@ -6976,6 +6752,7 @@ def test_capture_sample_refreshes_window_rect_after_focus_move() -> None:
             capture.find_window = lambda _keyword: (101, "WoT Blitz")
             capture.focus_window = lambda _keyword: 202
             capture._window_rect_from_hwnd = lambda hwnd: [11, 22, 333, 444] if hwnd == 202 else [1, 2, 3, 4]
+            capture._client_rect_in_window_from_hwnd = lambda hwnd: [0, 37, 333, 407] if hwnd == 202 else [0, 0, 3, 4]
 
             def fake_capture_image(window_rect: list[int] | None):
                 observed["window_rect"] = list(window_rect or [])
@@ -6990,6 +6767,7 @@ def test_capture_sample_refreshes_window_rect_after_focus_move() -> None:
             capture.find_window = original_find_window
             capture.focus_window = original_focus_window
             capture._window_rect_from_hwnd = original_window_rect
+            capture._client_rect_in_window_from_hwnd = original_client_rect
             capture.capture_image = original_capture_image
 
         assert exit_code == 0
@@ -6998,6 +6776,7 @@ def test_capture_sample_refreshes_window_rect_after_focus_move() -> None:
         assert metadata_files
         metadata = json.loads(metadata_files[0].read_text(encoding="utf-8"))
         assert metadata["window_rect"] == [11, 22, 333, 444]
+        assert metadata["client_rect_in_window"] == [0, 37, 333, 407]
 
 
 def test_capture_sample_unknown_screen_uses_raw_observation_artifact_prefix() -> None:
@@ -7794,18 +7573,15 @@ def test_login_worker_returns_user_to_credential_collection_after_three_login_fa
         event = json.loads(paths["event"].read_text(encoding="utf-8"))
 
     assert len(login_calls) == 3
-    expected_retry_points = {
-        "email_point": [410, 320],
-        "password_point": [410, 410],
-        "login_button_point": [410, 500],
-    }
-    assert login_calls[0].get("agent_decision") is None
-    assert login_calls[1].get("agent_decision") == expected_retry_points
-    assert login_calls[2].get("agent_decision") == expected_retry_points
+    assert [call.get("agent_decision") for call in login_calls] == [None, None, None]
     assert [call.get("target_server") for call in login_calls] == ["asia", "asia", "asia"]
-    assert status["login_attempts"][0]["reused_login_control_points"] is False
-    assert status["login_attempts"][1]["reused_login_control_points"] is True
-    assert status["login_attempts"][2]["reused_login_control_points"] is True
+    assert [call.get("wait_launch_seconds") for call in login_calls] == [
+        worker.DEFAULT_WAIT_LOGIN_READY_SECONDS,
+        worker.DEFAULT_WAIT_LOGIN_READY_SECONDS,
+        worker.DEFAULT_WAIT_LOGIN_READY_SECONDS,
+    ]
+    assert [attempt["reused_login_control_points"] for attempt in status["login_attempts"]] == [False, False, False]
+    assert [attempt["login_script_parameters_reused_from_first_attempt"] for attempt in status["login_attempts"]] == [False, True, True]
     assert result["status"] == "login_failed_credentials_requested"
     assert status["status"] == "login_failed_credentials_requested"
     assert event["status"] == "login_failed_credentials_requested"
@@ -7896,10 +7672,10 @@ def test_login_worker_suppresses_credential_prompt_for_validation_dispatch_login
 
     assert len(login_calls) == 3
     assert [call.get("target_server") for call in login_calls] == ["asia", "asia", "asia"]
-    assert login_calls[0].get("wait_launch_seconds") == worker.DEFAULT_WAIT_LOGIN_READY_SECONDS
-    assert [call.get("wait_launch_seconds") for call in login_calls[1:]] == [
-        worker.LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
-        worker.LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
+    assert [call.get("wait_launch_seconds") for call in login_calls] == [
+        worker.DEFAULT_WAIT_LOGIN_READY_SECONDS,
+        worker.DEFAULT_WAIT_LOGIN_READY_SECONDS,
+        worker.DEFAULT_WAIT_LOGIN_READY_SECONDS,
     ]
     assert releases == [(
         "ARM202606040001",
@@ -9893,7 +9669,7 @@ def test_login_worker_family_entry_select_command_uses_inferred_target_variant()
     assert command["agent_decision"]["reason"] == "local planner family-entry match; open product detail before variant verification"
 
 
-def test_login_worker_retry_login_reuses_full_clear_fields_path() -> None:
+def test_login_worker_default_login_path_does_not_use_retry_specific_input_flags() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     calls: list[str] = []
 
@@ -9919,11 +9695,6 @@ def test_login_worker_retry_login_reuses_full_clear_fields_path() -> None:
             target_server="asia",
             timing_path=Path("/tmp/login_timing.json"),
             wait_launch_seconds=30,
-            agent_decision={
-                "email_point": [100, 200],
-                "password_point": [110, 260],
-                "login_button_point": [120, 320],
-            },
             launch_game=False,
         )
     finally:
@@ -9931,8 +9702,11 @@ def test_login_worker_retry_login_reuses_full_clear_fields_path() -> None:
         worker._windows_path = original_windows_path
 
     assert calls
-    assert "--force-clear-fields" in calls[0]
-    assert "--clipboard-paste" in calls[0]
+    assert "--email-point" not in calls[0]
+    assert "--password-point" not in calls[0]
+    assert "--login-button-point" not in calls[0]
+    assert "--force-clear-fields" not in calls[0]
+    assert "--clipboard-paste" not in calls[0]
 
 
 def test_login_worker_taskkill_timeout_still_restarts_game() -> None:
@@ -12192,15 +11966,17 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "movement_rule=" not in prompt
     assert "target_type_enum:" in prompt
     assert "shop_entry=only the right-top green button with the white cart icon" in prompt
-    assert "close_button=visible in-game X/close control on activity/carousel/promo popup" in prompt
+    assert "close_button=visible in-game X/close control on activity/carousel/promo popup" not in prompt
     assert "shop_category=visible left-rail shop category" in prompt
     assert "target_product=exact target product card or same product_family member card on shop_page" in prompt
     assert "buy_button=green purchase button on product_detail_page" in prompt
     assert "authorize_button=final green Steam authorize button on payment_page" in prompt
+    assert "page_exit=visible dynamic in-game page exit control" in prompt
     assert "shop_search_categories=优惠, 集装箱" in prompt
     assert "pre_shop_entry_contract=" in prompt
-    assert "verified cart-button-inside cell R02C24" in prompt
-    assert "activity/carousel/promo popups must be closed first with coordinate_click + target_type=close_button" in prompt
+    assert "verified cart-button-inside cell R01C24" in prompt
+    assert "activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit" in prompt
+    assert "target_type=close_button" not in prompt
     assert "拒绝本次邀请" in prompt
     assert "visible “确认” button with coordinate_click" in prompt
     assert "never label popup CTA buttons as shop_entry" in prompt
@@ -12334,8 +12110,9 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     assert "coordinate_click 页面语义规则" not in content
     assert "与 ATAC 商品卡点击共用同一套 raw coordinate_click 能力" not in content
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in content
-    assert "R02C24" in content
-    assert "关闭活动/轮播/促销页统一使用 action=coordinate_click + target_type=close_button" in content
+    assert "R01C24" in content
+    assert "target_type=page_exit" in content
+    assert "target_type=close_button" not in content
     assert "若弹出“拒绝本次邀请”，用 coordinate_click 点击“确认”" in content
     assert "左侧竖栏箱子图标" in content
 
@@ -12978,6 +12755,91 @@ def test_store_page_runner_coordinate_click_close_button_uses_current_page_execu
     assert plan.flow_state["current_page_coordinate_click"]["owner"] == "runner_store_page_executor"
 
 
+def test_store_page_runner_close_button_alias_preserves_qqma_point_on_tall_client() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+
+    from PIL import Image, ImageDraw
+
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path = Path(tmp) / "detail_popup.png"
+        image = Image.new("RGB", (2048, 1536), (18, 10, 10))
+        draw = ImageDraw.Draw(image)
+        draw.line((131, 201, 156, 226), fill=(245, 245, 245), width=5)
+        draw.line((156, 201, 131, 226), fill=(245, 245, 245), width=5)
+        image.save(image_path)
+
+        command = {
+            "action": "coordinate_click",
+            "agent_decision": {
+                "target_type": "close_button",
+                "relative_point": [163, 322],
+            },
+        }
+        metadata = {
+            "page_type": "task_popup",
+            "image_path": str(image_path),
+            "window_rect": [499, 156, 2074, 1607],
+        }
+
+        plan = runner.build_store_page_action({}, command, metadata, execute=False)
+
+    assert plan.ok is True
+    assert plan.relative_point == [163, 322]
+    assert plan.absolute_point == [664, 493]
+    assert "close_button_point_snap" not in plan.flow_state
+
+
+def test_store_page_runner_return_to_shop_allows_task_popup_with_visible_top_left_x() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+
+    from PIL import Image, ImageDraw
+
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path = Path(tmp) / "catalog_detail_popup.png"
+        image = Image.new("RGB", (2048, 1536), (18, 10, 10))
+        draw = ImageDraw.Draw(image)
+        draw.line((131, 201, 156, 226), fill=(245, 245, 245), width=5)
+        draw.line((156, 201, 131, 226), fill=(245, 245, 245), width=5)
+        image.save(image_path)
+
+        command = {
+            "action": "return_to_shop",
+            "agent_decision": {
+                "reason": "catalog detail recorded; return to shop",
+            },
+        }
+        metadata = {
+            "page_type": "task_popup",
+            "image_path": str(image_path),
+            "window_rect": [499, 156, 2074, 1607],
+        }
+
+        plan = runner.build_store_page_action({}, command, metadata, execute=False)
+
+    assert plan.ok is True
+    assert plan.relative_point == [144, 214]
+    assert plan.flow_state["return_to_shop_dynamic_exit_snap"]["owner"] == "runner_top_left_close_x_detector"
+
+
+def test_store_page_runner_top_left_close_x_ignores_background_diagonal_lines() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+
+    from PIL import Image, ImageDraw
+
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path = Path(tmp) / "offer_popup.png"
+        image = Image.new("RGB", (2048, 1536), (18, 22, 26))
+        draw = ImageDraw.Draw(image)
+        draw.line((130, 0, 230, 110), fill=(218, 218, 218), width=2)
+        draw.line((34, 42, 78, 86), fill=(245, 245, 245), width=7)
+        draw.line((78, 42, 34, 86), fill=(245, 245, 245), width=7)
+        image.save(image_path)
+
+        point = runner.top_left_close_x_point(str(image_path))
+
+    assert point == [56, 64]
+
+
 def test_store_page_runner_skip_click_blocks_verified_payment_page_authorize_execution() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
@@ -13168,6 +13030,121 @@ def test_qqma_recharge_tool_payment_boundary_result_sends_raw_and_grid_sources()
     assert len(bridge_images) == 1
     assert bridge_images[0]["path"] == str(overlay_path)
     assert bridge_images[0]["role"] == "visual_judgment_and_grid_cell_selection"
+
+
+def test_qqma_recharge_tool_after_authorization_detail_recommends_page_exit() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        event_path = root / "qqma-recharge-ARMTEST_runner_event.json"
+        event_path.write_text("{}", encoding="utf-8")
+        marker = root / "qqma-recharge-ARMTEST_payment_authorization_marker.json"
+        marker.write_text(
+            json.dumps(
+                {
+                    "status": "store_page_action_executed",
+                    "action": "coordinate_click",
+                    "authorization_channel": "qqma_visual_authorization_click",
+                    "executed": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        paths = {
+            "event": event_path,
+            "logout_marker": root / "logout_marker.json",
+            "autonomous_state": root / "autonomous_state.json",
+        }
+        metadata = {"page_type": "product_detail_page", "image_path": "/tmp/detail.png"}
+
+        result = tool._advance_runner_for_main_control_steam_authorization(
+            {"target_product_name": "VIII Lorraine 40 t", "expected_usd_price": "8.99"},
+            paths,
+            metadata,
+            {"page_type": "product_detail_page"},
+        )
+
+    assert result["preferred_tool"] == "coordinate_click"
+    assert result["page_observation"]["runner_signal"] == "steam_authorization_chain_return_to_lobby_required"
+    assert "target_type=page_exit" in result["decision_prompt"]
+    assert "never call finalize_purchase_success" in result["decision_prompt"]
+
+
+def test_qqma_recharge_tool_after_authorization_lobby_recommends_logout_account() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        event_path = root / "qqma-recharge-ARMTEST_runner_event.json"
+        event_path.write_text("{}", encoding="utf-8")
+        marker = root / "qqma-recharge-ARMTEST_payment_authorization_marker.json"
+        marker.write_text(
+            json.dumps(
+                {
+                    "status": "store_page_action_executed",
+                    "action": "coordinate_click",
+                    "authorization_channel": "qqma_visual_authorization_click",
+                    "executed": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        paths = {
+            "event": event_path,
+            "logout_marker": root / "logout_marker.json",
+            "autonomous_state": root / "autonomous_state.json",
+        }
+        metadata = {"page_type": "lobby_page", "image_path": "/tmp/lobby.png"}
+
+        result = tool._advance_runner_for_main_control_steam_authorization(
+            {"target_product_name": "VIII Lorraine 40 t", "expected_usd_price": "8.99"},
+            paths,
+            metadata,
+            {"page_type": "lobby_page"},
+        )
+
+    assert result["preferred_tool"] == "logout_account"
+    assert result["page_observation"]["runner_signal"] == "steam_authorization_chain_complete"
+    assert "QQMA must dispatch logout_account next" in result["decision_prompt"]
+
+
+def test_qqma_recharge_tool_after_authorization_popup_recommends_page_exit() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        event_path = root / "qqma-recharge-ARMTEST_runner_event.json"
+        event_path.write_text("{}", encoding="utf-8")
+        marker = root / "qqma-recharge-ARMTEST_payment_authorization_marker.json"
+        marker.write_text(
+            json.dumps(
+                {
+                    "status": "store_page_action_executed",
+                    "action": "coordinate_click",
+                    "authorization_channel": "qqma_visual_authorization_click",
+                    "executed": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        paths = {
+            "event": event_path,
+            "logout_marker": root / "logout_marker.json",
+            "autonomous_state": root / "autonomous_state.json",
+        }
+        metadata = {"page_type": "task_popup", "image_path": "/tmp/reward.png"}
+
+        result = tool._advance_runner_for_main_control_steam_authorization(
+            {"target_product_name": "订阅资源", "expected_usd_price": "7.99"},
+            paths,
+            metadata,
+            {"page_type": "task_popup"},
+        )
+
+    assert result["preferred_tool"] == "coordinate_click"
+    assert result["page_observation"]["runner_signal"] == "steam_authorization_chain_return_to_lobby_required"
+    assert "target_type=page_exit" in result["decision_prompt"]
 
 
 def test_recharge_tool_bridge_compresses_large_grid_image_for_openclaw_tool_content() -> None:
@@ -13991,13 +13968,19 @@ def test_coordinate_click_normalizes_legacy_relative_point_shapes() -> None:
     assert "page_type" not in top_level_form["agent_decision"]
 
 
-def test_qqma_recharge_tool_hides_close_page_and_uses_coordinate_click_close_button() -> None:
+def test_qqma_recharge_tool_hides_close_page_and_normalizes_close_button_to_page_exit() -> None:
     tool = load_script("qqma_recharge_tool.py")
     wrapper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
 
     assert "close_page" not in tool.QQMA_MAIN_CONTROL_TOOLS
     assert "close_page" not in tool.QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS
     assert "close_page" not in wrapper.RECHARGE_ACTIONS
+    assert "finalize_purchase_success" not in tool.QQMA_MAIN_CONTROL_TOOLS
+    assert "finalize_purchase_success" not in tool.QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS
+    assert "finalize_purchase_success" not in wrapper.RECHARGE_ACTIONS
+    assert "finalize_purchase_success" not in runner.QQMA_VISIBLE_COMMANDS
+    assert "finalize_purchase_success" not in runner.ALLOWED_QQMA_COMMANDS
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -14034,7 +14017,7 @@ def test_qqma_recharge_tool_hides_close_page_and_uses_coordinate_click_close_but
             tool._artifact_paths = original_artifact_paths
 
     assert command["action"] == "coordinate_click"
-    assert command["agent_decision"]["target_type"] == "close_button"
+    assert command["agent_decision"]["target_type"] == "page_exit"
     assert command["agent_decision"]["relative_point"] == [48, 77]
 
 
@@ -14947,12 +14930,16 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
     assert 'target_product=exact target product card or same product_family member card on shop_page' in text
     assert 'buy_button=green purchase button on product_detail_page' in text
     assert 'authorize_button=final green Steam authorize button on payment_page' in text
+    assert 'page_exit=visible dynamic in-game page exit control' in text
+    assert 'close_button=' not in text
     assert 'verified_steam_authorization_skip_logout=verification marker before logout_account' in text
+    assert '直到车库/登录页可见后才调用 logout_account' in text
+    assert '直接走 logout_account' not in text
     assert '价格文字只用于核对，不作为点击落点' not in text
     assert '不要调用 image 工具' not in text
     assert 'tool_names: qqma_recharge_action' not in text
     assert 'wrapper 会在后端折回 agent_decision' not in text
-    assert len(text) < 1500
+    assert len(text) < 2200
 
 
 def test_recharge_backend_main_control_agent_matches_recharge_session_namespace() -> None:
@@ -15444,7 +15431,8 @@ def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
 
     assert text.count("右上角绿色底白色购物车按钮") == 1
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in text
-    assert "活动/轮播/促销 popup 必须先用 coordinate_click 点击可见关闭 X" in text
+    assert "活动/轮播/促销 popup 必须先用 coordinate_click + target_type=page_exit" in text
+    assert "target_type=close_button" not in text
     assert "拒绝本次邀请" in text
     assert "popup 绿色 CTA" in text
     assert "左侧竖栏箱子图标" in text

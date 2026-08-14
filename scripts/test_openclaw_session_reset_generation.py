@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +29,39 @@ def main() -> None:
             refreshed = b._session_key_for_conversation(stale, '1072756612', '')
             assert refreshed != 'agent:qqmanageragent:conv:stale'
             assert refreshed == b._session_key_for_conversation(stale, '1072756612', '')
+
+        openclaw_sessions = Path(tmp) / 'qqmanageragent-sessions.json'
+        cfg = {
+            'group_session_model_overrides': {
+                '1138387946': {'provider': 'openai', 'model': 'gpt-5.4-mini'},
+            },
+        }
+        with patch.object(b, 'OPENCLAW_QQMA_SESSIONS_PATH', openclaw_sessions):
+            assert b._pin_configured_group_session_model(
+                'agent:qqmanageragent:conv:target',
+                '1138387946',
+                '',
+                cfg,
+            ) is True
+            assert b._pin_configured_group_session_model(
+                'agent:qqmanageragent:conv:other',
+                '1072756612',
+                '',
+                cfg,
+            ) is False
+            assert b._pin_configured_group_session_model(
+                'agent:qqmanageragent:conv:recharge',
+                '1138387946',
+                'recharge',
+                cfg,
+            ) is False
+
+        session_store = json.loads(openclaw_sessions.read_text(encoding='utf-8'))
+        target = session_store['agent:qqmanageragent:conv:target']
+        assert target['modelOverride'] == 'gpt-5.4-mini'
+        assert target['providerOverride'] == 'openai'
+        assert 'agent:qqmanageragent:conv:other' not in session_store
+        assert 'agent:qqmanageragent:conv:recharge' not in session_store
     print('OK: OpenClaw session reset creates a fresh session key')
 
 

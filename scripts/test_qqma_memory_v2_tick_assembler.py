@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,10 +12,12 @@ from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_tick_memory_prompt
 
 
 def main() -> None:
+    now = datetime.now(timezone.utc)
+    recent_ts = now.isoformat()
+    old_ts = (now - timedelta(days=3)).isoformat()
     old_l2 = tick_assembler.recall_l2_memory
     old_l3 = tick_assembler.recall_l3_user_profile
     old_group_l3 = tick_assembler.recall_l3_group_profile
-    old_user_recent = tick_assembler.get_user_recent_context
     calls: list[dict] = []
 
     def fake_l2(*, user_id, group_id, query, top_k=6, min_score=0.18, prompt_budget_chars=1200, db_path=None):
@@ -71,29 +74,18 @@ def main() -> None:
             'evidence_l2_ids': ['l2_group'],
         }]
 
-    def fake_user_recent(user_id, limit=5):
-        return {
-            'entries': [
-                {'role': 'user', 'user_id': user_id, 'group_id': 'other-group', 'message_id': 'wrong-group', 'text': '其它群内容不能进入 tick'},
-                {'role': 'user', 'user_id': user_id, 'scope': 'private', 'message_id': 'private-msg', 'text': '私聊内容不能进入群 tick'},
-                {'role': 'user', 'user_id': user_id, 'group_id': '1072756612', 'message_id': 'qqa-in-63a854c7-3995-4da6-acb8-3fe073da2a5c', 'text': '刚才那个话题还没说完，同群候选用户近期可进入 tick'},
-                {'role': 'assistant', 'user_id': user_id, 'group_id': '1072756612', 'message_id': '1888123456', 'text': 'help 指令说明：出战 @帕佬用户，捕捉 @用户，帕佬对决 @训练师'},
-                {'role': 'user', 'user_id': user_id, 'group_id': '1072756612', 'message_id': '1999397264', 'text': '这车今天又被秒了，同群候选用户短 id 可进入 tick'},
-            ]
-        }
-
     try:
         tick_assembler.recall_l2_memory = fake_l2  # type: ignore[assignment]
         tick_assembler.recall_l3_user_profile = fake_l3  # type: ignore[assignment]
         tick_assembler.recall_l3_group_profile = fake_group_l3  # type: ignore[assignment]
-        tick_assembler.get_user_recent_context = fake_user_recent  # type: ignore[assignment]
         packet = tick_assembler.assemble_qqma_tick_memory_prompt(
             group_id='1072756612',
             group_recent_context={
                 'group_id': '1072756612',
                 'entries': [
-                    {'role': 'user', 'user_id': '1001', 'message_id': '9001', 'text': '这车今天又被秒了'},
-                    {'role': 'user', 'user_id': '1002', 'message_id': '9002', 'text': '刚才那个话题还没说完 {sticker}'},
+                    {'ts': old_ts, 'role': 'user', 'user_id': '1003', 'message_id': 'old-group-msg', 'text': '多天前群近期不能进入 tick'},
+                    {'ts': recent_ts, 'role': 'user', 'user_id': '1001', 'message_id': '9001', 'text': '这车今天又被秒了'},
+                    {'ts': recent_ts, 'role': 'user', 'user_id': '1002', 'message_id': '9002', 'text': '刚才那个话题还没说完 {sticker}'},
                 ],
             },
             candidate_user_ids=['1002'],
@@ -103,35 +95,36 @@ def main() -> None:
         tick_assembler.recall_l2_memory = old_l2  # type: ignore[assignment]
         tick_assembler.recall_l3_user_profile = old_l3  # type: ignore[assignment]
         tick_assembler.recall_l3_group_profile = old_group_l3  # type: ignore[assignment]
-        tick_assembler.get_user_recent_context = old_user_recent  # type: ignore[assignment]
 
     prompt = packet['prompt_text']
     assert packet['schema_version'] == 'qqma_memory_v2_tick_prompt_v1'
-    assert packet['candidate_user_ids'] == ['1002', '1001']
+    assert packet['candidate_user_ids'] == ['1002', '1001', '1003']
     assert 'QQA 主动找话题 tick' not in packet['topic_query']
     assert 'QQA 主动找话题 tick' not in packet['recall_query']
     assert '这车今天又被秒了' in packet['topic_query']
     assert '刚才那个话题还没说完' in packet['topic_query']
     assert '时间' in packet['recall_query']
-    assert prompt.count('【证据】') == 1
-    assert prompt.count('【临时记忆】') == 0
-    assert prompt.count('【稳定记忆】') == 0
-    assert prompt.count('【长期记忆】') == 0
+    assert '【证据】' not in prompt
+    assert prompt.count('【临时记忆】') == 1
+    assert prompt.count('【稳定记忆】') == 1
+    assert prompt.count('【长期记忆】') == 1
     assert '当前未结束情景:' not in prompt
     assert '记忆使用规则:' not in prompt
-    assert 'layer=L1' in prompt
+    assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
     assert ('相关近期' + '上下文:') not in prompt
     assert 'user_id=1001' in prompt
-    assert 'subject_user_id=1002' in prompt
     assert 'M41.2025' not in prompt
     assert 'kg_knowledge_base' not in prompt
-    assert '同群候选用户近期可进入 tick' in prompt
-    assert '同群候选用户短 id 可进入 tick' in prompt
+    assert 'subject_user_id=1002' not in _temporary_memory_block(prompt)
+    assert 'candidate_user_recent_context' not in prompt
+    assert packet['sections']['temporary_memory']['source'] == 'group_recent_context'
+    assert 'candidate_user_recent_items' not in packet['sections']['temporary_memory']
     assert '出战 @帕佬用户' not in prompt
     assert '其它群内容不能进入 tick' not in prompt
     assert '私聊内容不能进入群 tick' not in prompt
+    assert '多天前候选用户近期不能进入 tick' not in prompt
+    assert '多天前群近期不能进入 tick' in prompt, 'tick should use the same unfiltered latest-10 group recent window'
     assert 'message_id=qqa-in-' not in prompt
-    assert 'message_id=1999397264' in prompt
     assert 'group_id=1072756612' not in prompt
     assert '【记忆包】' not in prompt
     group_l2_calls = [call for call in calls if call['layer'] == 'l2' and not call['user_id']]
@@ -140,6 +133,12 @@ def main() -> None:
     assert group_l2_calls[0]['query'] == packet['recall_query']
     assert any(call['layer'] == 'group_l3' and call['seed_l2_count'] >= 1 for call in calls), 'tick group L3 should receive L2 seed items'
     assert any(call['layer'] == 'l3' and call['user_id'] == '1002' and call['seed_l2_count'] >= 1 for call in calls), 'candidate L3 should receive same-user L2 seed items'
+
+
+def _temporary_memory_block(prompt: str) -> str:
+    start = prompt.index('【临时记忆】')
+    end = prompt.index('【稳定记忆】')
+    return prompt[start:end]
 
 
 if __name__ == '__main__':

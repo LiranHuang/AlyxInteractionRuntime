@@ -452,6 +452,43 @@ def fund_grant_user(user_id: str, amount: int, reason: str, operator_user_id: st
     return wallet, merit_tx
 
 
+def fund_refund_user(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'fund_refund', order_id: str = '') -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reverse a prior user-to-fund merit payment without counting it as new earnings."""
+    uid = str(user_id or '').strip()
+    amt = int(amount)
+    oid = str(order_id or '').strip()
+    if not uid:
+        raise EconomyError('missing user_id')
+    if amt <= 0:
+        raise EconomyError('amount must be positive')
+    if not str(reason or '').strip():
+        raise EconomyError('reason required')
+    with EconomyLock():
+        data = load_economy_unlocked()
+        fund = data['fund']
+        if _fmt_amount(fund.get('balance')) < amt:
+            raise EconomyError('军团基金余额不足')
+        fund['balance'] = _fmt_amount(fund.get('balance')) - amt
+        fund['total_out'] = _fmt_amount(fund.get('total_out')) + amt
+        fund['updated_at'] = beijing_iso()
+        econ_tx = _tx(data, tx_type, amt, source='军团基金', target=f'user:{uid}', reason=str(reason).strip(), meta={'operator_user_id': str(operator_user_id or ''), 'order_id': oid})
+        save_economy_unlocked(data)
+    try:
+        wallet, merit_tx = asset_service.change_merit(uid, available_delta=amt, lifetime_spent_delta=-amt, reason=str(reason).strip(), tx_type=tx_type, operator_user_id=operator_user_id, order_id=oid or None)
+    except Exception:
+        with EconomyLock():
+            data = load_economy_unlocked()
+            fund = data['fund']
+            fund['balance'] = _fmt_amount(fund.get('balance')) + amt
+            fund['total_out'] = max(0, _fmt_amount(fund.get('total_out')) - amt)
+            fund['updated_at'] = beijing_iso()
+            _tx(data, 'fund_refund_rollback', amt, source=f'user:{uid}', target='军团基金', reason=str(reason).strip(), meta={'rolled_back_tx_id': econ_tx.get('tx_id'), 'order_id': oid})
+            save_economy_unlocked(data)
+        raise
+    append_audit('merit_fund_refund', {'user_id': uid, 'amount': amt, 'reason': reason, 'operator_user_id': operator_user_id, 'order_id': oid, 'economy_tx_id': econ_tx.get('tx_id'), 'merit_tx_id': merit_tx.get('tx_id')})
+    return wallet, merit_tx
+
+
 def current_user_asset_tax_week_id(now: Any | None = None) -> str:
     dt = now or beijing_now()
     if hasattr(dt, 'astimezone'):

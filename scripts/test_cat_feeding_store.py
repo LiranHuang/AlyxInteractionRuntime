@@ -171,6 +171,8 @@ def main() -> None:
             assert missing.get('total_count') == 0
             lines = '\n'.join(cat_feeding.injection_lines(missing))
             assert '猫猫士多店库存: 无' in lines
+            assert '猫猫士多店道具: 不接受虚空投喂和互动；只有当前库存中存在并被 item_changes 消耗的道具，才算真实投喂/陪玩证据。' in lines
+            assert lines.count('猫猫士多店道具:') == 1
             assert '当前库存:' not in lines
             assert '官方商店: 猫猫士多店' not in lines
             assert '使用说明:' not in lines

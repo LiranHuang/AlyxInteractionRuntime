@@ -170,6 +170,103 @@ def test_private_menu_and_full_order_flow():
             assert '人工代充' not in calls['private'][0][1]
 
 
+def test_cancel_order_refunds_deducted_merit_once():
+    calls: dict[str, list[tuple]] = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        order = {
+            'order_id': 'ARM-REFUND-TEST',
+            'user_id': '10001',
+            'status': 'paid_confirmed',
+            'item_name': '订阅资源',
+            'merit_used': 50,
+            'merit_deducted': True,
+            'merit_refunded': False,
+            'wotb_account': {},
+        }
+        arsenal_orders.update_order(order, 'test_order_created')
+
+        def refund(user_id: str, amount: int, reason: str, operator_user_id: str | None, tx_type: str = 'fund_refund', order_id: str = ''):
+            calls.setdefault('refunds', []).append((str(user_id), int(amount), str(reason), str(operator_user_id or ''), tx_type, str(order_id)))
+            return {'user_id': str(user_id), 'available': 50}, {'tx_id': 'tx-refund'}
+
+        with Patch(arsenal_orders, 'fund_refund_user', refund):
+            cancelled = arsenal_orders.cancel_order(order['order_id'], '534612161', '测试取消')
+            cancelled_again = arsenal_orders.cancel_order(order['order_id'], '534612161', '重复取消')
+            undeducted = dict(order, order_id='ARM-NO-REFUND-TEST', status='pending_pay', merit_deducted=False)
+            arsenal_orders.update_order(undeducted, 'test_undeducted_order_created')
+            undeducted_cancelled = arsenal_orders.cancel_order(undeducted['order_id'], '534612161', '未扣款取消')
+
+        assert cancelled['status'] == 'cancelled', cancelled
+        assert cancelled['merit_refunded'] is True, cancelled
+        assert cancelled_again['merit_refunded'] is True, cancelled_again
+        assert undeducted_cancelled['status'] == 'cancelled', undeducted_cancelled
+        assert undeducted_cancelled['merit_refunded'] is False, undeducted_cancelled
+        assert calls['refunds'] == [
+            ('10001', 50, '铁血军火库取消订单退款：订阅资源 ARM-REFUND-TEST', '534612161', 'arsenal_discount_refund', 'ARM-REFUND-TEST'),
+        ], calls
+
+
+def test_fund_refund_reverses_spend_without_counting_new_earnings():
+    from qq_agent_service.app import asset_service, merit_economy
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        assets_path = root / 'assets.json'
+        economy_path = root / 'economy_accounts.json'
+        assets_path.write_text(json.dumps({
+            'version': 1,
+            'users': {
+                '10001': {
+                    'wallet': {
+                        'user_id': '10001',
+                        'available': 7,
+                        'frozen': 0,
+                        'lifetime_earned': 100,
+                        'lifetime_spent': 50,
+                    },
+                    'items': {},
+                },
+            },
+            'orders': {},
+            'transactions': [],
+            'migrations': {'wallets_v1': 'test', 'warehouse_v1': 'test', 'orders_v1': 'test'},
+        }, ensure_ascii=False), encoding='utf-8')
+        economy_path.write_text(json.dumps({
+            'version': 1,
+            'fund': {'balance': 550, 'total_in': 50, 'total_out': 0},
+            'subgroups': {},
+            'transactions': [],
+            'weekly_settlements': {},
+        }, ensure_ascii=False), encoding='utf-8')
+
+        patches = (
+            Patch(asset_service, 'ASSETS_PATH', assets_path),
+            Patch(asset_service, 'LOCK_PATH', root / 'assets.lock'),
+            Patch(merit_economy, 'STATE_DIR', root),
+            Patch(merit_economy, 'ECONOMY_PATH', economy_path),
+            Patch(merit_economy, 'LOCK_PATH', root / 'economy.lock'),
+            Patch(merit_economy, 'append_audit', lambda *_args, **_kwargs: None),
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            wallet, tx = merit_economy.fund_refund_user(
+                '10001',
+                50,
+                '铁血军火库取消订单退款：订阅资源 ARM-REFUND-TEST',
+                '534612161',
+                tx_type='arsenal_discount_refund',
+                order_id='ARM-REFUND-TEST',
+            )
+            economy = merit_economy.load_economy_unlocked()
+
+        assert wallet['available'] == 57, wallet
+        assert wallet['lifetime_earned'] == 100, wallet
+        assert wallet['lifetime_spent'] == 0, wallet
+        assert tx['order_id'] == 'ARM-REFUND-TEST', tx
+        assert economy['fund']['balance'] == 500, economy
+        assert economy['fund']['total_out'] == 50, economy
+
+
 def test_arsenal_accepts_single_line_email_com_password_credentials():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
@@ -362,6 +459,68 @@ def test_arsenal_launch_notice_uses_canonical_new_arrival_format():
         assert notice.count('下单方式：需要的车长私聊 Alyx 发“军火库”。登录邮箱、验证码、付款信息不要发群里喵。') == 1, notice
         assert notice.count('MEDIA:/tmp/spht.jpg') == 1, notice
         assert notice.count('MEDIA:/tmp/m60.jpg') == 1, notice
+
+
+def test_arsenal_launch_notice_groups_merge_new_series_skus_from_shop_front():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        arsenal_catalog._write_json(
+            arsenal_catalog.SHOP_FRONT_PATH,
+            {
+                'version': 1,
+                'products': [
+                    {
+                        'sku': 'kame_x1',
+                        'name': 'Kame 高级集装箱 x1',
+                        'category': 'discount',
+                        'series_key': 'kame',
+                        'base_price_cny': 22,
+                        'status': 'available',
+                        'contents': ['5% 概率掉落 IX 级日本收藏中坦 Kame', '金币', '银币'],
+                        'image_paths': ['/tmp/kame.jpg'],
+                    },
+                    {
+                        'sku': 'kame_x3',
+                        'name': 'Kame 高级集装箱 x3',
+                        'category': 'discount',
+                        'series_key': 'kame',
+                        'base_price_cny': 57,
+                        'status': 'available',
+                        'contents': ['5% 概率掉落 IX 级日本收藏中坦 Kame', '金币', '银币'],
+                        'image_paths': ['/tmp/kame.jpg'],
+                    },
+                    {
+                        'sku': 'lorraine',
+                        'name': 'VIII Lorraine 40 t',
+                        'category': 'discount',
+                        'base_price_cny': 47,
+                        'status': 'available',
+                        'contents': ['VIII Lorraine 40 t', '超大集装箱 x3'],
+                        'image_paths': ['/tmp/lorraine.jpg'],
+                    },
+                ],
+                'entries': [
+                    {'slot': 1, 'type': 'series', 'series_key': 'kame', 'title': 'Kame 高级集装箱系列', 'skus': ['kame_x1', 'kame_x3']},
+                    {'slot': 2, 'type': 'product', 'sku': 'lorraine', 'show_contents': True},
+                ],
+            },
+        )
+
+        groups = arsenal_catalog.launch_notice_groups_for_skus(['kame_x1', 'lorraine'])
+        notice = arsenal_catalog.format_launch_notice(groups)
+
+        assert groups == [
+            {'title': 'Kame 高级集装箱系列', 'skus': ['kame_x1', 'kame_x3'], 'content': '5% 概率掉落 IX 级日本收藏中坦 Kame、金币、银币'},
+            {'title': 'VIII Lorraine 40 t', 'sku': 'lorraine'},
+        ]
+        assert notice.startswith('【铁血军火库｜新品上架】'), notice
+        assert 'Kame 高级集装箱系列' in notice, notice
+        assert '- Kame 高级集装箱 x1：¥22' in notice, notice
+        assert '- Kame 高级集装箱 x3：¥57' in notice, notice
+        assert 'VIII Lorraine 40 t：¥47' in notice, notice
+        assert '内容：VIII Lorraine 40 t、超大集装箱 x3。' in notice, notice
+        assert notice.count('MEDIA:/tmp/kame.jpg') == 1, notice
+        assert notice.count('MEDIA:/tmp/lorraine.jpg') == 1, notice
 
 
 def test_arsenal_payment_discount_cap_is_five_cny():
@@ -1205,7 +1364,7 @@ def test_qqma_runner_command_validation_blocks_payment_and_mismatched_order():
         'reason': 'purchase success observed after logout',
     }, dispatch)
     assert not ok
-    assert 'purchase_success_evidence is required for finalize_purchase_success' in blockers
+    assert 'action is not allowed: finalize_purchase_success' in blockers
 
     ok, blockers, _ = qqma_recharge_runner.validate_runner_command({
         'schema_version': 'qqma_runner_command_v1',
@@ -1215,7 +1374,8 @@ def test_qqma_runner_command_validation_blocks_payment_and_mismatched_order():
         'reason': 'purchase success observed after logout',
         'purchase_success_evidence': {'summary': 'Steam returned purchase complete and WOTB account was disconnected'},
     }, dispatch)
-    assert ok, blockers
+    assert not ok
+    assert 'action is not allowed: finalize_purchase_success' in blockers
 
 
 def test_login_worker_has_no_command_path_wait_loop():
@@ -3384,6 +3544,7 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.FIXED_USD_RATE_D == 170.0
     assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.0
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
+    assert arsenal_catalog.EBAY_LISTING_EUR_DISCOUNT_RATE == 0.75
     assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'fixed_usd_rate_formula_v4'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
@@ -3425,6 +3586,9 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.usd_price_from_eur(8.99) == 7.49
     assert arsenal_catalog.usd_price_from_eur(23.99) == 19.99
     assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 100
+    assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(23.99) == 17.99
+    assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(32.99) == 24.74
+    assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(None) is None
 
 
 def test_shop_front_series_uses_frontend_category_over_ingame_discount_tag():
@@ -4372,7 +4536,7 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '回复数字使用服务\n回复0或#返回当前主菜单\n回复88关闭聊天模式\n即将进入Alyx聊天模式❤️' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
             assert any(e.get('event_type') == 'private_main_menu_default' and e.get('payload', {}).get('auto_qqma_chat') for e in events)
-            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_dry_run' for e in events)
+            assert not any('private_main_menu_proactive_qqma' in str(e.get('event_type') or '') for e in events)
             assert ironblood_arsenal.is_passthrough_chat('10001')
 
             help_reply = assert_handled(route('7'), 'Alyx 基础指令')
@@ -4656,7 +4820,7 @@ def test_private_arsenal_return_session_digit_keeps_discount_context():
             assert '【军团功勋说明】' not in payment, payment
 
 
-def test_private_default_menu_submits_proactive_qqma_greeting():
+def test_private_default_menu_returns_without_proactive_qqma_greeting():
     from qq_agent_service.app import router
 
     payloads = []
@@ -4688,20 +4852,13 @@ def test_private_default_menu_submits_proactive_qqma_greeting():
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
             reply, events = router.handle_message('private', '10001', '', '随便说点', message_id='m-proactive', debug_skip_rate_limit=True, dry_run=False)
             assert '军团服务' in reply
-            assert payloads, events
-            payload = payloads[0][0]
-            assert payload.get('private_main_menu_auto_greeting', {}).get('enabled') is True, payload
-            current_user_message = str(payload.get('current_user_message') or '')
-            assert 'QQA主动对话提醒' in current_user_message, current_user_message
-            assert current_user_message.count('QQA主动对话提醒') == 1, current_user_message
-            assert '用户私聊原文：随便说点' in current_user_message, current_user_message
-            assert sent and sent[0][0] == '10001', sent
-            assert '我在这里喵' in sent[0][1], sent
-            assert sent[0][2].get('source') == 'private_main_menu_proactive_qqma', sent
-            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_sent' for e in events), events
+            assert payloads == [], events
+            assert sent == [], sent
+            assert any(e.get('event_type') == 'private_main_menu_default' for e in events), events
+            assert not any('private_main_menu_proactive_qqma' in str(e.get('event_type') or '') for e in events), events
 
 
-def test_private_hash_menu_return_submits_proactive_qqma_greeting():
+def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
     from qq_agent_service.app import router
     from qq_agent_service.skills import ironblood_arsenal
 
@@ -4735,18 +4892,9 @@ def test_private_hash_menu_return_submits_proactive_qqma_greeting():
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
             reply, events = router.handle_message('private', '10001', '', '#', message_id='m-hash-menu', debug_skip_rate_limit=True, dry_run=False)
             assert '军团服务' in reply
-            assert payloads, events
-            payload = payloads[0][0]
-            assert payload.get('private_main_menu_auto_greeting', {}).get('enabled') is True, payload
-            current_user_message = str(payload.get('current_user_message') or '')
-            assert 'QQA主动对话提醒' in current_user_message, current_user_message
-            assert current_user_message.count('QQA主动对话提醒') == 1, current_user_message
-            assert '用户私聊原文：#' in current_user_message, current_user_message
-            assert sent and sent[0][0] == '10001', sent
-            assert '我回来啦' in sent[0][1], sent
-            assert sent[0][2].get('source') == 'private_main_menu_proactive_qqma', sent
-            assert any(e.get('event_type') == 'private_main_menu_return_proactive_qqma_result' for e in events), events
-            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_sent' for e in events), events
+            assert payloads == [], events
+            assert sent == [], sent
+            assert not any('private_main_menu_proactive_qqma' in str(e.get('event_type') or '') for e in events), events
             assert ironblood_arsenal.is_passthrough_chat('10001')
 
 
@@ -5409,6 +5557,8 @@ def test_live_shop_front_slots_are_the_product_update_sequence_contract():
 
 if __name__ == '__main__':
     test_private_menu_and_full_order_flow()
+    test_cancel_order_refunds_deducted_merit_once()
+    test_fund_refund_reverses_spend_without_counting_new_earnings()
     test_wotb_order_defaults_asia_and_server_menu_is_explicit_only()
     test_arsenal_entry_menu_includes_discount_policy_once()
     test_arsenal_menu_session_expires_after_twelve_hours_idle()
@@ -5483,8 +5633,8 @@ if __name__ == '__main__':
     test_pending_price_products_are_display_only()
     test_private_default_menu_and_qqma_passthrough()
     test_private_arsenal_shop_front_normal_text_forwards_to_qqma()
-    test_private_default_menu_submits_proactive_qqma_greeting()
-    test_private_hash_menu_return_submits_proactive_qqma_greeting()
+    test_private_default_menu_returns_without_proactive_qqma_greeting()
+    test_private_hash_menu_return_returns_without_proactive_qqma_greeting()
     test_private_qa_menu_sends_creed_and_latest_chronicle_files()
     test_private_qa_file_failure_does_not_add_text_fallback_path()
     test_private_merit_menu_is_fixed_three_item_list()

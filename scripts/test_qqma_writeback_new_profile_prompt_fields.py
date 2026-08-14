@@ -64,16 +64,13 @@ def main() -> None:
                 '"scene_id":"care_support_01","branch_flag":"accepted_care","chapter_progress_delta":4,'
                 '"confidence":0.91,"reason_tag":"care_support","reason":"稳定陪伴",'
                 '"key_memory":"用户通过稳定陪伴让Alyx记住了一次可靠的照顾"},'
-                '"impression":{"profile_ops":['
-                '{"op":"add","category":"communication_preference","polarity":"neutral","text":"偏好短回复和验证证据","confidence":0.9},'
-                '{"op":"add","category":"general","polarity":"neutral","text":"普通军团成员","confidence":0.8},'
-                '{"op":"add","category":"relationship_fact","polarity":"positive","text":"喜欢稳定陪伴","confidence":0.87},'
-                '{"op":"add","category":"engineering_preference","polarity":"negative","text":"不喜欢patch-on-patch和fallback兜底","confidence":0.9}'
-                '],"confidence":0.9,"reason":"stable profile update"},'
+                '"impression":{"profile_ops":[{"op":"add","category":"communication_preference","text":"旧直写路径不得生效","confidence":0.99}],"confidence":0.99},'
+                '"memory_build_evidence":{"subject_user_id":"534612161","group_id":"1072756612","evidence_message_ids":["123456"],"confidence":0.9,"reason":"稳定事实进入L2候选"},'
                 '"item_changes":[{"item_id":"cat_feed:dried_fish","delta":-1,"reason":"feeding_accepted"}]}'
             )
             metadata = normalized['metadata']
-            assert ups.apply_user_impression_delta(user_id, metadata['impression'], message_id='unit-writeback')['updated'] is True
+            assert 'impression' not in metadata
+            assert metadata['memory_build_evidence']['subject_user_id'] == '534612161'
             affinity = metadata['affinity']
             affinity_ret = ups.apply_affinity_delta(
                 user_id=user_id,
@@ -127,16 +124,20 @@ def main() -> None:
             assert '关键记忆: 用户通过稳定陪伴让Alyx记住了一次可靠的照顾' in prompt
             assert ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL == 'gpt5.4mini'
             assert '记得第一次好感提升' not in prompt
-            assert '最近更亲近了一点' in prompt
+            assert '最近更亲近了一点' not in prompt
             assert 'affinity_level:' not in prompt
-            assert 'relation_level: neutral' in prompt
-            assert 'affinity_score: 51' in prompt
-            assert 'relationship_stage: 普通' in prompt
-            assert 'tone_rule: 自然稳妥，低强度友好' in prompt
-            assert '关系评价: (好感度: 51 | 普通)' in prompt
-            assert '图片生成关系门槛: allowed=false; required_relation_level=best_friend/soulmate' in prompt
-            assert '心情: 平稳' in prompt
-            assert '路线: 共通线' in prompt
+            assert '关系: level=neutral；stage=普通；score=51' in prompt
+            assert 'relation_level:' not in prompt
+            assert 'affinity_score:' not in prompt
+            assert 'relationship_stage:' not in prompt
+            assert '关系语气: 自然稳妥，低强度友好' in prompt
+            assert 'tone_rule:' not in prompt
+            assert '关系评价:' not in prompt
+            assert '图片生成:' not in prompt
+            assert '普通图片门槛=' not in prompt
+            assert '图片生成关系门槛:' not in prompt
+            assert '心情: 平稳' not in prompt
+            assert '路线: 共通线' not in prompt
             assert '剧情进度:' not in prompt
             assert '章节主线:' not in prompt
             assert '章节动画:' not in prompt

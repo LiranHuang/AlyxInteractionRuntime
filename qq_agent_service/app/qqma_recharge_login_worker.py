@@ -70,7 +70,6 @@ def _load_dispatch_override(order_id: str, operator_user_id: str) -> dict[str, A
 
 DEFAULT_WAIT_LOGIN_READY_SECONDS = 90
 LOGIN_RUNNER_MAX_ATTEMPTS = 3
-LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS = 25
 POST_ACTION_CAPTURE_DELAY_SECONDS = POST_ACTION_STABILIZE_SECONDS
 POST_LOGIN_READY_TIMEOUT_SECONDS = 75.0
 POST_LOGIN_READY_POLL_INTERVAL_SECONDS = 2.0
@@ -1012,35 +1011,6 @@ def _agent_point_arg(agent_decision: dict[str, Any], *names: str) -> str:
         raise RuntimeError(f'agent_decision point must be numeric for {names}') from exc
 
 
-def _login_retry_agent_decision_from_timing(timing_payload: dict[str, Any]) -> dict[str, Any] | None:
-    controls = timing_payload.get('controls') if isinstance(timing_payload, dict) else None
-    if not isinstance(controls, dict):
-        return None
-
-    def _center(name: str) -> list[int] | None:
-        value = controls.get(name)
-        if not isinstance(value, dict):
-            return None
-        center = value.get('center')
-        if not isinstance(center, (list, tuple)) or len(center) != 2:
-            return None
-        try:
-            return [int(round(float(center[0]))), int(round(float(center[1])))]
-        except (TypeError, ValueError):
-            return None
-
-    email_point = _center('email')
-    password_point = _center('password')
-    login_button_point = _center('login_button')
-    if not email_point or not password_point or not login_button_point:
-        return None
-    return {
-        'email_point': email_point,
-        'password_point': password_point,
-        'login_button_point': login_button_point,
-    }
-
-
 def _run_windows_login(
     *,
     username: str,
@@ -1049,7 +1019,6 @@ def _run_windows_login(
     timing_path: Path,
     wait_launch_seconds: int,
     agent_review_path: Path | None = None,
-    agent_decision: dict[str, Any] | None = None,
     launch_game: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     cwd = _windows_path(QQAGENT_ROOT)
@@ -1071,16 +1040,6 @@ def _run_windows_login(
             timeout=15,
             check=False,
         )
-    point_args = ''
-    if isinstance(agent_decision, dict) and agent_decision:
-        point_args = (
-            f' --email-point {_cmd_quote(_agent_point_arg(agent_decision, "email_point", "email"))}'
-            f' --password-point {_cmd_quote(_agent_point_arg(agent_decision, "password_point", "password"))}'
-            f' --login-button-point {_cmd_quote(_agent_point_arg(agent_decision, "login_button_point", "login_button"))}'
-        )
-    retry_clear_args = ''
-    if isinstance(agent_decision, dict) and agent_decision:
-        retry_clear_args = ' --force-clear-fields --clipboard-paste'
     review_arg = f' --agent-review-output {_ps_quote(_windows_path(agent_review_path))}' if agent_review_path else ''
     target_server_arg = f' --target-server {_cmd_quote(str(target_server).strip().lower())}' if str(target_server or '').strip() else ''
     command = (
@@ -1088,7 +1047,7 @@ def _run_windows_login(
         f'python scripts\\steam_wotb_login_once.py --window-title-keyword "Blitz" '
         f'--timing-output {_ps_quote(timing)} '
         f'--wait-login-ready-timeout {max(1, int(wait_launch_seconds))} '
-        f'--wait-login-exit-timeout 45{target_server_arg}{review_arg}{point_args}{retry_clear_args}; '
+        f'--wait-login-exit-timeout 45{target_server_arg}{review_arg}; '
         'exit $LASTEXITCODE'
     )
     result = subprocess.run(
@@ -4008,6 +3967,61 @@ def _category_switch_handoff(dispatch: dict[str, Any], metadata: dict[str, Any],
     }
 
 
+def _load_screenshot_metadata_sidecar(image_path: Path) -> dict[str, Any]:
+    metadata_path = image_path.with_suffix('.json')
+    if not metadata_path.exists() or not metadata_path.is_file():
+        return {}
+    try:
+        payload = json.loads(metadata_path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _client_grid_rect(metadata: dict[str, Any], image_size: tuple[int, int]) -> list[int] | None:
+    rect = metadata.get('client_rect_in_window')
+    if not isinstance(rect, list) or len(rect) != 4:
+        return None
+    try:
+        left, top, width, height = [int(float(item)) for item in rect]
+    except (TypeError, ValueError):
+        return None
+    image_width, image_height = image_size
+    if width <= 0 or height <= 0:
+        return None
+    if left < 0 or top < 0 or left >= image_width or top >= image_height:
+        return None
+    right = min(image_width, left + width)
+    bottom = min(image_height, top + height)
+    if right <= left or bottom <= top:
+        return None
+    if left == 0 and top == 0 and right == image_width and bottom == image_height:
+        return None
+    return [left, top, right - left, bottom - top]
+
+
+def _qqma_grid_source_image(image_path: Path) -> tuple[Path, list[int], list[dict[str, Any]]]:
+    metadata = _load_screenshot_metadata_sidecar(image_path)
+    try:
+        from PIL import Image
+        with Image.open(image_path) as image:
+            rect = _client_grid_rect(metadata, image.size)
+            if not rect:
+                return image_path, [0, 0], []
+            left, top, width, height = rect
+            crop_path = image_path.with_name(f'{image_path.stem}_qqma_client{image_path.suffix}')
+            image.crop((left, top, left + width, top + height)).save(crop_path)
+    except Exception:
+        return image_path, [0, 0], []
+    return crop_path, [int(rect[0]), int(rect[1])], [
+        {
+            'name': 'window_non_client_area',
+            'rect': [0, 0, int(rect[0] + width), int(rect[1])],
+            'reason': 'excluded from QQMA grid to prevent Windows title-bar clicks',
+        }
+    ]
+
+
 def _visual_grid_for_screenshot(screenshot_path: str) -> dict[str, Any]:
     image_path = _local_artifact_path(screenshot_path)
     if not image_path or not image_path.exists():
@@ -4018,22 +4032,26 @@ def _visual_grid_for_screenshot(screenshot_path: str) -> dict[str, Any]:
         grid = _load_grid_overlay()
         rows = int(getattr(grid, 'DEFAULT_GRID_ROWS', QQMA_GRID_DEFAULT_ROWS) or QQMA_GRID_DEFAULT_ROWS)
         cols = int(getattr(grid, 'DEFAULT_GRID_COLS', QQMA_GRID_DEFAULT_COLS) or QQMA_GRID_DEFAULT_COLS)
-        cells, blockers = grid.draw_overlay(image_path, overlay_path, rows, cols)
+        grid_source_path, coordinate_origin_offset, excluded_regions = _qqma_grid_source_image(image_path)
+        cells, blockers = grid.draw_overlay(grid_source_path, overlay_path, rows, cols)
     except Exception as exc:
         return {'ok': False, 'blockers': [f'{exc.__class__.__name__}: {str(exc)[:160]}']}
     ok = bool(cells) and not blockers
     payload = {
         'ok': ok,
-        'source_image': str(image_path),
+        'source_image': str(grid_source_path),
+        'original_source_image': str(image_path),
         'overlay_image': str(overlay_path) if ok else '',
         'grid_json': str(grid_path),
         'rows': rows,
         'cols': cols,
         'cells': [asdict(cell) for cell in cells],
+        'coordinate_origin_offset': coordinate_origin_offset,
+        'excluded_regions': excluded_regions,
         'blockers': blockers,
         'command_usage': {
             'agent_decision.grid_json': str(grid_path),
-            'agent_decision.grid_cell': 'RxxCyy or RxxCyy:1..4 from overlay_image; 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right; runner maps the selected center to relative_point',
+            'agent_decision.grid_cell': 'RxxCyy or RxxCyy:1..4 from overlay_image; 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right; overlay excludes the Windows title bar and runner maps the selected center back to the original window coordinate space',
         },
     }
     grid_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
@@ -4910,7 +4928,6 @@ def run_dispatch(
     login_attempts: list[dict[str, Any]] = []
     post_login: dict[str, Any] = {}
     result: subprocess.CompletedProcess[str] | None = None
-    retry_agent_decision: dict[str, Any] | None = None
     try:
         with _QQMARechargeRuntimeLock():
             write_runner_event(paths['event'], _event_payload(
@@ -4931,9 +4948,8 @@ def run_dispatch(
                     password=password,
                     target_server=str(dispatch.get('target_server') or dispatch.get('region') or ''),
                     timing_path=paths['timing'],
-                    wait_launch_seconds=wait_launch_seconds if attempt == 1 else LOGIN_RETRY_WAIT_LOGIN_READY_SECONDS,
+                    wait_launch_seconds=wait_launch_seconds,
                     agent_review_path=paths.get('login_agent_review'),
-                    agent_decision=retry_agent_decision if attempt > 1 else None,
                     launch_game=bool(launch_game_first_attempt and attempt == 1),
                 )
                 timing_exists = paths['timing'].exists()
@@ -4950,9 +4966,9 @@ def run_dispatch(
                     'timing_exists': timing_exists,
                     'submitted': timing_payload.get('submitted'),
                     'login_form_exited': timing_payload.get('login_form_exited'),
-                    'reused_login_control_points': bool(retry_agent_decision) if attempt > 1 else False,
+                    'reused_login_control_points': False,
+                    'login_script_parameters_reused_from_first_attempt': attempt > 1,
                 }
-                retry_agent_decision = _login_retry_agent_decision_from_timing(timing_payload) or retry_agent_decision
                 login_attempts.append(attempt_report)
                 prelaunch_warnings = list(getattr(result, 'prelaunch_warnings', []) or [])
                 if prelaunch_warnings:

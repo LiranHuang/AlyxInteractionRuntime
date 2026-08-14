@@ -28,7 +28,7 @@ def _extract_media(segments: list[dict[str, Any]]) -> dict[str, list[dict[str, A
     for segment in segments:
         segment_type = segment.get('type')
         data = segment.get('data', {}) if isinstance(segment.get('data'), dict) else {}
-        if segment_type == 'image':
+        if segment_type in {'image', 'mface', 'marketface', 'market_face'}:
             media['images'].append(data)
         elif segment_type == 'record':
             media['audio'].append(data)

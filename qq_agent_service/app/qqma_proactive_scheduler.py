@@ -67,15 +67,6 @@ MEMORY_BUILD_SOURCE_POLICIES = {
         'private_group_fallback': True,
         'include_group_recent': False,
     },
-    'tick_candidate': {
-        'threshold': MEMORY_BUILD_TICK_THRESHOLD,
-        'requires_reply': False,
-        'requires_group': True,
-        'max_candidates': 2,
-        'build_user_scope': 'subject',
-        'private_group_fallback': False,
-        'include_group_recent': False,
-    },
     'l1_recent_candidate': {
         'threshold': MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD,
         'requires_reply': False,
@@ -354,9 +345,12 @@ def _enqueue_memory_build_candidates(candidates: list[dict[str, Any]], *, signal
                 'attempts': int(existing.get('attempts') or 0),
             }
         state['queue'] = queue
+        prior_wake_until_at = float(state.get('wake_until_at') or 0.0)
+        prior_wake_processed_count = int(state.get('wake_processed_count') or 0)
+        if prior_wake_until_at <= ts or prior_wake_processed_count >= MEMORY_BUILD_MAX_PER_WAKE:
+            state['wake_processed_count'] = 0
         state['wake_until_at'] = max(float(state.get('wake_until_at') or 0.0), ts + MEMORY_BUILD_WAKE_WINDOW_SECONDS)
         state['next_drain_at'] = min(float(state.get('next_drain_at') or ts), ts)
-        state['wake_processed_count'] = int(state.get('wake_processed_count') or 0)
         state['last_wake_at'] = ts
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts))
         _write_state(data)
@@ -458,6 +452,24 @@ def _latest_user_context_marker(recent_ctx: dict[str, Any]) -> str:
         )
         return 'entry:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
     return ''
+
+
+def _latest_user_message_has_later_assistant_reply(recent_ctx: dict[str, Any]) -> bool:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    latest_user_index = -1
+    for index in range(len(entries) - 1, -1, -1):
+        item = entries[index]
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('role') or '').strip() == 'user':
+            latest_user_index = index
+            break
+    if latest_user_index < 0:
+        return False
+    for item in entries[latest_user_index + 1:]:
+        if isinstance(item, dict) and str(item.get('role') or '').strip() == 'assistant':
+            return True
+    return False
 
 
 def _preferred_poke_user_id(poke_candidates: list[str], latest_user_id: str) -> str:
@@ -840,6 +852,12 @@ def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[st
             audit('qqma_group_topic_probe_skipped_no_recent_context', group_id=safe_group_id(gid), entries=len(entries), user_entries=len(user_entries), recent_window_seconds=TOPIC_RECENT_WINDOW_SECONDS)
             continue
         latest_marker = _latest_user_context_marker(recent_ctx)
+        if _latest_user_message_has_later_assistant_reply(recent_ctx):
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            if latest_marker:
+                item['last_topic_probe_activity_marker'] = latest_marker
+            audit('qqma_group_topic_probe_skipped_latest_user_already_answered', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))
+            continue
         if latest_marker and str(item.get('last_topic_probe_activity_marker') or '') == latest_marker:
             item['next_topic_probe_at'] = _next_topic_due(now)
             audit('qqma_group_topic_probe_skipped_no_new_group_message', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))

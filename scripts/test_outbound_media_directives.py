@@ -103,7 +103,7 @@ class FileUploadEventCheckerNapcat(FakeNapcat):
         }
 
 
-def test_private_file_upload_uses_file_uri_payload_resource():
+def test_private_file_upload_uses_base64_payload_resource():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
         fake = FakeNapcat()
@@ -119,9 +119,9 @@ def test_private_file_upload_uses_file_uri_payload_resource():
         uid, file_ref, name = fake.private_calls[0]
         assert uid == '534612161'
         assert name == doc.name
-        assert file_ref == doc.resolve().as_uri()
-        assert file_ref.startswith('file://')
-        assert not file_ref.startswith('base64://')
+        assert file_ref.startswith('base64://')
+        assert _decode_base64_media(file_ref) == b'content'
+        assert not file_ref.startswith('file://')
         assert not file_ref.startswith(str(doc.resolve()))
 
 
@@ -874,6 +874,31 @@ def test_group_reply_suppress_quote_keeps_target_at_without_reply_segment():
     assert any(seg.get('type') == 'at' and (seg.get('data') or {}).get('qq') == '343282863' for seg in segments), segments
 
 
+def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
+    fake = FakeNapcat()
+    old_client = outbound.get_napcat_client
+    try:
+        outbound.get_napcat_client = lambda: fake
+        result = outbound.send_group_reply(
+            '111840729',
+            '收到 @3234387608 喵',
+            source='qqma_session_mirror',
+            context={'qqma_reply': True, 'speaker_user_id': '3234387608'},
+            mention_user_ids=[],
+            mention_sender=False,
+        )
+    finally:
+        outbound.get_napcat_client = old_client
+    assert result['success'] is True
+    assert len(fake.group_calls) == 1
+    segments = fake.group_calls[0][1]
+    assert any(seg.get('type') == 'at' and (seg.get('data') or {}).get('qq') == '3234387608' for seg in segments), segments
+    text = ''.join(seg.get('data', {}).get('text', '') for seg in segments if seg.get('type') == 'text')
+    assert '@3234387608' not in text
+    assert '收到 ' in text
+    assert ' 喵' in text
+
+
 if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
     test_group_media_directive_caption_at_digits_becomes_at_segment()
@@ -883,7 +908,7 @@ if __name__ == '__main__':
     test_private_media_directives_are_sent_as_image_segments()
     test_local_images_are_sent_as_original_file_without_jpeg_conversion()
     test_local_image_original_file_uses_base64_media_payload()
-    test_private_file_upload_uses_file_uri_payload_resource()
+    test_private_file_upload_uses_base64_payload_resource()
     test_private_forward_text_sends_chunked_nodes()
     test_private_media_directives_use_original_local_file_payload()
     test_group_and_private_media_use_same_original_segment_path()
@@ -901,4 +926,5 @@ if __name__ == '__main__':
     test_direct_group_segments_sendmsg_timeout_reports_unknown_success()
     test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry()
     test_group_reply_suppress_quote_keeps_target_at_without_reply_segment()
+    test_group_plain_qqma_reply_at_digits_becomes_at_segment()
     print('OK: outbound MEDIA directives verified')

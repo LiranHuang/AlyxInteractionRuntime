@@ -4,13 +4,13 @@ import json
 import re
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_catalog
 from qq_agent_service.app.merit_ledger import STATE_DIR
-from qq_agent_service.app.time_service import beijing_iso
+from qq_agent_service.app.time_service import BEIJING_TZ, beijing_iso, beijing_now
 
 
 RECORDING_ROOT = STATE_DIR / 'arsenal_catalog_update'
@@ -32,6 +32,12 @@ SOURCE_CATEGORY_ALIASES = {
 }
 GOLD_PRICE_RE = re.compile(r'(?:金币|金幣|gold|金券|票券|^\s*[\d,\s]+\s*$)', re.I)
 USD_PRICE_RE = re.compile(r'(?:US\s*\$|\$|USD)\s*([0-9]+(?:\.[0-9]{1,2})?)|([0-9]+(?:\.[0-9]{1,2})?)\s*USD', re.I)
+EUR_PRICE_RE = re.compile(r'(?:€|EUR)\s*([0-9]+(?:[\.,][0-9]{1,2})?)|([0-9]+(?:[\.,][0-9]{1,2})?)\s*(?:€|EUR)', re.I)
+DELTA_DAYS_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:天|日|d|day|days)', re.I)
+DELTA_HOURS_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:小时|小時|时|時|h|hr|hrs|hour|hours)', re.I)
+DELTA_MINUTES_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:分钟|分鐘|分|m|min|mins|minute|minutes)', re.I)
+ISO_DATE_RE = re.compile(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2})(?::(\d{1,2}))?)?')
+CHINESE_DATE_RE = re.compile(r'(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?(?:\s*(\d{1,2})\s*(?:[:：点时時])\s*(\d{1,2})?)?')
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -60,6 +66,14 @@ def _source_category(value: Any) -> str:
     return SOURCE_CATEGORY_ALIASES.get(str(value or '').strip(), '')
 
 
+def _parse_price_amount(value: Any) -> float | None:
+    try:
+        amount = float(str(value or '').strip().replace(',', '.'))
+    except (TypeError, ValueError):
+        return None
+    return amount if amount > 0 else None
+
+
 def _usd_price(value: Any) -> float | None:
     text = str(value or '').strip()
     if not text or GOLD_PRICE_RE.search(text) and not USD_PRICE_RE.search(text):
@@ -68,15 +82,101 @@ def _usd_price(value: Any) -> float | None:
     if not match:
         return None
     raw = match.group(1) or match.group(2)
-    try:
-        amount = float(raw)
-    except (TypeError, ValueError):
+    return _parse_price_amount(raw)
+
+
+def _eur_price(value: Any) -> float | None:
+    text = str(value or '').strip()
+    if not text:
         return None
-    return amount if amount > 0 else None
+    match = EUR_PRICE_RE.search(text)
+    if not match:
+        return None
+    return _parse_price_amount(match.group(1) or match.group(2))
+
+
+def _price_fact(value: Any) -> dict[str, Any] | None:
+    usd = _usd_price(value)
+    if usd is not None:
+        return {'source_currency': 'USD', 'usd_price': usd}
+    eur = _eur_price(value)
+    if eur is None:
+        return None
+    usd_from_eur = arsenal_catalog.usd_price_from_eur(eur)
+    if usd_from_eur is None:
+        return None
+    ebay_eur = arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(eur)
+    return {
+        'source_currency': 'EUR',
+        'eur_price': eur,
+        'usd_price': usd_from_eur,
+        'ebay_listing_price_eur': ebay_eur,
+    }
+
+
+def _expires_at_from_delist_text(value: Any, *, now: datetime | None = None) -> str:
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    base = now or beijing_now()
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=BEIJING_TZ)
+
+    iso_match = ISO_DATE_RE.search(text)
+    if iso_match:
+        year, month, day, hour, minute = iso_match.groups()
+        try:
+            return datetime(
+                int(year),
+                int(month),
+                int(day),
+                int(hour or 0),
+                int(minute or 0),
+                tzinfo=base.tzinfo,
+            ).isoformat(timespec='seconds')
+        except ValueError:
+            return ''
+
+    chinese_match = CHINESE_DATE_RE.search(text)
+    if chinese_match:
+        year_raw, month, day, hour, minute = chinese_match.groups()
+        year = int(year_raw) if year_raw else base.year
+        try:
+            candidate = datetime(
+                year,
+                int(month),
+                int(day),
+                int(hour or 0),
+                int(minute or 0),
+                tzinfo=base.tzinfo,
+            )
+        except ValueError:
+            candidate = None
+        if candidate is not None:
+            if not year_raw and candidate < base - timedelta(days=1):
+                try:
+                    candidate = candidate.replace(year=candidate.year + 1)
+                except ValueError:
+                    return ''
+            return candidate.isoformat(timespec='seconds')
+
+    days = sum(float(match.group(1)) for match in DELTA_DAYS_RE.finditer(text))
+    hours = sum(float(match.group(1)) for match in DELTA_HOURS_RE.finditer(text))
+    minutes = sum(float(match.group(1)) for match in DELTA_MINUTES_RE.finditer(text))
+    if days or hours or minutes:
+        expires = base + timedelta(days=days, hours=hours, minutes=minutes)
+        return expires.isoformat(timespec='seconds')
+    return ''
 
 
 def usd_price_from_text(value: Any) -> float | None:
-    return _usd_price(value)
+    fact = _price_fact(value)
+    if not fact:
+        return None
+    try:
+        return float(fact.get('usd_price') or 0)
+    except (TypeError, ValueError):
+        return None
 
 
 def _slugify(value: str) -> str:
@@ -110,14 +210,76 @@ def payload_with_detail_screenshot(payload: dict[str, Any], detail_screenshot_pa
     return row
 
 
+def _price_matches(left: Any, right: Any) -> bool:
+    left_fact = _price_fact(left)
+    right_fact = _price_fact(right)
+    if not left_fact or not right_fact:
+        return str(left or '').strip() == str(right or '').strip()
+    return abs(float(left_fact.get('usd_price') or 0) - float(right_fact.get('usd_price') or 0)) < 0.005
+
+
+def _detail_capture_matches_payload(payload: dict[str, Any], capture: dict[str, Any]) -> bool:
+    title = str(payload.get('product_title') or payload.get('title') or '').strip()
+    capture_title = str(capture.get('product_title') or '').strip()
+    if title and capture_title and title != capture_title:
+        return False
+    source_category = _source_category(payload.get('source_category'))
+    capture_category = _source_category(capture.get('source_category'))
+    if source_category and capture_category and source_category != capture_category:
+        return False
+    price_text = str(payload.get('price_text') or payload.get('price') or '').strip()
+    capture_price = str(capture.get('price_text') or '').strip()
+    if price_text and capture_price and not _price_matches(price_text, capture_price):
+        return False
+    return True
+
+
+def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[str, Any]:
+    row = dict(payload if isinstance(payload, dict) else {})
+    if row.get('detail_screenshot_path') or row.get('screenshot_path') or row.get('image_path'):
+        return row
+    run_id = str(row.get('run_id') or row.get('task_id') or '').strip()
+    if not run_id:
+        try:
+            from qq_agent_service.app import arsenal_catalog_update_runner
+            run_id = arsenal_catalog_update_runner.active_run_id()
+        except Exception:
+            run_id = ''
+    if not run_id:
+        return row
+    try:
+        from qq_agent_service.app import arsenal_catalog_update_runner
+        paths = arsenal_catalog_update_runner.artifact_paths(run_id)
+        page_fact_path = paths.get('page_fact')
+        page_fact = _read_json(page_fact_path, {}) if page_fact_path else {}
+    except Exception:
+        page_fact = {}
+    if not isinstance(page_fact, dict):
+        return row
+    if str(page_fact.get('page_type') or '').strip() != 'product_detail_page':
+        page_fact = {}
+    screenshot_path = str(page_fact.get('screenshot_path') or page_fact.get('image_path') or '').strip()
+    if screenshot_path:
+        return payload_with_detail_screenshot(row, screenshot_path)
+    try:
+        from qq_agent_service.app import arsenal_catalog_update_runner
+        paths = arsenal_catalog_update_runner.artifact_paths(run_id)
+        last_detail_capture = _read_json(paths.get('last_product_detail_capture'), {}) if paths.get('last_product_detail_capture') else {}
+    except Exception:
+        last_detail_capture = {}
+    if isinstance(last_detail_capture, dict) and _detail_capture_matches_payload(row, last_detail_capture):
+        return payload_with_detail_screenshot(row, last_detail_capture.get('screenshot_path') or last_detail_capture.get('image_path'))
+    return row
+
+
 def _category_for_product(source_category: str, title: str, labels: list[str]) -> str:
-    if source_category in TARGET_SOURCE_CATEGORIES:
-        return source_category
     text = ' '.join([title, *labels])
     if any(token in text for token in ('坦克', '战车', 'Tank', 'tank')):
         return 'tank'
     if '集装箱' in text or 'container' in text.casefold():
         return 'container'
+    if source_category in TARGET_SOURCE_CATEGORIES:
+        return source_category
     return 'discount'
 
 
@@ -126,9 +288,9 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     if not title:
         return None, 'missing_product_title'
     price_text = str(payload.get('price_text') or payload.get('price') or '').strip()
-    usd = _usd_price(price_text)
-    if usd is None:
-        return None, 'non_usd_or_gold_price'
+    price = _price_fact(price_text)
+    if price is None:
+        return None, 'non_usd_or_eur_or_gold_price'
     source_category = _source_category(payload.get('source_category'))
     if not source_category:
         return None, 'invalid_source_category'
@@ -151,6 +313,13 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     if is_family and not family_members:
         return None, 'family_members_required'
     run_id = _safe_id(payload.get('run_id') or payload.get('task_id') or time.strftime('manual-%Y%m%dT%H%M%SZ', time.gmtime()))
+    remaining_delist_time = str(payload.get('remaining_delist_time') or '').strip()
+    expires_at = str(
+        payload.get('expires_at')
+        or payload.get('delist_at')
+        or payload.get('delist_date')
+        or ''
+    ).strip() or _expires_at_from_delist_text(remaining_delist_time)
     record = {
         'run_id': run_id,
         'product_title': title,
@@ -162,18 +331,25 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
             or payload.get('image_path')
         ),
         'price_text': price_text,
-        'usd_price': usd,
+        'source_price_currency': price.get('source_currency'),
+        'usd_price': price.get('usd_price'),
         'is_family_product': is_family,
         'family_members': family_members,
-        'remaining_delist_time': str(payload.get('remaining_delist_time') or '').strip(),
+        'remaining_delist_time': remaining_delist_time,
         'source_category': source_category,
         'recorded_at': datetime.now(timezone.utc).isoformat(),
     }
+    if expires_at:
+        record['expires_at'] = expires_at
+    if price.get('eur_price') is not None:
+        record['eur_price'] = price.get('eur_price')
+    if price.get('ebay_listing_price_eur') is not None:
+        record['ebay_listing_price_eur'] = price.get('ebay_listing_price_eur')
     return record, ''
 
 
 def record_product(payload: dict[str, Any]) -> dict[str, Any]:
-    record, reason = validate_record(payload if isinstance(payload, dict) else {})
+    record, reason = validate_record(_payload_with_current_page_fact_screenshot(payload if isinstance(payload, dict) else {}))
     if not record:
         return {'ok': False, 'recorded': False, 'reason': reason}
     path = _record_path(str(record.get('run_id') or ''))
@@ -189,6 +365,7 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
         'record_count': len(records),
         'product_title': record['product_title'],
         'source_category': record['source_category'],
+        'expires_at': record.get('expires_at') or '',
     }
 
 
@@ -206,10 +383,12 @@ def recorded_source_categories(run_id: str) -> list[str]:
 
 def find_existing_product(*, product_title: Any, price_text: Any, source_category: Any) -> dict[str, Any] | None:
     title = str(product_title or '').strip()
-    usd = _usd_price(price_text)
+    price = _price_fact(price_text)
     category = _source_category(source_category)
-    if not title or usd is None or category not in TARGET_SOURCE_CATEGORIES:
+    if not title or price is None or category not in TARGET_SOURCE_CATEGORIES:
         return None
+    usd = float(price.get('usd_price') or 0)
+    eur = price.get('eur_price')
     products = arsenal_catalog.shop_front_config().get('products')
     if not isinstance(products, list):
         return None
@@ -226,6 +405,35 @@ def find_existing_product(*, product_title: Any, price_text: Any, source_categor
             item_usd = float(item.get('usd_price') or 0)
         except (TypeError, ValueError):
             item_usd = 0
+        if eur is not None:
+            try:
+                item_eur = float(item.get('eur_price') or 0)
+            except (TypeError, ValueError):
+                item_eur = 0
+            if item_eur and abs(item_eur - float(eur)) < 0.005:
+                return dict(item)
+        if abs(item_usd - usd) < 0.005:
+            return dict(item)
+    for item in products:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('status') or 'available') == 'retired':
+            continue
+        if str(item.get('category') or '').strip() not in TARGET_SOURCE_CATEGORIES:
+            continue
+        if str(item.get('name') or '').strip() != title:
+            continue
+        try:
+            item_usd = float(item.get('usd_price') or 0)
+        except (TypeError, ValueError):
+            item_usd = 0
+        if eur is not None:
+            try:
+                item_eur = float(item.get('eur_price') or 0)
+            except (TypeError, ValueError):
+                item_eur = 0
+            if item_eur and abs(item_eur - float(eur)) < 0.005:
+                return dict(item)
         if abs(item_usd - usd) < 0.005:
             return dict(item)
     return None
@@ -267,6 +475,7 @@ def _record_member_title(value: Any) -> str:
     if not text:
         return ''
     text = USD_PRICE_RE.sub('', text).strip()
+    text = EUR_PRICE_RE.sub('', text).strip()
     return re.sub(r'\s+', ' ', text).strip(' -:：')
 
 
@@ -309,8 +518,12 @@ def _recorded_product_row(
     explicit_contents: list[str],
     detail_screenshot_path: str,
     remaining_delist_time: str,
+    expires_at: str = '',
     series_key: str = '',
     family_label: str = '',
+    source_price_currency: str = 'USD',
+    eur_price: float | None = None,
+    ebay_listing_price_eur: float | None = None,
 ) -> dict[str, Any]:
     category = _category_for_product(source_category, title, labels)
     sku = f'wotb_auto_{category}_{_slugify(title)}_usd'
@@ -322,6 +535,7 @@ def _recorded_product_row(
         'frontend_category': category,
         'ingame_shop_category_hint': category,
         'shop_category_candidates': [category],
+        'source_price_currency': source_price_currency,
         'usd_price': usd,
         'base_price_cny': cny if cny is not None else round(usd * 6.0, 2),
         'status': 'available',
@@ -333,6 +547,8 @@ def _recorded_product_row(
         'updated_at': beijing_iso(),
         'server_scope': ['asia', 'eu', 'na'],
     }
+    if expires_at:
+        row['expires_at'] = expires_at
     image_paths = _recorded_image_paths(detail_screenshot_path=detail_screenshot_path, sku=sku)
     if image_paths:
         row['image_paths'] = image_paths
@@ -340,6 +556,10 @@ def _recorded_product_row(
         row['series_key'] = series_key
     if family_label:
         row['family_label'] = family_label
+    if eur_price is not None:
+        row['eur_price'] = eur_price
+    if ebay_listing_price_eur is not None:
+        row['ebay_listing_price_eur'] = ebay_listing_price_eur
     return row
 
 
@@ -350,6 +570,7 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
     explicit_contents = [str(item or '').strip() for item in record.get('contents') if str(item or '').strip()] if isinstance(record.get('contents'), list) else []
     detail_screenshot_path = _recorded_screenshot_path(record.get('detail_screenshot_path'))
     remaining_delist_time = str(record.get('remaining_delist_time') or '').strip()
+    expires_at = str(record.get('expires_at') or '').strip()
     family_members = record.get('family_members') if isinstance(record.get('family_members'), list) else []
     if bool(record.get('is_family_product')) and family_members:
         rows: list[dict[str, Any]] = []
@@ -357,9 +578,12 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
         series_key = _slugify(family_label)
         for member in family_members:
             member_title = _record_member_title(member)
-            member_usd = _usd_price(member)
-            if not member_title or member_usd is None:
+            member_price = _price_fact(member)
+            if not member_title or member_price is None:
                 continue
+            member_usd = float(member_price.get('usd_price') or 0)
+            member_eur = member_price.get('eur_price')
+            member_ebay_eur = member_price.get('ebay_listing_price_eur')
             rows.append(_recorded_product_row(
                 title=member_title,
                 usd=member_usd,
@@ -368,11 +592,17 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                 explicit_contents=explicit_contents,
                 detail_screenshot_path=detail_screenshot_path,
                 remaining_delist_time=remaining_delist_time,
+                expires_at=expires_at,
                 series_key=series_key,
                 family_label=f'{family_label}系列',
+                source_price_currency=str(member_price.get('source_currency') or 'USD'),
+                eur_price=float(member_eur) if member_eur is not None else None,
+                ebay_listing_price_eur=float(member_ebay_eur) if member_ebay_eur is not None else None,
             ))
         return rows
     usd = float(record.get('usd_price') or 0)
+    eur_price = record.get('eur_price')
+    ebay_listing_price_eur = record.get('ebay_listing_price_eur')
     return [_recorded_product_row(
         title=title,
         usd=usd,
@@ -381,12 +611,23 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
         explicit_contents=explicit_contents,
         detail_screenshot_path=detail_screenshot_path,
         remaining_delist_time=remaining_delist_time,
+        expires_at=expires_at,
+        source_price_currency=str(record.get('source_price_currency') or 'USD'),
+        eur_price=float(eur_price) if eur_price is not None else None,
+        ebay_listing_price_eur=float(ebay_listing_price_eur) if ebay_listing_price_eur is not None else None,
     )]
 
 
 def _identity_key(product: dict[str, Any]) -> tuple[str, str, float]:
     return (
         str(product.get('category') or '').strip(),
+        _normalize_title(product.get('name')),
+        round(_float_price(product.get('usd_price')), 2),
+    )
+
+
+def _global_identity_key(product: dict[str, Any]) -> tuple[str, float]:
+    return (
         _normalize_title(product.get('name')),
         round(_float_price(product.get('usd_price')), 2),
     )
@@ -428,12 +669,38 @@ def _preserve_existing_family_metadata(product: dict[str, Any], existing: dict[s
     return row
 
 
+def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, float]] = set()
+    removed_skus: list[str] = []
+    for product in products:
+        category = str(product.get('category') or '').strip()
+        status = str(product.get('status') or 'available')
+        if category in TARGET_SOURCE_CATEGORIES and status != 'retired':
+            key = _global_identity_key(product)
+            if key in seen:
+                sku = str(product.get('sku') or '').strip()
+                if sku:
+                    removed_skus.append(sku)
+                continue
+            seen.add(key)
+        deduped.append(product)
+    return deduped, removed_skus
+
+
 def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = None, observed_existing_skus: list[str] | None = None) -> dict[str, Any]:
     path = _record_path(run_id)
     data = _read_json(path, {})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
     observed_existing = {str(sku or '').strip() for sku in (observed_existing_skus or []) if str(sku or '').strip()}
-    if not records and not observed_existing:
+    categories = tuple(
+        category
+        for category in (_source_category(item) for item in (scanned_categories or list(TARGET_SOURCE_CATEGORIES)))
+        if category in TARGET_SOURCE_CATEGORIES
+    )
+    if not categories:
+        categories = tuple(TARGET_SOURCE_CATEGORIES)
+    if not records and not observed_existing and not scanned_categories:
         return {
             'ok': False,
             'run_id': _safe_id(run_id),
@@ -444,34 +711,47 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             'updated_skus': [],
             'product_count': len(arsenal_catalog.shop_front_config().get('products') or []),
         }
-    categories = tuple(scanned_categories or list(TARGET_SOURCE_CATEGORIES))
     now_iso = beijing_iso()
     payload = arsenal_catalog.shop_front_config()
     products = payload.get('products') if isinstance(payload.get('products'), list) else []
     existing = [dict(item) for item in products if isinstance(item, dict)]
     existing_by_sku = {str(item.get('sku') or '').strip(): item for item in existing if str(item.get('sku') or '').strip()}
     existing_by_identity: dict[tuple[str, str, float], str] = {}
+    existing_by_global_identity: dict[tuple[str, float], str] = {}
     for item in existing:
         sku = str(item.get('sku') or '').strip()
         if sku and str(item.get('status') or 'available') != 'retired':
             existing_by_identity.setdefault(_identity_key(item), sku)
+            existing_by_global_identity.setdefault(_global_identity_key(item), sku)
     recorded_products: dict[str, dict[str, Any]] = {}
+    recorded_by_global_identity: dict[tuple[str, float], str] = {}
     observed_categories: set[str] = set()
     for item in records:
         if not isinstance(item, dict):
             continue
+        record_source_category = _source_category(item.get('source_category'))
+        if record_source_category not in categories:
+            continue
         for product in _products_from_record(item):
             category = str(product.get('category') or '').strip()
-            if category not in categories:
+            if category not in TARGET_SOURCE_CATEGORIES:
                 continue
-            observed_categories.add(category)
-            matched_sku = existing_by_identity.get(_identity_key(product))
+            observed_categories.add(record_source_category)
+            global_key = _global_identity_key(product)
+            matched_sku = (
+                existing_by_global_identity.get(global_key)
+                or existing_by_identity.get(_identity_key(product))
+                or recorded_by_global_identity.get(global_key)
+            )
             if matched_sku:
-                product = _preserve_existing_family_metadata(product, existing_by_sku.get(matched_sku) or {})
+                existing_product = existing_by_sku.get(matched_sku) or recorded_products.get(matched_sku) or {}
+                product = _preserve_existing_family_metadata(product, existing_product)
                 product['sku'] = matched_sku
             recorded_products[str(product.get('sku') or '')] = product
+            recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
     updated_skus: list[str] = []
     added_skus: list[str] = []
+    seen_live_skus: set[str] = set(observed_existing)
     next_products: list[dict[str, Any]] = []
     for product in existing:
         sku = str(product.get('sku') or '').strip()
@@ -480,6 +760,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             updated.update(recorded_products.pop(sku))
             next_products.append(updated)
             updated_skus.append(sku)
+            if sku:
+                seen_live_skus.add(sku)
             continue
         next_products.append(product)
     for sku, product in recorded_products.items():
@@ -488,9 +770,28 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             updated.update(product)
             next_products.append(updated)
             updated_skus.append(sku)
+            if sku:
+                seen_live_skus.add(sku)
             continue
         next_products.append(product)
         added_skus.append(sku)
+        if sku:
+            seen_live_skus.add(sku)
+    next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
+    added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
+    updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
+    removed_skus: list[str] = []
+    categories_set = set(categories)
+    retained_products: list[dict[str, Any]] = []
+    for product in next_products:
+        sku = str(product.get('sku') or '').strip()
+        category = str(product.get('category') or '').strip()
+        status = str(product.get('status') or 'available')
+        if category in categories_set and status != 'retired' and sku and sku not in seen_live_skus:
+            removed_skus.append(sku)
+            continue
+        retained_products.append(product)
+    next_products = retained_products
     payload['products'] = next_products
     payload['last_recording_product_run'] = {
         'run_id': _safe_id(run_id),
@@ -498,9 +799,10 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'scanned_categories': list(categories),
         'record_count': len(records),
         'observed_categories': sorted(observed_categories),
-        'removed_skus': [],
+        'removed_skus': removed_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
+        'deduped_skus': deduped_skus,
         'observed_existing_skus': sorted(observed_existing),
     }
     arsenal_catalog._write_shop_front_payload(payload)
@@ -510,8 +812,9 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'ok': True,
         'run_id': _safe_id(run_id),
         'record_count': len(records),
-        'removed_skus': [],
+        'removed_skus': removed_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
+        'deduped_skus': deduped_skus,
         'product_count': final_product_count,
     }

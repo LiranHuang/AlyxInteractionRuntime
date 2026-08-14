@@ -15,6 +15,7 @@ from typing import Any
 
 from qq_agent_service.app import arsenal_catalog
 from qq_agent_service.app.audit_logger import audit, preview_text
+from qq_agent_service.app.merit_economy import EconomyError, fund_refund_user
 from qq_agent_service.app.merit_ledger import STATE_DIR
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit
 from qq_agent_service.app.time_service import beijing_iso
@@ -674,6 +675,7 @@ def create_order(
         'credentials_cleared_at': None,
         'master_note': '',
         'merit_deducted': False,
+        'merit_refunded': False,
     }
     with ArsenalLock():
         data = _read_json(ORDERS_PATH, _empty_orders())
@@ -725,6 +727,7 @@ def create_merit_recharge_order(user_id: str, user_display: str, amount_cny: int
         'credentials_cleared_at': None,
         'master_note': '',
         'merit_deducted': False,
+        'merit_refunded': False,
     }
     with ArsenalLock():
         saved = _save_order_unlocked(order)
@@ -1172,11 +1175,27 @@ def cancel_order(order_id: str, operator_user_id: str, note: str = '') -> dict[s
         raise ArsenalOrderError('order not found')
     if str(order.get('status') or '') == 'completed':
         raise ArsenalOrderError('completed order cannot cancel')
+    refunded_merit = 0
+    if int(order.get('merit_used') or 0) > 0 and bool(order.get('merit_deducted')) and not bool(order.get('merit_refunded')):
+        refunded_merit = int(order.get('merit_used') or 0)
+        try:
+            fund_refund_user(
+                str(order.get('user_id') or ''),
+                refunded_merit,
+                f"铁血军火库取消订单退款：{order.get('item_name')} {order.get('order_id')}",
+                operator_user_id,
+                tx_type='arsenal_discount_refund',
+                order_id=str(order.get('order_id') or ''),
+            )
+        except EconomyError as exc:
+            raise ArsenalOrderError(f'merit refund failed: {exc}')
+        order['merit_refunded'] = True
+        order['merit_refunded_at'] = beijing_iso()
     order['status'] = 'cancelled'
     order['cancelled_at'] = beijing_iso()
     if note:
         order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
-    saved = update_order(order, 'order_cancelled', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
+    saved = update_order(order, 'order_cancelled', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120), 'merit_refunded': refunded_merit})
     return clear_credentials(str(saved.get('order_id') or ''), operator_user_id)
 
 

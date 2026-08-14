@@ -26,7 +26,7 @@ def outbound_image_url(path: str) -> str:
     rel = candidate.relative_to(ALLOWED_OUTBOUND_IMAGE_ROOT).as_posix()
     return f'{OUTBOUND_IMAGE_BASE_URL}/{rel}'
 
-SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward'}
+SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
 
 
 def parse_napcat_segments(message: Any) -> list[dict[str, Any]]:

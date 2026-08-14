@@ -14,6 +14,7 @@ from qq_agent_service.app import qqma_recharge_login_worker as worker
 from qq_agent_service.app import qqma_session_routes
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_decision_from_payload
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
+    QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
     QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
     QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
@@ -70,7 +71,6 @@ RUNNER_OWNED_TOOLS = {
     'return_to_shop',
     'switch_purchase_page',
     'logout_account',
-    'finalize_purchase_success',
     'dismiss_popup',
     'retry_server_connect',
 }
@@ -89,8 +89,7 @@ SAFE_ACTIONS = {
     'dismiss_popup',
     'retry_server_connect',
 }
-TERMINAL_ACTIONS = {'finalize_purchase_success'}
-TERMINAL_ACTIONS.add('abort_with_report')
+TERMINAL_ACTIONS = {'abort_with_report'}
 LOGIN_TOOL_ACTIONS = {'start_login_runner', 'retry_login'}
 MAX_CATEGORY_PASSES = 2
 QQMA_MAIN_CONTROL_FLOW_MODE = 'qqma_intervention_recharge_flow'
@@ -99,7 +98,6 @@ QQMA_MAIN_CONTROL_TOOLS = {
     'waiting',
     'scroll_store',
     'logout_account',
-    'finalize_purchase_success',
     'abort_with_report',
     'coordinate_click',
 }
@@ -117,7 +115,6 @@ QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS = {
     'coordinate_click',
     'scroll_store',
     'logout_account',
-    'finalize_purchase_success',
 }
 WAITING_SECONDS = 5
 QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE = 'waiting_for_judgment'
@@ -139,13 +136,7 @@ CATEGORY_KEY_TO_LABEL = {
 CATEGORY_LABEL_TO_KEY = {label: key for key, label in CATEGORY_KEY_TO_LABEL.items()}
 QQMA_WRITABLE_PAGE_TYPE_SET = set(QQMA_WRITABLE_PAGE_TYPES)
 
-SHOP_CATEGORY_RAIL_GUIDE = (
-    'rail_rule=orange highlight marks the current shop category; regular left rail has 7/8/9/10 visible category cases: '
-    '7=当红爆款, 优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
-    '8=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
-    '9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装; '
-    '10=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 电竞, 高级账号, 集装箱, 涂装'
-)
+SHOP_CATEGORY_RAIL_GUIDE = QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE
 
 
 def _page_type_value(payload: dict[str, Any] | None, default: str = 'unknown') -> str:
@@ -315,6 +306,9 @@ def _normalize_coordinate_click_decision(
     if tool != 'coordinate_click' or not isinstance(decision, dict):
         return decision
     normalized = dict(decision)
+    target_type = str(normalized.get('target_type') or '').strip().lower()
+    if target_type == 'close_button':
+        normalized['target_type'] = 'page_exit'
     payload_dict = payload if isinstance(payload, dict) else {}
     point = _coerce_relative_point(normalized.get('relative_point'))
     if point is None:
@@ -927,6 +921,10 @@ def _payment_page_next_tools(result: dict[str, Any], paths: dict[str, Path]) -> 
 
 def _observed_next_tools(page_type: str, paths: dict[str, Path] | None = None) -> list[str]:
     normalized = str(page_type or 'unknown')
+    if paths and _payment_authorization_completed(paths) and not _logout_completed(paths):
+        if normalized in POST_AUTHORIZATION_LOGOUT_READY_TYPES:
+            return ['logout_account']
+        return ['coordinate_click', 'abort_with_report']
     if normalized in {'news_popup', 'task_popup', 'product_popup'}:
         return ['coordinate_click', 'abort_with_report']
     if normalized == 'shop_page':
@@ -1134,6 +1132,32 @@ def _skip_click_logout_required_result(tool: str) -> dict[str, Any]:
     }
 
 
+POST_AUTHORIZATION_PAGE_EXIT_TYPES = {
+    'product_detail_page',
+    'shop_page',
+    'news_popup',
+    'task_popup',
+    'product_popup',
+    'unknown',
+}
+POST_AUTHORIZATION_LOGOUT_READY_TYPES = {
+    'lobby_page',
+    'login_page',
+}
+
+
+def _post_authorization_page_type(metadata: dict[str, Any], flow_state: dict[str, Any]) -> str:
+    return str(
+        metadata.get('page_type')
+        or flow_state.get('page_type')
+        or 'unknown'
+    ).strip() or 'unknown'
+
+
+def _post_authorization_requires_page_exit(page_type: str) -> bool:
+    return page_type in POST_AUTHORIZATION_PAGE_EXIT_TYPES
+
+
 def _steam_authorization_chain_result(
     *,
     status: str,
@@ -1166,12 +1190,14 @@ def _steam_authorization_chain_result(
         result['decision_prompt'] = decision_prompt
     if preferred_tool:
         result['preferred_tool'] = preferred_tool
-        if preferred_tool == 'coordinate_click':
+        if decision_prompt:
+            result['decision_prompt'] = decision_prompt
+        elif preferred_tool == 'coordinate_click':
             result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary | read the current Steam screenshot directly | verify target product name, expected USD price, and final green authorize button from the current screenshot before acting | if all three match, issue coordinate_click with agent_decision.page_type=payment_page and target_type=authorize_button on the authorize button | if target product and expected USD price match but the authorize button is still not visible after the runner-owned first reveal, QQMA may issue one bounded scroll_store follow-up from the current payment page before observing again | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-360; use only bounded payment-page scroll distances with abs(wheel_delta)<=360, default -360, and add precise_scroll=true only when a short bounded reveal scroll is intended'
         elif preferred_tool == 'scroll_store':
             result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary_followup_scroll | runner-owned first reveal is already complete | read the current Steam screenshot directly | only if target product name and expected USD price already match but the final authorize button is still not visible, issue one bounded scroll_store on payment_page and then re-observe the returned fresh screenshot before any click | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-360; use only bounded payment-page scroll distances with abs(wheel_delta)<=360, default -360, and add precise_scroll=true only when a short bounded reveal scroll is intended'
         elif preferred_tool == 'logout_account':
-            result['decision_prompt'] = 'steam_authorization_chain=authorization_boundary_complete | the Steam authorization boundary is already recorded | QQMA must dispatch logout_account next'
+            result['decision_prompt'] = 'steam_authorization_chain=authorization_boundary_complete | the Steam authorization boundary is already recorded | lobby/login is visible, so QQMA must dispatch logout_account next'
         elif preferred_tool == 'abort_with_report':
             result['decision_prompt'] = 'steam_authorization_chain=visual_authorization_failed | the current Steam authorization screenshot cannot be safely closed into a verified authorize-button click | abort_with_report now for manual handoff; do not logout and do not invent another reveal step'
     if authorization_result:
@@ -1198,14 +1224,40 @@ def _advance_runner_for_main_control_steam_authorization(
         or ''
     ).strip()
     payment_page_observed = observed_page_type == 'payment_page'
-    if not in_flight and not logout_pending and not payment_page_observed:
+    authorization_completed = _payment_authorization_completed(paths)
+    if not in_flight and not logout_pending and not payment_page_observed and not authorization_completed:
         return None
     last_reveal = state.get('main_control_post_checkout_reveal') if isinstance(state.get('main_control_post_checkout_reveal'), dict) else {}
     authorize_visible = bool(flow_state.get('authorization_button_visible')) if payment_page_observed else False
     if _payment_authorization_click_skipped(paths) and authorize_visible:
         return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='Steam authorization boundary is already recorded under skip-click policy and the authorize button is visible on the current screenshot; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', preferred_tool='logout_account', authorization_result='skip_click_completed', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths))
-    if _payment_authorization_completed(paths):
-        return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='Steam authorization click is already recorded; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', preferred_tool='logout_account', authorization_result='confirm_payment_executed', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths))
+    if authorization_completed:
+        post_auth_page_type = _post_authorization_page_type(metadata, flow_state)
+        if _post_authorization_requires_page_exit(post_auth_page_type):
+            return _steam_authorization_chain_result(
+                status='qqma_main_control_observed',
+                reason='Steam authorization click is already recorded; QQMA must close/return the current in-game post-purchase page until lobby is visible before logout_account',
+                signal='steam_authorization_chain_return_to_lobby_required',
+                preferred_tool='coordinate_click',
+                authorization_result='confirm_payment_executed',
+                metadata=metadata,
+                flow_state=flow_state,
+                page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths),
+                decision_prompt='steam_authorization_chain=return_to_lobby_required | authorization click is recorded | inspect only current_grid_source | use coordinate_click with target_type=page_exit on the visible upper-left X or back arrow style dynamic exit control to close product detail, shop page, reward popup, or purchase popup | repeat page_exit from each returned fresh screenshot until lobby/login is visible | do not call logout_account before lobby/login and never call finalize_purchase_success',
+            )
+        if post_auth_page_type in POST_AUTHORIZATION_LOGOUT_READY_TYPES:
+            return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='Steam authorization click is already recorded and lobby/login is visible; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', preferred_tool='logout_account', authorization_result='confirm_payment_executed', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths))
+        return _steam_authorization_chain_result(
+            status='qqma_main_control_observed',
+            reason=f'Steam authorization click is recorded but current page_type={post_auth_page_type} is not a logout-ready lobby/login page; inspect current screenshot and use page_exit if an in-game page or popup must be closed',
+            signal='steam_authorization_chain_return_to_lobby_required',
+            preferred_tool='coordinate_click',
+            authorization_result='confirm_payment_executed',
+            metadata=metadata,
+            flow_state=flow_state,
+            page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths),
+            decision_prompt='steam_authorization_chain=return_to_lobby_required | authorization click is recorded | inspect only current_grid_source | close/return visible in-game pages with coordinate_click target_type=page_exit until lobby/login is visible | do not call logout_account early and never call finalize_purchase_success',
+        )
     if in_flight and not last_reveal:
         return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='runner is still waiting for the Steam authorization page to stabilize after the buy click; main-control runtime must keep the wait internal until the payment screenshot is ready', signal='steam_authorization_chain_running', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths), decision_prompt='steam_authorization_chain=runner_internal_wait | runner is still stabilizing the Steam authorization page after the buy click | do not issue another tool yet; wait for the returned fresh screenshot that exits the internal authorization wait')
     if payment_page_observed:
@@ -1257,7 +1309,7 @@ def _main_control_decision_prompt(
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         'grid_cell_quadrants=Use RxxCyy for the full cell center, or RxxCyy:1..4 for a quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.',
-        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid prefer the verified cart-button-inside cell R02C24; activity/carousel/promo popups must be closed first with coordinate_click + target_type=close_button + same-frame grid_cell on the visible in-game close control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
+        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid prefer the verified cart-button-inside cell R01C24; activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit on the visible dynamic upper-left X/back-arrow style exit control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
     ]
     if qqma_page_type:
         parts.append(f'qqma_page_type={qqma_page_type}')
@@ -1290,7 +1342,7 @@ def _main_control_decision_prompt(
                 'if a visible shop card is any same-family member, click the card body to inspect details, then verify the exact target variant and expected USD before buy_button; '
             )
         parts.append(
-            'shop_search_contract=on shop_page use only coordinate_click and scroll_store for category/product search; if a promo/activity overlay appears, close it with coordinate_click + target_type=close_button using the same-frame visible in-game X; if “拒绝本次邀请” appears, click “确认” with coordinate_click: '
+            'shop_search_contract=on shop_page use only coordinate_click and scroll_store for category/product search; if a promo/activity overlay appears, close it with coordinate_click + target_type=page_exit using the same-frame visible upper-left X/back-arrow style exit control; if “拒绝本次邀请” appears, click “确认” with coordinate_click: '
             'read the current grid image and order search categories; '
             'before scrolling or clicking products, identify the orange-highlighted current category on the left rail; '
             f'{SHOP_CATEGORY_RAIL_GUIDE}; '
@@ -1302,6 +1354,8 @@ def _main_control_decision_prompt(
         parts.append(QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE)
     if _payment_authorization_click_skipped(paths) and not _logout_completed(paths):
         parts.append('logout_rule=skip-click authorization boundary is already recorded; issue logout_account now')
+    elif _payment_authorization_completed(paths) and not _logout_completed(paths):
+        parts.append('post_authorization_return_rule=authorization click recorded; keep using coordinate_click + target_type=page_exit to close/return any product detail, shop page, reward popup, or purchase popup until lobby/login is visible; choose the visible upper-left X or back arrow freely from the current screenshot; only then issue logout_account; never call finalize_purchase_success')
     return ' | '.join(parts)
 
 
@@ -2412,7 +2466,7 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             'action': tool,
             'reason': 'advance_runner is removed; QQMA must decide directly from the current screenshot whether to use waiting or another explicit action tool',
             'blockers': ['tool_removed_from_main_control_flow'],
-            'decision_prompt': 'advance_runner is removed; decide directly from the current screenshot whether waiting, coordinate_click, scroll_store, logout_account, finalize_purchase_success, or abort_with_report is the right next action',
+            'decision_prompt': 'advance_runner is removed; decide directly from the current screenshot whether waiting, coordinate_click, scroll_store, logout_account, or abort_with_report is the right next action',
         }, dispatch, paths)
     if tool == 'waiting':
         if not _is_main_control_flow(dispatch, payload):

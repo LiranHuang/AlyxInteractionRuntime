@@ -8,21 +8,21 @@ QQMA_MAIN_CONTROL_TOOL_NAMES_LINE = (
 QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA = -1800
 QQMA_MAIN_CONTROL_TARGET_TYPES = (
     'shop_entry',
-    'close_button',
     'shop_category',
     'target_product',
     'buy_button',
     'authorize_button',
+    'page_exit',
     'verified_steam_authorization_skip_logout',
 )
 QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE = (
     'target_type_enum: '
     'shop_entry=only the right-top green button with the white cart icon; '
-    'close_button=visible in-game X/close control on activity/carousel/promo popup, executed with coordinate_click and same-frame grid_cell; '
     'shop_category=visible left-rail shop category; '
     'target_product=exact target product card or same product_family member card on shop_page; '
     'buy_button=green purchase button on product_detail_page; '
     'authorize_button=final green Steam authorize button on payment_page; '
+    'page_exit=visible dynamic in-game page exit control such as upper-left X, upper-left back arrow, or confirm/close button; '
     'verified_steam_authorization_skip_logout=verification marker before logout_account'
 )
 QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE = (
@@ -32,14 +32,32 @@ QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE = (
     'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。'
 )
 QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE = (
-    '关闭活动/轮播/促销页统一使用 action=coordinate_click + target_type=close_button + 同帧 grid_cell；若弹出“拒绝本次邀请”，用 coordinate_click 点击“确认”。'
+    '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或确认弹窗统一使用 action=coordinate_click + target_type=page_exit；QQMA 按当前截图自由点击可见动态退出控件，通常在左上区域，可能是 ← 或 X，也可能在最外角或靠内一圈；若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”。'
 )
 QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
     'main-control coordinate_click 必须使用同帧 visual_grid.grid_json + agent_decision.grid_cell；grid_cell 可写 RxxCyy 或 RxxCyy:1..4，1=左上、2=右上、3=左下、4=右下；禁止 relative_point。'
 )
-QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE = (
-    '大厅/车库进入商店时，shop_entry 只能是右上角绿色底白色购物车按钮；16x24 网格优先选已验证的购物车按钮内部 cell R02C24；活动/轮播/促销 popup 必须先用 coordinate_click 点击可见关闭 X；不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
+QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
+    'rail_rule=orange highlight marks the current shop category; regular left rail has 7/8/9/10 visible category cases: '
+    '7=当红爆款, 优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
+    '8=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
+    '9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装; '
+    '10=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 电竞, 高级账号, 集装箱, 涂装'
 )
+QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE = (
+    '大厅/车库进入商店时，shop_entry 只能是右上角绿色底白色购物车按钮；16x24 网格优先选已验证的购物车按钮内部 cell R01C24；活动/轮播/促销 popup 必须先用 coordinate_click + target_type=page_exit 点击当前可见动态退出控件；不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
+)
+
+
+def qqma_main_control_shop_category_rulebook_lines(*, tool_name: str = 'qqma_recharge_action', source_category_field: str = 'target_category') -> list[str]:
+    return [
+        QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
+        (
+            f'栏目切换必须复用主控 coordinate_click 合同：{tool_name}(action=coordinate_click,target_type=shop_category,'
+            f'{source_category_field}=目标栏目,grid_json=当前工具回包 page.capture.visual_grid.grid_json,grid_cell=目标栏目左侧栏可见按钮格子)。'
+            '必须复制当前同帧 visual_grid.grid_json；不要复用旧 grid_json，不要按原始截图行号自造 grid_json，不要用 relative_point。'
+        ),
+    ]
 
 
 def qqma_main_control_pre_shop_rulebook_lines() -> list[str]:
@@ -60,8 +78,9 @@ def qqma_main_control_rulebook_lines() -> list[str]:
         QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE,
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
+        *qqma_main_control_shop_category_rulebook_lines(),
         QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE,
-        '商品详情页点击绿色购买按钮时使用 page_type=product_detail_page、target_type=buy_button；验证单或 skip_click_execution=true 时，授权按钮可见后只核对不点击，直接走 logout_account。',
+        '商品详情页购买按钮用 page_type=product_detail_page、target_type=buy_button；授权后若仍在详情/商店/奖励或购买后弹窗，继续 coordinate_click + target_type=page_exit 点击左上区域的 ← 或 X 等动态退出控件，直到车库/登录页可见后才调用 logout_account。',
         'terminal report => output exactly NO_REPLY.',
     ]
 

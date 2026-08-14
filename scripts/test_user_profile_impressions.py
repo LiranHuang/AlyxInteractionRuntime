@@ -24,27 +24,16 @@ class ProfileTemp:
         self.td.cleanup()
 
 
-def test_reply_normalizer_converts_legacy_impression_to_profile_ops() -> None:
+def test_reply_normalizer_rejects_legacy_impression_profile_ops() -> None:
     raw = '{"user_id":"10001","reply":"记住啦喵","safety":"ok","reason":"","affinity":{"delta_affinity":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"偏好短回复和直接执行","tags":["短回复","执行导向"],"traits":["目标明确"],"preferences":["少解释，先做事"],"notes":[{"category":"style","text":"喜欢简洁结果导向", "confidence":0.88}],"confidence":0.9,"reason":"用户明确要求"},"item_changes":[]}'
     normalized = normalize_model_reply_with_metadata(raw)
-    impression = normalized['metadata']['impression']
-    assert set(impression) == {'profile_ops', 'confidence', 'reason'}
-    texts = [x['text'] for x in impression['profile_ops']]
-    assert '偏好短回复和直接执行' in texts
-    assert '短回复' in texts
-    assert '喜欢简洁结果导向' in texts
-    assert 'summary_delta' not in impression and 'tags' not in impression and 'notes' not in impression
+    assert 'impression' not in normalized['metadata']
 
 
-def test_reply_normalizer_preserves_profile_op_target_user_id() -> None:
+def test_reply_normalizer_rejects_targeted_profile_op() -> None:
     raw = '{"user_id":"10001","reply":"记住啦喵","safety":"ok","reason":"","affinity":{"delta_affinity":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[{"op":"add","category":"identity","text":"是医生","target_user_id":"20002","confidence":0.9}],"confidence":0.9,"reason":"A明确说B的职业"},"item_changes":[]}'
     normalized = normalize_model_reply_with_metadata(raw)
-    ops = normalized['metadata']['impression']['profile_ops']
-    assert ops[0]['op'] == 'add'
-    assert ops[0]['category'] == 'identity'
-    assert ops[0]['text'] == '是医生'
-    assert ops[0]['confidence'] == 0.9
-    assert ops[0]['target_user_id'] == '20002'
+    assert 'impression' not in normalized['metadata']
 
 
 def test_profile_ops_split_by_target_user_keeps_default_owner_clean() -> None:
@@ -74,7 +63,8 @@ def test_prompt_renders_mentioned_user_profile_op_target_instruction_once() -> N
     assert '【可引用用户】' in prompt
     assert 'user_id=20002; display=B' in prompt
     assert prompt.count('【可引用用户】') == 1
-    assert '不确定归属时不要写画像' in prompt
+    assert '不得据此直接写画像或 L3' in prompt
+    assert 'memory_build_evidence' in prompt
 
 
 def test_profile_history_alias_becomes_reference_user_without_daily_group_memory() -> None:
@@ -136,7 +126,7 @@ def test_profile_alias_resolution_reads_persistent_index_not_profile_scan() -> N
     }]
 
 
-def test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only() -> None:
+def test_cross_user_legacy_impression_cannot_write_target_profile() -> None:
     with ProfileTemp():
         target = ups.load_user_profile('20002')
         target['groups_seen'] = {'123456': {'last_card': 'B医生'}}
@@ -151,15 +141,13 @@ def test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only() -
         assert [item['user_id'] for item in candidates] == ['20002']
         raw = '{"user_id":"10001","reply":"记住啦喵","safety":"ok","reason":"","affinity":{"delta_affinity":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"profile_ops":[{"op":"add","category":"identity","text":"B医生是外科医生","target_user_id":"20002","confidence":0.93}],"confidence":0.93,"reason":"A在同群说明B医生职业"},"item_changes":[]}'
         metadata = normalize_model_reply_with_metadata(raw)['metadata']
-        split = ups.split_impression_profile_ops_by_target_user(metadata['impression'], default_user_id='10001')
-        assert sorted(split) == ['20002']
-        assert ups.apply_user_impression_delta('20002', split['20002'], group_id='123456', message_id='m-e2e')['updated'] is True
+        assert 'impression' not in metadata
 
         b_profile = ups.load_user_profile('20002')
         a_profile = ups.load_user_profile('10001')
         b_summary = ups.summarize_user_profile(b_profile, include_private=True, current_text='我的职业是什么')
         a_summary = ups.summarize_user_profile(a_profile, include_private=True, current_text='我的职业是什么')
-        assert 'B医生是外科医生' in b_summary
+        assert 'B医生是外科医生' not in b_summary
         assert 'B医生是外科医生' not in a_summary
 
         prompt = _message_text_for_payload({
@@ -175,10 +163,10 @@ def test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only() -
             'task_type': 'group_chat',
         })
         assert 'B医生是外科医生' not in prompt
-        assert '【证据】' in prompt
-        assert '【临时记忆】' not in prompt
-        assert '【稳定记忆】' not in prompt
-        assert '【长期记忆】' not in prompt
+        assert '【证据】' not in prompt
+        assert prompt.count('【临时记忆】') == 1
+        assert prompt.count('【稳定记忆】') == 1
+        assert prompt.count('【长期记忆】') == 1
 
 
 def test_profile_history_ambiguous_alias_is_not_reference_user_candidate() -> None:
@@ -214,17 +202,17 @@ def test_profile_ops_write_update_merge_decay_archive_items() -> None:
             {'op': 'add', 'category': 'communication_preference', 'text': '喜欢短回复', 'aliases': ['短直回复'], 'importance': 60, 'stability': 'long_term', 'confidence': 0.9},
             {'op': 'add', 'category': 'engineering_preference', 'text': '讨厌补丁式修复', 'importance': 70, 'confidence': 0.9},
         ], 'confidence': 0.9}
-        assert ups.apply_user_impression_delta('10008', base, message_id='m8a')['updated'] is True
+        assert ups.apply_user_impression_delta('10008', base, message_id='m8a', source='profile_admin_test')['updated'] is True
         profile = ups.load_user_profile('10008')
         short_item = next(x for x in profile['profile_items'] if x['text'] == '喜欢短回复')
         patch_item = next(x for x in profile['profile_items'] if x['text'] == '讨厌补丁式修复')
         for key in ('id', 'source', 'confidence', 'updated_at', 'update_count', 'polarity', 'status'):
             assert key in short_item, f'profile_items metadata contract missing {key}'
-        assert short_item['source'] == 'qqma_reply'
+        assert short_item['source'] == 'profile_admin_test'
         assert short_item['update_count'] == 1
 
         update = {'profile_ops': [{'op': 'update', 'target_id': short_item['id'], 'category': 'communication_preference', 'text': '偏好简洁直接的回复', 'aliases': ['短回复'], 'importance': 80, 'stability': 'permanent', 'confidence': 0.95}], 'confidence': 0.95}
-        ups.apply_user_impression_delta('10008', update, message_id='m8b')
+        ups.apply_user_impression_delta('10008', update, message_id='m8b', source='profile_admin_test')
         profile = ups.load_user_profile('10008')
         updated = next(x for x in profile['profile_items'] if x['id'] == short_item['id'])
         assert updated['text'] == '偏好简洁直接的回复'
@@ -234,7 +222,7 @@ def test_profile_ops_write_update_merge_decay_archive_items() -> None:
         assert updated['update_count'] == 2
 
         merge = {'profile_ops': [{'op': 'merge', 'target_id': updated['id'], 'category': 'communication_preference', 'text': '偏好简洁直接的回复', 'supersedes': [patch_item['id']], 'confidence': 0.96}], 'confidence': 0.96}
-        ups.apply_user_impression_delta('10008', merge, message_id='m8c')
+        ups.apply_user_impression_delta('10008', merge, message_id='m8c', source='profile_admin_test')
         profile = ups.load_user_profile('10008')
         canonical = next(x for x in profile['profile_items'] if x['id'] == updated['id'])
         archived = next(x for x in profile['profile_items'] if x['id'] == patch_item['id'])
@@ -243,13 +231,13 @@ def test_profile_ops_write_update_merge_decay_archive_items() -> None:
         assert '讨厌补丁式修复' not in ups.summarize_user_profile(profile, include_private=True)
 
         before_importance = int(canonical['importance'])
-        ups.apply_user_impression_delta('10008', {'profile_ops': [{'op': 'decay', 'target_id': canonical['id'], 'confidence': 0.9}], 'confidence': 0.9}, message_id='m8d')
+        ups.apply_user_impression_delta('10008', {'profile_ops': [{'op': 'decay', 'target_id': canonical['id'], 'confidence': 0.9}], 'confidence': 0.9}, message_id='m8d', source='profile_admin_test')
         profile = ups.load_user_profile('10008')
         decayed = next(x for x in profile['profile_items'] if x['id'] == canonical['id'])
         assert int(decayed['importance']) == max(0, before_importance - 10)
         assert decayed['status'] == 'active'
 
-        ups.apply_user_impression_delta('10008', {'profile_ops': [{'op': 'archive', 'target_id': decayed['id'], 'confidence': 0.9}], 'confidence': 0.9}, message_id='m8e')
+        ups.apply_user_impression_delta('10008', {'profile_ops': [{'op': 'archive', 'target_id': decayed['id'], 'confidence': 0.9}], 'confidence': 0.9}, message_id='m8e', source='profile_admin_test')
         profile = ups.load_user_profile('10008')
         final = next(x for x in profile['profile_items'] if x['id'] == decayed['id'])
         assert final['status'] == 'archived'
@@ -260,8 +248,8 @@ def test_synonymous_inputs_do_not_create_two_profile_items() -> None:
     with ProfileTemp():
         first = {'profile_ops': [{'op': 'add', 'category': 'engineering_preference', 'text': '重视 clean direct fix，避免 patch-on-patch', 'confidence': 0.9}], 'confidence': 0.9}
         second = {'profile_ops': [{'op': 'add', 'category': 'engineering_preference', 'text': '不喜欢补丁叠补丁和 fallback-heavy 兜底，偏好干净直接修复', 'confidence': 0.92}], 'confidence': 0.92}
-        ups.apply_user_impression_delta('10009', first, message_id='m9a')
-        ups.apply_user_impression_delta('10009', second, message_id='m9b')
+        ups.apply_user_impression_delta('10009', first, message_id='m9a', source='profile_admin_test')
+        ups.apply_user_impression_delta('10009', second, message_id='m9b', source='profile_admin_test')
         profile = ups.load_user_profile('10009')
         active = [x for x in profile['profile_items'] if x.get('status') == 'active' and x.get('semantic_key') == 'engineering_preference:engineering_clean_direct_fix']
         assert len(active) == 1
@@ -278,7 +266,7 @@ def test_tags_and_notes_do_not_duplicate_same_semantic_fact() -> None:
             'notes': [{'category': 'communication_preference', 'text': '偏好简洁直接的短回复', 'confidence': 0.9}],
             'confidence': 0.9,
         }
-        ups.apply_user_impression_delta('10010', impression, message_id='m10')
+        ups.apply_user_impression_delta('10010', impression, message_id='m10', source='profile_admin_test')
         profile = ups.load_user_profile('10010')
         active = [x for x in profile['profile_items'] if x.get('status') == 'active' and x.get('semantic_key') == 'communication_preference:reply_style_short']
         assert len(active) == 1
@@ -304,8 +292,8 @@ def test_implicit_neutral_does_not_overwrite_positive_or_negative_polarity() -> 
             ],
             'confidence': 0.92,
         }
-        ups.apply_user_impression_delta(user_id, first, message_id='m14a')
-        ups.apply_user_impression_delta(user_id, second, message_id='m14b')
+        ups.apply_user_impression_delta(user_id, first, message_id='m14a', source='profile_admin_test')
+        ups.apply_user_impression_delta(user_id, second, message_id='m14b', source='profile_admin_test')
         summary = ups.summarize_user_profile(ups.load_user_profile(user_id), include_private=True)
         assert '正面印象: 喜欢稳定陪伴' in summary
         assert '负面印象: 不喜欢patch-on-patch和fallback兜底' in summary
@@ -318,7 +306,7 @@ def test_implicit_neutral_does_not_overwrite_positive_or_negative_polarity() -> 
             ],
             'confidence': 0.95,
         }
-        ups.apply_user_impression_delta(user_id, explicit_neutral, message_id='m14c')
+        ups.apply_user_impression_delta(user_id, explicit_neutral, message_id='m14c', source='profile_admin_test')
         summary = ups.summarize_user_profile(ups.load_user_profile(user_id), include_private=True)
         assert '中性印象: 喜欢稳定陪伴' in summary
         assert '正面印象: 喜欢稳定陪伴' not in summary
@@ -467,8 +455,8 @@ def test_profile_items_conflicting_polarity_gets_conflict_status() -> None:
     with ProfileTemp():
         first = {'profile_ops': [{'op': 'add', 'category': 'relationship_fact', 'polarity': 'positive', 'text': '喜欢稳定陪伴', 'confidence': 0.9}], 'confidence': 0.9}
         second = {'profile_ops': [{'op': 'add', 'category': 'relationship_fact', 'polarity': 'negative', 'text': '喜欢稳定陪伴', 'confidence': 0.91}], 'confidence': 0.91}
-        ups.apply_user_impression_delta('10018', first, message_id='m18a')
-        ups.apply_user_impression_delta('10018', second, message_id='m18b')
+        ups.apply_user_impression_delta('10018', first, message_id='m18a', source='profile_admin_test')
+        ups.apply_user_impression_delta('10018', second, message_id='m18b', source='profile_admin_test')
         profile = ups.load_user_profile('10018')
         audit = ups.profile_items_audit_summary(profile)
         conflicts = [x for x in profile['profile_items'] if x.get('status') == 'conflict']
@@ -595,23 +583,23 @@ def test_render_profile_for_user_paginates_full_profile_without_prompt_budget() 
         assert '完整画像项目1' in page3
 
 
-def test_empty_and_low_confidence_impressions_are_ignored() -> None:
+def test_qqma_direct_impression_write_is_archived() -> None:
     with ProfileTemp() as root:
         ret = ups.apply_user_impression_delta('10004', {'profile_ops': [], 'confidence': 0.5}, message_id='m4')
-        assert ret == {'updated': False, 'reason': 'empty_impression'}
+        assert ret == {'updated': False, 'reason': 'qqma_direct_profile_write_archived'}
         ret = ups.apply_user_impression_delta('10002', {'profile_ops': [{'op': 'add', 'text': '临时情绪'}], 'confidence': 0.2}, message_id='m2')
-        assert ret['updated'] is False and ret['reason'] == 'low_confidence'
+        assert ret == {'updated': False, 'reason': 'qqma_direct_profile_write_archived'}
         assert not (root / '10004.md').exists()
 
 
 if __name__ == '__main__':
-    test_reply_normalizer_converts_legacy_impression_to_profile_ops()
-    test_reply_normalizer_preserves_profile_op_target_user_id()
+    test_reply_normalizer_rejects_legacy_impression_profile_ops()
+    test_reply_normalizer_rejects_targeted_profile_op()
     test_profile_ops_split_by_target_user_keeps_default_owner_clean()
     test_prompt_renders_mentioned_user_profile_op_target_instruction_once()
     test_profile_history_alias_becomes_reference_user_without_daily_group_memory()
     test_profile_alias_resolution_reads_persistent_index_not_profile_scan()
-    test_cross_user_memory_e2e_writes_target_profile_and_prompts_target_only()
+    test_cross_user_legacy_impression_cannot_write_target_profile()
     test_profile_history_ambiguous_alias_is_not_reference_user_candidate()
     test_reference_user_merge_prefers_at_and_dedupes_alias_candidate()
     test_profile_ops_write_update_merge_decay_archive_items()
@@ -628,5 +616,5 @@ if __name__ == '__main__':
     test_display_prioritizes_identity_over_tool_configuration_preferences()
     test_prompt_selection_keeps_relevant_profile_items_inside_budget()
     test_render_profile_for_user_paginates_full_profile_without_prompt_budget()
-    test_empty_and_low_confidence_impressions_are_ignored()
+    test_qqma_direct_impression_write_is_archived()
     print('OK: user profile impressions')

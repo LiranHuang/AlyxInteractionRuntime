@@ -21,7 +21,9 @@ from qq_agent_service.app.outbound_service import (
     _filter_deliverable_media_paths,
     _split_media_directives,
     build_image_segment,
+    build_reply_segments,
 )
+from qq_agent_service.app.sticker_service import has_sticker_token
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
@@ -131,7 +133,22 @@ def _bridge_reply_payload(reply: str, *, scene: str, user_id: str, display_name:
     ctx.setdefault('display_name', str(display_name or ''))
     raw_reply = str(reply or '').strip()
     text_body, media_paths = _split_media_directives(raw_reply)
+    has_stickers = has_sticker_token(text_body)
     if not media_paths:
+        if has_stickers:
+            is_group = scene == 'group'
+            sticker_segments = build_reply_segments(
+                text_body,
+                source='bridge_sticker_reply_mixed',
+                context=ctx,
+                mention_user_ids=[str(user_id or '').strip()] if is_group and str(user_id or '').strip() else [],
+                mention_sender=False,
+                target_id=str(ctx.get('group_id') or ctx.get('user_id') or ''),
+                is_group=is_group,
+            )
+            segments = _bridge_normalize_image_segments(sticker_segments, source='bridge_sticker_reply_mixed')
+            reply_text = _bridge_text_from_segments(segments)
+            return {'reply': reply_text, 'segments': segments}
         final_reply = _format_group_reply(raw_reply, user_id, scene, display_name)
         final_reply = str(final_reply).strip()
         return {'reply': final_reply, 'segments': [final_reply] if final_reply else []}
@@ -161,6 +178,42 @@ def _bridge_reply_payload(reply: str, *, scene: str, user_id: str, display_name:
         segments.append(image_seg)
     reply_text = _format_group_reply(text_body, user_id, scene, display_name) if text_body else ''
     return {'reply': reply_text, 'segments': segments}
+
+
+def _bridge_normalize_image_segments(segments: list[dict[str, Any]], *, source: str) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for seg in list(segments or []):
+        if not isinstance(seg, dict):
+            continue
+        if str(seg.get('type') or '').strip().lower() != 'image':
+            normalized.append(seg)
+            continue
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        image_seg, _ = build_image_segment(
+            str(data.get('file') or ''),
+            source=source,
+            log_event='bridge_sticker_segment_normalized',
+        )
+        normalized.append(image_seg)
+    return normalized
+
+
+def _bridge_text_from_segments(segments: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for seg in list(segments or []):
+        if not isinstance(seg, dict):
+            continue
+        seg_type = str(seg.get('type') or '').strip().lower()
+        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
+        if seg_type == 'at':
+            qq = str(data.get('qq') or '').strip()
+            if qq:
+                parts.append(f'@{qq}')
+        elif seg_type == 'text':
+            text = str(data.get('text') or '').strip()
+            if text:
+                parts.append(text)
+    return ' '.join(' '.join(parts).split()).strip()
 
 
 def log_event(event_type: str, payload: dict) -> None:
@@ -239,7 +292,6 @@ async def internal_recording_product(request: Request):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
         payload = body if isinstance(body, dict) else {}
-        payload = _recording_product_payload_with_current_screenshot(payload)
         result = arsenal_catalog_update_recording.record_product(payload)
     except Exception as exc:
         log_event('internal_recording_product_failed', {
@@ -255,25 +307,6 @@ async def internal_recording_product(request: Request):
         'reason': str(result.get('reason') or ''),
     })
     return {'ok': bool(result.get('ok')), 'result': result}
-
-
-def _recording_product_payload_with_current_screenshot(payload: dict[str, Any]) -> dict[str, Any]:
-    row = dict(payload)
-    if row.get('detail_screenshot_path') or row.get('screenshot_path') or row.get('image_path'):
-        return row
-    run_id = str(row.get('run_id') or '').strip() or arsenal_catalog_update_runner.active_run_id()
-    if not run_id:
-        return row
-    paths = arsenal_catalog_update_runner.artifact_paths(run_id)
-    page_fact_path = paths.get('page_fact')
-    try:
-        page_fact = json.loads(page_fact_path.read_text(encoding='utf-8')) if page_fact_path and page_fact_path.exists() else {}
-    except Exception:
-        page_fact = {}
-    if not isinstance(page_fact, dict):
-        return row
-    screenshot_path = str(page_fact.get('screenshot_path') or page_fact.get('image_path') or '').strip()
-    return arsenal_catalog_update_recording.payload_with_detail_screenshot(row, screenshot_path)
 
 
 @app.post('/internal/arsenal-catalog-action')

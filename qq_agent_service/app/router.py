@@ -34,12 +34,13 @@ from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_a
 from qq_agent_service.app.quota_overage import QQMA_IMAGE_GENERATION_EXTRA_COST, QQMA_IMAGE_RECOGNITION_EXTRA_COST, QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, charge_qqma_extra_usage, daily_access_charge_text, daily_access_insufficient_text, frontend_billing_note_text, get_daily_qqma_access_context, is_qqma_access_blocked, qqma_access_blocked_reply, qqma_extra_usage_insufficient_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, split_impression_profile_ops_by_target_user, summarize_user_profile, update_user_seen
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
 from qq_agent_service.app.qqma_proactive_scheduler import record_inbound_activity as record_qqma_inbound_activity
 from skills.pdf_reader import extract_pdf_context
 from skills.router import route as skill_route
@@ -82,10 +83,22 @@ TEXT_FILE_MIME_TYPES = {'application/json', 'application/x-yaml', 'application/y
 def _canonical_group_id(group_id: str | int | None) -> str:
     value = str(group_id or '').strip()
     return '' if value.lower() == 'private' else value
+
+
+def _current_inbound_qq_message_id(message_id: Any = '', raw_message_id: Any = '') -> str:
+    for value in (message_id, raw_message_id):
+        msg_id = str(value or '').strip()
+        if msg_id.isdigit():
+            return msg_id
+    return ''
+
+
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
-OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
 CUTSCENE_TIMEOUT_MS = 240000
+WAI_GENERATE_IMAGE_SCRIPT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/scripts/generate_image.py')
+WAI_CUTSCENE_MODEL = 'wai-illustrious-v17'
+CUTSCENE_OUTPUT_DIR = SERVICE_ROOT / 'assets/nfsw_image'
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
     '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
@@ -93,13 +106,6 @@ PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX = (
     '请以 Alyx 的身份主动发起一句简短自然的开场。'
     '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用菜单服务，发送 # 返回主菜单。'
-)
-ALYX_CUTSCENE_IDENTITY_PROMPT = (
-    'Alyx character identity lock, must follow exactly: young adult British Shorthair silver shaded catgirl, '
-    'short silver-gray / silver-white fluffy bob hair, green eyes, white/silver cat ears with pink inner ears, '
-    'silver gradient fluffy cat tail, petite mature proportions, soft elegant anime semi-realistic style. '
-    'She wears a black lace choker or red collar with small gold bell; no brown hair, no purple eyes, no human-only girl, '
-    'no dog/wolf ears, no text/watermark/signage. '
 )
 GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开喵。涉及隐私身体、病症、药物剂量、违法危险操作、隐私扒人、未成年人或露骨成人内容，我会拒答；身体不舒服请去正规医院/急救渠道。'
 
@@ -170,10 +176,19 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
         animation_node = str(chapter.get('animation_node') or storyline.get('animation_node') or '').strip()
         animation_title = str(chapter.get('animation_title') or storyline.get('animation_title') or '').strip()
         animation_prompt = str(chapter.get('animation_prompt') or storyline.get('animation_prompt') or '').strip()
-        if not animation_node or scene_id != animation_node:
+        is_chapter_unlock = bool(apply_ret.get('chapter_unlocked', False))
+        if not is_chapter_unlock and (not animation_node or scene_id != animation_node):
             return ''
+        avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={str(target_user_id or '').strip()}&s=640"
+        unlock_item = apply_ret.get('chapter_unlock_item') if isinstance(apply_ret.get('chapter_unlock_item'), dict) else {}
+        unlock_item_name = str((unlock_item or {}).get('name') or '').strip()
         scene_prompt = animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
-        prompt = f"{ALYX_CUTSCENE_IDENTITY_PROMPT}\nScene: {scene_prompt}"
+        prompt = (
+            f"{scene_prompt}\n"
+            f"Chapter unlock: {'yes' if is_chapter_unlock else 'no'}; consumed cat-store node item: {unlock_item_name or 'current accepted node item'}.\n"
+            f"Current chat context should feel like a personal relationship-node animation: Alyx is the main character, the user's QQ avatar appears as a small circular framed avatar badge or chat-window portrait inside the scene, avatar reference URL: {avatar_url}. "
+            "No readable text, no UI labels, SFW, warm cinematic anime composition."
+        )
         audit_events.append({'event_type': 'cutscene_generation_started', 'payload': {
             'group_id': str(group_id or ''),
             'user_id': str(target_user_id or ''),
@@ -182,15 +197,18 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
             'chapter_progress': chapter_progress,
             'animation_node': animation_node,
             'animation_title': animation_title,
+            'route': 'wai-illustrious-v17',
+            'chapter_unlocked': is_chapter_unlock,
         }})
         cmd = [
-            OPENCLAW_BIN, 'capability', 'image', 'generate',
-            '--json',
-            '--model', 'openai/gpt-image-2',
-            '--size', '1024x1024',
-            '--output-format', 'png',
-            '--timeout-ms', str(CUTSCENE_TIMEOUT_MS),
+            'python3', str(WAI_GENERATE_IMAGE_SCRIPT),
+            '--provider', 'comfyui',
+            'generate',
+            '--model', WAI_CUTSCENE_MODEL,
+            '--output', str(CUTSCENE_OUTPUT_DIR),
+            '--timeout', str(max(30, int(CUTSCENE_TIMEOUT_MS / 1000))),
             '--prompt', prompt,
+            'filename_prefix=alyx_chapter_cutscene',
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(30, int(CUTSCENE_TIMEOUT_MS / 1000) + 30))
         if proc.returncode != 0:
@@ -200,25 +218,20 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
             }})
             return ''
         raw = str(proc.stdout or '').strip()
-        parsed = json.loads(raw) if raw.startswith('{') else {}
         media_path = ''
-        if isinstance(parsed, dict):
-            media_paths = parsed.get('mediaPaths') or parsed.get('paths') or []
-            if isinstance(media_paths, list) and media_paths:
-                media_path = str(media_paths[0]).strip()
-            if not media_path:
-                outputs = parsed.get('outputs') if isinstance(parsed.get('outputs'), list) else []
-                if outputs and isinstance(outputs[0], dict):
-                    media_path = str(outputs[0].get('path') or '').strip()
+        for line in raw.splitlines():
+            m = re.search(r'^Saved:\s*(.+?)(?:\s+\(|$)', line.strip())
+            if m:
+                media_path = str(m.group(1) or '').strip()
         if not media_path:
             audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
                 'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-                'scene_id': scene_id, 'error': 'no_media_path_from_cli',
+                'scene_id': scene_id, 'error': 'no_saved_media_path_from_wai_cli',
             }})
             return ''
         audit_events.append({'event_type': 'cutscene_generation_succeeded', 'payload': {
             'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-            'scene_id': scene_id, 'media_path': media_path,
+            'scene_id': scene_id, 'media_path': media_path, 'route': 'wai-illustrious-v17',
         }})
         return media_path
     except Exception as exc:
@@ -2822,11 +2835,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
         _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():
-            payload['message_id'] = str(raw_message_id or message_id or '').strip()
+            inbound_qq_message_id = _current_inbound_qq_message_id(message_id, raw_message_id)
+            payload['message_id'] = inbound_qq_message_id or str(message_id or raw_message_id or '').strip()
             payload['reply_delivery'] = {
                 'direct_bot_mention': True,
                 'mention_source': mention_source,
-                'quote_message_id': str(raw_message_id or '').strip(),
+                'quote_message_id': inbound_qq_message_id,
             }
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
@@ -2880,12 +2894,20 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'qqma_moderation_actions_applied', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'results': moderation_results[:3]}})
         qqma_reply_user_id = str(metadata.get('user_id') or '').strip()
         qqma_target_user_id = qqma_reply_user_id or str(user_id or '')
+        scene_ret = update_possible_scene(
+            user_id=qqma_target_user_id,
+            group_id=group_id,
+            scene=metadata.get('scene'),
+            source_message_id=message_id,
+        )
+        audit_events.append({'event_type': 'qqma_possible_scene_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(scene_ret.get('updated', False)), 'reason': str(scene_ret.get('reason') or ''), 'number': scene_ret.get('number')}})
         item_change_ret = cat_feeding.apply_item_changes_from_qqma(qqma_target_user_id, metadata.get('item_changes'), source='qqma_direct_reply')
         if item_change_ret.get('changes'):
             audit_events.append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'applied': bool(item_change_ret.get('applied')), 'reason': str(item_change_ret.get('reason') or ''), 'changes': item_change_ret.get('changes')}})
             if not bool(item_change_ret.get('applied')):
                 reply = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing', 'reason': '投喂道具库存不足，未接受投喂'}
+                metadata['reason'] = '投喂道具库存不足，未接受投喂'
+                metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
         affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
         if isinstance(affinity_meta, dict):
             item_targets = cat_feeding.item_story_targets_from_changes(metadata.get('item_changes'))
@@ -2924,9 +2946,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                     chapter_progress_delta=affinity_meta.get('chapter_progress_delta', affinity_meta.get('progress_delta', None)),
                     confidence=affinity_meta.get('confidence', 0.5),
                     reason_tag=str(affinity_meta.get('reason_tag', 'unclear') or 'unclear'),
-                    reason=str(affinity_meta.get('reason', '') or ''),
+                    reason=str(metadata.get('reason', '') or ''),
                     key_memory=str(affinity_meta.get('key_memory', '') or ''),
                     key_memories=affinity_meta.get('key_memories') if isinstance(affinity_meta.get('key_memories'), list) else [],
+                    item_changes=metadata.get('item_changes'),
                     group_id=str(group_id or ''),
                     message_id=str(message_id or ''),
                 )
@@ -2947,18 +2970,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 audit_events.append({'event_type': 'affinity_update_failed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': affinity_exc.__class__.__name__}})
         else:
             audit_events.append({'event_type': 'affinity_no_metadata', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
-        impression_meta = metadata.get('impression') if isinstance(metadata.get('impression'), dict) else None
-        if isinstance(impression_meta, dict):
-            target_impressions = split_impression_profile_ops_by_target_user(impression_meta, default_user_id=qqma_target_user_id)
-            skipped_entries = sum(
-                len(target.get('profile_ops') if isinstance(target.get('profile_ops'), list) else [])
-                for target in target_impressions.values()
-                if isinstance(target, dict)
-            )
-            if target_impressions:
-                audit_events.append({'event_type': 'user_impression_l2_candidate_archived', 'payload': {'default_user_id': str(qqma_target_user_id or ''), 'target_user_ids': sorted(target_impressions.keys())[:8], 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'accepted_entries': 0, 'indexed_entries': 0, 'skipped_entries': skipped_entries, 'reason': 'three_layer_memory_system_archived'}})
-        else:
-            audit_events.append({'event_type': 'user_impression_no_metadata', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
         manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}
         if manager_tools:
             audit_events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})

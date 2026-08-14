@@ -22,19 +22,17 @@ DEFAULT_AFFINITY_META: dict[str, Any] = {
     'chapter_progress_delta': None,
     'confidence': 0.5,
     'reason_tag': 'unclear',
-    'reason': '',
     'key_memory': '',
     'key_memories': [],
-}
-DEFAULT_IMPRESSION_META: dict[str, Any] = {
-    'profile_ops': [],
-    'confidence': 0.5,
-    'reason': '',
 }
 DEFAULT_MESSAGE_CONFIDENCE_META: dict[str, Any] = {
     'score': 0.5,
     'stance': 'uncertain',
-    'reason': '',
+}
+DEFAULT_SCENE_META: dict[str, Any] = {
+    'number': 1,
+    'text': '',
+    'confidence': 0.5,
 }
 
 
@@ -44,15 +42,12 @@ def _default_affinity_meta() -> dict[str, Any]:
     return out
 
 
-def _default_impression_meta() -> dict[str, Any]:
-    out = dict(DEFAULT_IMPRESSION_META)
-    for key in ('profile_ops',):
-        out[key] = []
-    return out
-
-
 def _default_message_confidence_meta() -> dict[str, Any]:
     return dict(DEFAULT_MESSAGE_CONFIDENCE_META)
+
+
+def _default_scene_meta() -> dict[str, Any]:
+    return dict(DEFAULT_SCENE_META)
 
 
 def _jsonish_to_value(value: Any) -> Any:
@@ -143,112 +138,6 @@ def _normalize_string_list(value: Any, *, limit: int = 8, item_limit: int = 48) 
     return out
 
 
-def _normalize_profile_ops(value: Any, *, confidence: float) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for raw in value:
-        if not isinstance(raw, dict):
-            continue
-        op = str(raw.get('op') or 'add').strip()[:24] or 'add'
-        if op not in {'add', 'update', 'merge', 'decay', 'archive', 'no_change'}:
-            continue
-        text = str(raw.get('text') or raw.get('value') or '').strip()[:160]
-        category = str(raw.get('category') or raw.get('type') or 'general').strip()[:40] or 'general'
-        polarity = str(raw.get('polarity') or 'neutral').strip().lower()[:16] or 'neutral'
-        if polarity not in {'neutral', 'positive', 'negative'}:
-            polarity = 'neutral'
-        aliases = _normalize_string_list(raw.get('aliases'), limit=6, item_limit=60)
-        target_id = str(raw.get('target_id') or raw.get('id') or raw.get('item_id') or '').strip()[:96]
-        target_user_id = str(raw.get('target_user_id') or raw.get('user_id') or '').strip()[:64]
-        merge_ids = _normalize_string_list(raw.get('supersedes') or raw.get('merge_ids') or raw.get('target_ids'), limit=8, item_limit=96)
-        try:
-            op_conf = float(raw.get('confidence', confidence) or confidence)
-        except Exception:
-            op_conf = confidence
-        try:
-            importance = int(raw.get('importance')) if raw.get('importance') is not None else None
-        except Exception:
-            importance = None
-        stability = str(raw.get('stability') or '').strip()[:32]
-        if op == 'no_change' or text or target_id or merge_ids:
-            item = {'op': op, 'category': category, 'text': text, 'polarity': polarity, 'aliases': aliases, 'confidence': max(0.0, min(1.0, op_conf))}
-            if target_id:
-                item['target_id'] = target_id
-            if target_user_id:
-                item['target_user_id'] = target_user_id
-            if merge_ids:
-                item['supersedes'] = merge_ids
-            if importance is not None:
-                item['importance'] = max(0, min(100, importance))
-            if stability:
-                item['stability'] = stability
-            out.append(item)
-        if len(out) >= 8:
-            break
-    return out
-
-
-def _normalize_impression_meta(value: Any) -> dict[str, Any] | None:
-    value = _jsonish_to_value(value)
-    if not isinstance(value, dict):
-        return None
-    raw_conf = value.get('confidence', 0.5)
-    try:
-        confidence = float(raw_conf)
-    except Exception:
-        confidence = 0.5
-    confidence = max(0.0, min(1.0, confidence))
-    summary_delta = str(
-        value.get('summary_delta')
-        or value.get('impression_delta')
-        or value.get('summary')
-        or ''
-    ).strip()[:180]
-    tags = _normalize_string_list(value.get('tags'), limit=8, item_limit=32)
-    traits = _normalize_string_list(value.get('traits') or value.get('trait_notes'), limit=6, item_limit=60)
-    preferences = _normalize_string_list(value.get('preferences') or value.get('preference_notes'), limit=6, item_limit=60)
-    notes: list[dict[str, Any]] = []
-    raw_notes = value.get('notes')
-    if isinstance(raw_notes, list):
-        for raw in raw_notes:
-            if isinstance(raw, dict):
-                text = str(raw.get('text') or raw.get('value') or '').strip()[:120]
-                category = str(raw.get('category') or raw.get('type') or 'general').strip()[:32] or 'general'
-                try:
-                    note_conf = float(raw.get('confidence', confidence) or confidence)
-                except Exception:
-                    note_conf = confidence
-            else:
-                text = str(raw or '').strip()[:120]
-                category = 'general'
-                note_conf = confidence
-            if text:
-                notes.append({'category': category, 'text': text, 'confidence': max(0.0, min(1.0, note_conf))})
-            if len(notes) >= 8:
-                break
-    profile_ops = _normalize_profile_ops(value.get('profile_ops') or value.get('ops'), confidence=confidence)
-    for text in tags:
-        profile_ops.append({'op': 'add', 'category': 'tag_index', 'polarity': 'neutral', 'text': text, 'aliases': [], 'confidence': confidence})
-    for text in traits:
-        profile_ops.append({'op': 'add', 'category': 'identity', 'polarity': 'neutral', 'text': text, 'aliases': [], 'confidence': confidence})
-    for text in preferences:
-        profile_ops.append({'op': 'add', 'category': 'long_term_preference', 'polarity': 'neutral', 'text': text, 'aliases': [], 'confidence': confidence})
-    for note in notes:
-        profile_ops.append({'op': 'add', 'category': note.get('category') or 'general', 'polarity': 'neutral', 'text': note.get('text') or '', 'aliases': [], 'confidence': float(note.get('confidence', confidence) or confidence)})
-    if summary_delta:
-        profile_ops.append({'op': 'add', 'category': 'general', 'polarity': 'neutral', 'text': summary_delta, 'aliases': [], 'confidence': confidence})
-    profile_ops = profile_ops[:8]
-    reason = str(value.get('reason') or '').strip()[:120]
-    if not any([profile_ops, reason]):
-        return _default_impression_meta()
-    return {
-        'profile_ops': profile_ops,
-        'confidence': confidence,
-        'reason': reason,
-    }
-
-
 def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     value = _jsonish_to_value(value)
     if not isinstance(value, dict):
@@ -271,8 +160,7 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     except Exception:
         confidence = 0.5
     confidence = max(0.0, min(1.0, confidence))
-    reason_tag = str(value.get('reason_tag', 'unclear') or 'unclear')[:40]
-    reason = str(value.get('reason', '') or '')[:120]
+    reason_tag = str(value.get('event_tag', value.get('reason_tag', 'unclear')) or 'unclear')[:40]
     event_type = str(value.get('event_type', 'casual') or 'casual')[:40]
     scene_id = str(value.get('scene_id', '') or '')[:64]
     branch_flag = str(value.get('branch_flag', '') or '')[:64]
@@ -295,7 +183,6 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
         'chapter_progress_delta': chapter_progress_delta,
         'confidence': confidence,
         'reason_tag': reason_tag,
-        'reason': reason,
         'key_memory': key_memory,
         'key_memories': key_memories,
     }
@@ -308,7 +195,7 @@ def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
             score = float(value)
         except Exception:
             return None
-        return {'score': max(0.0, min(1.0, score)), 'stance': 'uncertain', 'reason': ''}
+        return {'score': max(0.0, min(1.0, score)), 'stance': 'uncertain'}
     if not isinstance(value, dict):
         return None
     try:
@@ -319,8 +206,22 @@ def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
     stance = str(value.get('stance') or value.get('judgement') or 'uncertain').strip().lower()[:24] or 'uncertain'
     if stance not in {'believe', 'question', 'uncertain'}:
         stance = 'uncertain'
-    reason = str(value.get('reason') or '').strip()[:120]
-    return {'score': score, 'stance': stance, 'reason': reason}
+    return {'score': score, 'stance': stance}
+
+
+def _normalize_scene_meta(value: Any) -> dict[str, Any] | None:
+    value = _jsonish_to_value(value)
+    if not isinstance(value, dict):
+        return None
+    try:
+        number = int(value.get('number'))
+        confidence = float(value.get('confidence'))
+    except (TypeError, ValueError):
+        return None
+    if number < 1 or number > 3:
+        return None
+    text = str(value.get('text') if 'text' in value else value.get('scene') or '').strip()[:160]
+    return {'number': number, 'text': text, 'confidence': max(0.0, min(1.0, confidence))}
 
 
 def _normalize_memory_build_evidence_item(value: Any) -> dict[str, Any] | None:
@@ -392,6 +293,8 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
     found: dict[str, Any] = {}
     while depth < max_depth:
         if isinstance(current, dict):
+            if 'reason' in current and 'reason' not in found:
+                found['reason'] = str(current.get('reason') or '').strip()[:160]
             if 'user_id' in current and not found.get('user_id'):
                 uid = _normalize_reply_user_id(current.get('user_id'))
                 if uid:
@@ -404,6 +307,10 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 message_confidence = _normalize_message_confidence_meta(current.get('message_confidence'))
                 if message_confidence:
                     found['message_confidence'] = message_confidence
+            if 'scene' in current and not isinstance(found.get('scene'), dict):
+                scene = _normalize_scene_meta(current.get('scene'))
+                if scene:
+                    found['scene'] = scene
             if 'affinity' in current and not isinstance(found.get('affinity'), dict):
                 affinity = _normalize_affinity_meta(current.get('affinity'))
                 if affinity:
@@ -416,14 +323,6 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 raw_actions = _jsonish_to_value(current.get('moderation_actions'))
                 moderation_actions = normalize_moderation_actions(raw_actions) if isinstance(raw_actions, list) else []
                 found['moderation_actions'] = moderation_actions
-            if 'impression' in current and not isinstance(found.get('impression'), dict):
-                impression = _normalize_impression_meta(current.get('impression'))
-                if impression:
-                    found['impression'] = impression
-            if 'impression_delta' in current and not isinstance(found.get('impression'), dict):
-                impression = _normalize_impression_meta(current.get('impression_delta'))
-                if impression:
-                    found['impression'] = impression
             if 'memory_build_evidence' in current and 'memory_build_evidence' not in found:
                 memory_build_evidence = _normalize_memory_build_evidence_meta(current.get('memory_build_evidence'))
                 if memory_build_evidence:
@@ -582,22 +481,6 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
             moderation_actions = []
         if moderation_actions:
             found['moderation_actions'] = moderation_actions
-    m = re.search(r'(?is)["\'](?:impression|impression_delta)["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            impression = _normalize_impression_meta(json.loads(m.group(2)))
-        except Exception:
-            impression = None
-        if impression:
-            found['impression'] = impression
-    m = re.search(r'(?is)["\'](?:impression|impression_delta)["\']\s*[:：]\s*(\{.*?\})\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            impression = _normalize_impression_meta(json.loads(m.group(1)))
-        except Exception:
-            impression = None
-        if impression:
-            found['impression'] = impression
     return found
 
 
@@ -673,12 +556,13 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
         out['user_id'] = str(raw.get('user_id') or '')
     if raw.get('message_id'):
         out['message_id'] = str(raw.get('message_id') or '')
+    out['reason'] = str(raw.get('reason') or '').strip()[:160]
     message_confidence = _normalize_message_confidence_meta(raw.get('message_confidence')) if 'message_confidence' in raw else None
     out['message_confidence'] = message_confidence if isinstance(message_confidence, dict) else _default_message_confidence_meta()
+    scene = _normalize_scene_meta(raw.get('scene')) if 'scene' in raw else None
+    out['scene'] = scene if isinstance(scene, dict) else _default_scene_meta()
     affinity = _normalize_affinity_meta(raw.get('affinity')) if 'affinity' in raw else None
     out['affinity'] = affinity if isinstance(affinity, dict) else _default_affinity_meta()
-    impression = _normalize_impression_meta(raw.get('impression')) if 'impression' in raw else None
-    out['impression'] = impression if isinstance(impression, dict) else _default_impression_meta()
     raw_changes = _jsonish_to_value(raw.get('item_changes')) if 'item_changes' in raw else []
     out['item_changes'] = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
     raw_moderation_actions = _jsonish_to_value(raw.get('moderation_actions')) if 'moderation_actions' in raw else []

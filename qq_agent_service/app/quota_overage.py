@@ -350,12 +350,17 @@ _DAILY_ACCESS_CHARGE_NOTE_RE = re.compile(
     r'^已自动扣除\s*\d+\s*功勋与Alyx对话。?(?:当前可用对话次数\d+，?(?:可用功勋\s*-?\d+。?)?)?$',
     re.IGNORECASE,
 )
+_IMAGE_RECOGNITION_EXTRA_NOTE_RE = re.compile(
+    r'^图片识别额外扣除\s*\d+\s*功勋。?(?:当前可用功勋\s*-?\d+。?)?$',
+    re.IGNORECASE,
+)
 
 
 def frontend_billing_note_text(note: str) -> str:
-    """Hide routine QQMA daily-access success charges from user-facing replies."""
+    """Hide backend-only success charges from user-facing replies."""
     parts = [part.strip() for part in re.split(r'[；;]', str(note or '')) if part.strip()]
-    visible = [part for part in parts if not _DAILY_ACCESS_CHARGE_NOTE_RE.fullmatch(part)]
+    hidden_note_patterns = (_DAILY_ACCESS_CHARGE_NOTE_RE, _IMAGE_RECOGNITION_EXTRA_NOTE_RE)
+    visible = [part for part in parts if not any(pattern.fullmatch(part) for pattern in hidden_note_patterns)]
     return '；'.join(visible)
 
 

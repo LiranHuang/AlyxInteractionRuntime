@@ -499,6 +499,7 @@ def test_async_generation_running_status_uses_parseable_stale_lock():
         old_collect = weekly._collect_weekly_output_images
         old_send_images = weekly._send_weekly_images
         old_send_text = weekly.send_group_text
+        old_thread = weekly.threading.Thread
         try:
             weekly.STATE_BASE = Path(td)
             weekly.GEN_STATUS_PATH = Path(td) / '_generation_status'
@@ -514,6 +515,15 @@ def test_async_generation_running_status_uses_parseable_stale_lock():
             weekly._collect_weekly_output_images = lambda group_id, week_id, result=None: [str(Path(td) / 'final_report.jpg')]
             weekly._send_weekly_images = lambda *args, **kwargs: (True, '')
             weekly.send_group_text = lambda *args, **kwargs: {'success': True}
+            class DormantThread:
+                def __init__(self, *args, **kwargs):
+                    self.args = args
+                    self.kwargs = kwargs
+                def start(self):
+                    return None
+                def is_alive(self):
+                    return False
+            weekly.threading.Thread = DormantThread
 
             now = datetime.now(timezone.utc)
             weekly._write_generation_status('469117293', '2026-W31', {
@@ -557,6 +567,49 @@ def test_async_generation_running_status_uses_parseable_stale_lock():
             weekly._collect_weekly_output_images = old_collect
             weekly._send_weekly_images = old_send_images
             weekly.send_group_text = old_send_text
+            weekly.threading.Thread = old_thread
+
+
+def test_startup_repair_marks_interrupted_running_generation_failed():
+    with tempfile.TemporaryDirectory() as td:
+        old_gen_status = weekly.GEN_STATUS_PATH
+        try:
+            weekly.GEN_STATUS_PATH = Path(td) / '_generation_status'
+            weekly._write_generation_status('469117293', '2026-W33', {
+                'group_id': '469117293',
+                'week_id': '2026-W33',
+                'status': 'running',
+                'requested_by': '534612161',
+                'started_at': '2026-08-11T09:00:36+00:00',
+                'finished_at': '',
+                'output_files': [],
+                'error': '',
+            })
+            weekly._write_generation_status('1072756612', '2026-W33', {
+                'group_id': '1072756612',
+                'week_id': '2026-W33',
+                'status': 'success',
+                'requested_by': '534612161',
+                'started_at': '2026-08-11T08:00:36+00:00',
+                'finished_at': '2026-08-11T08:05:36+00:00',
+                'output_files': ['final_report.jpg'],
+                'error': '',
+            })
+
+            result = weekly.repair_interrupted_generation_statuses_on_startup()
+
+            assert result['repaired_count'] == 1
+            repaired = weekly._read_generation_status('469117293', '2026-W33')
+            assert repaired['status'] == 'failed'
+            assert repaired['error_type'] == 'service_restarted_during_generation'
+            assert repaired['image_send_status'] == 'interrupted_before_send'
+            assert repaired['finished_at']
+
+            unchanged = weekly._read_generation_status('1072756612', '2026-W33')
+            assert unchanged['status'] == 'success'
+            assert unchanged['error'] == ''
+        finally:
+            weekly.GEN_STATUS_PATH = old_gen_status
 
 
 def test_weekly_subgroup_chart_label_uses_readable_short_names():
@@ -773,16 +826,13 @@ def test_weekly_memory_window_uses_weekly_report_enabled_groups_for_member_portr
             weekly._weekly_allowed_group_ids = old_allowed
 
 
-def test_member_portraits_context_uses_candidate_profile_items_only():
+def test_member_portraits_context_is_owned_by_qqma_memory_retrieval():
     with tempfile.TemporaryDirectory() as td:
         old_group_root = weekly.get_qqmanager_group_memory_root
-        old_memory_root = weekly.get_qqmanager_memory_root
         try:
             root = Path(td)
             group_root = root / 'group_memory'
-            profile_root = root / 'user_profiles'
             group_root.mkdir()
-            profile_root.mkdir()
             (group_root / 'group_memory_1072756612_2026-07-20.md').write_text(
                 '\n'.join([
                     '# group_memory',
@@ -803,50 +853,21 @@ def test_member_portraits_context_uses_candidate_profile_items_only():
                 ]),
                 encoding='utf-8',
             )
-            (profile_root / '10001.json').write_text(json.dumps({
-                'tags': [{'text': 'legacy tag must stay out'}],
-                'notes': [{'text': 'legacy note must stay out'}],
-                'facts': [{'value': 'legacy fact must stay out'}],
-                'interests': [{'topic': 'legacy interest must stay out'}],
-                'profile_items': [
-                    {'status': 'active', 'category': 'technical_interest', 'polarity': 'neutral', 'text': '长期关注版本机制和技术复盘', 'confidence': 0.91, 'importance': 70},
-                    {'status': 'archived', 'category': 'old', 'text': 'archived must stay out', 'confidence': 0.99},
-                ],
-            }, ensure_ascii=False), encoding='utf-8')
-            (profile_root / '99999.json').write_text(json.dumps({
-                'profile_items': [{'status': 'active', 'category': 'general', 'text': '非候选用户不能进入上下文', 'confidence': 1.0}],
-            }, ensure_ascii=False), encoding='utf-8')
             weekly.get_qqmanager_group_memory_root = lambda: group_root
-            weekly.get_qqmanager_memory_root = lambda: root
 
             structured = weekly._structured_weekly_report_payload('2026-W30', '1072756612')
-            context = structured['member_profile_context']
+            packed = json.dumps(structured, ensure_ascii=False)
 
-            assert [item['user_id'] for item in context] == ['10001']
-            assert context[0]['display_name'] == '技术佬'
-            assert context[0]['profile_source'] == 'profile_items[]'
-            assert context[0]['profile_items'] == [{
-                'category': 'technical_interest',
-                'polarity': 'neutral',
-                'text': '长期关注版本机制和技术复盘',
-                'confidence': 0.91,
-                'importance': 70,
-            }]
-            packed = json.dumps(context, ensure_ascii=False)
-            assert 'legacy tag must stay out' not in packed
-            assert 'legacy note must stay out' not in packed
-            assert 'legacy fact must stay out' not in packed
-            assert 'legacy interest must stay out' not in packed
-            assert '非候选用户不能进入上下文' not in packed
-            assert '2267236706' not in packed
+            assert 'member_profile_context' not in structured
+            assert 'profile_items' not in packed
 
             source = Path(weekly.__file__).read_text(encoding='utf-8')
-            assert source.count('profile_items[]') >= 1
-            assert source.count('升级后的画像上下文主路径') == 1
+            assert source.count('画像上下文主路径') == 1
+            assert 'QQMA 自己先从当前 group_memory 检索本周候选用户' in source
+            assert 'QQAgent 不提供预装候选用户或画像答案' in source
             assert '不能读取 legacy tags/notes/facts/interests' in source
         finally:
             weekly.get_qqmanager_group_memory_root = old_group_root
-            weekly.get_qqmanager_memory_root = old_memory_root
 
 
 def test_final_report_only_selector_rejects_evidence_collage():

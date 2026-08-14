@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +32,10 @@ def main() -> None:
             old_run = router.subprocess.run
 
             def fake_run(cmd, capture_output, text, timeout):
-                return SimpleNamespace(returncode=0, stdout=json.dumps({'mediaPaths': ['/tmp/cutscene-test.png']}), stderr='')
+                assert cmd[:5] == ['python3', str(router.WAI_GENERATE_IMAGE_SCRIPT), '--provider', 'comfyui', 'generate']
+                assert '--model' in cmd and cmd[cmd.index('--model') + 1] == 'wai-illustrious-v17'
+                assert 'filename_prefix=alyx_chapter_cutscene' in cmd
+                return SimpleNamespace(returncode=0, stdout='ComfyUI prompt_id: abc\nSaved: /tmp/cutscene-test.png (123.4 KB)\n\nDone! 1 image(s) saved.\n', stderr='')
 
             router.subprocess.run = fake_run
             events = []
@@ -52,6 +54,27 @@ def main() -> None:
             assert media == '/tmp/cutscene-test.png'
             assert any(e.get('event_type') == 'cutscene_generation_started' for e in events)
             assert any(e.get('event_type') == 'cutscene_generation_succeeded' for e in events)
+            started = next(e for e in events if e.get('event_type') == 'cutscene_generation_started')
+            assert started['payload']['route'] == 'wai-illustrious-v17'
+
+            events_unlock = []
+            media_unlock = router._try_force_cutscene_media(
+                target_user_id='u-cutscene',
+                affinity_meta={'event_type': 'relationship_positive', 'scene_id': 'cat_toy_teaser_wand'},
+                apply_ret={
+                    'updated': True,
+                    'chapter_progress': 28,
+                    'chapter_unlocked': True,
+                    'scene_id': 'cat_toy_teaser_wand',
+                    'chapter_unlock_item': {'name': '逗猫棒'},
+                },
+                group_id='g1',
+                message_id='m-unlock',
+                audit_events=events_unlock,
+            )
+            assert media_unlock == '/tmp/cutscene-test.png'
+            unlock_started = next(e for e in events_unlock if e.get('event_type') == 'cutscene_generation_started')
+            assert unlock_started['payload']['chapter_unlocked'] is True
 
             events2 = []
             media2 = router._try_force_cutscene_media(

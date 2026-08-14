@@ -74,10 +74,13 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'runner executes and returns fresh screenshots/tool guidance' in main_control_prompt
     assert len(main_control_prompt) < 420
     assert 'Product-card handling has exactly three branches' in catalog_prompt
+    assert 'coordinate_click' in catalog_prompt
+    assert 'only for close_page' not in catalog_prompt
     assert 'the next tool call must be recording_product' in catalog_prompt
     assert 'Do not claim a USD detail was recorded in an arsenal_catalog_action reason' in catalog_prompt
     assert 'target_type=shop_category' in catalog_prompt
-    assert 'grid_cell=visible left-rail category button' in catalog_prompt
+    assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' in catalog_prompt
+    assert '不要复用旧 grid_json' in catalog_prompt
     assert 'Before opening a product card, its visible title and USD price must both be readable' not in catalog_prompt
 
 

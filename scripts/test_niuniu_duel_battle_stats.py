@@ -174,10 +174,17 @@ def run() -> dict:
         use_lock = n._parse('使用 锁牛卡', {'message_segments': []})
         assert use_lock and use_lock.get('kind') == 'use_item'
         assert use_lock.get('item_text') == '锁牛卡'
+        use_length_lock = n._parse('使用 锁长卡', {'message_segments': []})
+        assert use_length_lock and use_length_lock.get('kind') == 'use_item'
+        assert n._shop_item_id(str(use_lock.get('item_text') or '')) == n._shop_item_id(str(use_length_lock.get('item_text') or '')) == 'lock'
         use_target_lock = n._parse('使用 锁牛卡 @乙', bond_ctx)
         assert use_target_lock and use_target_lock.get('kind') == 'use_item'
         assert use_target_lock.get('item_text') == '锁牛卡'
         assert use_target_lock.get('mentions') == [{'user_id': '10002', 'name': '乙'}]
+        use_target_length_lock = n._parse('使用 锁长卡 @乙', bond_ctx)
+        assert use_target_length_lock and use_target_length_lock.get('kind') == 'use_item'
+        assert n._shop_item_id(str(use_target_length_lock.get('item_text') or '')) == 'lock'
+        assert use_target_length_lock.get('mentions') == [{'user_id': '10002', 'name': '乙'}]
 
         qq_id_lock = n._parse('使用 锁牛卡@10002', bond_ctx)
         assert qq_id_lock and qq_id_lock.get('kind') == 'use_item'
@@ -208,6 +215,47 @@ def run() -> dict:
             finally:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
+
+    def t_reset_with_mention_is_rejected_without_mutating_actor_or_target():
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            orig_state, orig_lock, orig_enabled = n.STATE_PATH, n.LOCK_PATH, n.is_feature_enabled
+            try:
+                n.STATE_PATH = base / 'niuniu_duel.json'
+                n.LOCK_PATH = base / 'niuniu_duel.lock'
+                n.is_feature_enabled = lambda _gid, _feature: True
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    group = n._group(data, 'g1')
+                    actor = n._user(group, 'g1', 'u1', '甲')
+                    actor['power'] = 122
+                    target = n._user(group, 'g1', 'u2', '乙')
+                    target['power'] = 235
+                    n._save_unlocked(data)
+
+                ret = n.try_handle('重开牛牛 @乙', {
+                    'scene': 'group',
+                    'group_id': 'g1',
+                    'user_id': 'u1',
+                    'display_name': '甲',
+                    'message_segments': [
+                        {'type': 'text', 'data': {'text': '重开牛牛 '}},
+                        {'type': 'at', 'data': {'qq': 'u2', 'name': '乙'}},
+                    ],
+                })
+                assert ret and ret.get('handled') is True
+                assert '只能重开自己的牛牛' in (ret.get('reply') or '')
+                with n._StateLock():
+                    data = n._load_unlocked()
+                    users = data['groups'][n.GLOBAL_GROUP_ID]['users']
+                    assert users['u1']['power'] == 122
+                    assert users['u2']['power'] == 235
+                    assert 'reset_at' not in users['u1']
+                    assert 'reset_at' not in users['u2']
+            finally:
+                n.STATE_PATH = orig_state
+                n.LOCK_PATH = orig_lock
+                n.is_feature_enabled = orig_enabled
 
     def t_reflect_duel_keeps_original_judgement_display():
         class ReflectRng:
@@ -695,18 +743,21 @@ def run() -> dict:
                 'steal': n.ITEM_EFFECT_DUEL_ROUNDS,
                 'lock': n.ITEM_EFFECT_DUEL_ROUNDS,
                 'reflect': n.ITEM_EFFECT_DUEL_ROUNDS,
-                'lock_gain_block': n.ITEM_EFFECT_DUEL_ROUNDS,
             }
         }
-        for item in ('viagra', 'guard', 'steal', 'lock', 'reflect', 'lock_gain_block'):
+        for item in ('viagra', 'guard', 'steal', 'lock', 'reflect'):
             assert n._has_item_effect(user, item)
         for remaining in (4, 3, 2, 1):
             n._advance_duel_item_effects(user)
             assert set(user['pending_items'].values()) == {remaining}
         n._advance_duel_item_effects(user)
         assert user['pending_items'] == {}
-        for item in ('viagra', 'guard', 'steal', 'lock', 'reflect', 'lock_gain_block'):
+        for item in ('viagra', 'guard', 'steal', 'lock', 'reflect'):
             assert not n._has_item_effect(user, item)
+
+        legacy_user = {'pending_items': {'lock_gain_block': n.ITEM_EFFECT_DUEL_ROUNDS}}
+        assert n._has_item_effect(legacy_user, 'lock')
+        assert legacy_user['pending_items'] == {'lock': n.ITEM_EFFECT_DUEL_ROUNDS}
 
     def t_guard_only_counts_down_when_it_triggers():
         class ActorWinRng:
@@ -802,8 +853,8 @@ def run() -> dict:
                         n._save_unlocked(data)
                     if target_lock:
                         armed = n._use_item_reply('g1', 'u1', '甲', '锁牛卡', target_id='u2', target_name='乙')
-                        assert 'TA 5 轮内长度不增不减' in armed, armed
-                        assert '锁牛不变5轮' in armed, armed
+                        assert 'TA 5 局内长度不增不减' in armed, armed
+                        assert '锁长卡5局' in armed, armed
                         assert '牛牛决斗里的长度增长无效' not in armed, armed
                     else:
                         armed = n._use_item_reply('g1', 'u1', '甲', '锁牛卡')
@@ -822,23 +873,23 @@ def run() -> dict:
                     n.NIUNIU_BLOWOUT_CHANCE_PER_POWER = orig_blowout
 
         self_replies, self_users = run_case(target_lock=False)
-        assert all('甲 的锁牛卡触发，本次减长无效' in reply for reply in self_replies[:5]), self_replies
-        assert '甲 的锁牛卡触发，本次减长无效' not in self_replies[5], self_replies
+        assert all('甲 的锁长卡触发，本次长度不变' in reply for reply in self_replies[:5]), self_replies
+        assert '甲 的锁长卡触发，本次长度不变' not in self_replies[5], self_replies
         assert self_users['u1']['power'] == 57
         assert self_users['u2']['power'] == 66
         assert 'lock' not in self_users['u1'].get('pending_items', {})
 
         target_replies, target_users = run_case(target_lock=True)
-        assert all('乙 被锁牛卡锁定，本次长度不变' in reply for reply in target_replies[:5]), target_replies
-        assert '乙 被锁牛卡锁定，本次长度不变' not in target_replies[5], target_replies
+        assert all('乙 的锁长卡触发，本次长度不变' in reply for reply in target_replies[:5]), target_replies
+        assert '乙 的锁长卡触发，本次长度不变' not in target_replies[5], target_replies
         assert target_users['u1']['power'] == 44
         assert target_users['u2']['power'] == 61
-        assert 'lock_gain_block' not in target_users['u2'].get('pending_items', {})
+        assert 'lock' not in target_users['u2'].get('pending_items', {})
 
         target_loss_replies, target_loss_users = run_case(target_lock=True, rng_cls=ActorWinRng)
-        assert all('乙 被锁牛卡锁定，本次长度不变' in reply for reply in target_loss_replies[:5]), target_loss_replies
+        assert all('乙 的锁长卡触发，本次长度不变' in reply for reply in target_loss_replies[:5]), target_loss_replies
         assert target_loss_users['u2']['power'] == 59
-        assert 'lock_gain_block' not in target_loss_users['u2'].get('pending_items', {})
+        assert 'lock' not in target_loss_users['u2'].get('pending_items', {})
 
     def t_same_niuniu_item_cannot_be_used_twice_while_active():
         removed: list[str] = []
@@ -992,11 +1043,11 @@ def run() -> dict:
 
                 first = n._use_item_reply('g1', 'u1', '甲', '锁牛卡', target_id='u2', target_name='乙')
                 assert '已对 乙 使用 锁长卡' in first, first
-                assert '锁牛不变5轮' in first, first
+                assert '锁长卡5局' in first, first
 
                 second = n._use_item_reply('g1', 'u1', '甲', '锁牛卡', target_id='u2', target_name='乙')
                 assert '乙 已有 锁长卡 效果生效中' in second, second
-                assert '剩余 5 轮' in second, second
+                assert '剩余 5 局' in second, second
                 assert '同一个道具当前只能生效一个' in second, second
                 assert removed == ['niuniu:lock'], removed
             finally:
@@ -1068,20 +1119,20 @@ def run() -> dict:
                     group = n._group(data, 'g1')
                     target = n._user(group, 'g1', 'u2', '乙')
                     target['power'] = 60
-                    target['pending_items'] = {'lock_gain_block': n.ITEM_EFFECT_DUEL_ROUNDS}
+                    target['pending_items'] = {'lock': n.ITEM_EFFECT_DUEL_ROUNDS}
                     n._save_unlocked(data)
 
                 n.random.SystemRandom = ExerciseRng
                 replies = [n.build_deer_checkin_niuniu_text('g1', 'u2', '乙') for _ in range(6)]
 
-                assert all('被锁牛卡锁定，本次长度不变' in reply for reply in replies[:5]), replies
-                assert '被锁牛卡锁定，本次长度不变' not in replies[5], replies
+                assert all('被锁长卡锁定，本次长度不变' in reply for reply in replies[:5]), replies
+                assert '被锁长卡锁定，本次长度不变' not in replies[5], replies
                 assert '长度变化 +4' in replies[5], replies
                 with n._StateLock():
                     data = n._load_unlocked()
                     user = data['groups'][n.GLOBAL_GROUP_ID]['users']['u2']
                     assert user['power'] == 64
-                    assert 'lock_gain_block' not in user.get('pending_items', {})
+                    assert 'lock' not in user.get('pending_items', {})
             finally:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
@@ -1606,6 +1657,7 @@ def run() -> dict:
     test_case('exercise_delta_scales_by_current_length', t_exercise_delta_scales_by_current_length)
     test_case('short_duel_and_bond_aliases_parse_with_mention', t_short_duel_and_bond_aliases_parse_with_mention)
     test_case('duel_reply_and_records_show_stats', t_duel_reply_and_records_show_stats)
+    test_case('reset_with_mention_is_rejected_without_mutating_actor_or_target', t_reset_with_mention_is_rejected_without_mutating_actor_or_target)
     test_case('reflect_duel_keeps_original_judgement_display', t_reflect_duel_keeps_original_judgement_display)
     test_case('dual_reflect_cards_cancel_each_other', t_dual_reflect_cards_cancel_each_other)
     test_case('cut_niuniu_is_alyx_only_and_halves_target_power', t_cut_niuniu_is_alyx_only_and_halves_target_power)

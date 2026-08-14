@@ -31,6 +31,47 @@ HHC-A： 8/10
     assert weekly._qqma_weekly_summary_text(reply).startswith('一、分团进度')
 
 
+def test_parse_qqma_weekly_json_unwraps_persistent_reply_json():
+    wrapped = json.dumps({
+        'user_id': '534612161',
+        'reply': json.dumps({
+            'high_energy_quotes': [{
+                'speaker': '群友A',
+                'quote': '草了这波打法也太离谱了？！',
+                'alyx_comment': '这句太有画面了。',
+                'date': '2026-05-10',
+            }],
+            'confidence': 0.86,
+        }, ensure_ascii=False),
+    }, ensure_ascii=False)
+
+    parsed = weekly._parse_qqma_weekly_json(wrapped)
+    content = weekly._normalize_weekly_dynamic_content({
+        'schema_version': 'weekly_report_content_v1',
+        'week_id': '2026-W20',
+        'high_energy_quotes': parsed['high_energy_quotes'],
+    }, {}, '2026-W20')
+
+    assert list(parsed) == ['high_energy_quotes', 'confidence']
+    assert content['high_energy_quotes'][0]['text'] == '草了这波打法也太离谱了？！'
+    assert content['high_energy_quotes'][0]['comment'] == '这句太有画面了。'
+
+
+def test_weekly_quote_comment_strips_renderer_owned_alyx_prefix():
+    content = weekly._normalize_weekly_dynamic_content({
+        'schema_version': 'weekly_report_content_v1',
+        'week_id': '2026-W20',
+        'high_energy_quotes': [{
+            'speaker': '群友A',
+            'text': '你黑你的枪，我送我的马不行吗？',
+            'comment': '🤣👉 Alyx猫娘锐评：黑枪和送马都要自由市场，本喵看了都哈气。',
+            'date': '2026-05-10',
+        }],
+    }, {}, '2026-W20')
+
+    assert content['high_energy_quotes'][0]['comment'] == '黑枪和送马都要自由市场，本喵看了都哈气。'
+
+
 def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'weekly.jpg'
@@ -43,7 +84,8 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
                 calls.append(payload)
                 assert timeout_seconds == 90
                 assert payload['task_type'] == 'weekly_report_image_parse'
-                assert payload['persistent_session_key'] == weekly.WEEKLY_QQMA_SESSION_KEY
+                assert payload['persistent_session_key'].startswith('agent:qqmanageragent:weekly-report:image-parse:v3:')
+                assert payload['persistent_session_key'] != weekly.WEEKLY_QQMA_SESSION_KEY
                 assert 'attachments' not in payload
                 assert payload['source_facts'][0]['path'] == str(image.resolve())
                 assert f'raw_image_path: {image.resolve()}' in payload['content']
@@ -815,9 +857,30 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         collage.write_bytes(b'fake collage')
         memory_root = root / 'group_memory'
         memory_root.mkdir()
-        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
-        (memory_root / 'group_memory_894271601_2026-05-10.md').write_text('- external group hot event\n', encoding='utf-8')
-        (memory_root / 'group_memory_469117293_2026-05-10.md').write_text('- cadre group hot event\n', encoding='utf-8')
+        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text(
+            '### 2026-05-10 20:12:00\n'
+            '[user_id: 123]\n'
+            '[sender_card: 群友A]\n'
+            '草了这波打法也太离谱了？！\n'
+            '---\n',
+            encoding='utf-8',
+        )
+        (memory_root / 'group_memory_894271601_2026-05-10.md').write_text(
+            '### 2026-05-10 20:20:00\n'
+            '[user_id: 456]\n'
+            '[sender_card: 群友B]\n'
+            '不是，怎么还能这样打，直接给我看笑了！\n'
+            '---\n',
+            encoding='utf-8',
+        )
+        (memory_root / 'group_memory_469117293_2026-05-10.md').write_text(
+            '### 2026-05-10 20:25:00\n'
+            '[user_id: 789]\n'
+            '[sender_card: 群友C]\n'
+            '这局复盘越看越逆天。\n'
+            '---\n',
+            encoding='utf-8',
+        )
         (memory_root / 'group_memory_1072756612_2026-05-10.md').write_text('- excluded main chat event\n', encoding='utf-8')
         original_state = weekly.STATE_BASE
         original_memory_root = weekly.get_qqmanager_group_memory_root
@@ -841,14 +904,17 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                     'weekly_report_alyx_illustration_analyzer',
                 }
                 assert 'attachments' not in payload
-                assert payload['source_facts'][3]['path'] == str(collage.resolve())
-                assert f'weekly_collage_path: {collage.resolve()}' in payload['content']
                 assert '周报 Alyx 点评人格锚点来自 QQManagerAgent/SOUL.md' in payload['content']
                 assert '像 Alyx 本喵在现场吐槽和撒娇' in payload['content']
                 assert '禁止写成“作为AI/模型/助手”的自我说明' in payload['content']
                 assert payload['content'].count('周报 Alyx 点评人格锚点') == 1
+                section = payload['task_type'].removeprefix('weekly_report_').removesuffix('_analyzer')
+                assert payload['content'].startswith(f'当前唯一栏目：{section}。')
+                assert f'只允许返回 {section} 这一栏的严格 JSON' in payload['content']
+                assert '禁止调用 message 或发送任何可见群/私聊消息' in payload['content']
+                assert '禁止读取 QQAgent 代码、周报 schema/layout/asset 文件或渲染器实现' in payload['content']
                 if payload['task_type'] == 'weekly_report_topics_analyzer':
-                    assert '"topics":[{"title":"热点标题"' in payload['content']
+                    assert '"section":"topics","topics":[{"title":"热点标题"' in payload['content']
                     assert 'TopicAnalyzer' in payload['content']
                     assert '不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接' in payload['content']
                     assert f'热点目标输出 {weekly.WEEKLY_TOPIC_TARGET_RANGE} 个' in payload['content']
@@ -856,10 +922,15 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                     assert payload['content'].count('热点目标输出') == 1
                 if payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
                     assert 'GoldenQuoteAnalyzer' in payload['content']
+                    assert 'QQMA 自己先检索/读取本周 group_memory 原始聊天证据' in payload['content']
+                    assert '不要使用 QQAgent 预筛候选池' in payload['content']
+                    assert '禁止未经检索就返回空数组' in payload['content']
                     assert '不要复述热点话题摘要' in payload['content']
                     assert f'目标输出 {weekly.WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT} 条高能发言' in payload['content']
                     assert '不要只给 3-5 条保守摘要' in payload['content']
-                    assert '“🤣👉 Alyx猫娘锐评”式短评' in payload['content']
+                    assert 'comment 是 Alyx 对这条发言的短评正文' in payload['content']
+                    assert '禁止带 "Alyx："' in payload['content']
+                    assert 'Alyx猫娘锐评' in payload['content']
                     assert '荒诞点、反差点、自爆点或离谱逻辑' in payload['content']
                     assert 'Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻' in payload['content']
                     assert '禁止温吞总结、正经复盘或空泛夸奖' in payload['content']
@@ -868,64 +939,91 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                 if payload['task_type'] == 'weekly_report_member_portraits_analyzer':
                     assert 'UserTitleAnalyzer' in payload['content']
                     assert '本栏目不摘原话、不生成话题、不生成锐评分类' in payload['content']
+                    assert 'QQMA 自己先从当前 group_memory 检索本周候选用户' in payload['content']
+                    assert 'QQAgent 不提供预装候选用户或画像答案' in payload['content']
                     assert f'画像目标输出 {weekly.WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE} 个' in payload['content']
                     assert '不要只挑少数熟面孔' in payload['content']
                     assert '带一点 Alyx 本喵的亲近观察感' in payload['content']
                     assert payload['content'].count('画像目标输出') == 1
                 if payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
                     assert 'ChatQualityAnalyzer' in payload['content']
-                    assert '本栏目是下游质量归纳，不再重新读取或全量扫描 group_memory' in payload['content']
-                    assert '需要原始聊天证据的栏目才使用可用的 memory_search' in payload['content']
+                    assert '如前置栏目证据不足，由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据' in payload['content']
+                    assert 'QQAgent 不为本栏目预筛内容' in payload['content']
                     assert f'划分为 {weekly.WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度' in payload['content']
                     assert '符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评' in payload['content']
                     assert '不要像 AI 报告' in payload['content']
                     assert '不要复述 TopicAnalyzer 的热点标题' in payload['content']
-                assert '只能覆盖其中 group_ids/groups 列出的 weekly_report 启用群' in payload['content']
-                assert '不要把触发/干部群当作语料边界' in payload['content']
-                assert 'source_group_id' not in payload['content']
-                assert '1072756612' not in payload['content']
+                assert '只能检索/读取 group_memory_retrieval_request 列出的 group_memory 文件' in payload['content']
+                assert '不要读取未列出的群，不要把触发群/干部群当作语料边界' in payload['content']
+                assert '栏目内容必须由 QQMA 自己检索 memory 后生成' in payload['content']
+                assert 'QQAgent 只编排、验收和渲染' in payload['content']
                 assert '周报标题建议：2026年20周军团周报放送中~' in payload['content']
-                assert '每个板块只负责自己的扩展输出' in payload['content']
-                assert '"二、第一贡献"' not in payload['content']
                 assert payload['content'].count('top_contributors') >= 1
                 assert f'贡献分数＞{weekly.CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE}过滤' in payload['content']
                 assert '第1名3功勋、第2名2功勋、第3名1功勋' in payload['content']
+                assert 'weekly_collage_path' not in payload['content']
+                assert 'weekly_report_collage_path' not in payload['content']
+                assert 'content_schema_path' not in payload['content']
+                assert 'layout_contract_path' not in payload['content']
+                assert 'visual_asset_root' not in payload['content']
+                assert 'report_shell_stats' not in payload['content']
+                assert 'high_energy_quote_candidates' not in payload['content']
+                assert 'weekly_report_high_energy_quote_candidates' not in payload['content']
+                assert 'member_profile_context' not in payload['content']
+                assert 'weekly_report_member_profile_context' not in payload['content']
+                assert 'source_group_id' not in payload['content']
+                assert '1072756612' not in payload['content']
+                assert '"二、第一贡献"' not in payload['content']
                 assert payload['group_memory_context']['path'] == str(memory_root)
                 assert 'group_id' not in payload['group_memory_context']
                 assert payload['group_memory_context']['status'] == 'previous_week_weekly_report_enabled_groups_window'
                 assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
                 assert len(payload['group_memory_context']['groups']) == 3
-                assert payload['source_facts'][1]['type'] == 'group_memory_topic_request'
-                structured = payload['source_facts'][0]['data']
-                assert structured['request_type'] == 'weekly_report_dynamic_content_v1'
+                assert payload['source_facts'][1]['type'] == 'group_memory_retrieval_request'
+                assert [fact.get('type') for fact in payload['source_facts']] == [
+                    'weekly_report_section_request',
+                    'group_memory_retrieval_request',
+                    'weekly_report_structured_scope',
+                    'weekly_report_analyzer_section',
+                ]
+                assert not any(fact.get('type') == 'weekly_report_collage_path' for fact in payload['source_facts'])
+                assert not any(fact.get('type') == 'weekly_report_high_energy_quote_candidates' for fact in payload['source_facts'])
+                assert not any(fact.get('type') == 'weekly_report_member_profile_context' for fact in payload['source_facts'])
+                structured = payload['source_facts'][2]['data']
                 assert 'source_group_id' not in structured
                 assert structured['group_memory_scope'] == 'weekly_report_enabled_groups'
                 assert structured['group_memory_group_ids'] == ['111840729', '469117293', '894271601']
+                assert 'content_schema_path' not in structured
+                assert 'layout_contract_path' not in structured
+                assert 'visual_asset_root' not in structured
                 assert 'hot_events' not in structured
-                topic_request = structured['group_memory_topic_request']
-                assert topic_request['scope'] == 'previous_week_weekly_report_enabled_groups'
-                assert topic_request['scope'] != 'previous_week_group_memory'
-                assert 'source_group_id' not in topic_request
-                assert topic_request['required'] is True
-                assert topic_request['owner'] == 'qqma'
-                assert str(memory_root) == topic_request['group_memory_root']
-                assert topic_request['group_ids'] == ['111840729', '469117293', '894271601']
-                assert len(topic_request['groups']) == 3
-                assert len(topic_request['files']) == 3
-                assert all('group_memory_1072756612_' not in p for p in topic_request['files'])
-                assert any('group_memory_111840729_' in p for p in topic_request['files'])
-                assert any('group_memory_469117293_' in p for p in topic_request['files'])
-                assert any('group_memory_894271601_' in p for p in topic_request['files'])
+                assert 'high_energy_quote_candidates' not in structured
+                assert 'member_profile_context' not in structured
+                memory_request = payload['source_facts'][1]['data']
+                assert memory_request['scope'] == 'previous_week_weekly_report_enabled_groups'
+                assert memory_request['scope'] != 'previous_week_group_memory'
+                assert 'source_group_id' not in memory_request
+                assert memory_request['required'] is True
+                assert memory_request['owner'] == 'qqma'
+                assert memory_request['contract'] == 'qqma_memory_retrieval_then_section_json'
+                assert str(memory_root) == memory_request['group_memory_root']
+                assert memory_request['group_ids'] == ['111840729', '469117293', '894271601']
+                assert len(memory_request['groups']) == 3
+                assert len(memory_request['files']) == 3
+                assert all('group_memory_1072756612_' not in p for p in memory_request['files'])
+                assert any('group_memory_111840729_' in p for p in memory_request['files'])
+                assert any('group_memory_469117293_' in p for p in memory_request['files'])
+                assert any('group_memory_894271601_' in p for p in memory_request['files'])
                 if payload['task_type'] == 'weekly_report_topics_analyzer':
-                    body = {'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。', 'tags': ['军团'], 'evidence_dates': ['2026-05-10']}], 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.88}
+                    body = {'section': 'topics', 'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。', 'tags': ['军团'], 'evidence_dates': ['2026-05-10']}], 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.88}
                 elif payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
-                    body = {'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}], 'confidence': 0.8}
+                    body = {'section': 'high_energy_quotes', 'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}], 'confidence': 0.8}
                 elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
-                    body = {'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
+                    body = {'section': 'member_portraits', 'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
                 elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
-                    body = {'chat_quality_review': {'title': '聊天质量锐评', 'subtitle': '复盘浓度观察', 'summary': '本周话题：群里完成了战术复盘。', 'dimensions': [{'name': '复盘浓度', 'percentage': 100.0, 'comment': '讨论集中在打法复盘，信息密度不错。'}]}, 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.86}
+                    body = {'section': 'chat_quality_review', 'chat_quality_review': {'title': '聊天质量锐评', 'subtitle': '复盘浓度观察', 'summary': '本周话题：群里完成了战术复盘。', 'dimensions': [{'name': '复盘浓度', 'percentage': 100.0, 'comment': '讨论集中在打法复盘，信息密度不错。'}]}, 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.86}
                 else:
-                    body = {'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx 军团周报插图', 'placement': 'hero'}, 'confidence': 0.7}
+                    body = {'section': 'alyx_illustration', 'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx 军团周报插图', 'placement': 'hero'}, 'confidence': 0.7}
                 return {'reply': json.dumps(body, ensure_ascii=False)}
             weekly.generate_model_reply = fake_generate
             result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
@@ -938,9 +1036,42 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
         assert result['ok'] is True
         assert result['summary_text'].startswith('2026年20周军团周报放送中~\n')
         assert '本周话题' in result['summary_text']
-        assert [p['source_facts'][4]['section'] for p in captured['payloads']] == list(weekly.WEEKLY_ANALYZER_SECTION_ORDER)
+        assert [
+            next(fact for fact in p['source_facts'] if fact.get('type') == 'weekly_report_analyzer_section')['section']
+            for p in captured['payloads']
+        ] == list(weekly.WEEKLY_ANALYZER_SECTION_ORDER)
+        assert all(p['persistent_session_key'] != weekly.WEEKLY_QQMA_SESSION_KEY for p in captured['payloads'])
+        assert all(':analyzer:v3:2026-W20:' in p['persistent_session_key'] for p in captured['payloads'])
         assert captured['timeouts'][0] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
-        assert captured['timeouts'][1] == weekly.WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
+        assert captured['timeouts'][1] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
+
+
+def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
+    source = Path(weekly.__file__).read_text(encoding='utf-8')
+
+    assert '_weekly_high_energy_quote_candidates' not in source
+    assert '_weekly_member_profile_context' not in source
+    assert 'weekly_report_high_energy_quote_candidates' not in source
+    assert 'weekly_report_member_profile_context' not in source
+    assert 'group_memory_topic_request' not in source
+
+
+def test_weekly_analyzer_rejects_wrong_section_reply_contract():
+    parsed = {
+        'section': 'topics',
+        'topics': [{'title': '错栏话题', 'summary': '不应被高能发言接收'}],
+        'confidence': 0.8,
+    }
+    results = {
+        'high_energy_quotes': {
+            'ok': False,
+            'parsed': parsed,
+            'contract_error': weekly._weekly_analyzer_section_contract_error('high_energy_quotes', parsed),
+        },
+    }
+
+    assert results['high_energy_quotes']['contract_error'] == 'high_energy_quotes:wrong_section'
+    assert weekly._weekly_required_analyzer_section_error(results, 'high_energy_quotes') == 'high_energy_quotes:wrong_section'
 
 
 def test_weekly_summary_requires_all_core_analyzer_sections():
@@ -984,6 +1115,92 @@ def test_weekly_summary_requires_all_core_analyzer_sections():
         assert result['ok'] is False
         assert result['reply'] == ''
         assert result['raw']['failed_required_sections'] == ['topics']
+
+
+def test_weekly_summary_rejects_empty_required_high_energy_quotes():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        collage = root / 'weekly_report_collage.jpg'
+        collage.write_bytes(b'fake collage')
+        memory_root = root / 'group_memory'
+        memory_root.mkdir()
+        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
+        original_state = weekly.STATE_BASE
+        original_memory_root = weekly.get_qqmanager_group_memory_root
+        original_allowed_groups = weekly._weekly_allowed_group_ids
+        original_generate = weekly.generate_model_reply
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly.get_qqmanager_group_memory_root = lambda: memory_root
+            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
+
+            def fake_generate(payload, timeout_seconds):
+                if payload['task_type'] == 'weekly_report_topics_analyzer':
+                    body = {'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。'}], 'summary': '有热点', 'confidence': 0.8}
+                elif payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
+                    body = {'high_energy_quotes': [], 'confidence': 0.8, 'reason': 'empty but parsed'}
+                elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
+                    body = {'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
+                elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
+                    body = {'chat_quality_review': {'title': '聊天质量锐评', 'summary': '有料'}, 'summary': '有料', 'confidence': 0.8}
+                else:
+                    body = {'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx', 'placement': 'hero'}, 'confidence': 0.7}
+                return {'reply': json.dumps(body, ensure_ascii=False)}
+
+            weekly.generate_model_reply = fake_generate
+            result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly.get_qqmanager_group_memory_root = original_memory_root
+            weekly._weekly_allowed_group_ids = original_allowed_groups
+            weekly.generate_model_reply = original_generate
+
+        assert result['ok'] is False
+        assert result['reply'] == ''
+        assert result['raw']['failed_required_sections'] == ['high_energy_quotes:empty']
+
+
+def test_weekly_generation_output_collection_excludes_stale_final_report_when_strict():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_state = weekly.STATE_BASE
+        try:
+            weekly.STATE_BASE = root / 'state'
+            week_id = '2026-W20'
+            group_id = '1072756612'
+            wd = weekly.week_dir(week_id, group_id)
+            wd.mkdir(parents=True, exist_ok=True)
+            stale_final = wd / 'final_report.jpg'
+            stale_final.write_bytes(b'stale final')
+            collage = wd / 'weekly_report_collage.jpg'
+            collage.write_bytes(b'current collage')
+            weekly._write_generation_status(group_id, week_id, {
+                'group_id': group_id,
+                'week_id': week_id,
+                'status': 'success',
+                'output_files': [str(stale_final)],
+            })
+
+            strict = weekly._collect_weekly_output_images(
+                group_id,
+                week_id,
+                {'collage_path': str(collage), 'dynamic_report_path': ''},
+                include_existing=False,
+            )
+            strict_selected, _ = weekly._select_final_report_image(group_id, week_id, strict)
+            permissive = weekly._collect_weekly_output_images(
+                group_id,
+                week_id,
+                {'collage_path': str(collage), 'dynamic_report_path': ''},
+                include_existing=True,
+            )
+        finally:
+            weekly.STATE_BASE = original_state
+
+        assert str(stale_final) not in strict
+        assert strict == [str(collage)]
+        assert strict_selected == ''
+        assert str(stale_final) in permissive
 
 
 def test_weekly_report_uses_current_week_uploads_and_previous_week_group_memory():
@@ -1052,13 +1269,15 @@ def test_weekly_report_uses_current_week_uploads_and_previous_week_group_memory(
     assert structured['week_id'] == current_week
     assert structured['subgroups'][0]['name'] == 'HHC-A'
     assert structured['subgroups'][0]['progress'] == '7/10'
-    topic_request = structured['group_memory_topic_request']
-    assert topic_request['start_date'] == '2026-07-20'
-    assert topic_request['end_date'] == '2026-07-26'
-    assert {Path(path).name for path in topic_request['files']} == {
+    memory_request = structured['group_memory_retrieval_request']
+    assert memory_request['start_date'] == '2026-07-20'
+    assert memory_request['end_date'] == '2026-07-26'
+    assert memory_request['owner'] == 'qqma'
+    assert memory_request['contract'] == 'qqma_memory_retrieval_then_section_json'
+    assert {Path(path).name for path in memory_request['files']} == {
         f'group_memory_111840729_{day}.md' for day in previous_week_days
     }
-    assert not any(day in json.dumps(topic_request, ensure_ascii=False) for day in out_of_window_days)
+    assert not any(day in json.dumps(memory_request, ensure_ascii=False) for day in out_of_window_days)
 
 
 def test_weekly_report_top_contributors_filters_reward_threshold():

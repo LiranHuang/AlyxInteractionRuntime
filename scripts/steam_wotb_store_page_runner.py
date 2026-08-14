@@ -59,7 +59,7 @@ STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS = 5.0
 LOGOUT_BACK_TRANSITION_TIMEOUT_SECONDS = 3.0
 LOGOUT_BACK_TRANSITION_POLL_SECONDS = 0.35
 POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = 3.0
-POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA = -360
+POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA = -120
 POST_ACTION_OBSERVE_STABILIZE_SECONDS = POST_ACTION_STABILIZE_SECONDS
 DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS = 1.2
 POST_BUY_PAYMENT_REVEAL_POINT_RATIO = (0.56, 0.58)
@@ -341,12 +341,22 @@ def grid_cell_relative_point(grid_json: object, grid_cell: object) -> list[int] 
         grid = load_json(grid_path)
     except Exception:
         return None
+    raw_offset = grid.get("coordinate_origin_offset") if isinstance(grid, dict) else None
+    origin_offset = [0, 0]
+    if isinstance(raw_offset, list) and len(raw_offset) == 2:
+        try:
+            origin_offset = [max(0, int(raw_offset[0])), max(0, int(raw_offset[1]))]
+        except (TypeError, ValueError):
+            origin_offset = [0, 0]
     for cell in grid.get("cells") or []:
         if not isinstance(cell, dict):
             continue
         if str(cell.get("id") or "").strip().upper() != target_cell:
             continue
-        return _grid_cell_point(cell, quadrant)
+        point = _grid_cell_point(cell, quadrant)
+        if not point:
+            return None
+        return [int(origin_offset[0]) + int(point[0]), int(origin_offset[1]) + int(point[1])]
     return None
 
 
@@ -438,30 +448,81 @@ def top_left_close_x_point(image_path: str | None) -> list[int] | None:
 
         image = Image.open(image_path).convert("RGB")
         width, height = image.size
-        crop = image.crop((0, 0, min(width, 220), min(height, 220)))
+        crop = image.crop((0, 0, min(width, 280), min(height, 320)))
         bright: set[tuple[int, int]] = set()
         for y in range(crop.height):
             for x in range(crop.width):
                 red, green, blue = crop.getpixel((x, y))
-                if red >= 210 and green >= 210 and blue >= 210 and max(red, green, blue) - min(red, green, blue) <= 35:
+                if red >= 200 and green >= 200 and blue >= 200 and max(red, green, blue) - min(red, green, blue) <= 45:
                     bright.add((x, y))
         if len(bright) < 25:
             return None
         best_point: list[int] | None = None
         best_score = 0
-        for center_x in range(45, min(150, crop.width - 15)):
-            for center_y in range(45, min(150, crop.height - 15)):
-                diag_a = 0
-                diag_b = 0
-                for offset in range(-18, 19):
-                    if (center_x + offset, center_y + offset) in bright:
-                        diag_a += 1
-                    if (center_x + offset, center_y - offset) in bright:
-                        diag_b += 1
-                score = min(diag_a, diag_b)
-                if score >= 10 and score > best_score:
-                    best_score = score
-                    best_point = [center_x, center_y]
+        visited: set[tuple[int, int]] = set()
+        for start in bright:
+            if start in visited:
+                continue
+            stack = [start]
+            visited.add(start)
+            pixels: list[tuple[int, int]] = []
+            while stack:
+                x, y = stack.pop()
+                pixels.append((x, y))
+                for next_x in (x - 1, x, x + 1):
+                    for next_y in (y - 1, y, y + 1):
+                        if next_x == x and next_y == y:
+                            continue
+                        point = (next_x, next_y)
+                        if point in bright and point not in visited:
+                            visited.add(point)
+                            stack.append(point)
+
+            if len(pixels) < 45:
+                continue
+            min_x = min(x for x, _y in pixels)
+            max_x = max(x for x, _y in pixels)
+            min_y = min(y for _x, y in pixels)
+            max_y = max(y for _x, y in pixels)
+            box_width = max_x - min_x + 1
+            box_height = max_y - min_y + 1
+            if not (18 <= box_width <= 70 and 18 <= box_height <= 70):
+                continue
+            aspect = box_width / max(1, box_height)
+            if not (0.55 <= aspect <= 1.45):
+                continue
+            fill_ratio = len(pixels) / max(1, box_width * box_height)
+            if not (0.10 <= fill_ratio <= 0.55):
+                continue
+            center_x = round((min_x + max_x) / 2)
+            center_y = round((min_y + max_y) / 2)
+            if not (25 <= center_x <= min(190, crop.width - 1) and 25 <= center_y <= min(260, crop.height - 1)):
+                continue
+
+            diag_a_arms = [0, 0]
+            diag_b_arms = [0, 0]
+            for x, y in pixels:
+                dx = x - center_x
+                dy = y - center_y
+                if abs(dx) < 4 and abs(dy) < 4:
+                    continue
+                if abs(dx - dy) <= 5:
+                    if dx < -4 and dy < -4:
+                        diag_a_arms[0] += 1
+                    elif dx > 4 and dy > 4:
+                        diag_a_arms[1] += 1
+                if abs(dx + dy) <= 5:
+                    if dx < -4 and dy > 4:
+                        diag_b_arms[0] += 1
+                    elif dx > 4 and dy < -4:
+                        diag_b_arms[1] += 1
+            arm_score = min(diag_a_arms + diag_b_arms)
+            if arm_score < 6:
+                continue
+            score = arm_score * 1000 + len(pixels)
+            if score > best_score:
+                best_score = score
+                best_point = [center_x, center_y]
         return best_point
     except Exception:
         return None
@@ -811,6 +872,10 @@ def popup_dismiss_relative_point(metadata: dict[str, Any]) -> list[int] | None:
     if page_type == "news_popup":
         return news_popup_green_cta_point(image_path)
     return None
+
+
+def visible_top_left_close_x_point(metadata: dict[str, Any]) -> list[int] | None:
+    return top_left_close_x_point(str(metadata.get("image_path") or ""))
 
 
 def metadata_has_post_purchase_reward_text(metadata: dict[str, Any]) -> bool:
@@ -3522,75 +3587,6 @@ def training_room_visible(image_path: str | None) -> bool:
     return green_pixels >= 700 and green_ratio >= 0.28
 
 
-def logout_return_back_clicks(page_type: str, metadata: dict[str, Any] | None = None) -> int:
-    if page_type == "payment_page":
-        return 0
-    if page_type == "lobby_page":
-        return 0
-    if page_type == "profile_page":
-        return 1
-    if page_type == "training_room_page":
-        return 1
-    if page_type == "product_detail_page":
-        return 2
-    if page_type == "shop_page":
-        return 1
-    if metadata and garage_home_visible(metadata):
-        return 0
-    return 1
-
-
-def logout_uncertain_screen_min_back_clicks(metadata: dict[str, Any] | None = None) -> int:
-    if not metadata or garage_home_visible(metadata):
-        return 0
-    inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
-    if str(inference.get("method") or "") == "window_capture_fallback":
-        return POST_STEAM_CLOSE_MIN_BACK_CLICKS
-    return 0
-
-
-def planned_logout_return_back_clicks(
-    page_type: str,
-    metadata: dict[str, Any] | None = None,
-    *,
-    force_initial_back: bool = False,
-    min_back_clicks: int = 0,
-) -> int:
-    back_clicks = logout_return_back_clicks(page_type, metadata)
-    if force_initial_back:
-        back_clicks = max(back_clicks, 1)
-    if min_back_clicks:
-        back_clicks = max(back_clicks, int(min_back_clicks))
-    return back_clicks
-
-
-def logout_visual_page_type(metadata: dict[str, Any]) -> str:
-    image_path = str(metadata.get("image_path") or metadata.get("screenshot_path") or "")
-    if looks_like_profile_frame(image_path):
-        return "profile_page"
-    if training_room_visible(image_path):
-        return "training_room_page"
-    if looks_like_lobby_frame(image_path) or garage_home_visible(metadata):
-        return "lobby_page"
-    return "unknown"
-
-
-def logout_page_type(decision: dict[str, Any], metadata: dict[str, Any]) -> str:
-    decision_page_type = _page_type_value(decision, default="").strip()
-    metadata_page_type = _page_type_value(metadata).strip()
-    if decision_page_type == "payment_page":
-        return "payment_page"
-    if decision_page_type in {"profile_page", "lobby_page", "shop_page", "product_detail_page", "training_room_page"}:
-        return decision_page_type
-    if steam_cancel_transaction_dialog_visible(metadata):
-        return "payment_page"
-    if metadata_page_type == "unknown":
-        corrected = logout_visual_page_type(metadata)
-        if corrected != "unknown":
-            return corrected
-    return metadata_page_type
-
-
 def steam_checkout_back_point(size: tuple[int, int] | None) -> list[int] | None:
     if not size:
         return None
@@ -3654,30 +3650,6 @@ def capture_output_dir_from_metadata(metadata: dict[str, Any]) -> Path:
 def capture_current_page_like(metadata: dict[str, Any]) -> dict[str, Any]:
     wait_pre_capture_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
     return infer_page_type(enrich_metadata_with_ocr(capture_current_page(capture_output_dir_from_metadata(metadata))))
-
-
-def wait_for_non_payment_page_after_steam_close(metadata: dict[str, Any]) -> dict[str, Any]:
-    deadline = time.monotonic() + STEAM_POST_CANCEL_EXIT_TIMEOUT_SECONDS
-    last_capture = metadata
-    while time.monotonic() < deadline:
-        refreshed = capture_current_page_like(metadata)
-        last_capture = refreshed
-        if logout_page_type({"page_type": _page_type_value(refreshed)}, refreshed) != "payment_page":
-            return refreshed
-        time.sleep(STEAM_POST_CANCEL_EXIT_POLL_SECONDS)
-    return last_capture
-
-
-def wait_for_logout_back_transition(metadata: dict[str, Any], from_page_type: str) -> dict[str, Any]:
-    deadline = time.monotonic() + LOGOUT_BACK_TRANSITION_TIMEOUT_SECONDS
-    last_capture = metadata
-    while time.monotonic() < deadline:
-        refreshed = capture_current_page_like(last_capture)
-        last_capture = refreshed
-        if logout_page_type({"page_type": _page_type_value(refreshed)}, refreshed) != from_page_type:
-            return refreshed
-        time.sleep(LOGOUT_BACK_TRANSITION_POLL_SECONDS)
-    return last_capture
 
 
 def execute_game_logout_rail_sequence(
@@ -3819,33 +3791,7 @@ def execute_game_logout_sequence(
     force_initial_back: bool = False,
     min_back_clicks: int = 0,
 ) -> None:
-    page_type = logout_page_type(decision, metadata)
-    points = logout_sequence_points(decision, metadata)
-    absolute_points = {name: execution_absolute_point(metadata, point, hwnd=hwnd) for name, point in points.items()}
-    if not absolute_points.get("garage_back_arrow"):
-        raise RuntimeError("window_rect missing for logout rail/settings sequence")
-    back_clicks = planned_logout_return_back_clicks(
-        page_type,
-        metadata,
-        force_initial_back=force_initial_back,
-        min_back_clicks=min_back_clicks,
-    )
-    for _ in range(back_clicks):
-        click_point_repeated(absolute_points["garage_back_arrow"] or [], 1, hwnd=hwnd)
-        time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
     execute_game_logout_rail_sequence(metadata, decision, hwnd=hwnd)
-
-
-def dismiss_logout_overlay_if_present(metadata: dict[str, Any], hwnd: int | None = None) -> dict[str, Any]:
-    dismiss_point = popup_dismiss_relative_point(metadata)
-    if dismiss_point is None:
-        return metadata
-    absolute_point = execution_absolute_point(metadata, dismiss_point, hwnd=hwnd)
-    if not absolute_point:
-        return metadata
-    click_point_repeated(absolute_point, 1, hwnd=hwnd)
-    time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
-    return capture_current_page_like(metadata)
 
 
 def dismiss_post_purchase_reward_popup_if_present(metadata: dict[str, Any], hwnd: int | None = None) -> dict[str, Any]:
@@ -3900,23 +3846,12 @@ def steam_cancel_transaction_dialog_visible_by_pixels(metadata: dict[str, Any]) 
 
 def logout_sequence_points(decision: dict[str, Any], metadata: dict[str, Any]) -> dict[str, list[int] | None]:
     size = image_size(str(metadata.get("image_path") or ""))
-    points = {
-        "garage_back_arrow": point_from_decision(decision, "garage_back_arrow", size),
+    return {
         "left_rail_scroll_start": default_logout_point("left_rail_scroll_start", size),
         "left_rail_scroll_end": default_logout_point("left_rail_scroll_end", size),
         "settings_gear": default_logout_point("settings_gear", size),
         "disconnect_button": default_logout_point("disconnect_button", size),
     }
-    if logout_page_type(decision, metadata) == "payment_page":
-        points["payment_overlay_close"] = (
-            point_from_decision(decision, "payment_overlay_close", size)
-            or (
-                steam_cancel_transaction_button_point(size)
-                if steam_cancel_transaction_dialog_visible(metadata)
-                else steam_checkout_escape_anchor_point(size)
-            )
-        )
-    return points
 
 
 def normalized_scroll_delta(decision: dict[str, Any], metadata: dict[str, Any]) -> int | None:
@@ -4299,6 +4234,22 @@ def agent_payment_authorize_click_verified(
     return agent_payment_boundary_facts_verified(dispatch, metadata, decision, relative_point)
 
 
+def dispatch_uses_qqma_main_control(dispatch: dict[str, Any]) -> bool:
+    return str(dispatch.get("recharge_flow_mode") or "").strip() == "qqma_intervention_recharge_flow"
+
+
+def action_guard_metadata(dispatch: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+    normalized = _normalize_page_type_owner(dict(metadata))
+    if dispatch_uses_qqma_main_control(dispatch):
+        return normalized
+    return infer_page_type(
+        enrich_metadata_with_ocr(
+            normalized,
+            target_product_name=dispatch.get("target_product_name"),
+        )
+    )
+
+
 def build_store_page_action(
     dispatch: dict[str, Any],
     command: dict[str, Any],
@@ -4306,14 +4257,12 @@ def build_store_page_action(
     *,
     execute: bool,
 ) -> StorePageAction:
-    metadata = infer_page_type(
-        enrich_metadata_with_ocr(
-            _normalize_page_type_owner(dict(metadata)),
-            target_product_name=dispatch.get("target_product_name"),
-        )
-    )
-    capabilities = metadata.get("capabilities") if isinstance(metadata.get("capabilities"), dict) else {}
     action = str(command.get("action") or "").strip()
+    if action == "logout_account":
+        metadata = _normalize_page_type_owner(dict(metadata))
+    else:
+        metadata = action_guard_metadata(dispatch, metadata)
+    capabilities = metadata.get("capabilities") if isinstance(metadata.get("capabilities"), dict) else {}
     decision = visual_decision(command)
     current_page_type = _page_type_value(metadata)
     blockers: list[str] = []
@@ -4326,6 +4275,8 @@ def build_store_page_action(
     payload: dict[str, Any]
 
     if action == "coordinate_click":
+        if str(decision.get("target_type") or "").strip().lower() == "close_button":
+            decision["target_type"] = "page_exit"
         relative_point = decision_relative_point(decision, metadata)
         current_page_type = _page_type_value(metadata)
         verified_shop_entry = coordinate_click_is_verified_shop_entry(decision, metadata, relative_point)
@@ -4444,16 +4395,29 @@ def build_store_page_action(
             payload["window_activation"] = "shared_with_post_checkout_reveal"
             payload["cursor_recenter_policy"] = "move pointer to canonical payment-page scroll origin before follow-up scroll"
     elif action == "return_to_shop":
-        decision_screen_matches(decision, metadata, blockers, require_page_type=True)
         current_page_type = _page_type_value(metadata)
-        if current_page_type != "product_detail_page" and not metadata_rejected_visual_detail_without_usd(metadata):
+        close_point = visible_top_left_close_x_point(metadata)
+        task_popup_with_close_x = current_page_type == "task_popup" and close_point is not None
+        decision_screen_matches(decision, metadata, blockers, require_page_type=not task_popup_with_close_x)
+        if (
+            current_page_type != "product_detail_page"
+            and not metadata_rejected_visual_detail_without_usd(metadata)
+            and not task_popup_with_close_x
+        ):
             blockers.append("return_to_shop requires product_detail_page")
         relative_point = decision_relative_point(decision, metadata)
+        if task_popup_with_close_x:
+            relative_point = close_point
         if not relative_point:
             relative_point = product_detail_back_point(image_size(str(metadata.get("image_path") or "")))
         if not relative_point:
             blockers.append("agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
+        if task_popup_with_close_x:
+            payload["return_to_shop_dynamic_exit_snap"] = {
+                "owner": "runner_top_left_close_x_detector",
+                "reason": "catalog product details can be classified as task_popup; return_to_shop closes the detected visible top-left dynamic exit control",
+            }
         if metadata_rejected_visual_detail_without_usd(metadata):
             payload["non_usd_detail_recovery"] = {
                 "reason": "visual product detail frame has no USD price marker; return to shop and try another same-title/USD candidate",
@@ -4461,43 +4425,19 @@ def build_store_page_action(
             }
         requires_post_action_screenshot = True
     elif action == "reveal_payment_authorize":
-        blockers.append("standalone reveal_payment_authorize is removed; rely on the runner-owned post-buy 2s + -360 reveal and then QQMA-native visual verification on the returned Steam screenshot")
+        blockers.append("standalone reveal_payment_authorize is removed; rely on the runner-owned post-buy 2s + -120 reveal and then QQMA-native visual verification on the returned Steam screenshot")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
     elif action == "logout_account":
-        page_type = logout_page_type(decision, metadata)
         points = logout_sequence_points(decision, metadata)
-        if page_type == "payment_page":
-            relative_point = points.get("payment_overlay_close")
-            required_points = ("payment_overlay_close",)
-            logout_stage = "cancel_steam_transaction_confirm_then_game_logout" if steam_cancel_transaction_dialog_visible(metadata) else "cancel_steam_transaction_then_game_logout"
-        else:
-            relative_point = points.get("garage_back_arrow")
-            required_points = ("garage_back_arrow", "left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
-            logout_stage = "game_logout_sequence"
+        relative_point = points.get("settings_gear")
+        required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
         missing = [name for name in required_points if not points.get(name)]
         if missing:
             blockers.append(f"logout sequence points missing: {', '.join(missing)}")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
-        payload["logout_stage"] = logout_stage
-        payload["logout_input_method"] = "mouse_click" if logout_stage.startswith("cancel_steam_transaction_confirm") else "escape_key_then_cancel_button"
+        payload["logout_stage"] = "game_logout_rail_script"
+        payload["logout_input_method"] = "mouse_drag_then_click"
         payload["logout_sequence"] = points
-        if page_type == "payment_page":
-            logout_min_back_clicks = 0
-            logout_force_initial_back = False
-        else:
-            inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
-            logout_force_initial_back = bool(decision.get("force_initial_back")) or str(inference.get("method") or "") == "window_capture_fallback"
-            logout_min_back_clicks = logout_uncertain_screen_min_back_clicks(metadata)
-        payload["logout_return_back_clicks"] = planned_logout_return_back_clicks(
-            page_type,
-            metadata,
-            force_initial_back=logout_force_initial_back,
-            min_back_clicks=logout_min_back_clicks,
-        )
-        if logout_min_back_clicks:
-            payload["logout_min_back_clicks"] = logout_min_back_clicks
-        if page_type == "payment_page":
-            payload["post_steam_close_logout_delay_seconds"] = STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS
         requires_post_action_screenshot = True
     else:
         blockers.append(f"unsupported store page action: {action}")
@@ -4511,86 +4451,7 @@ def build_store_page_action(
         hwnd = focus_window(str(metadata.get("window_title") or "Blitz"))
         time.sleep(0.2)
         if action == "logout_account":
-            points = logout_sequence_points(decision, metadata)
-            page_type = logout_page_type(decision, metadata)
-            if page_type == "payment_page":
-                cancel_transaction_clicked = False
-                if decision.get("payment_overlay_close") or steam_cancel_transaction_dialog_visible(metadata):
-                    absolute_overlay_close = execution_absolute_point(metadata, points.get("payment_overlay_close"), hwnd=hwnd)
-                    if not absolute_overlay_close:
-                        raise RuntimeError("window_rect missing for payment overlay close")
-                    click_point_repeated(absolute_overlay_close, int(decision.get("click_count") or 1), hwnd=hwnd)
-                    cancel_transaction_clicked = True
-                else:
-                    press_escape(hwnd=hwnd)
-                    time.sleep(STEAM_CANCEL_DIALOG_APPEAR_DELAY_SECONDS)
-                    refreshed = capture_current_page_like(metadata)
-                    if steam_cancel_transaction_dialog_visible(refreshed):
-                        refreshed_points = logout_sequence_points({"page_type": "payment_page"}, refreshed)
-                        cancel_point = execution_absolute_point(
-                            refreshed,
-                            refreshed_points.get("payment_overlay_close"),
-                            hwnd=hwnd,
-                        )
-                        if not cancel_point:
-                            raise RuntimeError("window_rect missing for Steam cancel transaction button")
-                        click_point_repeated(cancel_point, 1, hwnd=hwnd)
-                        cancel_transaction_clicked = True
-                time.sleep(0.85)
-                if cancel_transaction_clicked:
-                    post_cancel_metadata = wait_for_non_payment_page_after_steam_close(metadata)
-                    if logout_page_type({"page_type": _page_type_value(post_cancel_metadata)}, post_cancel_metadata) == "payment_page":
-                        raise RuntimeError("Steam checkout still visible after cancel transaction; refusing to mark logout complete")
-                    time.sleep(STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS)
-                    execute_game_logout_sequence(
-                        post_cancel_metadata,
-                        {},
-                        hwnd=hwnd,
-                        force_initial_back=True,
-                        min_back_clicks=POST_STEAM_CLOSE_MIN_BACK_CLICKS,
-                    )
-            else:
-                staged_metadata = dismiss_logout_overlay_if_present(metadata, hwnd=hwnd)
-                staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
-                initial_logout_decision = {"page_type": str(decision.get("page_type") or "").strip()}
-                page_type = logout_page_type(initial_logout_decision, staged_metadata)
-                inference = staged_metadata.get("screen_inference") if isinstance(staged_metadata.get("screen_inference"), dict) else {}
-                force_initial_back = bool(decision.get("force_initial_back")) or str(inference.get("method") or "") == "window_capture_fallback"
-                min_back_clicks = logout_uncertain_screen_min_back_clicks(staged_metadata)
-                staged_back_clicks = planned_logout_return_back_clicks(
-                    page_type,
-                    staged_metadata,
-                    force_initial_back=force_initial_back,
-                    min_back_clicks=min_back_clicks,
-                )
-                completed_back_clicks = 0
-                for _ in range(staged_back_clicks):
-                    if completed_back_clicks > 0 and logout_return_back_clicks(page_type, staged_metadata) <= 0:
-                        break
-                    transition_from_page_type = page_type
-                    absolute_back = execution_absolute_point(
-                        staged_metadata,
-                        logout_sequence_points({"page_type": transition_from_page_type}, staged_metadata).get("garage_back_arrow"),
-                        hwnd=hwnd,
-                    )
-                    if not absolute_back:
-                        raise RuntimeError("window_rect missing for logout back transition")
-                    click_point_repeated(absolute_back, 1, hwnd=hwnd)
-                    completed_back_clicks += 1
-                    time.sleep(GAME_LOGOUT_BACK_CAPTURE_DELAY_SECONDS)
-                    staged_metadata = wait_for_logout_back_transition(
-                        staged_metadata,
-                        transition_from_page_type,
-                    )
-                    staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
-                    page_type = logout_page_type({"page_type": _page_type_value(staged_metadata)}, staged_metadata)
-                staged_metadata = dismiss_post_purchase_reward_popup_if_present(staged_metadata, hwnd=hwnd)
-                staged_page_type = logout_page_type({"page_type": _page_type_value(staged_metadata)}, staged_metadata)
-                if logout_return_back_clicks(staged_page_type, staged_metadata) > 0:
-                    raise RuntimeError(
-                        f"logout back transition did not reach lobby-ready page; still on {staged_page_type}"
-                    )
-                execute_game_logout_rail_sequence(staged_metadata, {"page_type": staged_page_type}, hwnd=hwnd)
+            execute_game_logout_rail_sequence(metadata, {}, hwnd=hwnd)
         elif action == "scroll_store":
             assert wheel_delta is not None
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)

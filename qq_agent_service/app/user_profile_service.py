@@ -1731,6 +1731,8 @@ def write_user_profile_impression_markdown(profile: dict[str, Any]) -> Path | No
 
 
 def apply_user_impression_delta(user_id: str, impression: dict[str, Any] | None, group_id: str | None = None, message_id: str | None = None, *, source: str = 'qqma_reply') -> dict[str, Any]:
+    if str(source or '').strip() == 'qqma_reply':
+        return {'updated': False, 'reason': 'qqma_direct_profile_write_archived'}
     uid = str(user_id or '').strip()
     if not uid or not isinstance(impression, dict):
         return {'updated': False, 'reason': 'missing_impression_or_user'}
@@ -2209,6 +2211,25 @@ def _chapter_storyline_by_number(chapter_no: Any) -> dict[str, Any] | None:
     return None
 
 
+def _next_chapter_storyline(chapter: dict[str, Any]) -> dict[str, Any] | None:
+    current = int((chapter or {}).get('chapter', 1) or 1)
+    return _chapter_storyline_by_number(current + 1)
+
+
+def _chapter_boundary_ready(progress: int, chapter: dict[str, Any]) -> bool:
+    _low, high = (chapter or {}).get('progress_range', (0, 100))
+    return int(progress or 0) >= max(0, int(high or 100) - 1)
+
+
+def _coerce_chapter_progress_delta(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return max(0, min(10, int(value)))
+    except Exception:
+        return 0
+
+
 def _current_chapter_storyline_for_delta(aff: dict[str, Any], old_cp: int) -> dict[str, Any]:
     chapter = _chapter_storyline_by_number(aff.get('chapter'))
     if chapter:
@@ -2552,7 +2573,7 @@ def get_affinity_context(profile: dict[str, Any]) -> dict[str, Any]:
         'recent_change': relationship['recent_change'],
         'status': status,
         'storyline': storyline,
-        'summary': f"关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；语气={tone_rule}；标签={tags}；事件={events}；最近={relationship['recent_change']}。好感度尾部显示由系统追加，回复正文不要自写。",
+        'summary': f"关系={relationship['stage']}；心情={relationship['mood']}；路线={relationship['route']}；语气={tone_rule}；标签={tags}；事件={events}；最近={relationship['recent_change']}。不要在普通聊天里主动展示内部好感度数值；好感度尾部显示由系统追加，回复正文不要自写。",
         'tone_rule': tone_rule,
     }
 
@@ -2863,7 +2884,7 @@ def reset_affinity(user_id: str, reason: str = '', operator_user_id: str | None 
     return set_affinity_score(user_id=user_id, score=50, reason=(reason or 'manual_reset'), operator_user_id=operator_user_id)
 
 
-def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress_delta: Any = None, key_memory: Any = '', key_memories: Any = None) -> dict[str, Any]:
+def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress_delta: Any = None, key_memory: Any = '', key_memories: Any = None, item_changes: Any = None) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     if not uid:
         return {'updated': False, 'reason': 'missing_user_id'}
@@ -2895,6 +2916,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         or chapter_progress_delta is not None
     )
     requested_key_memories = _requested_affinity_key_memories(key_memory, key_memories)
+    requested_chapter_delta = _coerce_chapter_progress_delta(chapter_progress_delta)
 
     min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
     if conf < min_confidence and d != 0:
@@ -2960,11 +2982,70 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         elif abs(td) > left_t:
             trust_applied = -left_t
 
+    old_cp = int(aff.get('chapter_progress', 0) or 0)
+    chapter_for_lock = _chapter_storyline_for_progress(old_cp)
+    next_chapter = _next_chapter_storyline(chapter_for_lock)
+    chapter_unlock_decision = {'allowed': False, 'reason': 'no_next_chapter', 'targets': [], 'unlock_targets': []}
+    chapter_lock_active = False
+    chapter_lock_reason = ''
+    chapter_unlocked = False
+    if next_chapter:
+        next_required_affinity = int(next_chapter.get('required_affinity', 50) or 50)
+        next_required_trust = int(next_chapter.get('required_trust', 50) or 50)
+        projected_score = old_score + max(0, applied)
+        projected_trust = old_trust + max(0, trust_applied)
+        threshold_already_met_at_boundary = (
+            _chapter_boundary_ready(old_cp, chapter_for_lock)
+            and old_score >= next_required_affinity
+            and old_trust >= next_required_trust
+        )
+        boundary_cross_requested = bool(
+            requested_chapter_delta
+            and _chapter_boundary_ready(old_cp, chapter_for_lock)
+            and projected_score >= next_required_affinity
+            and projected_trust >= next_required_trust
+        )
+        if threshold_already_met_at_boundary or boundary_cross_requested:
+            chapter_unlock_decision = cat_feeding.item_story_unlock_decision(
+                item_changes,
+                next_chapter=int(next_chapter.get('chapter', 1) or 1),
+            )
+            if bool(chapter_unlock_decision.get('allowed')) and _chapter_boundary_ready(old_cp, chapter_for_lock):
+                chapter_unlocked = True
+            else:
+                chapter_lock_active = True
+                chapter_lock_reason = str(chapter_unlock_decision.get('reason') or 'missing_chapter_unlock_item')
+    if chapter_lock_active:
+        if applied > 0:
+            applied = 0
+        if trust_applied > 0:
+            trust_applied = 0
+        requested_chapter_delta = None
+        scene_id = ''
+        branch_flag = ''
+        requested_key_memories = []
+
+    story_state_requested = bool(
+        str(scene_id or '').strip()
+        or str(branch_flag or '').strip()
+        or requested_chapter_delta is not None
+    )
+
     if applied == 0 and trust_applied == 0 and not story_state_requested and not requested_key_memories:
         if pinned_soulmate:
             profile['affinity'] = aff
             save_user_profile(profile)
             return {'updated': False, 'reason': 'pinned_soulmate', 'new_score': 101, 'level': 'soulmate'}
+        if chapter_lock_active:
+            _log('affinity_delta_blocked_by_chapter_lock', {
+                'user_id': uid,
+                'group_id': str(group_id or ''),
+                'message_id': str(message_id or ''),
+                'reason': chapter_lock_reason,
+                'next_chapter': int((next_chapter or {}).get('chapter', 0) or 0),
+                'targets': chapter_unlock_decision.get('targets'),
+            })
+            return {'updated': False, 'reason': 'chapter_locked_requires_cat_store_item', 'suppressed_reason': chapter_lock_reason, 'chapter_lock': True}
         return {'updated': False, 'reason': 'zero_delta'}
 
     cap = _affinity_score_cap(uid)
@@ -2994,20 +3075,18 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     if trust_applied < 0:
         aff['daily_trust_negative_count'] = int(aff.get('daily_trust_negative_count', 0) or 0) + abs(trust_applied)
 
-    old_cp = int(aff.get('chapter_progress', 0) or 0)
     cp = old_cp
     progress_mode = 'none'
     auto_scene_id = ''
     auto_album_scene_ids: list[str] = []
-    if chapter_progress_delta is not None:
-        try:
-            requested_delta = int(chapter_progress_delta)
-        except Exception:
-            requested_delta = 0
-        requested_delta = max(0, min(10, requested_delta))
+    if requested_chapter_delta is not None:
+        requested_delta = requested_chapter_delta
         if requested_delta > 0:
-            current_chapter = _current_chapter_storyline_for_delta(aff, old_cp)
+            current_chapter = next_chapter if chapter_unlocked and next_chapter else _current_chapter_storyline_for_delta(aff, old_cp)
             if _story_chapter_available(aff, current_chapter):
+                if chapter_unlocked:
+                    low, _high = current_chapter.get('progress_range', (0, 100))
+                    requested_delta = max(requested_delta, int(low or old_cp) - old_cp)
                 low, high = current_chapter.get('progress_range', (0, 100))
                 chapter_high = int(high)
                 cp = max(old_cp, min(chapter_high, old_cp + requested_delta))
@@ -3101,6 +3180,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'chapter_progress': cp,
         'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
         'chapter': aff['chapter'],
+        'chapter_unlocked': chapter_unlocked,
+        'chapter_unlock_item': (chapter_unlock_decision.get('unlock_targets') or [None])[0] if chapter_unlocked else None,
         'reason_tag': str(reason_tag or 'unclear')[:40],
         'confidence': conf,
         'key_memories': requested_key_memories,
@@ -3127,6 +3208,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'chapter_progress': cp,
         'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
         'chapter': aff['chapter'],
+        'chapter_unlocked': chapter_unlocked,
+        'chapter_unlock_reason': str(chapter_unlock_decision.get('reason') or ''),
         'confidence': conf,
         'reason_tag': str(reason_tag or 'unclear')[:40],
     })
@@ -3143,6 +3226,8 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'chapter': aff['chapter'],
         'chapter_progress': cp,
         'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
+        'chapter_unlocked': chapter_unlocked,
+        'chapter_unlock_item': (chapter_unlock_decision.get('unlock_targets') or [None])[0] if chapter_unlocked else None,
         'scene_id': str(scene_for_album or '')[:64],
         'key_memories_written': key_memories_written,
     }

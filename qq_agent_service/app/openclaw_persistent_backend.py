@@ -18,7 +18,10 @@ import yaml
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, record_turn, session_key_for_route, upsert_route
-from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
+from qq_agent_service.app.qqma_recharge_main_control_rules import (
+    qqma_main_control_shop_category_rulebook_lines,
+    qqma_main_control_system_prompt,
+)
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
 
@@ -136,7 +139,7 @@ def _mentioned_user_context_lines(payload: dict[str, Any]) -> list[str]:
         return []
     return [
         '【可引用用户】',
-        '用途: 当当前消息明确在说某个可引用用户（真实@或唯一别名解析命中）的稳定事实/职业/偏好/身份时，在最终 JSON 的 impression.profile_ops[] 对应条目写 target_user_id=该用户QQ号；当前发言人自己的画像事实可省略 target_user_id；不确定归属时不要写画像。',
+        '用途: 仅用于识别当前消息明确指向的用户及生成准确回复/@；不得据此直接写画像或 L3。稳定事实只能通过当前回合提供的 memory_build_evidence 合同提交 L2 候选证据。',
         *rows,
     ]
 
@@ -281,39 +284,58 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
     affinity_score = str(status.get('score_display') or status.get('score') or affinity.get('score') or '').strip()
     relationship_stage = str(status.get('stage') or affinity.get('stage') or '').strip()
     tone_rule = str(status.get('tone_rule') or affinity.get('tone_rule') or '').strip()
-    visible_status = str(status.get('visible_status') or '').strip()
-    if not visible_status:
-        score_display = str(status.get('score_display') or affinity.get('score') or '').strip()
-        stage = str(status.get('stage') or affinity.get('stage') or '').strip()
-        if score_display and stage:
-            visible_status = f'(好感度: {score_display} | {stage})'
     lines = ['【用户好感度】']
+    relationship_parts: list[str] = []
     if relation_level:
-        lines.append(f'relation_level: {relation_level}')
-    if affinity_score:
-        lines.append(f'affinity_score: {affinity_score}')
+        relationship_parts.append(f'level={relation_level}')
     if relationship_stage:
-        lines.append(f'relationship_stage: {relationship_stage}')
+        relationship_parts.append(f'stage={relationship_stage}')
+    if affinity_score:
+        relationship_parts.append(f'score={affinity_score}')
+    if relationship_parts:
+        lines.append('关系: ' + '；'.join(relationship_parts))
     if tone_rule:
-        lines.append(f'tone_rule: {tone_rule[:120]}')
-    if visible_status:
-        lines.append(f'关系评价: {visible_status}')
-    if relation_level:
-        image_allowed = relation_level in {'best_friend', 'soulmate'}
-        lines.append(f'图片生成关系门槛: allowed={str(image_allowed).lower()}; required_relation_level=best_friend/soulmate；未达标时不要调用图片生成工具，也不要声称图片已生成。')
-    mood = str(status.get('mood') or affinity.get('mood') or '').strip()
-    route = str(status.get('route') or affinity.get('route') or '').strip()
-    summary = str(affinity.get('summary') or '').strip()
+        lines.append(f'关系语气: {tone_rule[:120]}')
+    storyline = status.get('storyline') if isinstance(status.get('storyline'), dict) else (affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {})
+    chapter = storyline.get('chapter') if storyline.get('chapter') not in (None, '') else status.get('chapter')
+    chapter_progress = status.get('chapter_progress') if status.get('chapter_progress') not in (None, '') else affinity.get('chapter_progress')
+    chapter_title = str(storyline.get('title') or '').strip()
+    if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
+        title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
+        progress_part = f' · {chapter_progress}%' if str(chapter_progress or '').strip() else ''
+        lines.append(f'剧情: 第{chapter or 1}章{title_part}{progress_part}')
+    next_nodes = storyline.get('next_nodes') if isinstance(storyline.get('next_nodes'), list) else []
+    clean_next_nodes: list[str] = []
+    for raw in next_nodes:
+        if not isinstance(raw, dict):
+            continue
+        scene_id = str(raw.get('scene_id') or '').strip()
+        title = str(raw.get('title') or '').strip()
+        progress = raw.get('progress')
+        if not scene_id and not title:
+            continue
+        label = scene_id or title
+        if scene_id and title:
+            label += f'《{title[:32]}》'
+        if progress not in (None, ''):
+            label += f'@{progress}%'
+        clean_next_nodes.append(label)
+        if len(clean_next_nodes) >= 2:
+            break
+    if clean_next_nodes:
+        lines.append('下一节点: ' + '；'.join(clean_next_nodes))
+    animation_node = str(storyline.get('animation_node') or '').strip()
+    animation_title = str(storyline.get('animation_title') or '').strip()
+    if animation_node or animation_title:
+        animation_state = '已解锁' if bool(storyline.get('animation_unlocked')) else '待解锁'
+        label = animation_node or animation_title
+        if animation_node and animation_title:
+            label += f'《{animation_title[:32]}》'
+        lines.append(f'动画节点: {label}（{animation_state}）')
     key_memories = affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else []
-    if mood:
-        lines.append(f'心情: {mood[:80]}')
-    if route:
-        lines.append(f'路线: {route[:80]}')
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if clean_key_memories:
         lines.append('关键记忆: ' + '；'.join(clean_key_memories[:3])[:220])
-    if summary:
-        lines.append(f'语气参考: {summary[:220]}')
     lines.extend(_cat_feeding_inventory_lines(payload))
     if len(lines) == 1:
         lines.append('- 无')
@@ -538,6 +560,53 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
     upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=key, lane=lane)
     _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key, 'reset_generation': reset_generation, 'lane': str(lane or '')})
     return key
+
+
+def _pin_configured_group_session_model(
+    session_key: str,
+    group_id: str | None,
+    lane: str = '',
+    cfg: dict[str, Any] | None = None,
+) -> bool:
+    key = str(session_key or '').strip()
+    gid = _canonical_group_id(group_id).strip()
+    clean_lane = str(lane or '').strip()
+    if not key or not gid or clean_lane in {'recharge', 'arsenal_catalog_update'}:
+        return False
+    backend_cfg = cfg if isinstance(cfg, dict) else _cfg()
+    overrides = backend_cfg.get('group_session_model_overrides')
+    if not isinstance(overrides, dict):
+        return False
+    override = overrides.get(gid)
+    if not isinstance(override, dict):
+        return False
+    provider = str(override.get('provider') or '').strip()
+    model = str(override.get('model') or '').strip()
+    if not provider or not model:
+        return False
+    sessions = _read_json(OPENCLAW_QQMA_SESSIONS_PATH)
+    entry = sessions.get(key) if isinstance(sessions.get(key), dict) else {'label': key}
+    entry = dict(entry)
+    entry['label'] = str(entry.get('label') or key)
+    entry['model'] = model
+    entry['modelProvider'] = provider
+    entry['modelOverride'] = model
+    entry['providerOverride'] = provider
+    entry['modelOverrideSource'] = 'user'
+    entry['updatedAt'] = int(time.time() * 1000)
+    sessions[key] = entry
+    OPENCLAW_QQMA_SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OPENCLAW_QQMA_SESSIONS_PATH.with_suffix(OPENCLAW_QQMA_SESSIONS_PATH.suffix + '.tmp')
+    tmp.write_text(json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
+    tmp.replace(OPENCLAW_QQMA_SESSIONS_PATH)
+    _log('openclaw_group_session_model_pinned', {
+        'group_id': gid,
+        'session_key': key,
+        'lane': clean_lane,
+        'provider': provider,
+        'model': model,
+    })
+    return True
 
 
 def _reset_local_conversation(conversation_id: str) -> dict[str, bool]:
@@ -832,15 +901,19 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
     if task_type == 'arsenal_catalog_update_dispatch':
+        shop_category_contract = ' '.join(
+            qqma_main_control_shop_category_rulebook_lines(tool_name='arsenal_catalog_action', source_category_field='source_category')
+        )
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
             'Allowed tools: arsenal_catalog_action and recording_product. '
-            'Use arsenal_catalog_action only for close_page, coordinate_click, scroll_store, back_to_shop, category_complete, waiting, logout_account, and abort_scan. '
+            'Use arsenal_catalog_action only for coordinate_click, scroll_store, back_to_shop, category_complete, waiting, logout_account, and abort_scan; close or return from detail pages, shop pages, and popups with coordinate_click + target_type=page_exit on the visible upper-left X/back-arrow style control. '
             'Product-card handling has exactly three branches: clear outer USD card -> click detail, then if detail page shows USD the next tool call must be recording_product with real detail-page contents/reward lines in contents only, never discount/remaining/timer labels as contents; the current detail screenshot is bound automatically as the product display image, do not provide an image path; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first with price_text empty. '
             'For catalog-listed products with the same category/title/USD price, mark the product_card through arsenal_catalog_action and skip opening detail. '
             'Do not claim a USD detail was recorded in an arsenal_catalog_action reason; recording is complete only after calling recording_product. '
-            'Use shop-category clicks as arsenal_catalog_action(action=coordinate_click,target_type=shop_category,source_category=target category,grid_json=same-frame grid_json,grid_cell=visible left-rail category button). '
+            f'{shop_category_contract} '
             'Scroll each category to the boundary or repeated screen and call category_complete before switching categories. '
+            'After all four target categories are complete, return to garage/login first with coordinate_click target_type=page_exit when needed; click the visible upper-left X or back arrow, which may be at the outer corner or one ring inward; only call logout_account after lobby/login is visible. '
             'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
         )
     if _requires_final_reply_only(payload):
@@ -1160,7 +1233,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     if ingress_started_at > 0:
         _log('perf_marker', {'stage': 'persistent_start', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
     lane = _conversation_lane_for_payload(payload)
-    conversation_id = build_conversation_id((payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'), lane)
+    group_id = (payload.get('group') or {}).get('group_id')
+    user_id = (payload.get('user') or {}).get('user_id')
+    conversation_id = build_conversation_id(group_id, user_id, lane)
     cfg = _cfg()
     session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
     used_custom = False
@@ -1171,11 +1246,12 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         _log('openclaw_session_key_overridden', {'conversation_id': conversation_id, 'session_key': session_key})
     elif bool(cfg.get('per_conversation_session', False)) or bool(lane):
         try:
-            session_key = _session_key_for_conversation(conversation_id, (payload.get('group') or {}).get('group_id'), (payload.get('user') or {}).get('user_id'), lane)
+            session_key = _session_key_for_conversation(conversation_id, group_id, user_id, lane)
             used_custom = True
             _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': lane})
         except Exception as exc:
             _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
+    _pin_configured_group_session_model(session_key, group_id, lane, cfg)
     system_presence_cfg = cfg.get('system_presence', {}) or {}
     failure_threshold = int(system_presence_cfg.get('failure_threshold', 2) or 2)
     system_presence_enabled = bool(system_presence_cfg.get('enabled', False)) or bool(payload.get('debug_health_check', False)) or (_CONSECUTIVE_WORKER_FAILURES >= failure_threshold)
@@ -1399,8 +1475,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'user_id': reply_user_id or None,
                 'message_id': str(metadata.get('message_id') or '').strip() or None,
                 'message_confidence': metadata.get('message_confidence') if isinstance(metadata.get('message_confidence'), dict) else None,
+                'scene': metadata.get('scene') if isinstance(metadata.get('scene'), dict) else None,
+                'reason': str(metadata.get('reason') or '').strip() or None,
                 'affinity': affinity_meta if isinstance(affinity_meta, dict) else None,
-                'impression': metadata.get('impression') if isinstance(metadata.get('impression'), dict) else None,
                 'item_changes': metadata.get('item_changes') if isinstance(metadata.get('item_changes'), list) else None,
                 'moderation_actions': metadata.get('moderation_actions') if isinstance(metadata.get('moderation_actions'), list) else None,
                 'memory_build_evidence': metadata.get('memory_build_evidence') if metadata.get('memory_build_evidence') else None,

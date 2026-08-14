@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qq_agent_service.app.acl import is_deputy_or_above
+from qq_agent_service.app.acl import is_deputy_or_above, is_system_master
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
 
@@ -73,6 +73,9 @@ def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
         reason = preview_text(raw.get('reason') or raw.get('violation') or '', 160)
         category = preview_text(raw.get('category') or raw.get('violation_category') or '', 80)
         item: dict[str, Any] = {'action': action, 'reason': reason, 'category': category}
+        action_group_id = _digits(raw.get('group_id') or raw.get('target_group_id'))
+        if action_group_id:
+            item['group_id'] = action_group_id
         if target_user_id:
             item['target_user_id'] = target_user_id
         if evidence_message_id:
@@ -112,13 +115,14 @@ def apply_qqma_moderation_actions(
     source_message_id: str = '',
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
-    gid = _digits(group_id)
+    source_group_id = _digits(group_id)
     normalized = normalize_moderation_actions(actions)
     results: list[dict[str, Any]] = []
     if not normalized:
         return results
     for action in normalized:
         kind = str(action.get('action') or '')
+        gid = _digits(action.get('group_id')) or source_group_id
         target_user_id = _digits(action.get('target_user_id'))
         evidence_message_id = _message_id(action.get('evidence_message_id') or source_message_id)
         result: dict[str, Any] = {
@@ -132,6 +136,10 @@ def apply_qqma_moderation_actions(
         }
         if not gid:
             result.update({'skipped': True, 'reason': 'missing_group_id'})
+            results.append(result)
+            continue
+        if source_group_id and gid != source_group_id and not is_system_master(source_user_id):
+            result.update({'skipped': True, 'reason': 'cross_group_requires_system_master'})
             results.append(result)
             continue
         if kind in {'mute', 'unmute', 'kick', 'set_group_card', 'set_group_special_title', 'poke'} and not target_user_id:
@@ -150,7 +158,7 @@ def apply_qqma_moderation_actions(
             result.update({'skipped': True, 'reason': 'missing_title'})
             results.append(result)
             continue
-        if target_user_id and source_user_id and target_user_id == str(source_user_id or '').strip() and is_deputy_or_above(target_user_id):
+        if kind != 'poke' and target_user_id and source_user_id and target_user_id == str(source_user_id or '').strip() and is_deputy_or_above(target_user_id):
             result.update({'skipped': True, 'reason': 'protected_source_user'})
             results.append(result)
             continue
@@ -164,7 +172,7 @@ def apply_qqma_moderation_actions(
             result.update({'ok': True, 'skipped': True, 'reason': 'dry_run'})
             results.append(result)
             continue
-        if target_user_id and kind != 'unmute':
+        if target_user_id and kind not in {'unmute', 'poke'}:
             protected, protected_reason = _target_is_protected(gid, target_user_id)
             if protected:
                 result.update({'skipped': True, 'reason': protected_reason})

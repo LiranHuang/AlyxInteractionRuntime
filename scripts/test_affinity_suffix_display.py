@@ -208,6 +208,32 @@ def test_group_master_qqma_reply_gets_canonical_affinity_suffix():
     _with_fake(run)
 
 
+def test_group_qqma_interim_reply_suppresses_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_group_reply(
+            '1072756612',
+            '我先查一下喵',
+            source='qqma_session_mirror',
+            context={'sender_user_id': '1040395659', 'qqma_reply': True, 'suppress_affinity_display': True},
+        )
+        assert res['success'] is True
+        assert fake.group_msgs == [('1072756612', '我先查一下喵')]
+    _with_fake(run)
+
+
+def test_private_qqma_interim_reply_suppresses_affinity_suffix():
+    def run(fake, _td):
+        res = outbound.send_private_reply(
+            '1040395659',
+            '我先查一下喵',
+            source='qqma_session_mirror',
+            context={'qqma_reply': True, 'suppress_affinity_display': True},
+        )
+        assert res['success'] is True
+        assert fake.private_msgs == [('1040395659', '我先查一下喵')]
+    _with_fake(run)
+
+
 def test_qqma_media_reply_appends_affinity_to_caption():
     def run(fake, td):
         image = td / 'cat.png'
@@ -319,6 +345,8 @@ if __name__ == '__main__':
     test_group_reply_plain_name_at_prefix_is_not_at_segment()
     test_group_qqa_reply_does_not_get_affinity_suffix()
     test_group_master_qqma_reply_gets_canonical_affinity_suffix()
+    test_group_qqma_interim_reply_suppresses_affinity_suffix()
+    test_private_qqma_interim_reply_suppresses_affinity_suffix()
     test_qqma_media_reply_appends_affinity_to_caption()
     test_router_qqma_direct_reply_gets_affinity_suffix()
     test_router_qqma_direct_reply_mentions_json_user_and_uses_target_affinity()

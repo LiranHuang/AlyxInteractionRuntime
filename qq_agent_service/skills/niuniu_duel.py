@@ -108,7 +108,7 @@ SHOP_ITEM_ALIASES = {
     '反转卡': 'reflect',
     '反转': 'reflect',
 }
-PENDING_EFFECT_NAMES = {**ITEM_NAMES, 'lock_gain_block': '锁牛不变'}
+PENDING_EFFECT_NAMES = dict(ITEM_NAMES)
 EXERCISE_DELTA_MIN = -1
 EXERCISE_DELTA_POWER_DIVISOR = 1000
 EXERCISE_FATIGUE_SHRINK_CHANCE_MULTIPLIER = 2.0
@@ -154,6 +154,8 @@ def _month_key(dt: datetime | None = None) -> str:
 
 def _canonical_item_slug(item: str) -> str:
     raw = str(item or '').strip()
+    if raw == 'lock_gain_block':
+        return 'lock'
     return LEGACY_ITEM_SLUGS.get(raw, raw)
 
 
@@ -783,11 +785,8 @@ def _apply_length_blowout(
         return False
     current_power = max(1, int(user.get('power') or basis_power))
     next_power = max(1, current_power // 2)
-    if notes is not None and next_power < current_power and _has_item_effect(user, 'lock_gain_block'):
-        notes.append(f'{label} 被锁牛卡锁定，爆缸减长无效。')
-        return True
     if notes is not None and next_power < current_power and _has_item_effect(user, 'lock'):
-        notes.append(f'{label} 的锁牛卡触发，爆缸减长无效。')
+        notes.append(f'{label} 的锁长卡触发，爆缸减长无效。')
         return True
     user['power'] = next_power
     if next_power < current_power:
@@ -1043,6 +1042,9 @@ def _pending_items(user: dict[str, Any]) -> dict[str, int]:
         legacy_count = int(pending.pop(legacy, 0) or 0)
         if legacy_count > 0:
             pending[canonical] = int(pending.get(canonical) or 0) + legacy_count
+    legacy_lock_rounds = int(pending.pop('lock_gain_block', 0) or 0)
+    if legacy_lock_rounds > 0:
+        pending['lock'] = max(int(pending.get('lock') or 0), legacy_lock_rounds)
     return pending
 
 
@@ -1104,8 +1106,7 @@ def _pending_summary(user: dict[str, Any]) -> str:
     for key, value in sorted(_pending_items(user).items()):
         if key not in PENDING_EFFECT_NAMES or int(value or 0) <= 0:
             continue
-        unit = '轮' if key == 'lock_gain_block' else '局'
-        parts.append(f'{PENDING_EFFECT_NAMES[key]}{int(value)}{unit}')
+        parts.append(f'{PENDING_EFFECT_NAMES[key]}{int(value)}局')
     return '、'.join(parts) if parts else '暂无'
 
 
@@ -1170,6 +1171,7 @@ def _help_text() -> str:
         '• 牛牛商店：查看可购买道具\n'
         '• 购买 伟哥 / 购买伟哥：购买道具到“我的资产”\n'
         f'• 使用道具 护裆 / 使用护裆：装备到之后 {ITEM_EFFECT_DUEL_ROUNDS} 局决斗，失败减长并免扣功勋\n'
+        f'• 使用道具 锁长卡 / 使用锁牛卡 @用户：同一张锁长卡，{ITEM_EFFECT_DUEL_ROUNDS} 局内长度不增不减\n'
         '• 牛牛战绩 / 牛牛记录：查看最近战报\n'
         '• 牛牛榜 / 牛牛月榜 / 牛牛赛季：查看榜单\n'
         f'• 悬赏 @用户 5功勋：挂悬赏，赏金 {BOUNTY_MIN_MERIT}-{BOUNTY_MAX_MERIT} 功勋；目标被击败后胜者获得赏金\n'
@@ -1257,9 +1259,9 @@ def build_deer_checkin_niuniu_text(
         _bump_daily_counter(fatigue_user, 'daily_exercises', today, 1)
         fatigue_value = _consume_fatigue(fatigue_user, 1)
         fatigue = _fatigue_level(fatigue_user, today)
-        gain_blocked = _has_item_effect(user, 'lock_gain_block')
+        gain_blocked = _has_item_effect(user, 'lock')
         if gain_blocked:
-            result_text = f'锻炼完成，但被锁牛卡锁定，本次长度不变。'
+            result_text = f'锻炼完成，但被锁长卡锁定，本次长度不变。'
             user['power'] = before
         elif _apply_length_blowout(user, before, rng, fatigue_level=fatigue):
             result_text = f'小概率事件：爆缸！牛牛长度直接变成一半。{_blowout_recovery_hint()}'
@@ -1272,7 +1274,7 @@ def build_deer_checkin_niuniu_text(
             result_text = f'锻炼完成，长度变化 {delta:+d}。'
             user['power'] = max(1, before + delta)
         if gain_blocked:
-            _advance_item_effect(user, 'lock_gain_block')
+            _advance_item_effect(user, 'lock')
         user['longest_ever'] = max(int(user.get('longest_ever') or 0), int(user.get('power') or 0))
         _award_daily_item(user, group_id, user_id, today)
         actions = _fatigue_actions(fatigue_user, today)
@@ -1310,7 +1312,7 @@ def _shop_lines() -> list[str]:
         'viagra': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内决斗临场 +{VIAGRA_EFFECTIVE_BONUS}',
         'guard': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内失败减伤 {GUARD_LOSS_REDUCTION}，并免扣失败功勋',
         'steal': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内胜利额外偷取 {STEAL_EXTRA_POINTS} 点',
-        'lock': f'对自己使用防 {ITEM_EFFECT_DUEL_ROUNDS} 局减长；@用户使用锁定对方 {ITEM_EFFECT_DUEL_ROUNDS} 轮内长度不增不减',
+        'lock': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内长度不增不减；可自用，也可 @用户 使用',
         'reflect': f'{ITEM_EFFECT_DUEL_ROUNDS} 局内反转双方决斗结果',
     }
     for item in order:
@@ -1339,9 +1341,9 @@ def _shop_item_id(item_text: str) -> str:
 def _use_item_reply(group_id: str, user_id: str, name: str, item_text: str, *, target_id: str = '', target_name: str = '') -> str:
     item = _shop_item_id(item_text)
     if not item:
-        return '格式：使用道具 伟哥 / 护裆 / 偷牛卡 / 锁牛卡 / 反转卡'
+        return '格式：使用道具 伟哥 / 护裆 / 偷牛卡 / 锁长卡 / 反转卡'
     if target_id and item != 'lock':
-        return f'{_leading_sender_name(user_id, name)} 只有锁牛卡支持 @用户 使用喵。'
+        return f'{_leading_sender_name(user_id, name)} 只有锁长卡支持 @用户 使用喵。'
     _clamp_niuniu_item_cap(user_id)
     item_name = ITEM_NAMES[item]
     with _StateLock():
@@ -1350,14 +1352,14 @@ def _use_item_reply(group_id: str, user_id: str, name: str, item_text: str, *, t
         user = _user(group, group_id, user_id, name)
         if target_id:
             target = _user(group, group_id, target_id, target_name or target_id)
-            remaining = _item_effect_remaining(target, 'lock_gain_block')
+            remaining = _item_effect_remaining(target, 'lock')
             if remaining > 0:
-                return f'{_leading_sender_name(user_id, name)} {_plain_name(target_id, target_name)} 已有 {item_name} 效果生效中，剩余 {remaining} 轮；同一个道具当前只能生效一个喵。'
+                return f'{_leading_sender_name(user_id, name)} {_plain_name(target_id, target_name)} 已有 {item_name} 效果生效中，剩余 {remaining} 局；同一个道具当前只能生效一个喵。'
             try:
                 warehouse_remove_item(user_id, _warehouse_item_id(item), 1, reason='use_next_niuniu_duel')
             except WarehouseError:
                 return f'{_leading_sender_name(user_id, name)} 资产里没有 {item_name} 喵。发送“牛牛商店”可以购买。'
-            _add_item_effect_rounds(target, 'lock_gain_block')
+            _add_item_effect_rounds(target, 'lock')
             pending_text = _pending_summary(target)
         else:
             remaining = _item_effect_remaining(user, item)
@@ -1372,7 +1374,7 @@ def _use_item_reply(group_id: str, user_id: str, name: str, item_text: str, *, t
         _save_unlocked(data)
     audit('niuniu_item_armed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), item=item, target_user_id=safe_user_id(target_id) if target_id else '')
     if target_id:
-        return f'{_leading_sender_name(user_id, name)} 已对 {_plain_name(target_id, target_name)} 使用 {item_name}，TA {ITEM_EFFECT_DUEL_ROUNDS} 轮内长度不增不减。\n目标当前效果：{pending_text}'
+        return f'{_leading_sender_name(user_id, name)} 已对 {_plain_name(target_id, target_name)} 使用 {item_name}，TA {ITEM_EFFECT_DUEL_ROUNDS} 局内长度不增不减。\n目标当前效果：{pending_text}'
     return f'{_leading_sender_name(user_id, name)} 已使用 {item_name}，效果持续之后 {ITEM_EFFECT_DUEL_ROUNDS} 局牛牛决斗。\n当前决斗效果：{pending_text}'
 
 
@@ -1550,11 +1552,8 @@ def _cut_reply(group_id: str, actor_id: str, actor_name: str, target_id: str, ta
 
 
 def _apply_loss_power(user: dict[str, Any], old_power: int, delta: int, notes: list[str], label: str) -> int:
-    if _has_item_effect(user, 'lock_gain_block'):
-        notes.append(f'{label} 被锁牛卡锁定，本次长度不变。')
-        return old_power
     if _has_item_effect(user, 'lock'):
-        notes.append(f'{label} 的锁牛卡触发，本次减长无效。')
+        notes.append(f'{label} 的锁长卡触发，本次长度不变。')
         return old_power
     if _has_item_effect(user, 'guard'):
         reduced = max(0, delta - GUARD_LOSS_REDUCTION)
@@ -1564,8 +1563,8 @@ def _apply_loss_power(user: dict[str, Any], old_power: int, delta: int, notes: l
 
 
 def _apply_gain_power(user: dict[str, Any], old_power: int, gain: int, notes: list[str], label: str) -> int:
-    if int(gain or 0) > 0 and _has_item_effect(user, 'lock_gain_block'):
-        notes.append(f'{label} 被锁牛卡锁定，本次长度不变。')
+    if int(gain or 0) > 0 and _has_item_effect(user, 'lock'):
+        notes.append(f'{label} 的锁长卡触发，本次长度不变。')
         return old_power
     return max(1, old_power + max(0, int(gain or 0)))
 
@@ -1775,8 +1774,8 @@ def _duel(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
 
         for user_obj, label, before_power in ((actor, actor_label, actor_power), (target, target_label, target_power)):
             level = _fatigue_level(user_obj, today)
-            if _has_item_effect(user_obj, 'lock_gain_block'):
-                notes.append(f'{label} 被锁牛卡锁定，赛后长度不变。')
+            if _has_item_effect(user_obj, 'lock'):
+                notes.append(f'{label} 的锁长卡触发，赛后长度不变。')
             elif level > 0 and rng.random() < _fatigue_shrink_chance(level):
                 current_power = int(user_obj.get('power') or before_power)
                 shrink = min(current_power - 1, rng.randint(1, min(3, max(1, level))))
@@ -2256,6 +2255,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     if kind == 'records':
         return {'handled': True, 'reply': _records_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
     if kind == 'reset':
+        if mentions:
+            return {'handled': True, 'reply': '重开牛牛只能重开自己的牛牛喵；不要 @别人，避免误操作。', 'mentions': [user_id]}
         return {'handled': True, 'reply': _reset_reply(group_id, user_id, actor_name), 'mentions': [user_id]}
     if kind in {'duel', 'bounty', 'cancel_bounty', 'bond', 'cut'}:
         if len(mentions) != 1:

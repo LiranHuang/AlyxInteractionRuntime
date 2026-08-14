@@ -158,6 +158,91 @@ def test_zero_delta_story_node_and_relationship_trust_are_persisted():
         tmp.cleanup()
 
 
+def test_chapter_threshold_lock_blocks_positive_delta_without_node_item():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10004')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 60
+        aff['affinity_score'] = 60
+        aff['trust_score'] = 55
+        aff['chapter_progress'] = 18
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='10004',
+            delta=1,
+            delta_trust=1,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='日常聊天已到下一章门槛但未消费节点道具',
+            group_id='g1',
+            message_id='m-lock-block',
+            event_type='relationship_positive',
+            chapter_progress_delta=2,
+        )
+
+        assert ret['updated'] is False
+        assert ret['reason'] == 'chapter_locked_requires_cat_store_item'
+        profile_after = ups.load_user_profile('10004')
+        aff_after = profile_after['affinity']
+        assert aff_after['affinity_score'] == 60
+        assert aff_after['trust_score'] == 55
+        assert aff_after['chapter_progress'] == 18
+        assert aff_after['chapter'] == 1
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_threshold_lock_unlocks_with_next_chapter_node_item():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10005')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 60
+        aff['affinity_score'] = 60
+        aff['trust_score'] = 55
+        aff['chapter_progress'] = 18
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='10005',
+            delta=1,
+            delta_trust=1,
+            confidence=0.95,
+            reason_tag='quality_companionship',
+            reason='消费下一章逗猫棒节点道具后解锁',
+            group_id='g1',
+            message_id='m-lock-unlock',
+            event_type='relationship_positive',
+            scene_id='cat_toy_teaser_wand',
+            branch_flag='cat_toy_accepted',
+            chapter_progress_delta=10,
+            item_changes=[{'item_id': 'cat_feed:teaser_wand', 'delta': -1, 'reason': 'chapter_unlock'}],
+        )
+
+        assert ret['updated'] is True
+        assert ret['chapter_unlocked'] is True
+        assert ret['chapter'] == 2
+        assert ret['chapter_progress'] == 28
+        assert ret['scene_id'] == 'cat_toy_teaser_wand'
+        assert ret['chapter_unlock_item']['name'] == '逗猫棒'
+        profile_after = ups.load_user_profile('10005')
+        aff_after = profile_after['affinity']
+        assert aff_after['affinity_score'] == 61
+        assert aff_after['trust_score'] == 56
+        assert aff_after['chapter'] == 2
+        assert any(x.get('scene_id') == 'cat_toy_teaser_wand' for x in aff_after['memory_album'])
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 def test_key_memories_are_explicit_llm_written_not_fixed_event_labels():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
@@ -516,10 +601,12 @@ def test_chapter_progress_delta_crosses_storyline_boundary():
             confidence=0.8,
             reason_tag='quality_companionship',
             reason='boundary crossing regression',
+            item_changes=[{'action': 'consume', 'item': '铃铛小鼠', 'quantity': 1}],
         )
         assert ret['chapter_progress'] == 61
         assert ret['chapter_progress_delta'] == 2
         assert ret['chapter'] == 4
+        assert ret['chapter_unlocked'] is True
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -691,7 +778,16 @@ def test_chapter_delta_uses_profile_chapter_at_boundary_gap():
             aff['chapter'] = 2
             aff['memory_album'] = [{'scene_id': 'chapter_1_first_observe'}]
             ups.save_user_profile(profile)
-            ret = ups.apply_affinity_delta(uid, 0, 0.9, 'trust_build', '进入第二章', event_type='relationship_positive', chapter_progress_delta=4)
+            ret = ups.apply_affinity_delta(
+                uid,
+                0,
+                0.9,
+                'trust_build',
+                '进入第二章',
+                event_type='relationship_positive',
+                chapter_progress_delta=4,
+                item_changes=[{'action': 'consume', 'item': '逗猫棒', 'quantity': 1}],
+            )
             assert ret['chapter'] == 2
             assert ret['chapter_progress'] == 22
             assert ret['scene_id'] == 'noticed_regular_presence'

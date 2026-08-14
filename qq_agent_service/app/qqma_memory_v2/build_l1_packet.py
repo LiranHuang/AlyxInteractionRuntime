@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
+from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
@@ -14,7 +19,20 @@ DEFAULT_GROUP_RECENT_LIMIT = 16
 DEFAULT_L1_SEGMENT_1_LENGTH = 4
 DEFAULT_L1_SEGMENT_3_LENGTH = 4
 DEFAULT_L1_INJECT_QUEUE_LENGTH = 20
+DEFAULT_L1_USER_PROMPT_LIMIT = 4
+DEFAULT_L1_GROUP_PROMPT_LIMIT = 10
+USER_RECENT_TTL_SECONDS = 24 * 60 * 60
+ASSISTANT_RECENT_TTL_SECONDS = 5 * 60
 MAX_ENTRY_TEXT_CHARS = 220
+POSSIBLE_SCENE_LIMIT = 3
+POSSIBLE_SCENE_MIN_CONFIDENCE = 0.75
+POSSIBLE_SCENE_TTL_SECONDS = 12 * 60 * 60
+MAX_POSSIBLE_SCENE_TEXT_CHARS = 160
+FOLLOWUP_TERMS = {'刚才', '上条', '上一条', '刚刚', '你刚', '你说', '穿越', '发癫', '哪天', '哪一天'}
+WEAK_QUERY_TERMS = {
+    'alyx', '一下', '什么', '怎么', '如何', '是否', '有没有', '这个', '那个',
+    '你在', '的是', '什么', '哪一', '一天', '了吗', '了没', '喵',
+}
 RESERVED_PROMPT_MARKERS = {
     '【记忆包】': '记忆包(历史发言)',
     '【单用户先前对话记录】': '单用户先前对话记录(历史发言)',
@@ -38,9 +56,32 @@ def build_l1_packet(
 ) -> dict[str, Any]:
     uid = _safe_id(user_id)
     gid = _safe_id(group_id)
-    current_norm = _norm(current_text)
     user_ctx = get_user_recent_context(uid, limit=user_recent_limit)
     group_ctx = get_group_recent_context(gid, limit=group_recent_limit) if gid else {'enabled': False, 'group_id': '', 'path': '', 'entries': []}
+    return build_l1_packet_from_contexts(
+        user_id=uid,
+        group_id=gid,
+        current_text=current_text,
+        user_recent_context=user_ctx,
+        group_recent_context=group_ctx,
+        possible_scene=get_possible_scenes(user_id=uid, group_id=gid),
+    )
+
+
+def build_l1_packet_from_contexts(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    current_text: str = '',
+    user_recent_context: dict[str, Any] | None = None,
+    group_recent_context: dict[str, Any] | None = None,
+    possible_scene: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    uid = _safe_id(user_id)
+    gid = _safe_id(group_id)
+    current_norm = _norm(current_text)
+    user_ctx = user_recent_context if isinstance(user_recent_context, dict) else {'enabled': False, 'user_id': uid, 'path': '', 'entries': []}
+    group_ctx = group_recent_context if isinstance(group_recent_context, dict) else {'enabled': False, 'group_id': gid, 'path': '', 'entries': []}
     user_entries = _normalize_entries(
         user_ctx.get('entries') if isinstance(user_ctx, dict) else [],
         current_text_norm=current_norm,
@@ -57,6 +98,12 @@ def build_l1_packet(
     )
     all_entries = _sorted_entries([*user_entries, *group_entries])
     l1_segments = build_l1_segments(all_entries)
+    prompt_messages = select_l1_prompt_messages(
+        all_entries,
+        current_text=current_text,
+        current_user_id=uid,
+        current_group_id=gid,
+    )
     packet = {
         'schema_version': 'qqma_memory_v2_l1_packet_v1',
         'user_id': uid,
@@ -74,8 +121,196 @@ def build_l1_packet(
         'user_recent_context': user_entries,
         'group_recent_context': group_entries,
         'l1_segments': l1_segments,
+        'prompt_messages': prompt_messages,
+        'possible_scene': _normalize_possible_scene_list(possible_scene),
     }
     return packet
+
+
+def possible_scene_db_path() -> Path:
+    override = str(os.environ.get('QQMA_POSSIBLE_SCENE_DB_PATH') or '').strip()
+    if override:
+        return Path(override).expanduser()
+    return get_qqmanager_memory_root() / 'indexes' / 'qqma_memory_v2_l1_scene.sqlite3'
+
+
+def update_possible_scene(
+    *,
+    user_id: Any,
+    group_id: Any,
+    scene: Any,
+    source_message_id: Any = '',
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    uid = _safe_id(user_id)
+    gid = _safe_id(group_id)
+    normalized = _normalize_scene_update(scene)
+    if not uid:
+        return {'updated': False, 'reason': 'missing_user_id'}
+    if not normalized:
+        return {'updated': False, 'reason': 'invalid_scene'}
+    if float(normalized['confidence']) < POSSIBLE_SCENE_MIN_CONFIDENCE:
+        return {'updated': False, 'reason': 'low_confidence', 'threshold': POSSIBLE_SCENE_MIN_CONFIDENCE}
+
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    scope = _possible_scene_scope(uid, gid)
+    path = possible_scene_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path, timeout=5) as con:
+        _ensure_possible_scene_schema(con)
+        _expire_possible_scenes(con, current_time)
+        rows = con.execute(
+            'SELECT number, text, confidence, created_at, expires_at FROM possible_scene WHERE scope = ? ORDER BY number',
+            (scope,),
+        ).fetchall()
+        existing_numbers = [int(row[0]) for row in rows]
+        number = int(normalized['number'])
+        if number not in existing_numbers and number != len(existing_numbers) + 1:
+            return {'updated': False, 'reason': 'non_contiguous_number', 'expected_number': len(existing_numbers) + 1}
+
+        text = str(normalized['text'])
+        if not text:
+            con.execute('DELETE FROM possible_scene WHERE scope = ? AND number = ?', (scope, number))
+            remaining = con.execute(
+                'SELECT number, text, confidence, created_at, updated_at, expires_at, source_message_id FROM possible_scene WHERE scope = ? ORDER BY number',
+                (scope,),
+            ).fetchall()
+            con.execute('DELETE FROM possible_scene WHERE scope = ?', (scope,))
+            for new_number, row in enumerate(remaining, 1):
+                con.execute(
+                    'INSERT INTO possible_scene(scope, number, text, confidence, created_at, updated_at, expires_at, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    (scope, new_number, row[1], row[2], row[3], row[4], row[5], row[6]),
+                )
+            con.commit()
+            return {'updated': True, 'action': 'cleared', 'number': number, 'items': get_possible_scenes(user_id=uid, group_id=gid, now=current_time)}
+
+        existing = next((row for row in rows if int(row[0]) == number), None)
+        created_at = str(existing[3]) if existing and str(existing[1]) == text else current_time.isoformat()
+        expires_at = str(existing[4]) if existing and str(existing[1]) == text else (current_time + timedelta(seconds=POSSIBLE_SCENE_TTL_SECONDS)).isoformat()
+        con.execute(
+            '''
+            INSERT INTO possible_scene(scope, number, text, confidence, created_at, updated_at, expires_at, source_message_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scope, number) DO UPDATE SET
+              text = excluded.text,
+              confidence = excluded.confidence,
+              created_at = excluded.created_at,
+              updated_at = excluded.updated_at,
+              expires_at = excluded.expires_at,
+              source_message_id = excluded.source_message_id
+            ''',
+            (
+                scope,
+                number,
+                text,
+                float(normalized['confidence']),
+                created_at,
+                current_time.isoformat(),
+                expires_at,
+                str(source_message_id or '').strip()[:80],
+            ),
+        )
+        con.commit()
+    return {'updated': True, 'action': 'upserted', 'number': number, 'items': get_possible_scenes(user_id=uid, group_id=gid, now=current_time)}
+
+
+def get_possible_scenes(*, user_id: Any, group_id: Any, now: datetime | None = None) -> list[dict[str, Any]]:
+    uid = _safe_id(user_id)
+    gid = _safe_id(group_id)
+    path = possible_scene_db_path()
+    if not uid or not path.exists():
+        return []
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    scope = _possible_scene_scope(uid, gid)
+    with sqlite3.connect(path, timeout=5) as con:
+        _ensure_possible_scene_schema(con)
+        _expire_possible_scenes(con, current_time)
+        rows = con.execute(
+            'SELECT number, text, confidence, created_at, updated_at, expires_at FROM possible_scene WHERE scope = ? ORDER BY number LIMIT ?',
+            (scope, POSSIBLE_SCENE_LIMIT),
+        ).fetchall()
+        con.commit()
+    return [
+        {
+            'number': int(row[0]),
+            'text': str(row[1]),
+            'confidence': float(row[2]),
+            'created_at': str(row[3]),
+            'updated_at': str(row[4]),
+            'expires_at': str(row[5]),
+        }
+        for row in rows
+    ]
+
+
+def _possible_scene_scope(user_id: str, group_id: str) -> str:
+    return f'group:{group_id}:user:{user_id}' if group_id else f'private:{user_id}'
+
+
+def _ensure_possible_scene_schema(con: sqlite3.Connection) -> None:
+    con.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS possible_scene (
+          scope TEXT NOT NULL,
+          number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 3),
+          text TEXT NOT NULL,
+          confidence REAL NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          source_message_id TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY(scope, number)
+        )
+        '''
+    )
+
+
+def _expire_possible_scenes(con: sqlite3.Connection, now: datetime) -> None:
+    expired_scopes = [
+        str(row[0])
+        for row in con.execute('SELECT DISTINCT scope FROM possible_scene WHERE expires_at <= ?', (now.isoformat(),)).fetchall()
+    ]
+    con.execute('DELETE FROM possible_scene WHERE expires_at <= ?', (now.isoformat(),))
+    for scope in expired_scopes:
+        rows = con.execute(
+            'SELECT text, confidence, created_at, updated_at, expires_at, source_message_id FROM possible_scene WHERE scope = ? ORDER BY number',
+            (scope,),
+        ).fetchall()
+        con.execute('DELETE FROM possible_scene WHERE scope = ?', (scope,))
+        for number, row in enumerate(rows, 1):
+            con.execute(
+                'INSERT INTO possible_scene(scope, number, text, confidence, created_at, updated_at, expires_at, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                (scope, number, row[0], row[1], row[2], row[3], row[4], row[5]),
+            )
+
+
+def _normalize_scene_update(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        number = int(value.get('number'))
+        confidence = float(value.get('confidence'))
+    except (TypeError, ValueError):
+        return None
+    if number < 1 or number > POSSIBLE_SCENE_LIMIT:
+        return None
+    text = _clean_scene_text(value.get('text') if 'text' in value else value.get('scene'))
+    return {'number': number, 'text': text, 'confidence': max(0.0, min(1.0, confidence))}
+
+
+def _normalize_possible_scene_list(value: Any) -> list[dict[str, Any]]:
+    rows = value if isinstance(value, list) else []
+    out: list[dict[str, Any]] = []
+    for raw in rows[:POSSIBLE_SCENE_LIMIT]:
+        normalized = _normalize_scene_update(raw)
+        if normalized and normalized['text']:
+            out.append(normalized)
+    return out
+
+
+def _clean_scene_text(value: Any) -> str:
+    text = _clean_text(value)
+    return text[:MAX_POSSIBLE_SCENE_TEXT_CHARS]
 
 
 def render_l1_packet(packet: dict[str, Any], *, recall_query: str = '') -> str:
@@ -126,6 +361,100 @@ def build_l1_segments(
             'inject_queue_length': inject_count,
         },
     }
+
+
+def select_l1_prompt_messages(
+    entries: list[dict[str, Any]],
+    *,
+    current_text: str,
+    current_user_id: str,
+    current_group_id: str,
+) -> list[dict[str, Any]]:
+    rows = _sorted_entries([entry for entry in entries if isinstance(entry, dict)])
+    current_terms = _query_terms(current_text)
+    followup = _has_followup_marker(current_text)
+    reference_time = _reference_time(rows)
+    selected_user: list[dict[str, Any]] = []
+    group_recent: list[dict[str, Any]] = []
+    for entry in rows:
+        source = str(entry.get('source') or '')
+        entry_group_id = str(entry.get('group_id') or '')
+        if source == 'group_recent_context':
+            if current_group_id and entry_group_id and entry_group_id != current_group_id:
+                continue
+            item = dict(entry)
+            age_seconds = _age_seconds(entry.get('ts'), reference_time=reference_time)
+            item['age_seconds'] = int(age_seconds)
+            item['age_minutes'] = round(age_seconds / 60.0, 1)
+            item['l1_score'] = 0.55
+            item['l1_bucket'] = 'group_recent_window'
+            group_recent.append(item)
+            continue
+        scored = _score_user_recent_entry(
+            entry,
+            current_terms=current_terms,
+            followup=followup,
+            reference_time=reference_time,
+            current_user_id=current_user_id,
+            current_group_id=current_group_id,
+        )
+        if scored:
+            selected_user.append(scored)
+    group_recent = group_recent[-DEFAULT_L1_GROUP_PROMPT_LIMIT:]
+    group_keys = {_l1_entry_key(item) for item in group_recent}
+    selected_user = [item for item in selected_user if _l1_entry_key(item) not in group_keys]
+    selected_user.sort(key=lambda item: (float(item.get('l1_score') or 0.0), str(item.get('ts') or '')), reverse=True)
+    merged = [*selected_user[:DEFAULT_L1_USER_PROMPT_LIMIT], *group_recent]
+    merged.sort(key=lambda item: str(item.get('ts') or ''))
+    return merged
+
+
+def _score_user_recent_entry(
+    entry: dict[str, Any],
+    *,
+    current_terms: set[str],
+    followup: bool,
+    reference_time: datetime,
+    current_user_id: str,
+    current_group_id: str,
+) -> dict[str, Any] | None:
+    text = str(entry.get('text') or '')
+    if not text:
+        return None
+    age_seconds = _age_seconds(entry.get('ts'), reference_time=reference_time)
+    source = str(entry.get('source') or '')
+    role = str(entry.get('role') or '').lower()
+    entry_user_id = str(entry.get('user_id') or '')
+    entry_group_id = str(entry.get('group_id') or '')
+    same_user = bool(current_user_id and entry_user_id == current_user_id)
+    overlap = current_terms & _query_terms(text)
+    is_assistant = role == 'assistant'
+    item = dict(entry)
+    item['age_seconds'] = int(age_seconds)
+    item['age_minutes'] = round(age_seconds / 60.0, 1)
+    item['l1_overlap_terms'] = sorted(overlap)[:8]
+    if source != 'user_recent_context':
+        return None
+    if entry_group_id and current_group_id and entry_group_id != current_group_id and len(overlap) < 2:
+        return None
+    if is_assistant and not (followup and age_seconds <= ASSISTANT_RECENT_TTL_SECONDS and overlap):
+        return None
+    if age_seconds <= USER_RECENT_TTL_SECONDS:
+        if same_user or overlap:
+            item['l1_score'] = 0.70 + min(0.20, len(overlap) * 0.05) - min(0.20, age_seconds / USER_RECENT_TTL_SECONDS * 0.20)
+            item['l1_bucket'] = 'turn_thread'
+            return item
+    if overlap:
+        item['l1_score'] = 0.62 + min(0.25, len(overlap) * 0.08)
+        item['l1_bucket'] = 'turn_thread'
+        return item
+    return None
+
+
+def _l1_entry_key(item: dict[str, Any]) -> tuple[str, str, str]:
+    message_id = str(item.get('message_id') or '')
+    text = _norm(str(item.get('text') or ''))
+    return str(item.get('user_id') or ''), message_id, text
 
 
 def _normalize_entries(
@@ -209,6 +538,55 @@ def _sorted_entries(entries: list[dict[str, str]]) -> list[dict[str, str]]:
             str(entry.get('text') or ''),
         ),
     )
+
+
+def _reference_time(entries: list[dict[str, Any]]) -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _age_seconds(value: Any, *, reference_time: datetime) -> float:
+    parsed = _parse_ts(value)
+    if parsed is None:
+        return 10**9
+    return max(0.0, (reference_time - parsed).total_seconds())
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except Exception:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _has_followup_marker(text: str) -> bool:
+    compact = re.sub(r'\s+', '', str(text or '').lower())
+    return any(term in compact for term in FOLLOWUP_TERMS)
+
+
+def _query_terms(text: str) -> set[str]:
+    terms: set[str] = set()
+    lowered = str(text or '').lower()
+    for chunk in re.findall(r'[a-z0-9_+-]+|[\u4e00-\u9fff]+', lowered):
+        if re.fullmatch(r'[a-z0-9_+-]+', chunk):
+            token = chunk.strip('-+_')
+            if len(token) >= 2 and token not in WEAK_QUERY_TERMS:
+                terms.add(token)
+            continue
+        if len(chunk) <= 2:
+            if chunk not in WEAK_QUERY_TERMS:
+                terms.add(chunk)
+            continue
+        for idx in range(len(chunk) - 1):
+            token = chunk[idx:idx + 2]
+            if token not in WEAK_QUERY_TERMS:
+                terms.add(token)
+    return terms
 
 
 def _safe_id(value: Any) -> str:

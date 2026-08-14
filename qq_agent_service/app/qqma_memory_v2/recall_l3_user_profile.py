@@ -42,6 +42,24 @@ INFORMATIVE_CJK_BIGRAM_ALLOW_TERMS = {
     '帕佬', '口袋', '训练', '训练家', '名单', '绑定', '权限', '规则',
     '禁言', '相册', '周报', '上传', '图片', '长图', '年龄', '中考',
 }
+KNOWLEDGE_RECALL_MARKERS = {
+    '知识库', '资料库', '资料', '文档', '档案', '手册', '制度', '群规',
+    '规则', '信条', '编年史', '教程', '攻略', '检索', '问答', '来源',
+}
+KNOWLEDGE_DOMAIN_TERMS = {
+    '铁血', '信条', '通行', '赞助', '战团', '分团', '军团', '干部',
+    '权限', '规则', '禁言', '相册', '周报', '训练家', '帕佬',
+}
+KNOWLEDGE_RUNTIME_DEBUG_TERMS = {
+    '修好', '好了', '报错', '错误', '重启', 'reload', 'compact', 'session',
+    'prompt', '注入', '召回', '逻辑', '方案', '代码', '测试', '继续',
+    '现在', '当前', '上一轮', '为什么',
+}
+KNOWLEDGE_QUERY_STOP_TERMS = {
+    'alyx', '问题', '无关', '完全', '这个', '那个', '什么', '怎么', '如何',
+    '是否', '有没有', '没有', '相关', '资料', '知识', '记录', '当前',
+    '一下', '关于', 'wotb',
+}
 NOISY_CJK_BIGRAM_CHARS = set('的了是在有没无不为问吗呢吧啊呀哦喵我你他她它这那哪什么和与及就都把被给从到里中上下个')
 
 
@@ -274,8 +292,7 @@ def _flatten_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
             if not text:
                 continue
             evidence_l2_ids = _json_list(raw.get('evidence_l2_ids'))
-            evidence_legacy_ids = _json_list(raw.get('evidence_legacy_ids'))
-            if not evidence_l2_ids and not evidence_legacy_ids:
+            if not evidence_l2_ids:
                 continue
             confidence = max(0.0, min(1.0, _safe_float(raw.get('confidence'))))
             out.append({
@@ -285,7 +302,6 @@ def _flatten_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
                 'confidence': confidence,
                 'updated_at': str(raw.get('updated_at') or ''),
                 'evidence_l2_ids': evidence_l2_ids[:12],
-                'evidence_legacy_ids': evidence_legacy_ids[:12],
                 'entity_terms': _anchor_terms(text),
                 'migration_source': str(raw.get('migration_source') or ''),
                 'profile_user_id': str(profile.get('user_id') or ''),
@@ -785,6 +801,8 @@ def _kg_graph_items(
         if not text:
             continue
         evidence = _json_list(row['evidence_l2_json'])[:12]
+        if str(row['node_type'] or '') == 'profile_item' and not evidence:
+            continue
         node_terms = set(_informative_anchor_terms(' '.join((text, str(row['name'] or ''), ' '.join(_json_list(row['terms_json']))))))
         term_overlap = bool(node_terms & terms)
         direct_query_overlap = bool(node_terms & query_terms)
@@ -892,23 +910,35 @@ def _kg_knowledge_items(*, query: str, expansion: dict[str, Any], kg_db_path: Pa
 
 
 def _knowledge_query_terms(*, query: str, expansion: dict[str, Any]) -> set[str]:
+    if not _knowledge_recall_allowed(query):
+        return set()
     # Knowledge-base recall is global. Subject-scoped KG/profile expansions can
     # contain broad local terms from the current user/group and must not become
     # KB search anchors, or a weak addressee such as "Alyx" can bridge into
     # unrelated corpus chunks through generic overlaps like "内容/不同".
     raw_terms = _informative_anchor_terms(query)
-    stop_terms = {
-        '问题', '无关', '完全', '这个', '那个', '什么', '怎么', '如何', '是否', '有没有',
-        '相关', '资料', '知识', '记录', '当前', '一下', '关于',
-        'wotb',
-    }
     out: set[str] = set()
     for term in raw_terms:
         text = str(term or '').strip().lower()
-        if len(text) < 2 or text in stop_terms:
+        if len(text) < 2 or text in KNOWLEDGE_QUERY_STOP_TERMS:
             continue
         out.add(text)
     return out
+
+
+def _knowledge_recall_allowed(query: str) -> bool:
+    text = str(query or '').lower()
+    terms = _informative_anchor_terms(text)
+    if not terms:
+        return False
+    marker_hit = bool(terms & KNOWLEDGE_RECALL_MARKERS) or any(marker in text for marker in KNOWLEDGE_RECALL_MARKERS)
+    runtime_debug_hit = bool(terms & KNOWLEDGE_RUNTIME_DEBUG_TERMS) or any(marker in text for marker in KNOWLEDGE_RUNTIME_DEBUG_TERMS)
+    domain_hits = terms & KNOWLEDGE_DOMAIN_TERMS
+    if runtime_debug_hit and not marker_hit:
+        return False
+    if marker_hit:
+        return True
+    return len(domain_hits) >= 2
 
 
 def _informative_anchor_terms(text: str) -> set[str]:

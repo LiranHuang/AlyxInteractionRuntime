@@ -1762,8 +1762,7 @@ def _insert_profile_kg(
             if _l3_promotion_reject_text(text):
                 continue
             evidence_l2_ids = _string_list(item.get('evidence_l2_ids'))
-            evidence_legacy_ids = _string_list(item.get('evidence_legacy_ids'))
-            if not evidence_l2_ids and not evidence_legacy_ids:
+            if not evidence_l2_ids:
                 continue
             item_node_id = _kg_profile_item_node_id(item_id)
             item_terms = _entity_terms(text)
@@ -1777,12 +1776,11 @@ def _insert_profile_kg(
                 group_id=group_id,
                 section=section,
                 profile_item_id=item_id,
-                profile_path=str(profile_path),
+                profile_path='',
                 text=text,
                 confidence=_safe_float(item.get('confidence')),
                 updated_at=str(item.get('updated_at') or profile.get('updated_at') or ''),
                 evidence_l2_ids=evidence_l2_ids,
-                evidence_legacy_ids=evidence_legacy_ids,
                 terms=item_terms,
             )
             profile_items += 1
@@ -1799,19 +1797,6 @@ def _insert_profile_kg(
                     evidence_l2_ids=[l2_id],
                 )
                 edges += _insert_kg_edge(con, source_id=item_node_id, target_id=evidence_node_id, edge_type='profile_item_evidence_l2', evidence_l2_ids=[l2_id])
-            for legacy_id in evidence_legacy_ids:
-                evidence_node_id = _kg_legacy_node_id(legacy_id)
-                nodes += _upsert_kg_node(
-                    con,
-                    node_id=evidence_node_id,
-                    node_type='legacy_evidence',
-                    name=legacy_id,
-                    subject_type=subject_type,
-                    user_id=user_id,
-                    group_id=group_id,
-                    evidence_legacy_ids=[legacy_id],
-                )
-                edges += _insert_kg_edge(con, source_id=item_node_id, target_id=evidence_node_id, edge_type='profile_item_evidence_legacy')
             for term in item_terms[:24]:
                 entity_name = _clean_entity_name(term)
                 if not entity_name:
@@ -1831,7 +1816,6 @@ def _insert_profile_kg(
                     user_id=user_id,
                     group_id=group_id,
                     evidence_l2_ids=evidence_l2_ids,
-                    evidence_legacy_ids=evidence_legacy_ids,
                     terms=[entity_name],
                 )
                 edges += _insert_kg_edge(con, source_id=entity_node_id, target_id=item_node_id, edge_type='entity_mentions_profile_item', evidence_l2_ids=evidence_l2_ids)
@@ -1854,7 +1838,6 @@ def _upsert_kg_node(
     confidence: float = 0.0,
     updated_at: str = '',
     evidence_l2_ids: list[str] | None = None,
-    evidence_legacy_ids: list[str] | None = None,
     terms: list[str] | None = None,
     aliases: list[str] | None = None,
     properties: dict[str, Any] | None = None,
@@ -1862,7 +1845,6 @@ def _upsert_kg_node(
     alias_terms = _dedupe_identity_aliases(aliases or [], limit=80)
     existing = con.execute('SELECT evidence_l2_json, evidence_legacy_json, terms_json, aliases_json, properties_json FROM nodes WHERE id = ?', (node_id,)).fetchone()
     existing_l2 = _json_list(existing['evidence_l2_json']) if existing is not None else []
-    existing_legacy = _json_list(existing['evidence_legacy_json']) if existing is not None else []
     existing_terms = _json_list(existing['terms_json']) if existing is not None else []
     existing_aliases = _json_list(existing['aliases_json']) if existing is not None else []
     existing_properties = _json_dict(existing['properties_json']) if existing is not None else {}
@@ -1893,7 +1875,7 @@ def _upsert_kg_node(
             max(0.0, min(1.0, float(confidence or 0.0))),
             updated_at,
             json.dumps(_dedupe_terms([*existing_l2, *_string_list(evidence_l2_ids or [])], limit=160), ensure_ascii=False, separators=(',', ':')),
-            json.dumps(_dedupe_terms([*existing_legacy, *_string_list(evidence_legacy_ids or [])], limit=160), ensure_ascii=False, separators=(',', ':')),
+            '[]',
             json.dumps(_dedupe_terms([*existing_terms, *(terms or []), *merged_aliases], limit=80), ensure_ascii=False, separators=(',', ':')),
             json.dumps(merged_aliases, ensure_ascii=False, separators=(',', ':')),
             json.dumps(merged_properties, ensure_ascii=False, sort_keys=True, separators=(',', ':')),
@@ -1948,10 +1930,6 @@ def _kg_l2_node_id(l2_id: str) -> str:
 
 def _kg_l2_item_node_id(l2_id: str) -> str:
     return 'l2_item:' + str(l2_id)
-
-
-def _kg_legacy_node_id(legacy_id: str) -> str:
-    return 'legacy:' + str(legacy_id)
 
 
 def _kg_subject_node_id(*, subject_type: str, subject_id: str) -> str:
@@ -2789,23 +2767,6 @@ def _build_profile_document(
     }
     if deletion_records:
         profile[PROFILE_ITEM_DELETIONS_KEY] = deletion_records
-    preserved_legacy_items = _preserve_existing_legacy_profile_items(
-        profile=profile,
-        existing=existing_profile or {},
-        max_profile_items_per_section=max_profile_items_per_section,
-    )
-    if preserved_legacy_items:
-        evidence = profile.setdefault('evidence', {})
-        legacy_ids = sorted({
-            legacy_id
-            for section in SECTIONS
-            for item in profile.get(section, [])
-            if isinstance(item, dict)
-            for legacy_id in item.get('evidence_legacy_ids', [])
-        })
-        evidence['legacy_profile_ids'] = legacy_ids[:160]
-        profile['source']['preserved_legacy_item_count'] = preserved_legacy_items
-        profile['confidence'] = _profile_confidence(profile)
     _preserve_runtime_profile(profile=profile, existing=existing_profile or {})
     _attach_entity_index(profile, sections=SECTIONS, subject_type='user')
     return profile, accepted, rejected, returned
@@ -2889,49 +2850,6 @@ def _build_group_profile_document(
     }
     _attach_entity_index(profile, sections=GROUP_SECTIONS, subject_type='group')
     return profile, accepted, rejected, returned
-
-
-def _preserve_existing_legacy_profile_items(
-    *,
-    profile: dict[str, Any],
-    existing: dict[str, Any],
-    max_profile_items_per_section: int,
-) -> int:
-    if existing.get('schema_version') != SCHEMA_VERSION:
-        return 0
-    preserved = 0
-    for section in SECTIONS:
-        target = profile.setdefault(section, [])
-        if not isinstance(target, list):
-            target = []
-            profile[section] = target
-        seen = {f'{section}:{_norm(str(item.get("text") or ""))}' for item in target if isinstance(item, dict)}
-        for item in existing.get(section, []):
-            if not isinstance(item, dict) or not _is_legacy_profile_item(item):
-                continue
-            text = _clean_profile_text(item.get('text') or '')
-            if not text or _has_prompt_marker(text):
-                continue
-            key = f'{section}:{_norm(text)}'
-            if key in seen:
-                continue
-            cloned = json.loads(json.dumps(item, ensure_ascii=False))
-            cloned['status'] = 'active'
-            target.append(cloned)
-            seen.add(key)
-            preserved += 1
-            if len(target) >= max(1, int(max_profile_items_per_section or DEFAULT_MAX_PROFILE_ITEMS_PER_SECTION)):
-                break
-        target.sort(key=lambda value: (float(value.get('confidence') or 0.0), str(value.get('updated_at') or '')), reverse=True)
-        del target[max(1, int(max_profile_items_per_section or DEFAULT_MAX_PROFILE_ITEMS_PER_SECTION)):]
-    return preserved
-
-
-def _is_legacy_profile_item(item: dict[str, Any]) -> bool:
-    if item.get('migration_source') == 'legacy_user_profile':
-        return True
-    evidence_legacy_ids = item.get('evidence_legacy_ids')
-    return isinstance(evidence_legacy_ids, list) and any(str(value or '').startswith('legacy_') for value in evidence_legacy_ids)
 
 
 def _normalize_profile_item(
@@ -3279,7 +3197,6 @@ def _attach_entity_index(profile: dict[str, Any], *, sections: tuple[str, ...], 
             if not item_id or not text:
                 continue
             evidence_l2_ids = _string_list(item.get('evidence_l2_ids'))
-            evidence_legacy_ids = _string_list(item.get('evidence_legacy_ids'))
             for term in _entity_terms(text):
                 node = nodes_by_name.setdefault(term, {
                     'id': _entity_node_id(profile=profile, name=term),
@@ -3290,14 +3207,11 @@ def _attach_entity_index(profile: dict[str, Any], *, sections: tuple[str, ...], 
                     'sections': [],
                     'profile_item_ids': [],
                     'evidence_l2_ids': [],
-                    'evidence_legacy_ids': [],
                 })
                 _append_unique(node['sections'], section, limit=12)
                 _append_unique(node['profile_item_ids'], item_id, limit=24)
                 for l2_id in evidence_l2_ids:
                     _append_unique(node['evidence_l2_ids'], l2_id, limit=32)
-                for legacy_id in evidence_legacy_ids:
-                    _append_unique(node['evidence_legacy_ids'], legacy_id, limit=32)
                 edge_id = f"{node['id']}->{item_id}"
                 if not any(edge.get('id') == edge_id for edge in edges):
                     edges.append({
@@ -3437,7 +3351,6 @@ def _kg_merge_nodes(con: sqlite3.Connection, *, keep_id: str, drop_id: str, reas
     keep_dict = dict(keep)
     drop_dict = dict(drop)
     evidence_l2 = _dedupe_terms(_json_list(keep_dict.get('evidence_l2_json')) + _json_list(drop_dict.get('evidence_l2_json')), limit=200)
-    evidence_legacy = _dedupe_terms(_json_list(keep_dict.get('evidence_legacy_json')) + _json_list(drop_dict.get('evidence_legacy_json')), limit=200)
     terms = _dedupe_terms(_json_list(keep_dict.get('terms_json')) + _json_list(drop_dict.get('terms_json')), limit=200)
     aliases = _dedupe_terms(_json_list(keep_dict.get('aliases_json')) + _json_list(drop_dict.get('aliases_json')), limit=200)
     properties = _json_dict(keep_dict.get('properties_json'))
@@ -3459,7 +3372,7 @@ def _kg_merge_nodes(con: sqlite3.Connection, *, keep_id: str, drop_id: str, reas
         (
             float(drop_dict.get('confidence') or 0),
             json.dumps(evidence_l2, ensure_ascii=False),
-            json.dumps(evidence_legacy, ensure_ascii=False),
+            '[]',
             json.dumps(terms, ensure_ascii=False),
             json.dumps(aliases, ensure_ascii=False),
             json.dumps(properties, ensure_ascii=False, sort_keys=True),

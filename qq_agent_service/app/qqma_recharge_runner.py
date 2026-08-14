@@ -33,7 +33,6 @@ QQMA_VISIBLE_COMMANDS = (
     'click_product_buy',
     'confirm_payment',
     'logout_account',
-    'finalize_purchase_success',
     'abort_with_report',
 )
 ALLOWED_QQMA_COMMANDS = QQMA_VISIBLE_COMMANDS
@@ -160,9 +159,7 @@ def _append_agent_decision_contract_blockers(
             blockers.append(f'agent_decision.wheel_delta is required for {action}')
         elif _page_type_value(decision, default='') == 'shop_page' and int(wheel_delta) != QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA:
             blockers.append(f'shop_page scroll_store requires agent_decision.wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA}')
-SUCCESS_EVIDENCE_REQUIRED_COMMANDS = {
-    'finalize_purchase_success',
-}
+SUCCESS_EVIDENCE_REQUIRED_COMMANDS: set[str] = set()
 RECHARGE_FLOW_CATEGORY_LABELS = SHOP_CATEGORY_LABELS
 RECHARGE_FLOW_SCREEN_MACROS = SCREEN_MACROS
 RUNNER_LOCAL_FIRST_UNKNOWN_TOOLS = UNKNOWN_SCREEN_TOOLS

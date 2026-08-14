@@ -36,10 +36,14 @@
 ## 7. 支付边界
 
 - runner same-operation reveal 与 QQMA follow-up payment scroll 是两个 owner，不得混用 pre-click 语义。
+- QQMA 点击 Steam 授权后，不直接进入终态，也不把后续页面交给 logout 宏兜底。
+- 授权后若仍在 `product_detail_page` / `shop_page` / 奖励弹窗 / 购买后弹窗，QQMA 必须继续使用 `coordinate_click + target_type=page_exit` 逐层关闭或返回。
+- 只有 `lobby_page` 或已确认 `login_page` 可见后，QQMA 才能调用 `logout_account`。
 
 ## 8. 终态
 
 - logout 成功回到 `login_page` 之后，abort/terminal 文案必须按当前终态页清洗。
+- `finalize_purchase_success` 由 runner 在 verified logout 后内部触发，不暴露为 QQMA 主控可选动作。
 
 ## 9. 同步要求
 

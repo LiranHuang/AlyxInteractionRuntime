@@ -145,6 +145,45 @@ def test_expired_private_pending_route_is_claimed_for_failure_notice():
             routes.ROUTES_PATH = old_routes_path
 
 
+def test_per_run_deadline_expiry_keeps_newer_pending_run_active():
+    old_routes_path = routes.ROUTES_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            routes.activate_route_polling(
+                scene='group',
+                group_id='123',
+                user_id='456',
+                session_id='sess-group',
+                run_id='run-old',
+                timeout_ms=60_000,
+            )
+            routes.activate_route_polling(
+                scene='group',
+                group_id='123',
+                user_id='789',
+                session_id='sess-group',
+                run_id='run-new',
+                timeout_ms=60_000,
+            )
+            data = routes._read_json(routes.ROUTES_PATH)
+            route = data['group:123']
+            route['qqma_poll_until_ms'] = 10_000
+            route['qqma_final_delivery_by_run']['run-old']['deadline_ms'] = 2
+            route['qqma_final_delivery_by_run']['run-new']['deadline_ms'] = 9_000
+            routes._write_json(routes.ROUTES_PATH, data)
+
+            assert routes.expire_pending_routes_without_final(now_ms=3) == []
+            cleaned = routes._read_json(routes.ROUTES_PATH)['group:123']
+            assert cleaned['qqma_poll_active'] is True
+            assert cleaned['qqma_poll_state'] == 'pending'
+            assert cleaned['active_run_ids'] == ['run-new']
+            assert cleaned['qqma_final_delivery_by_run']['run-old']['status'] == 'expired_without_final'
+            assert cleaned['qqma_final_delivery_by_run']['run-new']['status'] == 'pending'
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+
+
 def test_interim_delivery_does_not_complete_required_final_state():
     old_routes_path = routes.ROUTES_PATH
     with tempfile.TemporaryDirectory() as td:
@@ -368,6 +407,136 @@ def test_mirror_advances_cursor_for_unknown_delivery_status():
         mirror.extend_route_observe_window = old_extend
     assert cursor_calls == [(('private:1',), {'output_id': 'out-unknown', 'timestamp_ms': 200})]
     assert extend_calls == [(('private:1',), {})]
+
+
+def test_mirror_advances_cursor_through_seen_backlog_outputs():
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    cursor_calls = []
+    send_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': ['old-seen-1', 'old-seen-2'],
+        'active_run_ids': ['run-1'],
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {
+            'outputs': [
+                {'id': 'old-seen-1', 'timestamp_ms': 200, 'run_id': 'run-old', 'text': 'already handled'},
+                {'id': 'old-seen-2', 'timestamp_ms': 300, 'run_id': 'run-old', 'text': 'already handled too'},
+            ]
+        }
+        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: None
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert send_calls == []
+    assert cursor_calls == [
+        (('private:1',), {'output_id': 'old-seen-1', 'timestamp_ms': 200}),
+        (('private:1',), {'output_id': 'old-seen-2', 'timestamp_ms': 300}),
+    ]
+
+
+def test_mirror_suppresses_nonactive_run_backlog_final_output():
+    old_post = mirror._post_json
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    cursor_calls = []
+    send_calls = []
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess-group',
+        'scene': 'group',
+        'group_id': '123',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-new'],
+        'qqma_final_delivery_by_run': {
+            'run-new': {'required': True, 'status': 'pending', 'deadline_ms': 9_999_999_999_999},
+        },
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'out-old',
+            'timestamp_ms': 200,
+            'run_id': 'run-old',
+            'text': '{"user_id":"456","reply":"旧回复不该被发送","safety":"ok"}',
+        }]}
+        mirror.send_group_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: None
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert send_calls == []
+    assert cursor_calls == [(('group:123',), {'output_id': 'out-old', 'timestamp_ms': 200})]
+
+
+def test_mirror_suppresses_expired_active_run_final_output():
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    old_complete = mirror.complete_route_runs
+    old_mark = mirror.mark_route_run_terminal
+    cursor_calls = []
+    send_calls = []
+    complete_calls = []
+    mark_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-private',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-old'],
+        'qqma_final_delivery_by_run': {
+            'run-old': {'required': True, 'status': 'pending', 'deadline_ms': 1},
+        },
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'out-expired',
+            'timestamp_ms': 200,
+            'run_id': 'run-old',
+            'text': '{"user_id":"1","reply":"过期回复不该被发送","safety":"ok"}',
+        }]}
+        mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: None
+        mirror.complete_route_runs = lambda *a, **k: complete_calls.append((a, k))
+        mirror.mark_route_run_terminal = lambda *a, **k: mark_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+        mirror.complete_route_runs = old_complete
+        mirror.mark_route_run_terminal = old_mark
+    assert send_calls == []
+    assert cursor_calls == [(('private:1',), {'output_id': 'out-expired', 'timestamp_ms': 200})]
+    assert mark_calls == [(('private:1', ['run-old']), {'status': 'stale_suppressed', 'output_id': 'out-expired'})]
+    assert complete_calls == [(('private:1', ['run-old']), {})]
 
 
 def test_private_duplicate_signature_suppresses_before_affinity_and_send():
@@ -664,6 +833,7 @@ if __name__ == '__main__':
     test_route_activation_observe_and_expiry()
     test_record_turn_persists_own_run_id_for_runless_output_correlation()
     test_expired_private_pending_route_is_claimed_for_failure_notice()
+    test_per_run_deadline_expiry_keeps_newer_pending_run_active()
     test_main_route_requires_bound_session_and_group_window()
     test_observed_route_keeps_existing_active_window_semantics()
     test_mirror_polls_multiple_routes_with_worker_limit()
@@ -672,6 +842,9 @@ if __name__ == '__main__':
     test_mirror_reply_text_qq_at_takes_priority_over_json_user_id()
     test_mirror_ignores_structured_mentions_for_proactive_tick()
     test_mirror_advances_cursor_for_unknown_delivery_status()
+    test_mirror_advances_cursor_through_seen_backlog_outputs()
+    test_mirror_suppresses_nonactive_run_backlog_final_output()
+    test_mirror_suppresses_expired_active_run_final_output()
     test_private_duplicate_signature_suppresses_before_affinity_and_send()
     test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
     test_mirror_passes_active_run_contexts_to_worker()

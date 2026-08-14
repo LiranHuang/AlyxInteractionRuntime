@@ -159,6 +159,7 @@ FIXED_USD_RATE_K = -30.0
 FIXED_USD_RATE_D = 170.0
 FIXED_USD_RATE_ABOVE_CEILING = 5.0
 EUR_TO_USD_PRICE_DIVISOR = 1.20
+EBAY_LISTING_EUR_DISCOUNT_RATE = 0.75
 FIXED_USD_RATE_PRICING_ANCHOR = 'fixed_usd_rate_formula_v4'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
@@ -260,6 +261,16 @@ def usd_price_from_eur(eur_price: float | int | str | None) -> float | None:
 
 def fixed_recharge_price_cny_from_eur(eur_price: float | int | str | None) -> int | None:
     return fixed_recharge_price_cny_from_usd(usd_price_from_eur(eur_price))
+
+
+def ebay_listing_price_eur_from_screenshot_eur(eur_price: float | int | str | None) -> float | None:
+    try:
+        eur = float(eur_price or 0)
+    except (TypeError, ValueError):
+        return None
+    if eur <= 0:
+        return None
+    return round(eur * EBAY_LISTING_EUR_DISCOUNT_RATE + 1e-9, 2)
 
 
 DEFAULT_PRODUCTS: tuple[dict[str, Any], ...] = (
@@ -1044,6 +1055,80 @@ def _launch_notice_products(spec: dict[str, Any]) -> list[dict[str, Any]]:
         if product:
             products.append(product)
     return products
+
+
+def _entry_contains_sku(entry: dict[str, Any], sku: str) -> bool:
+    entry_type = str(entry.get('type') or '').strip()
+    if entry_type == 'product':
+        return str(entry.get('sku') or '').strip() == sku
+    if entry_type == 'series':
+        raw_skus = entry.get('skus') if isinstance(entry.get('skus'), list) else []
+        return sku in {str(item or '').strip() for item in raw_skus}
+    return False
+
+
+def _series_notice_content(products: list[dict[str, Any]]) -> str:
+    for product in products:
+        raw_contents = product.get('contents') if isinstance(product.get('contents'), list) else []
+        contents = [str(item or '').strip() for item in raw_contents]
+        content = '、'.join(item for item in contents if item)
+        if content:
+            return content
+    return ''
+
+
+def _notice_product_identity(product: dict[str, Any]) -> tuple[str, float]:
+    try:
+        usd = round(float(product.get('usd_price') or 0), 2)
+    except (TypeError, ValueError):
+        usd = 0.0
+    return (re.sub(r'\s+', ' ', str(product.get('name') or '').strip()).casefold(), usd)
+
+
+def launch_notice_groups_for_skus(skus: list[str]) -> list[dict[str, Any]]:
+    """Build canonical launch-notice specs for new SKUs from the current shop front."""
+    pending = [str(sku or '').strip() for sku in skus if str(sku or '').strip()]
+    if not pending:
+        return []
+    groups: list[dict[str, Any]] = []
+    used_group_keys: set[str] = set()
+    used_product_identities: set[tuple[str, float]] = set()
+    for sku in pending:
+        product = get_product(sku)
+        if not product or not product_is_available(product):
+            continue
+        product_identity = _notice_product_identity(product)
+        if product_identity in used_product_identities:
+            continue
+        entry = next((row for row in shop_front_entries() if _entry_contains_sku(row, sku)), None)
+        if entry and str(entry.get('type') or '').strip() == 'series':
+            raw_entry_skus = entry.get('skus') if isinstance(entry.get('skus'), list) else []
+            entry_skus = [str(item or '').strip() for item in raw_entry_skus]
+            products = [item for item in (get_product(row_sku) for row_sku in entry_skus) if item and product_is_available(item)]
+            series_identities = {_notice_product_identity(item) for item in products}
+            key = f"series:{str(entry.get('series_key') or '').strip()}:{','.join(sorted(str(item) for item in series_identities))}"
+            if key in used_group_keys:
+                continue
+            if not products:
+                continue
+            spec = {
+                'title': str(entry.get('title') or '').strip() or _series_title(str(entry.get('series_key') or ''), str(products[0].get('name') or '')),
+                'skus': [str(item.get('sku') or '').strip() for item in products if str(item.get('sku') or '').strip()],
+            }
+            content = _series_notice_content(products)
+            if content:
+                spec['content'] = content
+            groups.append(spec)
+            used_group_keys.add(key)
+            used_product_identities.update(series_identities)
+            continue
+        key = f'product:{sku}'
+        if key in used_group_keys:
+            continue
+        groups.append({'title': str(product.get('name') or '').strip(), 'sku': sku})
+        used_group_keys.add(key)
+        used_product_identities.add(product_identity)
+    return groups
 
 
 def format_launch_notice(groups: list[dict[str, Any]], *, include_media: bool = True) -> str:

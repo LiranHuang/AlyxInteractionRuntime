@@ -69,6 +69,7 @@ class CaptureReport:
     capture_mode: str
     window_title: str | None
     window_rect: list[int] | None
+    client_rect_in_window: list[int] | None
     blockers: list[str]
     captured_at: str
     os_name: str
@@ -91,6 +92,28 @@ def _window_rect_from_hwnd(hwnd: int) -> list[int] | None:
     except Exception:
         return None
     return [int(left), int(top), int(right - left), int(bottom - top)]
+
+
+def _client_rect_in_window_from_hwnd(hwnd: int) -> list[int] | None:
+    if platform.system().lower() != "windows":
+        return None
+    try:
+        import win32gui
+    except Exception:
+        return None
+    try:
+        window_left, window_top, _right, _bottom = win32gui.GetWindowRect(hwnd)
+        client_left, client_top, client_right, client_bottom = win32gui.GetClientRect(hwnd)
+        screen_left, screen_top = win32gui.ClientToScreen(hwnd, (client_left, client_top))
+        screen_right, screen_bottom = win32gui.ClientToScreen(hwnd, (client_right, client_bottom))
+    except Exception:
+        return None
+    return [
+        int(screen_left - window_left),
+        int(screen_top - window_top),
+        int(screen_right - screen_left),
+        int(screen_bottom - screen_top),
+    ]
 
 
 def find_window(title_keyword: str) -> tuple[int, str] | None:
@@ -195,6 +218,7 @@ def capture_page_sample(
     blockers: list[str] = []
     window_title = None
     window_rect = None
+    client_rect_in_window = None
     capture_mode = "fullscreen"
     focus_window_elapsed_ms: float | None = None
     image_grab_elapsed_ms: float | None = None
@@ -209,7 +233,9 @@ def capture_page_sample(
             focus_started = time.perf_counter()
             focused_hwnd = focus_window(window_title_keyword)
             focus_window_elapsed_ms = round((time.perf_counter() - focus_started) * 1000.0, 1)
-            window_rect = _window_rect_from_hwnd(focused_hwnd or _hwnd)
+            capture_hwnd = focused_hwnd or _hwnd
+            window_rect = _window_rect_from_hwnd(capture_hwnd)
+            client_rect_in_window = _client_rect_in_window_from_hwnd(capture_hwnd)
         else:
             blockers.append(f"No visible window matched title keyword: {window_title_keyword}")
 
@@ -238,6 +264,7 @@ def capture_page_sample(
         capture_mode=capture_mode,
         window_title=window_title,
         window_rect=window_rect,
+        client_rect_in_window=client_rect_in_window,
         blockers=blockers,
         captured_at=datetime.now(timezone.utc).isoformat(),
         os_name=platform.system(),

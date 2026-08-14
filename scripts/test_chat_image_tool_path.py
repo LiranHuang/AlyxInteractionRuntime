@@ -132,7 +132,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
     assert any(e.get('event_type') == 'quoted_message_resolved' and e.get('payload', {}).get('quoted_image_source_count') == 1 for e in events)
 
 
-def test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool() -> None:
+def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
     image = Path('/tmp/qqagent-sticker-image-tool-test.jpg')
     image.write_bytes(b'fake sticker bytes')
 
@@ -173,14 +173,14 @@ def test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool() -> Non
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'
-    assert download_calls == []
+    assert download_calls == ['https://example.invalid/sticker.jpg']
     payload = captured['payload']
-    assert 'source_facts' not in payload or not [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
-    assert '用户自己发送了图片' not in payload['current_user_message']
+    assert [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert '用户自己发送了图片' in payload['current_user_message']
     collected = [e for e in events if e.get('event_type') == 'image_tool_source_collected']
     assert collected
-    assert collected[-1]['payload']['image_source_count'] == 0
-    assert collected[-1]['payload']['items'][0]['note'] == 'qq_sticker_image_skipped'
+    assert collected[-1]['payload']['image_source_count'] == 1
+    assert collected[-1]['payload']['items'][0]['source'] == 'downloaded_url'
 
 
 def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
@@ -240,7 +240,7 @@ def test_observed_non_at_image_without_text_ignores_image_branch() -> None:
 if __name__ == '__main__':
     test_chat_image_sources_do_not_become_model_attachments()
     test_quoted_image_sources_are_marked_as_reference_images()
-    test_qq_sticker_image_segments_are_not_forwarded_to_qqma_image_tool()
+    test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
     test_observed_non_at_image_without_text_ignores_image_branch()
     print('OK: chat image tool path verified')
