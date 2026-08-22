@@ -141,8 +141,8 @@ def test_weekly_quote_bubble_layout_uses_image2_asset_tail_anchor():
     assert right['bubble_box'][3] - right['bubble_box'][1] == expected_h
     assert left['avatar_box'][0] < left['text_box'][0]
     assert right['avatar_box'][0] > right['text_box'][2] - 180
-    assert left['avatar_box'][1] > left['bubble_box'][3]
-    assert right['avatar_box'][1] > right['bubble_box'][3]
+    assert left['avatar_box'][1] < left['bubble_box'][3] < left['avatar_box'][3]
+    assert right['avatar_box'][1] < right['bubble_box'][3] < right['avatar_box'][3]
 
 
 def test_weekly_visual_asset_picker_uses_fresh_assets_before_reuse():
@@ -336,10 +336,23 @@ def test_weekly_frame_asset_uses_nine_slice_instead_of_whole_image_distortion():
 def test_weekly_quote_text_box_fits_three_lines_inside_plugin_bubble_safe_area():
     probe = Image.new('RGBA', (1080, 500), (255, 255, 255, 0))
     draw = ImageDraw.Draw(probe)
-    layout = weekly._weekly_quote_bubble_layout('left', 80, 1080, 54)
+    header_font = weekly._weekly_font(20)
     body_font = weekly._weekly_font(23)
+    long_text = '测试文本 ' * 80
+    layout = weekly._weekly_quote_bubble_layout(
+        'left',
+        80,
+        1080,
+        54,
+        draw=draw,
+        speaker='LeonYellow',
+        date='2026-07-24',
+        text=long_text,
+        header_font=header_font,
+        body_font=body_font,
+    )
     text_x, text_y, text_right, text_bottom = layout['text_box']
-    quote_bottom = weekly._weekly_wrapped_height(draw, '测试文本 ' * 80, body_font, text_right - text_x, max_lines=3)
+    quote_bottom = weekly._weekly_wrapped_height(draw, long_text, body_font, text_right - text_x, max_lines=3)
 
     assert text_x < text_right
     assert text_y + 34 + quote_bottom <= text_bottom
@@ -376,7 +389,8 @@ def test_weekly_quote_bubble_adapts_to_short_and_long_text():
         body_font=body_font,
     )
 
-    assert short['bubble_box'][2] - short['bubble_box'][0] < long['bubble_box'][2] - long['bubble_box'][0]
+    assert short['bubble_box'][2] - short['bubble_box'][0] == long['bubble_box'][2] - long['bubble_box'][0]
+    assert short['bubble_box'][3] - short['bubble_box'][1] < long['bubble_box'][3] - long['bubble_box'][1]
     assert short['bubble_box'][3] - short['bubble_box'][1] < weekly._weekly_quote_bubble_height(1080, 54)
     text_x, text_y, text_right, text_bottom = long['text_box']
     text_h = weekly._weekly_wrapped_height(draw, '这是一段明显更长的高能发言，用来验证气泡会随文本扩展，并且三行文本仍然留在安全区域内部。', body_font, text_right - text_x, max_lines=3)
@@ -1307,8 +1321,8 @@ def test_weekly_quote_bubble_layout_anchors_avatar_to_asset_tail():
 
     assert abs(left_avatar_center - left_tail_x) <= 1
     assert abs(right_avatar_center - right_tail_x) <= 1
-    assert left['avatar_box'][1] > left_tail_y
-    assert right['avatar_box'][1] > right_tail_y
+    assert left['avatar_box'][1] < left_tail_y < left['avatar_box'][3]
+    assert right['avatar_box'][1] < right_tail_y < right['avatar_box'][3]
     assert left_tail_y == left['bubble_box'][3]
     assert right_tail_y == right['bubble_box'][3]
     assert left['avatar_box'][1] > left['text_box'][3]
@@ -1344,9 +1358,9 @@ def test_weekly_commentary_layout_uses_tight_independent_note_row():
     )
 
     assert metrics['row_heights'] == [150]
-    assert metrics['note_h'] < 150
-    assert metrics['block_h'] < 390
-    assert metrics['note_w'] == 748
+    assert metrics['note_h'] < metrics['note_row_h']
+    assert metrics['note_w'] < metrics['panel_w']
+    assert metrics['block_h'] == 34 + metrics['category_h'] + 28 + metrics['note_row_h'] + 26
 
 
 

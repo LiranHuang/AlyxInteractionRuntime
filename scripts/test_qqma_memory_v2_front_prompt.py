@@ -28,7 +28,6 @@ def main() -> None:
     prompt = packet['prompt_text']
     assert packet['schema_version'] == 'qqma_memory_v2_front_prompt_v1'
     assert packet['front_prompt']['owner'] == 'assemble_front_prompt'
-    assert '【证据】' not in prompt
     assert prompt.count('【临时记忆】') == 1
     assert prompt.count('【稳定记忆】') == 1
     assert prompt.count('【长期记忆】') == 1

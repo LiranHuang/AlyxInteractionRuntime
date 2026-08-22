@@ -127,6 +127,36 @@ def test_router_non_master_extra_charge_appends_billing_note():
     assert audit_events[-1]['event_type'] == 'qqma_image_generation_extra_charged'
 
 
+def test_router_image_recognition_extra_charge_is_disabled_without_wallet_call():
+    calls: list[dict] = []
+
+    def fake_charge(*args, **kwargs):
+        calls.append({'args': args, 'kwargs': kwargs})
+        return {'ok': False, 'error': 'should_not_charge'}
+
+    audit_events: list[dict] = []
+    quota_info = {'billing_note': ''}
+    with Patch(router, 'charge_qqma_extra_usage', fake_charge), Patch(router, 'is_system_master', lambda user_id: False):
+        ok, reply = router._charge_qqma_extra_usage_for_turn(
+            charge_type='image_recognition',
+            label='图片识别',
+            amount=router.QQMA_IMAGE_RECOGNITION_EXTRA_COST,
+            scene='private',
+            user_id='10001',
+            group_id='',
+            message_id='m-image-disabled',
+            quota_info=quota_info,
+            audit_events=audit_events,
+        )
+
+    assert router.QQMA_IMAGE_RECOGNITION_EXTRA_COST == 0
+    assert ok is True
+    assert reply is None
+    assert calls == []
+    assert quota_info['billing_note'] == ''
+    assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charge_disabled'
+
+
 def test_router_image_recognition_extra_charge_failure_uses_specific_reply():
     def fake_charge(*args, **kwargs):
         return {
@@ -263,6 +293,7 @@ if __name__ == '__main__':
     test_extra_usage_dedupes_and_does_not_pollute_daily_access_index()
     test_router_master_bypass_reuses_existing_system_master_gate()
     test_router_non_master_extra_charge_appends_billing_note()
+    test_router_image_recognition_extra_charge_is_disabled_without_wallet_call()
     test_router_image_recognition_extra_charge_failure_uses_specific_reply()
     test_router_image_recognition_extra_charge_keeps_backend_note_hidden_frontend()
     test_image_generation_detection_uses_manager_tool_names()

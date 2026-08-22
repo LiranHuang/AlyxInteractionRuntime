@@ -4279,20 +4279,11 @@ def build_store_page_action(
             decision["target_type"] = "page_exit"
         relative_point = decision_relative_point(decision, metadata)
         current_page_type = _page_type_value(metadata)
-        verified_shop_entry = coordinate_click_is_verified_shop_entry(decision, metadata, relative_point)
-        if not verified_shop_entry:
-            if str(decision.get("target_type") or "").strip() == "shop_entry":
-                blockers.append("shop_entry coordinate_click requires verified right-top green cart region")
-            decision_screen_matches(decision, metadata, blockers)
-            current_page_type = _page_type_value(metadata)
+        decision_screen_matches(decision, metadata, blockers)
+        current_page_type = _page_type_value(metadata)
         if not relative_point:
             blockers.append("agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
-        if verified_shop_entry:
-            payload["shop_entry_click"] = {
-                "owner": "qqma_target_type_and_same_frame_grid_region",
-                "reason": "target_type=shop_entry is valid only for the right-top green cart region; raw page_type may be unknown on lobby tutorial overlays",
-            }
         if current_page_type == "payment_page":
             if not agent_payment_authorize_click_verified(dispatch, metadata, decision, relative_point):
                 blockers.append("payment_page coordinate_click requires QQMA visual verification of target product, USD price, and final authorize button")
@@ -4491,30 +4482,6 @@ def build_store_page_action(
         blockers=blockers,
         marker_report={"skip_click_execution": True} if skip_click_execution and not blockers else None,
     )
-
-
-def top_right_shop_cart_entry_region(metadata: dict[str, Any], point: list[int] | None) -> bool:
-    if not isinstance(point, list) or len(point) != 2:
-        return False
-    size = image_size(str(metadata.get("image_path") or ""))
-    if not size:
-        return False
-    width, height = size
-    x = int(point[0])
-    y = int(point[1])
-    return width * 0.955 <= x <= width * 0.995 and height * 0.065 <= y <= height * 0.13
-
-
-def coordinate_click_is_verified_shop_entry(
-    decision: dict[str, Any],
-    metadata: dict[str, Any],
-    point: list[int] | None,
-) -> bool:
-    if str(decision.get("target_type") or "").strip() != "shop_entry":
-        return False
-    if _page_type_value(metadata) in {"payment_page", "shop_page", "product_detail_page"}:
-        return False
-    return top_right_shop_cart_entry_region(metadata, point)
 
 
 def parse_args() -> argparse.Namespace:

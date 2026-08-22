@@ -14,7 +14,7 @@ TELEGRAM_API_BASE = 'https://api.telegram.org'
 CALLBACK_PREFIX = 'ars:v1'
 PAGE_SIZE = 8
 PRIVATE_CHAT_TYPES = {'private'}
-MAIN_CATEGORIES = ('hot', 'discount', 'tank', 'gold', 'container', 'premium')
+MAIN_CATEGORIES = ('hot', 'discount', 'push', 'tank', 'gold', 'container', 'premium')
 
 
 class TelegramRechargeError(ValueError):

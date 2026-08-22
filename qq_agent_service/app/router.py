@@ -34,7 +34,7 @@ from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_a
 from qq_agent_service.app.quota_overage import QQMA_IMAGE_GENERATION_EXTRA_COST, QQMA_IMAGE_RECOGNITION_EXTRA_COST, QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, charge_qqma_extra_usage, daily_access_charge_text, daily_access_insufficient_text, frontend_billing_note_text, get_daily_qqma_access_context, is_qqma_access_blocked, qqma_access_blocked_reply, qqma_extra_usage_insufficient_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
@@ -42,8 +42,8 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
 from qq_agent_service.app.qqma_proactive_scheduler import record_inbound_activity as record_qqma_inbound_activity
-from skills.pdf_reader import extract_pdf_context
-from skills.router import route as skill_route
+from qq_agent_service.skills.pdf_reader import extract_pdf_context
+from qq_agent_service.skills.router import route as skill_route
 from qq_agent_service.skills import all_members_counter, ironblood_arsenal, team_match, wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -287,20 +287,21 @@ def _append_conversation_turn(
         )
     except Exception:
         pass
-    try:
-        record_group_recent_context(
-            group_id,
-            user_id,
-            role=role,
-            text=text,
-            message_id=recent_message_id,
-            user_name=sender_card or display_name or nickname or '',
-            display_name=display_name,
-            sender_card=sender_card,
-            nickname=nickname,
-        )
-    except Exception:
-        pass
+    if str(role or '').strip().lower() != 'user':
+        try:
+            record_group_recent_context(
+                group_id,
+                user_id,
+                role=role,
+                text=text,
+                message_id=recent_message_id,
+                user_name=sender_card or display_name or nickname or '',
+                display_name=display_name,
+                sender_card=sender_card,
+                nickname=nickname,
+            )
+        except Exception:
+            pass
     if str(role or '').strip().lower() == 'user':
         try:
             append_user_memory(
@@ -324,7 +325,7 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     return _shared_extract_textual_bot_mention(content)
 
 
-def _affinity_target_display_name(target_user_id: str, message_segments: list[dict] | None, fallback: str = '') -> str:
+def _affinity_target_display_name(target_user_id: str, message_segments: list[dict] | None, fallback: str = '', group_id: str = '') -> str:
     target = str(target_user_id or '').strip()
     for seg in message_segments or []:
         if not isinstance(seg, dict) or seg.get('type') != 'at':
@@ -335,6 +336,16 @@ def _affinity_target_display_name(target_user_id: str, message_segments: list[di
         name = ' '.join(str(data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or '').strip().split())[:80]
         if name:
             return name
+    gid = str(group_id or '').strip()
+    if gid and target:
+        try:
+            identity = get_napcat_client().get_group_member_identity(gid, target, no_cache=False)
+        except Exception:
+            identity = {}
+        if isinstance(identity, dict) and identity.get('ok'):
+            name = ' '.join(str(identity.get('card') or identity.get('nickname') or '').strip().split())[:80]
+            if name:
+                return name
     return ' '.join(str(fallback or target).strip().split())[:80]
 
 
@@ -651,8 +662,8 @@ def _build_qqma_prompt_payload(
         'quoted_context_text': quoted_context,
         'debug_backend': debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent',
         'debug_force_persistent_fail': bool(debug_force_persistent_fail),
-        'conversation_context': {'recent': recent_list, 'summary': ''},
-        'recent': recent_list,
+        'conversation_context': {'recent': [], 'summary': ''},
+        'recent': [],
         'cat_feeding_inventory': cat_feeding_ctx,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
         'billing_note': str(payload.get('billing_note') or ''),
@@ -924,7 +935,8 @@ def _submit_observed_non_at_to_qqma(
         audit_events=events,
     )
     observed_message_id = _observed_cache_message_id(message_id)
-    inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, observed_message_id, image_context='current_user_message')
+    inbound_attachments: list[dict[str, Any]] = []
+    attachment_audit: list[dict[str, Any]] = []
     forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments or [], f'{observed_message_id}-forward', image_context='forward_record_image')
     text_file_sources, text_file_audit = _prepare_text_file_sources(media, message_segments, observed_message_id)
     if attachment_audit or quoted_attachment_audit or forward_attachment_audit:
@@ -1164,6 +1176,9 @@ def _charge_qqma_extra_usage_for_turn(
     meta: dict[str, Any] | None = None,
 ) -> tuple[bool, str | None]:
     uid = str(user_id or '').strip()
+    if int(amount or 0) <= 0:
+        audit_events.append({'event_type': f'qqma_{charge_type}_extra_charge_disabled', 'payload': {'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': uid, 'message_id': str(message_id or ''), 'amount': 0}})
+        return True, None
     if is_system_master(uid):
         audit_events.append({'event_type': f'qqma_{charge_type}_extra_master_bypassed', 'payload': {'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': uid, 'message_id': str(message_id or '')}})
         return True, None
@@ -1507,9 +1522,10 @@ def _is_qq_sticker_image_data(data: dict | None) -> bool:
 def _is_transferable_qq_chat_image(data: dict | None, *, image_context: str = 'current_user_message') -> bool:
     if not isinstance(data, dict):
         return False
-    if image_context == 'forward_record_image':
-        return bool(str(data.get('url', '') or data.get('path', '') or data.get('file', '') or '').strip())
-    return not _is_qq_sticker_image_data(data)
+    usable_ref = bool(str(data.get('url', '') or data.get('path', '') or data.get('file', '') or '').strip())
+    if image_context == 'forward_record_image' or _is_qq_sticker_image_data(data):
+        return usable_ref
+    return True
 
 
 def _has_qq_image(media: dict | None, message_segments: list[dict] | None) -> bool:
@@ -2407,7 +2423,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if not target_uid:
                 return '请先 @目标用户喵。', audit_events
             if action == 'view_user':
-                reply_text = get_affinity_status_text(target_uid, include_score=True, display_name=_affinity_target_display_name(target_uid, message_segments))
+                if is_affinity_external_query_protected(target_uid):
+                    return '这个用户的好感度不支持被“他的好感度”查询喵。', audit_events
+                reply_text = get_affinity_status_text(target_uid, include_score=True, display_name=_affinity_target_display_name(target_uid, message_segments, group_id=str(group_id or '')))
                 _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
             if action == 'adjust_user':

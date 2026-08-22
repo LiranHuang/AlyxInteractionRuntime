@@ -301,8 +301,9 @@ def _load_unlocked() -> dict[str, Any]:
 
 
 def _save_unlocked(data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix='pocket_palou.', suffix='.tmp', dir=str(STATE_DIR))
+    state_parent = STATE_PATH.parent
+    state_parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='pocket_palou.', suffix='.tmp', dir=str(state_parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)

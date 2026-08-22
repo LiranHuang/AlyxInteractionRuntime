@@ -9,7 +9,8 @@ Environment=QQAGENT_WORKER_HOST=127.0.0.1
 Environment=QQAGENT_WORKER_PORT=18916
 Environment=QQAGENT_WORKER_SESSION_KEY=agent:qqmanageragent:main
 Environment=QQMA_L2_LLM_QUERY_REWRITE=1
-ExecStart=/home/leon/.nvm/versions/node/v24.18.0/bin/node /home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/node_helpers/openclaw_gateway_worker_server.js
+Environment=QQAGENT_GATEWAY_TRANSPORT=windows_cli
+ExecStart=/usr/bin/bash /home/leon/OpenClawWorkspaces/QQAgent/deploy/wsl/start_qqagent_worker.sh
 Restart=always
 RestartSec=3
 

@@ -8,11 +8,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (ROOT, ROOT / 'qq_agent_service'):
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
-
-from skills import deer_checkin, ironblood_arsenal, ironblood_farm, niuniu_duel, non_at_group_commands, router, zombie_base
+from qq_agent_service.skills import deer_checkin, ironblood_arsenal, ironblood_farm, niuniu_duel, non_at_group_commands, router, zombie_base
 
 
 class Patch:
@@ -123,12 +119,12 @@ def test_qqma_qqa_tool_routes_private_natural_arsenal_purchase_intent() -> None:
     ironblood_arsenal._clear_session(user_id)
     ironblood_arsenal.activate_private_main_menu_chat(user_id)
 
-    reply = _qqma_qqa_tool('我要买 VIII Caernarvon Action X', user_id=user_id)
+    reply = _qqma_qqa_tool('我要买 Lorraine 40 t', user_id=user_id)
 
     assert reply.get('handled') is True, reply
     assert reply.get('action') == 'arsenal_natural_product_intent', reply
     text = str(reply.get('reply') or '')
-    assert 'Alyx 已选中：VIII Caernarvon Action X' in text, text
+    assert 'Alyx 已选中：Lorraine 40 t' in text, text
     assert '请选择下单方式' in text, text
     ironblood_arsenal._clear_session(user_id)
 
@@ -138,12 +134,12 @@ def test_qqma_qqa_tool_routes_natural_purchase_without_tier_prefix() -> None:
     ironblood_arsenal._clear_session(user_id)
     ironblood_arsenal.activate_private_main_menu_chat(user_id)
 
-    reply = _qqma_qqa_tool('我要买 Caernarvon Action X 礼包', user_id=user_id)
+    reply = _qqma_qqa_tool('我要买 Lorraine 40 t 礼包', user_id=user_id)
 
     assert reply.get('handled') is True, reply
     assert reply.get('action') == 'arsenal_natural_product_intent', reply
     text = str(reply.get('reply') or '')
-    assert 'Alyx 已选中：VIII Caernarvon Action X' in text, text
+    assert 'Alyx 已选中：Lorraine 40 t' in text, text
     assert '请选择下单方式' in text, text
     ironblood_arsenal._clear_session(user_id)
 

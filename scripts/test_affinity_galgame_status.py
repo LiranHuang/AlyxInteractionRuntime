@@ -30,14 +30,19 @@ def test_affinity_status_hides_score_but_shows_galgame_state():
         )
         assert ret['updated'] is True
         text = ups.get_affinity_status_text('10001')
-        assert text.startswith('【关系状态】(好感度: 52 | 普通)')
+        assert text.startswith('【关系状态】(好感度: 52 | 普通｜今日 +2)')
+        assert '(信任度: 50 | 今日 +0)' in text
         assert '｜今日 +2' in text
         assert '【标签】' not in text
         assert '【印象】' in text
+        assert '【下一章节解锁条件】好感度：59；信任度：54；章节进度：19%' in text
+        assert text.count('【下一章节解锁条件】') == 1
+        assert '【专属章节动画】第一次被 Alyx 记住（未解锁）' in text
+        assert '【动画】' not in text
         assert '【可推进方向】本阶段可考虑购买：投喂：小鱼干/猫条/猫罐头/冻干/金枪鱼罐头/猫薄荷饼干/港奶茶/冻柠茶/鸳鸯茶/红豆冰/香草雪糕/巧克力新地/草莓雪糕。互动程度：普通友好互动即可，先让 Alyx 熟悉你，不要连续刷道具。' in text
         assert '逗猫棒' not in text
         assert '下一段可能和' not in text
-        assert '【记忆】用户第一次认真投喂Alyx小鱼干，Alyx接受了这份善意' in text
+        assert '【记忆】' not in text
         admin_text = ups.get_affinity_status_text('10001', include_score=True)
         assert '管理查看：Affinity=52 / 100' in admin_text
     finally:
@@ -440,6 +445,104 @@ def test_pinned_soulmate_chapter_unlock_is_not_swallowed_by_score_freeze():
         tmp.cleanup()
 
 
+def test_chapter_unlock_field_alone_advances_from_current_chapter_caps():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10005-field-only')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 59
+        aff['affinity_score'] = 59
+        aff['trust_score'] = 54
+        aff['chapter_progress'] = 19
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='10005-field-only',
+            delta=0,
+            delta_trust=0,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='QQMA 只输出章节解锁字段',
+            group_id='g1',
+            message_id='m-lock-field-only',
+            event_type='relationship_positive',
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 2,
+                'field': 'chapter_1_to_2_unlock',
+                'event_id': 'chapter_1_first_observe',
+                'interaction_type': 'key_dialogue',
+                'evidence': '用户完成一次稳定友好的关键对话，Alyx 第一次真正记住用户',
+                'image_prompt': 'Alyx 和用户头像一起完成第一章印象画',
+                'confidence': 0.9,
+            },
+        )
+
+        assert ret['updated'] is True
+        assert ret['chapter_unlocked'] is True
+        assert ret['new_score'] == 60
+        assert ret['new_trust'] == 55
+        assert ret['chapter'] == 2
+        assert ret['chapter_progress'] == 20
+        assert ret['chapter_unlock_event']['field'] == 'chapter_1_to_2_unlock'
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_pinned_soulmate_chapter_unlock_is_not_swallowed_by_score_freeze():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('534612161')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 101
+        aff['affinity_score'] = 101
+        aff['trust_score'] = 74
+        aff['level'] = 'soulmate'
+        aff['stage'] = 'soulmate'
+        aff['chapter_progress'] = 59
+        aff['chapter'] = 3
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='534612161',
+            delta=0,
+            delta_trust=0,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='QQMA 只输出第三章解锁字段',
+            group_id='',
+            message_id='m-pinned-chapter-unlock',
+            event_type='relationship_positive',
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 4,
+                'field': 'chapter_3_to_4_unlock',
+                'event_id': 'chapter_3_trust_bridge',
+                'interaction_type': 'key_dialogue',
+                'evidence': '用户完成一次可靠倾听的门槛互动，Alyx 确认信任羁绊',
+                'image_prompt': 'Alyx 放下戒备并看见用户头像',
+                'confidence': 0.9,
+            },
+        )
+
+        assert ret['updated'] is True
+        assert ret['chapter_unlocked'] is True
+        assert ret['new_score'] == 101
+        assert ret['new_trust'] == 75
+        assert ret['chapter'] == 4
+        assert ret['chapter_progress'] == 60
+        notice = ups.get_chapter_unlock_notice_text('534612161', ret)
+        assert '【章节解锁】第 4 章《偏心与依赖》已开启。' in notice
+        assert '下一章目标' in notice
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 def test_key_memories_are_explicit_llm_written_not_fixed_event_labels():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
@@ -472,7 +575,8 @@ def test_key_memories_are_explicit_llm_written_not_fixed_event_labels():
         )
         assert with_memory['updated'] is True
         text = ups.get_affinity_status_text('10020')
-        assert '【记忆】用户在一次关系波动后认真安抚Alyx，让Alyx重新安心' in text
+        assert '【记忆】' not in text
+        assert '用户在一次关系波动后认真安抚Alyx，让Alyx重新安心' not in text
         ctx = ups.get_affinity_context(ups.load_user_profile('10020'))
         assert ctx['key_memories'] == ['用户在一次关系波动后认真安抚Alyx，让Alyx重新安心']
     finally:
@@ -498,7 +602,8 @@ def test_key_memories_render_top_three_by_confidence():
         ctx = ups.get_affinity_context(ups.load_user_profile('10021'))
         assert ctx['key_memories'] == ['最高置信记忆', '第二高置信记忆', '第三高置信记忆']
         text = ups.get_affinity_status_text('10021')
-        assert '【记忆】最高置信记忆、第二高置信记忆、第三高置信记忆' in text
+        assert '【记忆】' not in text
+        assert '最高置信记忆' not in text
         assert '低置信记忆不应显示' not in text
         assert '第四高置信记忆不应显示' not in text
     finally:
@@ -713,7 +818,8 @@ def test_chapter3_animation_title_does_not_duplicate_unlocked_memory_node():
 
         status = ups.get_affinity_status_text('20004-ch3-title')
         album = ups.get_memory_album_text('20004-ch3-title')
-        assert '【动画】建立羁绊（未解锁）' in status
+        assert '【专属章节动画】建立羁绊（未解锁）' in status
+        assert '【动画】' not in status
         assert '【可推进方向】本阶段可考虑购买：投喂：三文鱼小方/奶油布丁/深海拼盘。互动程度：需要更真诚的陪伴、安慰和认真回应，重点是建立信任，不是刷数量。' in status
         assert '逗猫棒' not in status
         assert '信任之桥' in album
@@ -1133,6 +1239,7 @@ if __name__ == '__main__':
     test_chapter_threshold_lock_caps_scores_before_next_threshold_without_unlock_field()
     test_chapter_threshold_lock_unlocks_with_chapter_unlock_field()
     test_chapter_threshold_lock_unlocks_from_capped_edge_with_unlock_field()
+    test_chapter_unlock_field_alone_advances_from_current_chapter_caps()
     test_chapter_unlock_field_alone_advances_from_current_chapter_caps()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()

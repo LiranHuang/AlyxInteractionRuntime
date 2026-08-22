@@ -9,16 +9,17 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import cat_feeding
+from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_memory_root
 
-BASE = Path('/home/leon/OpenClawWorkspaces')
-MEMORY_ROOT = BASE / 'QQManagerAgent/memory'
+MEMORY_ROOT = get_qqmanager_memory_root()
 PROFILE_ROOT = MEMORY_ROOT / 'user_profile_v2'
 ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profile_v2'
-LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
+LOG_PATH = PROJECT_ROOT / 'qq_agent_service/logs/qqagent.log'
 V2_PROFILE_SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 RUNTIME_PROFILE_SCHEMA_VERSION = 'qqma_user_profile_runtime_v1'
 RUNTIME_PROFILE_KEY = 'runtime_profile'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
+AFFINITY_EXTERNAL_QUERY_PROTECTED_USER_IDS = {SPECIAL_AFFINITY_101_USER_ID}
 AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
 IMPRESSION_MIN_CONFIDENCE = 0.65
 AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE = {
@@ -30,6 +31,10 @@ AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE = {
 
 def _is_pinned_soulmate_user(user_id: str) -> bool:
     return str(user_id or '').strip() == SPECIAL_AFFINITY_101_USER_ID
+
+
+def is_affinity_external_query_protected(user_id: str) -> bool:
+    return str(user_id or '').strip() in AFFINITY_EXTERNAL_QUERY_PROTECTED_USER_IDS
 
 
 def _affinity_score_cap(user_id: str) -> int:
@@ -165,6 +170,7 @@ def _l3_memory_items_from_document(data: dict[str, Any]) -> list[dict[str, Any]]
                 'confidence': confidence,
                 'updated_at': str(raw.get('updated_at') or ''),
                 'status': 'active',
+                'affinity_status_visibility': str(raw.get('affinity_status_visibility') or 'visible'),
                 'source': 'l3_memory',
             })
     return items
@@ -428,6 +434,7 @@ def _ensure_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
             'importance': int(raw.get('importance', 50) or 50),
             'stability': str(raw.get('stability') or 'long_term'),
             'status': status,
+            'affinity_status_visibility': str(raw.get('affinity_status_visibility') or 'visible'),
             'evidence_count': int(raw.get('evidence_count', 1) or 1),
             'update_count': int(raw.get('update_count', raw.get('evidence_count', 1)) or 1),
             'created_at': str(raw.get('created_at') or raw.get('updated_at') or _now_iso()),
@@ -503,7 +510,7 @@ def _profile_alias_values(profile: dict[str, Any], *, group_id: str = '') -> lis
 
 
 def _profile_alias_index_path() -> Path:
-    return MEMORY_ROOT / 'indexes' / 'user_alias_index.json'
+    return PROFILE_ROOT.parent / 'indexes' / 'user_alias_index.json'
 
 
 def _empty_profile_alias_index() -> dict[str, Any]:
@@ -1667,6 +1674,8 @@ def _profile_item_status_impressions(profile: dict[str, Any], *, limit: int = 3)
     candidates: list[dict[str, Any]] = []
     for item in source_items:
         if not isinstance(item, dict) or str(item.get('status') or 'active') != 'active':
+            continue
+        if str(item.get('affinity_status_visibility') or 'visible') != 'visible':
             continue
         if _profile_item_category(str(item.get('category') or 'general')) == 'tag_index':
             continue
@@ -3035,16 +3044,30 @@ def _stage_advance_hint_for_status(chapter: int) -> str:
     info = _STAGE_INTERACTION_HINTS.get(ch, _STAGE_INTERACTION_HINTS[1])
     return f"本阶段可考虑购买：{_stage_item_hint_for_status(ch)}。互动程度：{info['interaction']}"
 
+
+def _next_chapter_unlock_condition_text(storyline: dict[str, Any]) -> str:
+    chapter = _chapter_storyline_by_number(int(storyline.get('chapter', 1) or 1)) or {}
+    next_chapter = _next_chapter_storyline(chapter)
+    if not next_chapter:
+        return '已到当前最终章节'
+    required_affinity = max(0, int(next_chapter.get('required_affinity', 50) or 50) - 1)
+    required_trust = max(0, int(next_chapter.get('required_trust', 50) or 50) - 1)
+    chapter_boundary = int(chapter.get('progress_range', (0, 100))[1] or 0)
+    return f"好感度：{required_affinity}；信任度：{required_trust}；章节进度：{chapter_boundary}%"
+
+
 def get_affinity_status_text(user_id: str, *, include_score: bool = False, display_name: str = '') -> str:
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
     relationship = _relationship_state(aff)
-    profile_impressions = _profile_item_status_impressions(profile)
+    profile_impressions = _profile_item_status_impressions(profile, limit=5)
     uid = str(profile.get('user_id', '') or user_id or '')
     cap = _affinity_score_cap(uid)
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
     score_display = '不可见' if _is_pinned_soulmate_user(uid) else str(score)
     today_delta = int(aff.get('daily_delta_total', 0) or 0)
+    trust_score = int(aff.get('trust_score', 50) or 50)
+    today_trust_delta = int(aff.get('daily_trust_positive_count', 0) or 0) - int(aff.get('daily_trust_negative_count', 0) or 0)
     storyline = _storyline_context(aff)
     chapter_progress = int(aff.get('chapter_progress', 0) or 0)
     animation_status = '未解锁'
@@ -3054,16 +3077,16 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False, displ
     if name:
         lines.append(name)
     lines.extend([
-        f"【关系状态】(好感度: {score_display} | {relationship['stage']})｜今日 {_format_signed_delta(today_delta)}",
+        f"【关系状态】(好感度: {score_display} | {relationship['stage']}｜今日 {_format_signed_delta(today_delta)})",
+        f"(信任度: {trust_score} | 今日 {_format_signed_delta(today_trust_delta)})",
         f"【当前】心情：{relationship['mood']}｜路线：{relationship['route']}",
         f"【印象】{'；'.join(profile_impressions) if profile_impressions else '暂无画像项目'}",
         f"【最近】{relationship['recent_change']}",
         f"【剧情】{_display_chapter(storyline['chapter'])}《{storyline['title']}》｜进度 {chapter_progress}%",
-        f"【动画】{storyline['animation_title']}（{animation_status}）",
+        f"【下一章节解锁条件】{_next_chapter_unlock_condition_text(storyline)}",
+        f"【专属章节动画】{storyline['animation_title']}（{animation_status}）",
         f"【可推进方向】{_stage_advance_hint_for_status(int(storyline.get('target_chapter', storyline.get('chapter', 1)) or 1))}",
     ])
-    if relationship['events']:
-        lines.append(f"【记忆】{'、'.join(relationship['events'])}")
     lines.append("【可用命令】我的好感度｜回忆册｜周结算")
     if include_score:
         lines.append(f"管理查看：Affinity={score} / {cap}，Trust={int(aff.get('trust_score', 50) or 50)}")

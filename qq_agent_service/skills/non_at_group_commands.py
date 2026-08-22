@@ -7,7 +7,8 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
-from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text
+from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected
 from qq_agent_service.skills import all_members_counter, deer_checkin, group_card_audit, group_level, help_command, image_source_test, ironblood_arsenal, ironblood_farm, item_usage, join_request_admin, merit_system, niuniu_duel, pocket_palou, pdf_reader, ping, summarize, title_customization, weekly_legion_report, wotb_stats, zombie_base
 
 Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
@@ -58,13 +59,32 @@ def _extract_affinity_target_mentions(context: dict[str, Any]) -> list[dict[str,
         if not qq or qq == '2267236706' or qq in seen:
             continue
         seen.add(qq)
-        display_name = _clean_affinity_display_name(data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or qq)
+        display_name = _resolve_affinity_target_display_name(context, qq, data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or qq)
         targets.append({'user_id': qq, 'display_name': display_name})
     return targets
 
 
 def _clean_affinity_display_name(value: Any) -> str:
     return ' '.join(str(value or '').strip().split())[:80]
+
+
+def _resolve_affinity_target_display_name(context: dict[str, Any], target_user_id: str, segment_name: Any = '') -> str:
+    target = str(target_user_id or '').strip()
+    segment_display = _clean_affinity_display_name(segment_name)
+    if segment_display and segment_display != target:
+        return segment_display
+    group_id = str(context.get('group_id') or '').strip()
+    if group_id and target:
+        try:
+            identity = get_napcat_client().get_group_member_identity(group_id, target, no_cache=False)
+        except Exception as exc:
+            audit('affinity_target_display_name_lookup_failed', group_id=group_id, user_id=target, error_type=exc.__class__.__name__)
+            identity = {}
+        if isinstance(identity, dict) and identity.get('ok'):
+            resolved = _clean_affinity_display_name(identity.get('card') or identity.get('nickname'))
+            if resolved and resolved != target:
+                return resolved
+    return segment_display or target
 
 
 def _self_affinity_display_name(context: dict[str, Any], user_id: str) -> str:
@@ -97,6 +117,8 @@ def _safe_affinity_self_try_handle(content: str, context: dict[str, Any] | None 
         if not mentions:
             return {'handled': True, 'reply': '请 @一个要查询的用户喵。', 'action': 'affinity_other_view_missing_target', 'mention_sender': False}
         target = mentions[0]
+        if is_affinity_external_query_protected(target['user_id']):
+            return {'handled': True, 'reply': '这个用户的好感度不支持被“他的好感度”查询喵。', 'action': 'affinity_other_view_protected', 'mention_sender': False}
         return {'handled': True, 'reply': get_affinity_status_text(target['user_id'], include_score=False, display_name=target['display_name']), 'action': 'affinity_other_view', 'mention_sender': False}
     if text in {'查看我的好感度', '我的好感度'}:
         return {'handled': True, 'reply': get_affinity_status_text(user_id, include_score=False, display_name=_self_affinity_display_name(ctx, user_id)), 'action': 'affinity_self_view', 'mention_sender': False}

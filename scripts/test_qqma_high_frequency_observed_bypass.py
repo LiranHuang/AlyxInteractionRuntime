@@ -64,7 +64,7 @@ def test_ten_messages_do_not_trigger_high_frequency_bypass() -> None:
         router._reset_observed_high_frequency_state_for_tests()
 
 
-def test_eleventh_message_triggers_high_frequency_bypass_and_counts_media() -> None:
+def test_media_only_messages_remain_tick_owned_without_high_frequency_bypass() -> None:
     router._reset_observed_high_frequency_state_for_tests()
     originals = _patch_router_common()
     captured: list[dict] = []
@@ -84,13 +84,8 @@ def test_eleventh_message_triggers_high_frequency_bypass_and_counts_media() -> N
                 message_segments=[{'type': seg_type, 'data': data}],
             )
             assert reply == '__NO_REPLY__'
-        assert len(captured) == 1, captured
-        context = captured[0].get('high_frequency_context') or {}
-        assert context.get('triggered') is True, context
-        assert context.get('count') == 11, context
-        assert context.get('threshold') == 10, context
-        assert captured[0].get('cleaned') in {'[图片]', '[表情]'}, captured[0]
-        assert any(e.get('event_type') == 'observed_non_at_high_frequency_selected' for e in events), events
+        assert captured == []
+        assert any(e.get('event_type') == 'observed_non_at_skipped_empty' for e in events), events
     finally:
         router._submit_observed_non_at_to_qqma = orig_submit
         _restore_router_common(originals)
@@ -131,6 +126,6 @@ def test_high_frequency_notice_reaches_observed_qqma_payload() -> None:
 
 if __name__ == '__main__':
     test_ten_messages_do_not_trigger_high_frequency_bypass()
-    test_eleventh_message_triggers_high_frequency_bypass_and_counts_media()
+    test_media_only_messages_remain_tick_owned_without_high_frequency_bypass()
     test_high_frequency_notice_reaches_observed_qqma_payload()
     print('OK: QQMA high-frequency observed bypass verified')

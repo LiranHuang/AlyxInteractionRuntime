@@ -24,6 +24,8 @@ DEFAULT_L1_GROUP_PROMPT_LIMIT = 10
 USER_RECENT_TTL_SECONDS = 24 * 60 * 60
 ASSISTANT_RECENT_TTL_SECONDS = 5 * 60
 MAX_ENTRY_TEXT_CHARS = 220
+RECENT_CONTEXT_IMAGE_REF_RE = re.compile(r'图片:\[media_ref=([^\]]+)\]')
+RECENT_CONTEXT_IMAGE_DISPLAY_RE = re.compile(r'\[图片 media_ref=[^\]]+\]')
 POSSIBLE_SCENE_LIMIT = 3
 POSSIBLE_SCENE_MIN_CONFIDENCE = 0.75
 POSSIBLE_SCENE_TTL_SECONDS = 12 * 60 * 60
@@ -464,14 +466,23 @@ def _normalize_entries(
     current_user_id: str,
     current_group_id: str,
     source: str,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     rows = entries if isinstance(entries, list) else []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str, str]] = set()
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        text = _clean_text(raw.get('text'))
+        if raw.get('qqma_prompt_injected_at'):
+            continue
+        source_facts = _clean_source_facts(raw.get('source_facts'), message_id=prompt_message_id(raw.get('message_id')))
+        text = clean_recent_context_prompt_text(raw.get('text'))
+        image_refs = _image_refs_prompt_text(source_facts)
+        if image_refs:
+            text = RECENT_CONTEXT_IMAGE_DISPLAY_RE.sub(' ', text)
+            text = f'{text} {image_refs}'.strip()
+        else:
+            text = ' '.join(RECENT_CONTEXT_IMAGE_DISPLAY_RE.sub(' ', text).split())
         if not text or _norm(text) == current_text_norm:
             continue
         role = str(raw.get('role') or '').strip().lower()[:20]
@@ -500,7 +511,6 @@ def _normalize_entries(
             'message_id': mid,
             'text': text,
         }
-        source_facts = _clean_source_facts(raw.get('source_facts'), message_id=mid)
         if source_facts:
             normalized['source_facts'] = source_facts
         out.append(normalized)
@@ -601,6 +611,25 @@ def _clean_text(value: Any) -> str:
     return text[:MAX_ENTRY_TEXT_CHARS]
 
 
+def clean_recent_context_prompt_text(value: Any) -> str:
+    text = RECENT_CONTEXT_IMAGE_REF_RE.sub(lambda match: f'[图片 media_ref={match.group(1)}]', _clean_text(value))
+    return ' '.join(text.split())[:MAX_ENTRY_TEXT_CHARS]
+
+
+def _image_refs_prompt_text(source_facts: list[dict[str, Any]]) -> str:
+    refs: list[str] = []
+    for item in source_facts[:4]:
+        media_ref = _clean_identity(item.get('media_ref'))
+        source_message_id = prompt_message_id(item.get('source_message_id'))
+        if not media_ref and source_message_id:
+            media_ref = f"qq_image:{source_message_id}:{int(item.get('index') or 0)}"
+        if not media_ref:
+            continue
+        suffix = f' source_message_id={source_message_id}' if source_message_id else ''
+        refs.append(f'[图片 media_ref={media_ref}{suffix}]')
+    return ' '.join(refs)
+
+
 def _clean_identity(value: Any) -> str:
     text = ' '.join(str(value or '').split())
     text = _redact_paths(text)
@@ -656,11 +685,47 @@ def _clean_source_facts(value: Any, *, message_id: str = '') -> list[dict[str, A
     return out
 
 
+def resolve_user_qq_nickname(user_id: Any, group_id: Any = '') -> str:
+    """Resolve the user's own QQ nickname from user_profile_v2, not a group card."""
+    uid = _safe_id(user_id)
+    if not uid:
+        return ''
+    try:
+        profile_path = get_qqmanager_memory_root() / 'user_profile_v2' / f'{uid}.json'
+        if not profile_path.exists():
+            return ''
+        data = json.loads(profile_path.read_text(encoding='utf-8'))
+    except Exception:
+        return ''
+    if not isinstance(data, dict):
+        return ''
+    runtime_profile = data.get('runtime_profile') if isinstance(data.get('runtime_profile'), dict) else {}
+    candidates = [str(runtime_profile.get('display_name') or ''), str(data.get('display_name') or '')]
+    gid = _safe_id(group_id)
+    groups_seen = runtime_profile.get('groups_seen') if isinstance(runtime_profile.get('groups_seen'), dict) else {}
+    if not gid or not isinstance(groups_seen.get(gid), dict):
+        groups_seen = data.get('groups_seen') if isinstance(data.get('groups_seen'), dict) else {}
+    if gid and isinstance(groups_seen.get(gid), dict):
+        candidates.append(str(groups_seen[gid].get('display_name') or ''))
+    history = runtime_profile.get('nickname_history') if isinstance(runtime_profile.get('nickname_history'), list) else data.get('nickname_history') if isinstance(data.get('nickname_history'), list) else []
+    if history:
+        candidates.append(str(history[-1]))
+    for value in candidates:
+        text = _clean_identity(value)
+        if text and text != uid:
+            return text[:80]
+    return ''
+
+
 def _display_user_name(entry: dict[str, Any]) -> str:
-    for key in ('user_name', 'sender_card', 'display_name', 'nickname'):
+    for key in ('nickname', 'display_name', 'user_name', 'sender_card'):
         value = _clean_identity(entry.get(key))
         if value:
             return value
+    uid = str(entry.get('user_id') or '').strip()
+    gid = str(entry.get('group_id') or '').strip()
+    if uid:
+        return resolve_user_qq_nickname(uid, gid)
     return ''
 
 

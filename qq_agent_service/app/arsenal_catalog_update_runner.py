@@ -271,12 +271,24 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
                 'next action: if lobby/login is not visible, use coordinate_click target_type=page_exit on the visible upper-left X/back-arrow style control to return to garage; '
                 'only call logout_account after lobby/login is visible.'
             )
+    if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
+        guidance += (
+            ' Last logout_account did not reach a verified login_page. '
+            'If the current screenshot is still garage/lobby, call logout_account again; '
+            'do not output terminal report until the tool returns terminal=true.'
+        )
     if scan_progress.get('observed_existing_products'):
         guidance += (
             ' observed_existing_products lists catalog products already marked observed in this run, including cross-category same name/USD matches; '
             'do not call product_card for the same name/USD again on the unchanged screen.'
         )
     return guidance
+
+
+def _logout_capture_verified(capture: dict[str, Any]) -> bool:
+    if not isinstance(capture, dict):
+        return False
+    return str(capture.get('page_type') or '').strip() == 'login_page'
 
 
 def bridge_for_capture(capture: dict[str, Any], *, state: dict[str, Any] | None = None, last_action: str = '', source_category: str = '') -> dict[str, Any]:
@@ -864,7 +876,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         action_result = {}
     if action == 'logout_account':
-        capture = {}
+        capture = _observe_current_page(paths, enrich_with_ocr=True) if proc.returncode == 0 else {}
+        if capture:
+            _write_json(paths['page_fact'], capture)
     else:
         capture = _observe_current_page(paths, enrich_with_ocr=False)
         _write_json(paths['page_fact'], capture)
@@ -876,7 +890,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type in {'shop_category', 'product_card'}:
         _mark_category_visited(state, source_category)
         _save_scan_state(paths, state)
-    terminal = action == 'logout_account'
+    logout_verified = action == 'logout_account' and proc.returncode == 0 and _logout_capture_verified(capture)
+    terminal = logout_verified
     apply_result: dict[str, Any] | None = None
     launch_notice_result: dict[str, Any] | None = None
     if terminal:
@@ -902,7 +917,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _write_json(paths['final_apply'], apply_result)
     result = {
         'ok': proc.returncode == 0,
-        'status': 'store_page_action_executed' if proc.returncode == 0 else 'store_page_action_failed',
+        'status': (
+            'store_page_logout_unverified'
+            if action == 'logout_account' and proc.returncode == 0 and not logout_verified
+            else ('store_page_action_executed' if proc.returncode == 0 else 'store_page_action_failed')
+        ),
         'run_id': run_id,
         'action': action,
         'runner_action': command.get('action'),

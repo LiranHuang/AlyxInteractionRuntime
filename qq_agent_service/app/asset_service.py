@@ -156,8 +156,8 @@ def load_unlocked() -> dict[str, Any]:
 
 
 def save_unlocked(data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='assets.', suffix='.tmp', dir=str(STATE_DIR))
+    ASSETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='assets.', suffix='.tmp', dir=str(ASSETS_PATH.parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)

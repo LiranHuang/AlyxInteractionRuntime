@@ -7,13 +7,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_group_memory_root
+from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_group_memory_root
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.time_service import BEIJING_TZ
 
-BASE = Path('/home/leon/OpenClawWorkspaces')
 GROUP_MEMORY_ROOT = get_qqmanager_group_memory_root()
-LOG_PATH = BASE / 'QQAgent/qq_agent_service/logs/qqagent.log'
+LOG_PATH = PROJECT_ROOT / 'qq_agent_service/logs/qqagent.log'
 
 SENSITIVE_WORDS = ['密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥', 'password']
 ALLOWED_FILE_PATH_ROOTS = [Path('/home/leon/.openclaw/media/inbound').resolve()]

@@ -533,6 +533,47 @@ def test_observed_non_at_current_image_does_not_use_observed_media_lane():
     assert not any(e.get('event_type') == 'observed_non_at_image_listening_path_archived' for e in events)
     assert not any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
 
+
+def test_observed_non_at_submitted_payload_does_not_attach_current_images():
+    image = Path('/tmp/qqagent-observed-submitted-current-image.jpg')
+    image.write_bytes(b'fake image bytes')
+    calls: list[dict] = []
+    patches = _base_patches(calls)
+    old_download = router._download_inbound_image
+    try:
+        router._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            events = router._submit_observed_non_at_to_qqma(
+                content='T团报名 + 图片旁听',
+                cleaned='T团报名 + 图片旁听',
+                scene='group',
+                user_id='534612161',
+                group_id='1072756612',
+                message_id='observed-submitted-image',
+                display_name='Leon',
+                sender_card='Leon',
+                nickname='LeonYellow',
+                current_speaker={'user_id': '534612161', 'group_id': '1072756612', 'card': 'Leon', 'nickname': 'LeonYellow'},
+                recent=[],
+                media={'images': [{'url': 'https://example.invalid/current.jpg'}], 'audio': [], 'files': []},
+                message_segments=[{'type': 'text', 'data': {'text': 'T团报名 + 图片旁听'}}, {'type': 'image', 'data': {'url': 'https://example.invalid/current.jpg'}}],
+                force_team_match_tool=True,
+                raw_message_id='123456789',
+            )
+    finally:
+        router._download_inbound_image = old_download
+        image.unlink(missing_ok=True)
+    assert len(calls) == 1
+    payload = calls[0]['payload']
+    image_facts = [x for x in payload.get('source_facts', []) if x.get('type') == 'qq_chat_image_path']
+    assert image_facts == []
+    assert payload.get('image_tool_required') is not True
+    assert 'current_image_' not in str(payload.get('current_user_message') or '')
+    assert any(e.get('event_type') == 'observed_non_at_qqma_submitted' for e in events)
+
+
 def test_observed_non_at_quoted_image_is_not_a_standalone_trigger():
     image = Path('/tmp/qqagent-observed-quoted-image.jpg')
     image.write_bytes(b'fake quoted image bytes')
@@ -853,7 +894,7 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
     assert queue_calls and queue_calls[0]['kwargs']['group_memory_recorded'] is True
 
 
-def test_napcat_non_at_image_feeds_later_mentioned_text():
+def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
     from fastapi.testclient import TestClient
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_mentioned_image_hold_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -941,22 +982,16 @@ def test_napcat_non_at_image_feeds_later_mentioned_text():
         })
 
     assert image_response.status_code == 200, image_response.text
-    assert image_response.json().get('reason') == 'image_waiting_mentioned_text'
+    assert image_response.json().get('reason') == 'non_at_image_tick_owned'
     assert second_image_response.status_code == 200, second_image_response.text
-    assert second_image_response.json().get('reason') == 'image_waiting_mentioned_text'
+    assert second_image_response.json().get('reason') == 'non_at_image_tick_owned'
     assert text_response.status_code == 200, text_response.text
     assert len(dispatched) == 1
     media = dispatched[0]['envelope'].get('media')
-    assert media == {
-        'images': [
-            {'url': 'https://example.invalid/non-at.jpg'},
-            {'url': 'https://example.invalid/non-at-2.jpg'},
-        ],
-        'audio': [],
-        'files': [],
-    }
-    assert len([seg for seg in dispatched[0]['message_segments'] if seg.get('type') == 'image']) == 2
-    assert any(name == 'mentioned_image_paired_with_text' for name, _ in events)
+    assert media == {'images': [], 'audio': [], 'files': []}
+    assert len([seg for seg in dispatched[0]['message_segments'] if seg.get('type') == 'image']) == 0
+    assert any(name == 'non_at_image_not_paired_with_later_mention' for name, _ in events)
+    assert not any(name == 'mentioned_image_paired_with_text' for name, _ in events)
     assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _ in events)
 
 
@@ -1028,7 +1063,7 @@ def test_napcat_non_at_sticker_does_not_feed_later_mentioned_text():
         })
 
     assert sticker_response.status_code == 200, sticker_response.text
-    assert sticker_response.json().get('reason') == 'not_mentioned'
+    assert sticker_response.json().get('reason') == 'non_at_image_tick_owned'
     assert text_response.status_code == 200, text_response.text
     assert len(dispatched) == 1
     assert dispatched[0]['envelope'].get('media') == {'images': [], 'audio': [], 'files': []}
@@ -1801,7 +1836,9 @@ def test_arsenal_recharge_keyword_short_text_stays_tick_owned():
 
 def test_qqma_prompt_knows_arsenal_auto_recharge_capability():
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload({})
-    assert prompt == ''
+    assert 'QQMA dual-output contract' in prompt
+    assert 'message(action="send")' in prompt
+    assert 'automated QQMA recharge runner' not in prompt
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert 'automated QQMA recharge runner' in agent_prompt
     assert 'Never say Alyx cannot auto-recharge' in agent_prompt
@@ -1905,6 +1942,7 @@ if __name__ == '__main__':
     test_group_non_at_pure_image_is_ignored_without_image_branch()
     test_observed_non_at_current_image_is_tick_owned_without_image_branch()
     test_observed_non_at_current_image_does_not_use_observed_media_lane()
+    test_observed_non_at_submitted_payload_does_not_attach_current_images()
     test_observed_non_at_quoted_image_is_not_a_standalone_trigger()
     test_observed_non_at_quoted_forward_records_are_not_a_standalone_trigger()
     test_group_non_at_eleven_chars_is_tick_owned_and_not_submitted_to_qqma()
@@ -1927,7 +1965,7 @@ if __name__ == '__main__':
     test_napcat_non_at_group_path_queues_forward_card_short_text()
     test_napcat_non_at_group_path_skips_reply_only_short_text()
     test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick()
-    test_napcat_non_at_image_feeds_later_mentioned_text()
+    test_napcat_non_at_image_does_not_feed_later_mentioned_text()
     test_napcat_non_at_sticker_does_not_feed_later_mentioned_text()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_napcat_newcomer_non_at_group_path_queues_short_text()

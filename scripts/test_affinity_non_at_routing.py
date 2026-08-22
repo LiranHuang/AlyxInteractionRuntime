@@ -64,6 +64,11 @@ def main() -> None:
             assert status['reply'].splitlines()[0] == 'M团 测试者'
             assert '【关系状态】' in status['reply']
             assert '好感度: 52' in status['reply']
+            assert '(信任度: 51 | 今日 +1)' in status['reply']
+            assert '【下一章节解锁条件】好感度：59；信任度：54；章节进度：19%' in status['reply']
+            assert status['reply'].count('【下一章节解锁条件】') == 1
+            assert '【专属章节动画】第一次被 Alyx 记住（未解锁）' in status['reply']
+            assert '【动画】' not in status['reply']
             assert '【可推进方向】' in status['reply']
             assert status['source'] == 'affinity_self_service_non_at'
 
@@ -108,6 +113,29 @@ def main() -> None:
             assert '@' not in other['reply'].splitlines()[0]
             assert '好感度: 53' in other['reply']
             assert '管理查看' not in other['reply']
+
+            class FakeNapCat:
+                def get_group_member_identity(self, group_id, user_id, no_cache=False):
+                    assert group_id == 'g-affinity'
+                    assert user_id == 'u-target'
+                    assert no_cache is False
+                    return {'ok': True, 'card': 'M团 目标名片', 'nickname': '目标昵称'}
+
+            old_get_napcat_client = non_at_group_commands.get_napcat_client
+            try:
+                non_at_group_commands.get_napcat_client = lambda: FakeNapCat()
+                card_resolved = non_at_group_commands.route('他的好感度@u-target', _ctx_with_mention('u-target', 'u-target'))
+            finally:
+                non_at_group_commands.get_napcat_client = old_get_napcat_client
+            assert card_resolved and card_resolved['handled'] is True
+            assert card_resolved['reply'].splitlines()[0] == 'M团 目标名片'
+            assert card_resolved['reply'].splitlines()[0] != 'u-target'
+
+            protected = non_at_group_commands.route('他的好感度@LeonYellow', _ctx_with_mention('534612161', 'LeonYellow'))
+            assert protected and protected['handled'] is True
+            assert protected['action'] == 'affinity_other_view_protected'
+            assert '不支持被“他的好感度”查询' in protected['reply']
+            assert '【关系状态】' not in protected['reply']
 
             missing = non_at_group_commands.route('他的好感度', _ctx())
             assert missing and missing['handled'] is True

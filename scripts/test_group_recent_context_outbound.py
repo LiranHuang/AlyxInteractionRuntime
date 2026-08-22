@@ -35,7 +35,7 @@ def test_group_outbound_reply_is_written_to_recent_context() -> None:
         memory_calls.append({'group_id': group_id, 'user_id': user_id, 'text': text, **kwargs})
         return True
 
-    def fake_recent(group_id, user_id, *, role, text, message_id=''):
+    def fake_recent(group_id, user_id, *, role, text, message_id='', **_kwargs):
         recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
 
     with contextlib.ExitStack() as stack:
@@ -65,10 +65,10 @@ def test_router_user_turn_does_not_write_group_recent_context_twice() -> None:
     user_recent_calls: list[dict] = []
     conversation_calls: list[dict] = []
 
-    def fake_group_recent(group_id, user_id, *, role, text, message_id=''):
+    def fake_group_recent(group_id, user_id, *, role, text, message_id='', **_kwargs):
         recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
 
-    def fake_user_recent(user_id, *, group_id, scene, role, text, message_id=''):
+    def fake_user_recent(user_id, *, group_id, scene, role, text, message_id='', **_kwargs):
         user_recent_calls.append({'user_id': user_id, 'group_id': group_id, 'scene': scene, 'role': role, 'text': text, 'message_id': message_id})
 
     with contextlib.ExitStack() as stack:

@@ -126,8 +126,8 @@ def _load() -> dict[str, Any]:
 
 
 def _save(data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='zombie_base.', suffix='.tmp', dir=str(STATE_DIR))
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='zombie_base.', suffix='.tmp', dir=str(STATE_PATH.parent))
     try:
         with open(fd, 'w', encoding='utf-8') as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2, sort_keys=True)

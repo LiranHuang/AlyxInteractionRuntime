@@ -11,6 +11,7 @@ from typing import Any
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, asset_service, qqma_recharge_queue, wotb_binding
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
+from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
 from qq_agent_service.app.time_service import beijing_iso, berlin_now
 from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
 from qq_agent_service.skills import help_command, merit_system
@@ -29,7 +30,7 @@ def _frontend_recharge_flow_label() -> str:
     return qqma_recharge_queue.FLOW_NOTICE_LABELS[_frontend_recharge_flow_mode()]
 AUTO_PAYMENT_CONFIRM_OPERATOR = 'auto_payment_window'
 AUTO_PAYMENT_CONFIRM_WINDOW_LABEL = '24小时自动确认收款'
-QQMA_KNOWLEDGE_BASE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/knowledge_base')
+QQMA_KNOWLEDGE_BASE_ROOT = get_qqmanager_memory_knowledge_root()
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
 CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
 LEGION_GIFT_CODE_PATH = asset_service.STATE_DIR / 'legion_gift_codes.json'
@@ -306,6 +307,8 @@ def _product_price_label(product: dict[str, Any]) -> str:
 def _shop_front_product_section(product: dict[str, Any]) -> str:
     category = arsenal_catalog.frontend_category(product)
     sku = str(product.get('sku') or '').strip()
+    if category == 'push':
+        return 'push'
     if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
         return 'tank_container'
     if category == 'gold':
@@ -330,6 +333,7 @@ def _shop_front_entry_section(entry: dict[str, Any], product: dict[str, Any] | N
 def _shop_front_menu(user_id: str = '') -> str:
     lines = ['【铁血军火库｜精选商品】']
     grouped: dict[str, list[tuple[dict[str, Any], dict[str, Any] | None]]] = {
+        'push': [],
         'pass_bundle': [],
         'tank_container': [],
         'gold_other': [],
@@ -344,6 +348,7 @@ def _shop_front_menu(user_id: str = '') -> str:
             product = _product_for_user(user_id, product)
         grouped[_shop_front_entry_section(entry, product)].append((entry, product))
     section_titles = (
+        ('push', '--推送--'),
         ('pass_bundle', '--战令/礼包--'),
         ('tank_container', '--坦克/集装箱--'),
         ('gold_other', '--金币/其他--'),
@@ -547,8 +552,9 @@ def _load_gift_code_state_unlocked() -> dict[str, Any]:
 
 
 def _save_gift_code_state_unlocked(data: dict[str, Any]) -> None:
-    asset_service.STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=LEGION_GIFT_CODE_PATH.stem + '.', suffix='.tmp', dir=str(asset_service.STATE_DIR))
+    target_dir = LEGION_GIFT_CODE_PATH.parent
+    target_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=LEGION_GIFT_CODE_PATH.stem + '.', suffix='.tmp', dir=str(target_dir))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)

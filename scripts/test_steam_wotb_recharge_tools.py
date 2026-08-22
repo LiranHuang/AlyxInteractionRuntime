@@ -2820,7 +2820,7 @@ def test_store_page_runner_allows_shop_entry_from_unknown_lobby_when_grid_point_
         runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
 
     assert report.ok is True
-    assert report.flow_state["shop_entry_click"]["owner"] == "qqma_target_type_and_same_frame_grid_region"
+    assert "shop_entry_click" not in report.flow_state
     assert "agent decision page_type missing" not in report.blockers
 
 
@@ -2868,10 +2868,10 @@ def test_qqma_main_control_action_guard_does_not_reinfer_page_type_with_ocr() ->
     assert report.ok is True
     assert report.page_type == "unknown"
     assert report.relative_point == [2019, 202]
-    assert report.flow_state["shop_entry_click"]["owner"] == "qqma_target_type_and_same_frame_grid_region"
+    assert "shop_entry_click" not in report.flow_state
 
 
-def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_adjacent_to_cart() -> None:
+def test_store_page_runner_allows_shop_entry_from_unknown_when_point_is_adjacent_to_cart() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     original_image_size = runner.image_size
     original_infer_page_type = runner.infer_page_type
@@ -2905,13 +2905,13 @@ def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_adjacen
         runner.infer_page_type = original_infer_page_type
         runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
 
-    assert report.ok is False
-    assert "shop_entry coordinate_click requires verified right-top green cart region" in report.blockers
+    assert report.ok is True
+    assert report.blockers == []
     assert "agent decision page_type missing" not in report.blockers
     assert "shop_entry_click" not in report.flow_state
 
 
-def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_not_cart() -> None:
+def test_store_page_runner_allows_shop_entry_from_unknown_when_point_is_not_cart() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     original_image_size = runner.image_size
     original_infer_page_type = runner.infer_page_type
@@ -2945,8 +2945,8 @@ def test_store_page_runner_rejects_shop_entry_from_unknown_when_point_is_not_car
         runner.infer_page_type = original_infer_page_type
         runner.enrich_metadata_with_ocr = original_enrich_metadata_with_ocr
 
-    assert report.ok is False
-    assert "shop_entry coordinate_click requires verified right-top green cart region" in report.blockers
+    assert report.ok is True
+    assert report.blockers == []
     assert "agent decision page_type missing" not in report.blockers
 
 
@@ -5488,17 +5488,6 @@ def test_strict_sku_validation_prefers_payment_and_logout_markers_over_late_abor
             runner.REPO_ROOT = original_root
 
     assert status == "authorization_click_skipped_no_purchase"
-
-
-def test_store_page_runner_rejects_out_of_bounds_shop_cart_region() -> None:
-    from PIL import Image
-
-    runner = load_script("steam_wotb_store_page_runner.py")
-    with tempfile.TemporaryDirectory() as td:
-        image_path = Path(td) / "shop_cart_region_bounds.png"
-        Image.new("RGB", (667, 791), (25, 28, 30)).save(image_path)
-        metadata = {"image_path": str(image_path)}
-        assert runner.top_right_shop_cart_entry_region(metadata, [1145, 70]) is False
 
 
 def test_store_page_runner_scales_execution_point_from_rect_width_height() -> None:

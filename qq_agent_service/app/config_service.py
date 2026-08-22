@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +8,7 @@ import yaml
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
+WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
 QQMANAGER_PROJECT_ROOT_FALLBACK = PROJECT_ROOT.parent / 'QQManagerAgent'
 QQMANAGER_MEMORY_ROOT_FALLBACK = QQMANAGER_PROJECT_ROOT_FALLBACK / 'memory'
@@ -60,7 +62,7 @@ def _resolve_configured_path(raw: str, fallback: Path) -> Path:
         return fallback
     p = Path(candidate)
     if not p.is_absolute():
-        p = PROJECT_ROOT.parent / candidate
+        p = WORKSPACE_ROOT / candidate
     return p
 
 

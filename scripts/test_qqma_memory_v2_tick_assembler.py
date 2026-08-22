@@ -85,6 +85,8 @@ def main() -> None:
                 'entries': [
                     {'ts': old_ts, 'role': 'user', 'user_id': '1003', 'message_id': 'old-group-msg', 'text': '多天前群近期不能进入 tick'},
                     {'ts': recent_ts, 'role': 'user', 'user_id': '1001', 'message_id': '9001', 'text': '这车今天又被秒了'},
+                    {'ts': recent_ts, 'role': 'user', 'user_id': '1001', 'message_id': '9003', 'text': '图片:[media_ref=qq_image:9003:0]'},
+                    {'ts': recent_ts, 'role': 'user', 'user_id': '1001', 'message_id': '9004', 'text': '配图里那个车 图片:[media_ref=qq_image:9004:0]'},
                     {'ts': recent_ts, 'role': 'user', 'user_id': '1002', 'message_id': '9002', 'text': '刚才那个话题还没说完 {sticker}'},
                 ],
             },
@@ -113,6 +115,9 @@ def main() -> None:
     assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
     assert ('相关近期' + '上下文:') not in prompt
     assert 'user_id=1001' in prompt
+    assert '配图里那个车' in prompt
+    assert '图片:[media_ref=' not in prompt
+    assert 'qq_image:' not in prompt
     assert 'M41.2025' not in prompt
     assert 'kg_knowledge_base' not in prompt
     assert 'subject_user_id=1002' not in _temporary_memory_block(prompt)

@@ -289,7 +289,7 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '低于 0.84' not in message_text_for_payload
 
 
-def test_topic_payload_reuses_image_tool_source_facts_without_prompt_paths() -> None:
+def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
     recent = _recent('1072756612')
     recent['entries'][0]['text'] = '图片:[media_ref=qq_image:9001:0]'
     recent['entries'][0]['source_facts'] = [{
@@ -304,26 +304,46 @@ def test_topic_payload_reuses_image_tool_source_facts_without_prompt_paths() -> 
     }]
 
     payload = scheduler._topic_payload('1072756612', recent)
-    assert payload['source_facts'][0]['path'] == '/tmp/qqma-proactive-image.jpg'
-    assert payload['source_facts'][0]['source_message_id'] == '9001'
-    assert payload['source_facts'][0]['media_ref'] == 'qq_image:9001:0'
-    assert payload['image_tool_required'] is True
-    assert payload['group_proactive_topic']['recent_image_tool_available'] is True
-    assert 'qq_image:9001:0@message_id=9001' in payload['current_user_message']
+    assert 'source_facts' not in payload
+    assert 'image_tool_required' not in payload
+    assert 'image_content_review_scope' not in payload
+    assert 'recent_image_tool_available' not in payload['group_proactive_topic']
+    assert 'available_recent_images' not in payload['current_user_message']
     assert '/tmp/qqma-proactive-image.jpg' not in payload['current_user_message']
 
-    req = openclaw_persistent_backend._build_worker_request(
-        payload,
-        45,
-        'agent:qqmanageragent:proactive-image-test',
-        False,
-        'test',
-        {'timeout_seconds': 45},
-    )
+    with Patch(openclaw_persistent_backend, 'assemble_qqma_tick_memory_prompt', lambda **kwargs: {
+        'prompt_text': '【临时记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
+        'l1_injected_message_ids': ['9001'],
+        'l1_injected_message_refs': [{
+            'message_id': '9001',
+            'ts': '1970-01-01T02:44:40+00:00',
+            'role': 'user',
+            'user_id': '1001',
+            'group_id': '1072756612',
+            'text': '[图片 media_ref=qq_image:9001:0 source_message_id=9001]',
+        }],
+        'l1_image_source_facts': [{
+            'type': 'qq_chat_image_path',
+            'index': 0,
+            'path': '/tmp/qqma-proactive-image.jpg',
+            'source_message_id': '9001',
+            'media_ref': 'qq_image:9001:0',
+        }],
+    }):
+        req = openclaw_persistent_backend._build_worker_request(
+            payload,
+            45,
+            'agent:qqmanageragent:proactive-image-test',
+            False,
+            'test',
+            {'timeout_seconds': 45},
+        )
+    assert req['source_facts'][0]['path'] == '/tmp/qqma-proactive-image.jpg'
     assert req['image_input_mode'] == 'image_tool'
-    assert req['image_tool_sources'][0]['path'] == '/tmp/qqma-proactive-image.jpg'
+    assert req['image_tool_sources'][0]['media_ref'] == 'qq_image:9001:0'
     assert '/tmp/qqma-proactive-image.jpg' not in req['message']
-    assert 'qq_image:9001:0@message_id=9001' in req['message']
+    assert '图片:[media_ref=' not in req['message']
+    assert '[图片 media_ref=qq_image:9001:0 source_message_id=9001]' in req['message']
 
 
 def test_topic_probe_submits_with_one_recent_user_message() -> None:
@@ -1241,7 +1261,7 @@ if __name__ == '__main__':
     test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes()
     test_obsolete_user_followup_state_is_purged_without_submit()
     test_topic_probe_uses_group_recent_context_and_allows_metadata_mention()
-    test_topic_payload_reuses_image_tool_source_facts_without_prompt_paths()
+    test_topic_payload_exposes_selected_recent_context_image_refs()
     test_topic_probe_submits_with_one_recent_user_message()
     test_topic_probe_waits_for_new_group_message_after_one_tick()
     test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply()

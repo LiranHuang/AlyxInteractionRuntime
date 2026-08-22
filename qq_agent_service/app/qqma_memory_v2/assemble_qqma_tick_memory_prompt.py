@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query, render_front_memory_sections
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import select_l1_prompt_messages
+from qq_agent_service.app.qqma_memory_v2.build_l1_packet import clean_recent_context_prompt_text, resolve_user_qq_nickname, select_l1_prompt_messages
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
@@ -21,6 +21,7 @@ DEFAULT_L3_PER_CANDIDATE = 2
 DEFAULT_TICK_L2_MIN_SCORE = 0.30
 MAX_TOPIC_QUERY_CHARS = 900
 MAX_ENTRY_TEXT_CHARS = 220
+RECENT_CONTEXT_IMAGE_DISPLAY_RE = re.compile(r'\[图片 media_ref=[^\]]+\]')
 
 
 def assemble_qqma_tick_memory_prompt(
@@ -78,6 +79,20 @@ def assemble_qqma_tick_memory_prompt(
             'stable_memory': {'source': 'recall_l2_memory_tick', 'items': len(stable)},
             'long_term_memory': {'source': 'recall_l3_group_profile_plus_candidate_user_profile', 'items': len(long_term)},
         },
+        'l1_injected_message_ids': [str(item.get('message_id') or '') for item in temporary if str(item.get('message_id') or '')],
+        'l1_injected_message_refs': [
+            {
+                'message_id': str(item.get('message_id') or '').strip(),
+                'ts': str(item.get('ts') or '').strip(),
+                'role': str(item.get('role') or '').strip(),
+                'user_id': str(item.get('user_id') or '').strip(),
+                'group_id': str(item.get('group_id') or '').strip(),
+                'text': str(item.get('text') or '').strip(),
+            }
+            for item in temporary
+            if isinstance(item, dict)
+        ],
+        'l1_image_source_facts': _l1_image_source_facts(temporary),
         'prompt_text': prompt_text,
     }
 
@@ -99,14 +114,23 @@ def _empty_packet(*, task_type: str) -> dict[str, Any]:
     }
 
 
-def _normalize_group_entries(entries: Any, *, current_group_id: str) -> list[dict[str, str]]:
+def _normalize_group_entries(entries: Any, *, current_group_id: str) -> list[dict[str, Any]]:
     rows = entries if isinstance(entries, list) else []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     for raw in rows[-DEFAULT_GROUP_RECENT_LIMIT:]:
         if not isinstance(raw, dict):
             continue
-        text = _clean_text(raw.get('text'))
+        if raw.get('qqma_prompt_injected_at'):
+            continue
+        source_facts = _clean_image_source_facts(raw.get('source_facts'), message_id=prompt_message_id(raw.get('message_id')))
+        text = clean_recent_context_prompt_text(raw.get('text'))
+        image_refs = _image_refs_prompt_text(source_facts)
+        if image_refs:
+            text = RECENT_CONTEXT_IMAGE_DISPLAY_RE.sub(' ', text)
+            text = f'{text} {image_refs}'.strip()
+        else:
+            text = ' '.join(RECENT_CONTEXT_IMAGE_DISPLAY_RE.sub(' ', text).split())
         if not text:
             continue
         uid = _safe_id(raw.get('user_id'))
@@ -116,7 +140,7 @@ def _normalize_group_entries(entries: Any, *, current_group_id: str) -> list[dic
         if key in seen:
             continue
         seen.add(key)
-        out.append({
+        item: dict[str, Any] = {
             'source': 'group_recent_context',
             'ts': str(raw.get('ts') or '')[:40],
             'role': role,
@@ -124,7 +148,10 @@ def _normalize_group_entries(entries: Any, *, current_group_id: str) -> list[dic
             'group_id': current_group_id,
             'message_id': mid,
             'text': text,
-        })
+        }
+        if source_facts:
+            item['source_facts'] = source_facts
+        out.append(item)
     return out
 
 
@@ -220,7 +247,7 @@ def _is_global_knowledge_item(item: dict[str, Any]) -> bool:
 
 
 def _temporary_candidates_from_selected_l1(
-    group_entries: list[dict[str, str]],
+    group_entries: list[dict[str, Any]],
     *,
     current_group_id: str,
 ) -> list[dict[str, Any]]:
@@ -239,8 +266,69 @@ def _temporary_candidates_from_selected_l1(
             'l1_bucket': entry.get('l1_bucket'),
             'confidence': 0.52,
             'score': entry.get('l1_score') or 0.52,
+            'source_facts': entry.get('source_facts') if isinstance(entry.get('source_facts'), list) else [],
         })
     return out
+
+
+def _l1_image_source_facts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        facts = item.get('source_facts') if isinstance(item.get('source_facts'), list) else []
+        for raw in facts:
+            if not isinstance(raw, dict):
+                continue
+            path = str(raw.get('path') or '').strip()
+            media_ref = str(raw.get('media_ref') or '').strip()
+            if not path:
+                continue
+            key = (path, media_ref)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(dict(raw))
+            if len(out) >= 4:
+                return out
+    return out
+
+
+def _clean_image_source_facts(value: Any, *, message_id: str = '') -> list[dict[str, Any]]:
+    rows = value if isinstance(value, list) else []
+    out: list[dict[str, Any]] = []
+    mid = prompt_message_id(message_id)
+    for raw in rows:
+        if not isinstance(raw, dict) or str(raw.get('type') or '').strip() != 'qq_chat_image_path':
+            continue
+        path = str(raw.get('path') or '').strip()
+        if not path:
+            continue
+        item = dict(raw)
+        item['type'] = 'qq_chat_image_path'
+        item['index'] = int(item.get('index') or 0)
+        item['path'] = path
+        source_mid = prompt_message_id(item.get('source_message_id')) or mid
+        if source_mid:
+            item['source_message_id'] = source_mid
+            item['media_ref'] = str(item.get('media_ref') or f"qq_image:{source_mid}:{item['index']}")
+        out.append(item)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _image_refs_prompt_text(source_facts: list[dict[str, Any]]) -> str:
+    refs: list[str] = []
+    for item in source_facts[:4]:
+        media_ref = str(item.get('media_ref') or '').strip()
+        source_message_id = prompt_message_id(item.get('source_message_id'))
+        if not media_ref and source_message_id:
+            media_ref = f"qq_image:{source_message_id}:{int(item.get('index') or 0)}"
+        if not media_ref:
+            continue
+        suffix = f' source_message_id={source_message_id}' if source_message_id else ''
+        refs.append(f'[图片 media_ref={media_ref}{suffix}]')
+    return ' '.join(refs)
 
 
 def _render_stable(items: list[dict[str, Any]], *, current_group_id: str) -> str:
@@ -309,6 +397,10 @@ def _display_name(item: dict[str, Any]) -> str:
         text = _clean_text(candidate)[:80]
         if text and text != subject_id:
             return text
+    if subject_id:
+        resolved = resolve_user_qq_nickname(subject_id, item.get('group_id'))
+        if resolved:
+            return resolved[:80]
     return ''
 
 

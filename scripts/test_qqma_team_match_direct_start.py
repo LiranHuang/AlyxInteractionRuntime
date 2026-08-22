@@ -176,16 +176,16 @@ def test_helper_script_action_start_matching_uses_direct_entrypoint() -> None:
         assert team_match._load_active()['g1:u2']['preferred_mode'] == '娱乐模式'
 
 
-def test_qqma_prompt_advertises_direct_start_interface() -> None:
+def test_qqma_prompt_preserves_output_contract_with_direct_entrypoint_available() -> None:
     prompt = openclaw_persistent_backend._extra_system_prompt_for_payload({
         'task_type': 'chat',
         'group': {'group_id': 'g1'},
         'user': {'user_id': 'u1'},
     })
-    assert prompt == ''
-    agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
-    assert 'action:"start_matching"' in agent_prompt
-    assert 'do not tell the user to resend the trigger phrase' in agent_prompt
+    assert 'QQMA dual-output contract' in prompt
+    assert 'message(action="send")' in prompt
+    assert 'automated QQMA recharge runner' not in prompt
+    assert callable(team_match.start_matching_direct)
 
 
 if __name__ == '__main__':
@@ -196,5 +196,5 @@ if __name__ == '__main__':
     test_match_success_uses_at_segments_not_literal_at_text()
     test_observed_non_at_join_command_routes_to_team_match_before_qqma()
     test_helper_script_action_start_matching_uses_direct_entrypoint()
-    test_qqma_prompt_advertises_direct_start_interface()
+    test_qqma_prompt_preserves_output_contract_with_direct_entrypoint_available()
     print('OK')

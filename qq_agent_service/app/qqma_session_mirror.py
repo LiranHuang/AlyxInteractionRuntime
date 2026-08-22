@@ -624,6 +624,13 @@ def _run_delivery_deadline_expired(route: dict[str, Any], run_id: str, *, now_ms
     return deadline_ms > 0 and deadline_ms <= int(now_ms or 0)
 
 
+def _route_tracks_active_final_delivery(route: dict[str, Any], active_run_ids: list[str]) -> bool:
+    return any(
+        bool(_final_delivery_entry_for_run(route, run_id).get('required'))
+        for run_id in active_run_ids
+    )
+
+
 def _visible_terminal_run_ids_in_output_batch(outputs: list[Any], active_run_ids: list[str], session_id: str) -> set[str]:
     terminal: set[str] = set()
     for output in outputs:
@@ -651,10 +658,19 @@ def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: d
     reply_text = str(normalize_model_reply_with_metadata(raw).get('reply') or '').strip()
     if has_qq_at(reply_text):
         return []
+    task_type = str((turn or {}).get('task_type') or '').strip()
+    delivery = (turn or {}).get('reply_delivery') if isinstance((turn or {}).get('reply_delivery'), dict) else {}
+    if task_type == 'observed_group_chat' or bool(delivery.get('direct_bot_mention')):
+        return []
+    if 'mention_from_metadata_user_id' in delivery and not bool(delivery.get('mention_from_metadata_user_id')):
+        return []
     uid = str((metadata or {}).get('user_id') or '').strip()
-    if re.fullmatch(r'[1-9]\d{4,19}', uid):
-        return [uid]
-    return []
+    if not re.fullmatch(r'[1-9]\d{4,19}', uid):
+        return []
+    speaker_user_id = str((turn or {}).get('speaker_user_id') or '').strip()
+    if speaker_user_id and speaker_user_id != uid:
+        return []
+    return [uid]
 
 
 def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
@@ -831,7 +847,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             text_preview=preview_text(raw_text, 120),
         )
         delivery_run_id = terminal_run_id or output_run_id
-        if not output_is_interim and route_is_pending:
+        if not output_is_interim and route_is_pending and _route_tracks_active_final_delivery(route, active_run_ids):
             if not delivery_run_id or delivery_run_id not in active_run_ids:
                 _mark_terminal_output_seen(route_key, output_id, ts)
                 audit(

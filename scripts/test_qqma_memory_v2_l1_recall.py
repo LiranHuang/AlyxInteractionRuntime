@@ -3,15 +3,16 @@ from __future__ import annotations
 import sys
 import os
 import tempfile
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts, get_possible_scenes, select_l1_prompt_messages, update_possible_scene
+from qq_agent_service.app.qqma_memory_v2 import group_recent_context, user_recent_context
 
 
 def _ts(seconds_ago: int) -> str:
@@ -189,6 +190,173 @@ def test_l1_front_prompt_trusts_selected_ambient_context() -> None:
     assert '【临时记忆】\n- 无' not in prompt
 
 
+def test_l1_marks_prompt_injected_recent_context_and_skips_it_next_time() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        original_user_root = user_recent_context.get_qqmanager_memory_root
+        original_group_root = group_recent_context.get_qqmanager_memory_root
+        try:
+            user_recent_context.get_qqmanager_memory_root = lambda: root
+            group_recent_context.get_qqmanager_memory_root = lambda: root
+            user_recent_context.record_user_recent_context(
+                'u1', group_id='', scene='private', role='user',
+                text='私聊里刚说过只注入一次', message_id='7001',
+            )
+            group_recent_context.record_group_recent_context(
+                'g1', 'u2', role='user', text='群聊里刚说过也只注入一次', message_id='7002',
+            )
+            first = build_l1_packet_from_contexts(
+                user_id='u1', group_id='g1', current_text='换个新话题',
+                user_recent_context=user_recent_context.get_user_recent_context('u1', limit=8),
+                group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
+            )
+            first_texts = [str(item.get('text') or '') for item in first['prompt_messages']]
+            assert '私聊里刚说过只注入一次' in first_texts
+            assert '群聊里刚说过也只注入一次' in first_texts
+            prompt = assemble_front_prompt(
+                user_id='u1', group_id='g1', current_text='换个新话题',
+                l1_packet=first, recalled_l2=[], recalled_l3=[],
+            )
+            injected = prompt['front_prompt']['l1_injected_message_ids']
+            assert injected == {'user_recent_context': ['7001'], 'group_recent_context': ['7002']}
+            injected_refs = prompt['front_prompt']['l1_injected_message_refs']
+            assert injected_refs['user_recent_context'][0]['text'] == '私聊里刚说过只注入一次'
+            assert injected_refs['group_recent_context'][0]['text'] == '群聊里刚说过也只注入一次'
+            user_recent_context.mark_user_recent_context_prompt_injected('u1', injected_refs['user_recent_context'])
+            group_recent_context.mark_group_recent_context_prompt_injected('g1', injected_refs['group_recent_context'])
+            second = build_l1_packet_from_contexts(
+                user_id='u1', group_id='g1', current_text='下一轮新消息',
+                user_recent_context=user_recent_context.get_user_recent_context('u1', limit=8),
+                group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
+            )
+            second_texts = [str(item.get('text') or '') for item in second['prompt_messages']]
+            assert '私聊里刚说过只注入一次' not in second_texts
+            assert '群聊里刚说过也只注入一次' not in second_texts
+        finally:
+            user_recent_context.get_qqmanager_memory_root = original_user_root
+            group_recent_context.get_qqmanager_memory_root = original_group_root
+
+
+def test_l1_marks_prompt_injected_recent_context_without_message_id() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        original_user_root = user_recent_context.get_qqmanager_memory_root
+        original_group_root = group_recent_context.get_qqmanager_memory_root
+        try:
+            user_recent_context.get_qqmanager_memory_root = lambda: root
+            group_recent_context.get_qqmanager_memory_root = lambda: root
+            user_recent_context.record_user_recent_context(
+                'u1', group_id='', scene='private', role='user',
+                text='没有短数字id也只注入一次', message_id='internal-no-prompt-id',
+            )
+            group_recent_context.record_group_recent_context(
+                'g1', 'u2', role='user', text='群聊无短数字id也只注入一次' * 20,
+                message_id='internal-no-prompt-id',
+            )
+            first = build_l1_packet_from_contexts(
+                user_id='u1', group_id='g1', current_text='新话题',
+                user_recent_context=user_recent_context.get_user_recent_context('u1', limit=8),
+                group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
+            )
+            prompt = assemble_front_prompt(
+                user_id='u1', group_id='g1', current_text='新话题',
+                l1_packet=first, recalled_l2=[], recalled_l3=[],
+            )
+            assert prompt['front_prompt']['l1_injected_message_ids'] == {'user_recent_context': [], 'group_recent_context': []}
+            refs = prompt['front_prompt']['l1_injected_message_refs']
+            assert refs['user_recent_context'][0]['text'] == '没有短数字id也只注入一次'
+            assert refs['group_recent_context'][0]['text'].startswith('群聊无短数字id也只注入一次')
+            assert user_recent_context.mark_user_recent_context_prompt_injected('u1', refs['user_recent_context'])['marked'] == 1
+            assert group_recent_context.mark_group_recent_context_prompt_injected('g1', refs['group_recent_context'])['marked'] == 1
+            second = build_l1_packet_from_contexts(
+                user_id='u1', group_id='g1', current_text='下一轮新消息',
+                user_recent_context=user_recent_context.get_user_recent_context('u1', limit=8),
+                group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
+            )
+            second_texts = [str(item.get('text') or '') for item in second['prompt_messages']]
+            assert '没有短数字id也只注入一次' not in second_texts
+            assert not any('群聊无短数字id也只注入一次' in text for text in second_texts)
+        finally:
+            user_recent_context.get_qqmanager_memory_root = original_user_root
+            group_recent_context.get_qqmanager_memory_root = original_group_root
+
+
+def test_l1_injects_recent_context_image_refs_and_source_facts_once() -> None:
+    image_fact = {
+        'type': 'qq_chat_image_path',
+        'index': 0,
+        'path': '/tmp/old-context-image.jpg',
+        'source_message_id': '8101',
+        'media_ref': 'qq_image:8101:0',
+    }
+    packet = build_l1_packet_from_contexts(
+        user_id='u1', group_id='g1', current_text='换个话题',
+        user_recent_context={'entries': []},
+        group_recent_context={'entries': [
+            {
+                'ts': _ts(60), 'role': 'user', 'user_id': 'u2', 'group_id': 'g1',
+                'message_id': '8101', 'text': '图片:[media_ref=qq_image:8101:0]',
+                'source_facts': [image_fact],
+            },
+            {
+                'ts': _ts(30), 'role': 'user', 'user_id': 'u2', 'group_id': 'g1',
+                'message_id': '8102', 'text': '刚才的话题别忘了 图片:[media_ref=qq_image:8102:0]',
+                'source_facts': [dict(image_fact, source_message_id='8102', media_ref='qq_image:8102:0')],
+            },
+        ]},
+    )
+    assembled = assemble_front_prompt(
+        user_id='u1', group_id='g1', current_text='换个话题',
+        l1_packet=packet, recalled_l2=[], recalled_l3=[],
+    )
+    prompt = assembled['prompt_text']
+    assert '刚才的话题别忘了' in prompt
+    assert '[图片 media_ref=qq_image:8101:0 source_message_id=8101]' in prompt
+    assert '[图片 media_ref=qq_image:8102:0 source_message_id=8102]' in prompt
+    assert '图片:[media_ref=' not in prompt
+    assert '/tmp/old-context-image.jpg' not in prompt
+    assert any(item.get('source_facts') for item in packet['group_recent_context'])
+    facts = assembled['front_prompt']['l1_image_source_facts']
+    assert [item['media_ref'] for item in facts] == ['qq_image:8101:0', 'qq_image:8102:0']
+    assert assembled['front_prompt']['l1_injected_message_refs']['group_recent_context'][0]['text'] == '[图片 media_ref=qq_image:8101:0 source_message_id=8101]'
+
+
+def test_l1_marks_recent_context_image_refs_and_skips_them_next_time() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        original_group_root = group_recent_context.get_qqmanager_memory_root
+        try:
+            group_recent_context.get_qqmanager_memory_root = lambda: root
+            group_recent_context.record_group_recent_context(
+                'g1', 'u2', role='user', text='图片:[media_ref=qq_image:8201:0]', message_id='8201',
+                source_facts=[{
+                    'type': 'qq_chat_image_path', 'index': 0,
+                    'path': '/tmp/recent-image-8201.jpg',
+                    'source_message_id': '8201', 'media_ref': 'qq_image:8201:0',
+                }],
+            )
+            first = build_l1_packet_from_contexts(
+                user_id='u1', group_id='g1', current_text='换个话题',
+                user_recent_context={'entries': []},
+                group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
+            )
+            assembled = assemble_front_prompt(
+                user_id='u1', group_id='g1', current_text='换个话题',
+                l1_packet=first, recalled_l2=[], recalled_l3=[],
+            )
+            assert '[图片 media_ref=qq_image:8201:0 source_message_id=8201]' in assembled['prompt_text']
+            refs = assembled['front_prompt']['l1_injected_message_refs']['group_recent_context']
+            assert group_recent_context.mark_group_recent_context_prompt_injected('g1', refs)['marked'] == 1
+            second = build_l1_packet_from_contexts(
+                user_id='u1', group_id='g1', current_text='下一轮',
+                user_recent_context={'entries': []},
+                group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
+            )
+            assert second['prompt_messages'] == []
+        finally:
+            group_recent_context.get_qqmanager_memory_root = original_group_root
+
+
 def test_possible_scene_persists_replaces_and_expires_inside_l1() -> None:
     old_path = os.environ.get('QQMA_POSSIBLE_SCENE_DB_PATH')
     try:
@@ -234,6 +402,10 @@ def main() -> None:
     test_l1_user_recent_assistant_history_only_enters_on_direct_followup()
     test_l1_group_recent_assistant_history_is_kept_in_latest_window()
     test_l1_front_prompt_trusts_selected_ambient_context()
+    test_l1_marks_prompt_injected_recent_context_and_skips_it_next_time()
+    test_l1_marks_prompt_injected_recent_context_without_message_id()
+    test_l1_injects_recent_context_image_refs_and_source_facts_once()
+    test_l1_marks_recent_context_image_refs_and_skips_them_next_time()
     test_possible_scene_persists_replaces_and_expires_inside_l1()
     print('ok')
 

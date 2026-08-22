@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import user_profile_path, user_profile_root
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet
+from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, openclaw_cli_env
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import debug_compare_l2_recall, recall_l2_memory_hybrid
@@ -130,6 +130,9 @@ def assemble_front_prompt(
     # L1 prompt_messages have already passed the canonical TTL/relevance/role
     # selector. Do not apply the L2/L3 scope threshold a second time here.
     l1_candidates = _l1_prompt_candidates(l1_packet)
+    l1_injected_message_ids = _l1_prompt_message_ids(l1_candidates)
+    l1_injected_message_refs = _l1_prompt_message_refs(l1_candidates)
+    l1_image_source_facts = _l1_prompt_image_source_facts(l1_candidates)
     stable_prompt_candidates = _filter_prompt_section_items(stable)
     long_term_prompt_candidates = _filter_prompt_section_items(long_term)
     prompt_text = render_front_memory_sections(
@@ -154,6 +157,9 @@ def assemble_front_prompt(
                 'long_term_memory': {'title': '【长期记忆】', 'items': len(long_term_prompt_candidates)},
             },
             'front_title_counts': {title: prompt_text.count(title) for title in OLD_FRONT_MEMORY_TITLES},
+            'l1_injected_message_ids': l1_injected_message_ids,
+            'l1_injected_message_refs': l1_injected_message_refs,
+            'l1_image_source_facts': l1_image_source_facts,
         },
         'candidate_counts': {
             'l1': len(l1_candidates),
@@ -162,6 +168,69 @@ def assemble_front_prompt(
         },
         'prompt_text': prompt_text,
     }
+
+
+def _l1_prompt_message_ids(items: list[dict[str, Any]]) -> dict[str, list[str]]:
+    out = {'user_recent_context': [], 'group_recent_context': []}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get('source') or '')
+        if source not in out:
+            continue
+        mid = str(item.get('message_id') or '').strip()
+        if mid and mid not in out[source]:
+            out[source].append(mid)
+    return out
+
+
+def _l1_prompt_message_refs(items: list[dict[str, Any]]) -> dict[str, list[dict[str, str]]]:
+    out: dict[str, list[dict[str, str]]] = {'user_recent_context': [], 'group_recent_context': []}
+    seen: set[tuple[str, str, str, str, str, str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get('source') or '')
+        if source not in out:
+            continue
+        ref = {
+            'message_id': str(item.get('message_id') or '').strip(),
+            'ts': str(item.get('ts') or '').strip(),
+            'role': str(item.get('role') or '').strip(),
+            'user_id': str(item.get('user_id') or '').strip(),
+            'group_id': str(item.get('group_id') or '').strip(),
+            'text': str(item.get('text') or item.get('content') or '').strip(),
+        }
+        key = (source, ref['message_id'], ref['ts'], ref['role'], ref['user_id'], ref['group_id'], ref['text'])
+        if key in seen:
+            continue
+        seen.add(key)
+        out[source].append(ref)
+    return out
+
+
+def _l1_prompt_image_source_facts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        facts = item.get('source_facts') if isinstance(item.get('source_facts'), list) else []
+        for raw in facts:
+            if not isinstance(raw, dict):
+                continue
+            path = str(raw.get('path') or '').strip()
+            media_ref = str(raw.get('media_ref') or '').strip()
+            if not path:
+                continue
+            key = (path, media_ref)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(dict(raw))
+            if len(out) >= 4:
+                return out
+    return out
 
 
 def recall_l2_for_front_prompt(
@@ -274,6 +343,7 @@ def _l1_prompt_candidates(l1_packet: dict[str, Any]) -> list[dict[str, Any]]:
             'l1_bucket': entry.get('l1_bucket'),
             'confidence': 0.55,
             'score': entry.get('l1_score') or 0.55,
+            'source_facts': entry.get('source_facts') if isinstance(entry.get('source_facts'), list) else [],
         })
     return out
 
@@ -524,6 +594,10 @@ def _display_name(item: dict[str, Any]) -> str:
         text = _clean_text(candidate)
         if text and text != subject_id:
             return text[:80]
+    if subject_id:
+        resolved = resolve_user_qq_nickname(subject_id, item.get('group_id'))
+        if resolved:
+            return resolved[:80]
     return ''
 
 

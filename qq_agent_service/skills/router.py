@@ -1,4 +1,4 @@
-from skills import (
+from qq_agent_service.skills import (
     all_members_counter,
     deer_checkin,
     group_card_audit,

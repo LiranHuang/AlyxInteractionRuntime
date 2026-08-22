@@ -20,14 +20,14 @@ def test_group_memory_skips_messages_over_300_chars() -> None:
                 '100',
                 '200',
                 '长' * 301,
-                message_id='long-msg',
+                message_id='2001',
                 timestamp='2026-06-30 18:00',
             )
             wrote_exact = group_memory.append_group_memory(
                 '100',
                 '200',
                 '短' * 300,
-                message_id='exact-msg',
+                message_id='2002',
                 timestamp='2026-06-30 18:01',
             )
         finally:
@@ -38,8 +38,8 @@ def test_group_memory_skips_messages_over_300_chars() -> None:
         content = memory_file.read_text(encoding='utf-8')
         assert wrote_long is False
         assert wrote_exact is True
-        assert 'long-msg' not in content
-        assert 'exact-msg' in content
+        assert '2001' not in content
+        assert '2002' in content
         assert '短' * 300 in content
 
 
@@ -49,15 +49,15 @@ def test_group_recent_context_skips_messages_over_300_chars() -> None:
         old_memory_root = group_recent_context.get_qqmanager_memory_root
         try:
             group_recent_context.get_qqmanager_memory_root = lambda: root
-            group_recent_context.record_group_recent_context('100', '200', role='user', text='长' * 301, message_id='long-msg')
-            group_recent_context.record_group_recent_context('100', '200', role='user', text='短' * 300, message_id='exact-msg')
+            group_recent_context.record_group_recent_context('100', '200', role='user', text='长' * 301, message_id='2001')
+            group_recent_context.record_group_recent_context('100', '200', role='user', text='短' * 300, message_id='2002')
         finally:
             group_recent_context.get_qqmanager_memory_root = old_memory_root
 
         context_file = root / 'group_recent_context' / '100.md'
         content = context_file.read_text(encoding='utf-8')
-        assert 'long-msg' not in content
-        assert 'exact-msg' in content
+        assert '2001' not in content
+        assert '2002' in content
         assert '短' * 300 in content
 
 
@@ -67,7 +67,7 @@ def test_group_recent_context_trims_long_assistant_replies_for_next_tick_context
         old_memory_root = group_recent_context.get_qqmanager_memory_root
         try:
             group_recent_context.get_qqmanager_memory_root = lambda: root
-            group_recent_context.record_group_recent_context('100', '2267236706', role='assistant', text='回' * 364, message_id='bot-long-msg')
+            group_recent_context.record_group_recent_context('100', '2267236706', role='assistant', text='回' * 364, message_id='2003')
             ctx = group_recent_context.get_group_recent_context('100', limit=5)
         finally:
             group_recent_context.get_qqmanager_memory_root = old_memory_root
@@ -75,7 +75,7 @@ def test_group_recent_context_trims_long_assistant_replies_for_next_tick_context
         assert len(ctx['entries']) == 1
         item = ctx['entries'][0]
         assert item['role'] == 'assistant'
-        assert item['message_id'] == 'bot-long-msg'
+        assert item['message_id'] == '2003'
         assert len(item['text']) == 300
         assert item['text'].endswith('…')
 

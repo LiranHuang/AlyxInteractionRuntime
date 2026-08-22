@@ -177,6 +177,8 @@ def main() -> None:
         quoted_context='VIII Caernarvon Action X 礼包 ¥46',
     )
     assert built_arsenal_payload.get('arsenal_qqa_tool', {}).get('enabled') is True, 'QQMA payload builder should attach arsenal tool context for pronoun purchase with product context'
+    assert built_arsenal_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembler'
+    assert built_arsenal_payload.get('conversation_context', {}).get('recent') == [], 'QQMA conversation_context must not forward standalone recent context'
     built_non_arsenal_payload, _non_ctx = _build_qqma_prompt_payload(
         base_payload={'task_type': 'chat', 'message_id': 'build-normal-001'},
         task_type='chat',
@@ -282,7 +284,15 @@ def main() -> None:
     assert '图片生成:' not in group_message, 'ordinary image generation must not be represented in affinity state'
     assert not group_message.startswith('【当前发言人】'), 'speaker block should not sit at prompt start'
     assert '【群聊上下文】' not in group_message, 'standalone group chat context block must not be injected'
-    assert group_message.index('【QQMA群管上下文】') < group_message.index('【证据】') < group_message.index('【当前发言人】') < group_message.index('【用户好感度】') < group_message.index('【当前用户消息】'), 'speaker/affinity blocks should sit after canonical context blocks'
+    assert (
+        group_message.index('【QQMA群管上下文】')
+        < group_message.index('【临时记忆】')
+        < group_message.index('【稳定记忆】')
+        < group_message.index('【长期记忆】')
+        < group_message.index('【当前发言人】')
+        < group_message.index('【用户好感度】')
+        < group_message.index('【当前用户消息】')
+    ), 'speaker/affinity blocks should sit after canonical memory context blocks'
     assert '【新三国语录】' not in group_message, 'new three kingdoms quote bank should not be injected into per-turn QQMA prompt'
     assert '【新三国语录】' not in main_group_message, 'main group should rely on AGENTS.md style guidance, not per-turn quote-bank injection'
     assert '36. 二言绝句：对酒～当歌～人生～几何～' not in main_group_message, 'new three kingdoms quote entries should not be copied into main-group prompt'

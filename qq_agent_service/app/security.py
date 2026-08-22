@@ -19,9 +19,9 @@ def _load_safe_root() -> str:
         configured = str((CONFIG or {}).get("safe_root", "") or "").strip()
         if configured:
             candidate = Path(configured).expanduser().resolve()
-            if candidate.exists() and candidate.is_dir():
+            if candidate == DEFAULT_SAFE_ROOT.resolve() and candidate.is_dir():
                 return str(candidate) + "/"
-            logger.warning("configured_safe_root_invalid_or_missing: %s", configured)
+            logger.warning("configured_safe_root_not_current_service_root: %s", configured)
         else:
             logger.info("configured_safe_root_missing_using_fallback")
     except Exception as exc:

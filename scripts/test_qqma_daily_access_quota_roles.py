@@ -18,113 +18,94 @@ class Patch:
         setattr(self.obj, self.name, self.old)
 
 
-def _snapshot_for(role: str, used: int = 0, group_id: str = 'g1'):
-    def fake_user_role(user_id):
-        return role
-
+def _snapshot_for(member_role: str, used: int = 0, *, is_master: bool = False):
     def fake_member_info(group_id, user_id, refresh=False):
-        return {'ok': True, 'data': {'group_id': str(group_id), 'user_id': str(user_id), 'role': 'member', 'level': 20}, 'source': 'test'}
+        return {
+            'ok': True,
+            'data': {
+                'group_id': str(group_id),
+                'user_id': str(user_id),
+                'role': member_role,
+                'level': 20,
+            },
+            'source': 'test',
+        }
 
-    usage_key = f'group:{group_id}:user:{role}'
-    usage = {'2026-05-18': {usage_key: {'used': used, 'quota': 0, 'role': 'member'}}} if used else {}
-    with Patch(group_level_quota, 'user_role', fake_user_role), Patch(group_level_quota, 'get_member_level_info', fake_member_info), Patch(group_level_quota, 'current_quota_day', lambda: '2026-05-18'), Patch(group_level_quota, '_load_json', lambda path, default: usage):
-        return group_level_quota.get_member_quota_snapshot(group_id, role)
+    user_id = f'user-{member_role}'
+    usage_key = f'group:g1:user:{user_id}'
+    usage = {'2026-05-18': {usage_key: {'used': used, 'quota': 0, 'role': member_role}}} if used else {}
+    policy = {
+        'enabled': True,
+        'default_daily_quota': 5,
+        'vip_roles': {'leader': 30, 'deputy': 25},
+        'level_rules': {'0-9': 5, '10-29': 10, '30-59': 15, '60-100': 20},
+    }
+    with Patch(group_level_quota, '_is_master_user', lambda user_id: is_master), \
+         Patch(group_level_quota, 'get_member_level_info', fake_member_info), \
+         Patch(group_level_quota, '_quota_cfg', lambda: policy), \
+         Patch(group_level_quota, 'current_quota_day', lambda: '2026-05-18'), \
+         Patch(group_level_quota, '_load_json', lambda path, default: usage):
+        return group_level_quota.get_member_quota_snapshot('g1', user_id)
 
 
 def test_master_unlimited_quota():
-    snap = _snapshot_for('system_master')
+    snap = _snapshot_for('leader', is_master=True)
     assert snap['quota'] == -1
     assert snap['remaining'] == -1
-    assert snap['acl_role'] == 'system_master'
+    assert snap['is_master'] is True
+    assert snap['role'] == 'leader'
 
 
-def test_leader_has_zero_free_quota_and_paid_gate():
-    snap = _snapshot_for('leader')
-    assert snap['quota'] == 0
-    assert snap['used'] == 0
+def test_leader_has_thirty_daily_free_quota():
+    snap = _snapshot_for('leader', used=29)
+    assert snap['quota'] == 30
+    assert snap['used'] == 29
+    assert snap['remaining'] == 1
+    assert snap['role'] == 'leader'
+
+
+def test_deputy_has_twenty_five_daily_free_quota():
+    snap = _snapshot_for('deputy', used=25)
+    assert snap['quota'] == 25
+    assert snap['used'] == 25
     assert snap['remaining'] == 0
-    assert snap['acl_role'] == 'leader'
-    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
-        checked = group_level_quota.check_group_level_quota('g1', 'leader')
-    assert checked['allowed'] is False
+    assert snap['role'] == 'deputy'
 
 
-def test_deputy_has_zero_free_quota_and_paid_gate():
-    snap = _snapshot_for('deputy')
-    assert snap['quota'] == 0
-    assert snap['used'] == 0
+def test_level_twenty_member_has_ten_daily_quota_and_paid_gate():
+    snap = _snapshot_for('member', used=10)
+    assert snap['quota'] == 10
+    assert snap['used'] == 10
     assert snap['remaining'] == 0
-    assert snap['acl_role'] == 'deputy'
-    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
-        checked = group_level_quota.check_group_level_quota('g1', 'deputy')
-    assert checked['allowed'] is False
-
-
-def test_normal_member_has_zero_free_quota_and_paid_gate():
-    snap = _snapshot_for('normal_member')
-    assert snap['quota'] == 0
-    assert snap['used'] == 0
-    assert snap['remaining'] == 0
-    assert snap['acl_role'] == 'normal_member'
+    assert snap['role'] == 'member'
     with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
         checked = group_level_quota.check_group_level_quota('g1', 'normal_member')
     assert checked['allowed'] is False
 
 
-def test_special_group_normal_member_has_five_daily_free_quota():
-    snap = _snapshot_for('normal_member', used=4, group_id='1051881741')
-    assert snap['quota'] == 5
-    assert snap['used'] == 4
-    assert snap['remaining'] == 1
-    assert snap['acl_role'] == 'normal_member'
-    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
-        checked = group_level_quota.check_group_level_quota('1051881741', 'normal_member')
-    assert checked['allowed'] is True
-
-    exhausted = _snapshot_for('normal_member', used=5, group_id='1051881741')
-    assert exhausted['quota'] == 5
-    assert exhausted['remaining'] == 0
-
-
-def test_group_1138387946_is_unlimited():
-    snap = _snapshot_for('normal_member', group_id='1138387946')
-    assert snap['quota'] == -1
-    assert snap['remaining'] == -1
-    assert snap['acl_role'] == 'normal_member'
-    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
-        checked = group_level_quota.check_group_level_quota('1138387946', 'normal_member')
-    assert checked['allowed'] is True
-
-
-def test_main_group_111840729_is_unlimited():
-    snap = _snapshot_for('normal_member', group_id='111840729')
-    assert snap['quota'] == -1
-    assert snap['remaining'] == -1
-    assert snap['acl_role'] == 'normal_member'
-    with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
-        checked = group_level_quota.check_group_level_quota('111840729', 'normal_member')
-    assert checked['allowed'] is True
-
-
 def test_rules_text_matches_current_policy():
-    text = group_level_quota.quota_rules_text()
-    assert 'master：不限额度，不扣功勋' in text
-    assert '团长/副团长：无免费额度' in text
-    assert '团长：10 次/天免费额度' not in text
-    assert '副团长：5 次/天免费额度' not in text
-    assert '1051881741 群：每人 5 次/天免费额度' in text
-    assert '111840729 群：不限额度，不扣功勋' in text
-    assert '1138387946 群：不限额度，不扣功勋' in text
-    assert '其他群友：当天第 1、6、11… 次 Alyx 对话各自动扣除 1 功勋' in text
+    policy = {
+        'default_daily_quota': 5,
+        'level_rules': {'0-9': 5, '10-29': 10, '30-59': 15, '60-100': 20},
+        'vip_roles': {'deputy': 25, 'leader': 30},
+    }
+    with Patch(group_level_quota, '_quota_cfg', lambda: policy):
+        text = group_level_quota.quota_rules_text()
+    assert '群等级额度规则：' in text
+    assert '0-9级：5次/天' in text
+    assert '10-29级：10次/天' in text
+    assert '30-59级：15次/天' in text
+    assert '60-100级：20次/天' in text
+    assert 'deputy：25次/天' in text
+    assert 'leader：30次/天' in text
+    assert 'master：不限' in text
+    assert '默认额度：5次/天' in text
 
 
 if __name__ == '__main__':
     test_master_unlimited_quota()
-    test_leader_has_zero_free_quota_and_paid_gate()
-    test_deputy_has_zero_free_quota_and_paid_gate()
-    test_normal_member_has_zero_free_quota_and_paid_gate()
-    test_special_group_normal_member_has_five_daily_free_quota()
-    test_group_1138387946_is_unlimited()
-    test_main_group_111840729_is_unlimited()
+    test_leader_has_thirty_daily_free_quota()
+    test_deputy_has_twenty_five_daily_free_quota()
+    test_level_twenty_member_has_ten_daily_quota_and_paid_gate()
     test_rules_text_matches_current_policy()
     print('OK: QQMA daily access role quotas verified')

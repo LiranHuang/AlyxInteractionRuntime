@@ -225,8 +225,8 @@ def _load_unlocked() -> dict[str, Any]:
 
 
 def _save_unlocked(data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix='niuniu_duel.', suffix='.tmp', dir=str(STATE_DIR))
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='niuniu_duel.', suffix='.tmp', dir=str(STATE_PATH.parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)

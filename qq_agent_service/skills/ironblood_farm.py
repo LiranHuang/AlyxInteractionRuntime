@@ -214,8 +214,8 @@ FISHING_CHUM_EFFECTS = {
 FISHING_SPOTS = {
     '池塘': {
         'level': 0, 'pond': 0, 'bonus': 0, 'junk_delta': 0.04, 'size_mult': 1.00,
-        'fish_weights': {'泥鳅': 1.4, '鲫鱼': 2.4, '鲤鱼': 1.6, '锦鲤': 0.7},
-        'desc': '浅水静水钓点，鲫鱼/泥鳅/鲤鱼主场，适合补基础鱼', 'scene': 'pond',
+        'fish_weights': {'泥鳅': 1.4, '鲫鱼': 2.4, '鲤鱼': 1.6, '青鱼': 0.5, '锦鲤': 0.7},
+        'desc': '浅水静水钓点，鲫鱼/泥鳅/鲤鱼主场，偶有青鱼，适合补基础鱼', 'scene': 'pond',
     },
     '河湾': {
         'level': 2, 'pond': 1, 'bonus': 1, 'junk_delta': -0.01, 'size_mult': 1.04,
@@ -656,8 +656,9 @@ def _load() -> dict[str, Any]:
 
 
 def _save(data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='ironblood_farm.', suffix='.tmp', dir=str(STATE_DIR))
+    state_parent = STATE_PATH.parent
+    state_parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='ironblood_farm.', suffix='.tmp', dir=str(state_parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)

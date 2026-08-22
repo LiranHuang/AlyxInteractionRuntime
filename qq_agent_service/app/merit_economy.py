@@ -103,8 +103,8 @@ def load_economy_unlocked() -> dict[str, Any]:
 
 
 def save_economy_unlocked(data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='economy_accounts.', suffix='.tmp', dir=str(STATE_DIR))
+    ECONOMY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='economy_accounts.', suffix='.tmp', dir=str(ECONOMY_PATH.parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(_normalize(data), f, ensure_ascii=False, indent=2, sort_keys=True)

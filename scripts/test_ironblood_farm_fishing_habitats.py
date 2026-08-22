@@ -14,7 +14,7 @@ def test_every_normal_fish_has_habitat_spot() -> None:
 
 def test_crucian_carp_is_easy_in_pond_not_squeezed_by_other_fish() -> None:
     table = farm._fish_probability_table('池塘')
-    assert set(table) == {'泥鳅', '鲫鱼', '鲤鱼', '锦鲤'}
+    assert set(table) == {'泥鳅', '鲫鱼', '鲤鱼', '青鱼', '锦鲤'}
     assert table['鲫鱼'] >= 0.40
     assert table['鲫鱼'] > table['泥鳅']
     assert table['鲫鱼'] > table['鲤鱼']

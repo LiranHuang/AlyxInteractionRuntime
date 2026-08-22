@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,8 @@ MAX_IDENTITY_CHARS = 80
 MAX_ENTRIES = 80
 RECENT_KEEP = 8
 SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
+PROMPT_REF_TEXT_CHARS = 220
+PROMPT_IMAGE_REF_RE = re.compile(r'图片:\[media_ref=([^\]]+)\]')
 
 
 def _safe_user_id(user_id: str | None) -> str:
@@ -230,3 +233,67 @@ def get_user_recent_context(user_id: str | None, *, limit: int = RECENT_KEEP) ->
         'path': str(path),
         'entries': entries,
     }
+
+
+def _prompt_injected_target_refs(targets: Any) -> tuple[set[str], set[tuple[str, str, str, str, str]]]:
+    rows = targets if isinstance(targets, (list, tuple, set)) else []
+    ids: set[str] = set()
+    refs: set[tuple[str, str, str, str, str]] = set()
+    for raw in rows:
+        if isinstance(raw, dict):
+            mid = _normalize_message_id(raw.get('message_id'))
+            if mid:
+                ids.add(mid)
+            text = _prompt_ref_text(raw.get('text'))
+            ref = (
+                str(raw.get('ts') or '').strip(),
+                str(raw.get('role') or '').strip().lower(),
+                _safe_user_id(str(raw.get('user_id') or '')),
+                str(raw.get('group_id') or '').strip(),
+                text,
+            )
+            if text:
+                refs.add(ref)
+            continue
+        mid = _normalize_message_id(raw)
+        if mid:
+            ids.add(mid)
+    return ids, refs
+
+
+def _prompt_injected_entry_ref(item: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    scope = str(item.get('scope') or '').strip().lower()
+    group_id = str(item.get('group_id') or '').strip() if scope == 'group' else ''
+    return (
+        str(item.get('ts') or '').strip(),
+        str(item.get('role') or '').strip().lower(),
+        _safe_user_id(str(item.get('user_id') or '')),
+        group_id,
+        _prompt_ref_text(item.get('text')),
+    )
+
+
+def _prompt_ref_text(value: Any) -> str:
+    text = PROMPT_IMAGE_REF_RE.sub(lambda match: f'[图片 media_ref={match.group(1)}]', str(value or ''))
+    return ' '.join(text.split())[:PROMPT_REF_TEXT_CHARS]
+
+
+def mark_user_recent_context_prompt_injected(user_id: str | None, message_ids: Any) -> dict[str, Any]:
+    uid = _safe_user_id(user_id)
+    path = _path(uid)
+    target_ids, target_refs = _prompt_injected_target_refs(message_ids)
+    if not uid or path is None or (not target_ids and not target_refs):
+        return {'updated': False, 'marked': 0}
+    entries = _read_entries(path)
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    marked = 0
+    for item in entries:
+        mid = _normalize_message_id(item.get('message_id'))
+        matched = bool(mid and mid in target_ids) or (_prompt_injected_entry_ref(item) in target_refs)
+        if not matched or item.get('qqma_prompt_injected_at'):
+            continue
+        item['qqma_prompt_injected_at'] = now
+        marked += 1
+    if marked:
+        _write_entries(path, uid, entries)
+    return {'updated': bool(marked), 'marked': marked}

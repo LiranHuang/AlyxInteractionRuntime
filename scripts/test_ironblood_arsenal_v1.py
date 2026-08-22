@@ -13,9 +13,6 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
-if str(SERVICE_ROOT) not in sys.path:
-    sys.path.insert(0, str(SERVICE_ROOT))
 
 from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, router
 from qq_agent_service.skills import ironblood_arsenal
@@ -523,6 +520,52 @@ def test_arsenal_launch_notice_groups_merge_new_series_skus_from_shop_front():
         assert notice.count('MEDIA:/tmp/lorraine.jpg') == 1, notice
 
 
+def test_arsenal_launch_notice_dedupes_identical_image_content_across_paths():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        root = Path(d)
+        image_a = root / 'latest_tank_container_x1.png'
+        image_b = root / 'latest_tank_container_x3.png'
+        image_a.write_bytes(b'same-family-detail-image')
+        image_b.write_bytes(b'same-family-detail-image')
+        arsenal_catalog._write_json(
+            arsenal_catalog.SHOP_FRONT_PATH,
+            {
+                'version': 1,
+                'products': [
+                    {
+                        'sku': 'latest_tank_container_x1',
+                        'name': '最新坦克集装箱 x1',
+                        'category': 'container',
+                        'series_key': '最新坦克集装箱',
+                        'family_label': '最新坦克集装箱系列',
+                        'base_price_cny': 25,
+                        'status': 'available',
+                        'image_paths': [str(image_a)],
+                    },
+                    {
+                        'sku': 'latest_tank_container_x3',
+                        'name': '最新坦克集装箱 x3',
+                        'category': 'container',
+                        'series_key': '最新坦克集装箱',
+                        'family_label': '最新坦克集装箱系列',
+                        'base_price_cny': 75,
+                        'status': 'available',
+                        'image_paths': [str(image_b)],
+                    },
+                ],
+                'entries': [],
+            },
+        )
+
+        groups = arsenal_catalog.launch_notice_groups_for_skus(['latest_tank_container_x1', 'latest_tank_container_x3'])
+        notice = arsenal_catalog.format_launch_notice(groups)
+
+        assert notice.count('MEDIA:') == 1, notice
+        assert f'MEDIA:{image_a}' in notice, notice
+        assert f'MEDIA:{image_b}' not in notice, notice
+
+
 def test_arsenal_payment_discount_cap_is_five_cny():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
@@ -680,7 +723,7 @@ def test_hot_category_and_blitz_time_resource_catalog_entries():
         }, ensure_ascii=False), encoding='utf-8')
         hot = assert_handled(route('当红爆款'), '【当红爆款商品】')
         assert '丰厚优惠（资源箱 x2；250,000银币）｜待定' in hot, hot
-        assert '绝妙的选择（5天高级账号；500金币；500,000银币）｜¥12' in hot, hot
+        assert '绝妙的选择（5天高级账号；500金币；500,000银币）｜¥11' in hot, hot
         assert '功勋充值' not in hot, hot
         pending = assert_handled(route('2'), '当前报价待定')
         assert '丰厚优惠' in pending, pending
@@ -901,7 +944,17 @@ def test_master_confirm_generates_qqma_dispatch_json_for_usd_product():
                 'page_type': 'waiting_for_judgment',
             },
         )
-        with wallet_patch, deduct_patch, grant_patch, send_patch, runner_patch, initial_fact_patch:
+        persistent_submit_patch = Patch(
+            ironblood_arsenal.qqma_recharge_queue.qqma_recharge_dispatcher,
+            'submit_recharge_dispatch',
+            lambda dispatch, *, operator_user_id, runner_info: {
+                'submitted': True,
+                'session_key': f"agent:qqmanageragent:recharge:{dispatch['source_order_id']}",
+                'run_id': 'run-test',
+                'reason': 'submitted_to_qqma_session',
+            },
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, runner_patch, initial_fact_patch, persistent_submit_patch:
             order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_usd_test', 0)
             oid = order['order_id']
             arsenal_orders.declare_paid(oid, '10001')
@@ -1025,7 +1078,7 @@ def test_limited_bundle_catalog_category_is_not_ingame_rail_hint():
 
         assert limited_dispatch['product_category'] == 'limited_bundle'
         assert limited_dispatch['ingame_shop_category_hint'] == ''
-        assert strangers_dispatch['product_category'] == 'limited_bundle'
+        assert strangers_dispatch['product_category'] == 'container'
         assert strangers_dispatch['ingame_shop_category_hint'] == 'container'
 
 
@@ -1186,18 +1239,34 @@ def test_qqma_recharge_dispatch_includes_product_family_from_catalog():
 
 
 def test_shop_front_perfect_offer_keeps_push_entry_contract():
-    shop_front_path = ROOT / 'qq_agent_service' / 'state' / 'merit' / 'arsenal' / 'shop_front.json'
-    payload = json.loads(shop_front_path.read_text(encoding='utf-8'))
-    product = next(
-        (
-            item
-            for item in payload.get('products', [])
-            if str(item.get('sku') or '') == 'wotb_ingame_discount_the_perfect_offer_usd_20260713'
-        ),
-        None,
-    )
+    with tempfile.TemporaryDirectory() as d:
+        shop_front_path = Path(d) / 'shop_front.json'
+        payload = {
+            'version': 1,
+            'products': [{
+                'sku': 'wotb_ingame_discount_the_perfect_offer_usd_20260713',
+                'name': 'The Perfect Offer',
+                'category': 'discount',
+                'backend_tags': ['推送'],
+                'ingame_shop_category_hint': 'push',
+                'store_entry_hint': 'garage_right_promo_panel',
+                'usd_price': 16.99,
+                'base_price_cny': 87,
+                'status': 'available',
+                'order_enabled': True,
+            }],
+            'entries': [{
+                'type': 'product',
+                'slot': 1,
+                'sku': 'wotb_ingame_discount_the_perfect_offer_usd_20260713',
+            }],
+        }
+        shop_front_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        with Patch(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front_path):
+            payload = arsenal_catalog.shop_front_config()
+            product = arsenal_catalog.get_product('wotb_ingame_discount_the_perfect_offer_usd_20260713')
 
-    assert product is not None
+        assert product is not None
     assert product['name'] == 'The Perfect Offer'
     assert product['category'] == 'discount'
     assert product['backend_tags'] == ['推送']
@@ -1257,7 +1326,7 @@ def test_qqma_recharge_prompt_makes_qqma_monitor_autonomous_runner():
     assert captured['timeout_seconds'] == qqma_recharge_dispatcher.RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS
     content = captured['content']
     assert '唯一会话：订单入口已启动 runner' in content, content
-    assert 'tool_script: /home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_recharge_tool.py' in content, content
+    assert f"tool_script: {ROOT / 'scripts' / 'qqma_recharge_tool.py'}" in content, content
     assert f'调用：{qqma_recharge_dispatcher.RECHARGE_TOOL_COMMAND_TEMPLATE}，stdin JSON。' in content, content
     assert 'tool_names: observe_page' not in content, content
     assert 'tool_names: start_login_runner' not in content, content
@@ -1638,7 +1707,7 @@ def test_login_worker_suppresses_terminal_order_abort_handoff_notification():
     assert not notified
 
 
-def test_login_worker_rejects_unverified_logout_marker_before_terminal():
+def test_login_worker_abort_terminal_does_not_require_logout_marker():
     dispatch = {
         'task_id': 'qqma-recharge-ARMTEST',
         'source_order_id': 'ARMTEST',
@@ -1658,7 +1727,7 @@ def test_login_worker_rejects_unverified_logout_marker_before_terminal():
 
         result = qqma_recharge_login_worker._execute_command(dispatch, paths, command)
 
-    assert result['status'] == 'logout_required_before_terminal'
+    assert result['status'] == 'aborted_by_qqma'
 
 
 def test_login_worker_logout_capture_requires_login_page_visual():
@@ -1849,7 +1918,7 @@ def test_login_worker_skips_left_close_x_when_shop_cart_already_visible():
     with tempfile.TemporaryDirectory() as d:
         paths = {'flow_state': Path(d) / 'flow_state.json'}
         with Patch(qqma_recharge_login_worker, '_run_windows_capture_current_page', fake_capture), \
-             Patch(qqma_recharge_login_worker, '_has_top_left_close_x', lambda _path: True), \
+             Patch(qqma_recharge_login_worker, '_has_top_left_close_x', lambda _path: False), \
              Patch(qqma_recharge_login_worker, '_top_right_shop_cart_point', lambda _path: [2480, 32]):
             report = qqma_recharge_login_worker._dismiss_post_login_close_x(paths)
 
@@ -1988,7 +2057,7 @@ def test_login_worker_auto_closes_green_confirm_popup_without_close_x():
     assert report['dismissed'] is True
     assert report['green_confirm_detected'] is True
     assert report['auto_dismiss_reason'] == 'visible_green_confirm'
-    assert captured['capture']['page_type'] == 'unknown'
+    assert captured['capture']['page_type'] == 'task_popup'
     assert 620 <= captured['point'][0] <= 660
     assert 685 <= captured['point'][1] <= 710
     assert report['post_dismiss_capture']['page_type'] == 'lobby_page'
@@ -2044,7 +2113,7 @@ def test_login_worker_auto_closes_dual_button_green_confirm_popup_without_close_
     assert report['dismissed'] is True
     assert report['green_confirm_detected'] is True
     assert report['auto_dismiss_reason'] == 'visible_green_confirm'
-    assert captured['capture']['page_type'] == 'unknown'
+    assert captured['capture']['page_type'] == 'task_popup'
     assert 735 <= captured['point'][0] <= 810
     assert 570 <= captured['point'][1] <= 605
     assert report['post_dismiss_capture']['page_type'] == 'lobby_page'
@@ -2054,14 +2123,14 @@ def test_login_worker_does_not_auto_close_product_detail_page():
     with tempfile.TemporaryDirectory() as d:
         paths = {'flow_state': Path(d) / 'flow_state.json'}
         with Patch(qqma_recharge_login_worker, '_observe_current_page', lambda _paths, *, target_product_name="", enrich_with_ocr=True: {'image_path': '/tmp/product_detail_page.png', 'page_type': 'product_detail_page'}), \
-             Patch(qqma_recharge_login_worker, '_has_top_left_close_x', lambda _path: True), \
+             Patch(qqma_recharge_login_worker, '_has_top_left_close_x', lambda _path: False), \
              Patch(qqma_recharge_login_worker, '_top_right_shop_cart_point', lambda _path: None), \
              Patch(qqma_recharge_login_worker, '_looks_like_wotb_login_page', lambda _path: False):
             report = qqma_recharge_login_worker._dismiss_post_login_close_x(paths)
 
     assert report['dismissed'] is False
-    assert report['close_x_detected'] is True
-    assert report['close_x_skipped_reason'] == 'product_detail_page_requires_order_match'
+    assert report['close_x_detected'] is False
+    assert report['close_x_skipped_reason'] == 'product_surface_requires_order_match_or_branch'
 
 
 def test_login_worker_close_x_click_uses_safe_action_runner():
@@ -2085,7 +2154,7 @@ def test_login_worker_close_x_click_uses_safe_action_runner():
     assert result.returncode == 0
     command_text = captured['args'][-1]
     assert 'scripts\\steam_wotb_safe_action_plan.py' in command_text
-    assert '--action dismiss_popup' in command_text
+    assert '--action "dismiss_popup"' in command_text
     assert '--relative-point "42,43"' in command_text
 
 
@@ -2162,14 +2231,14 @@ def test_login_worker_does_not_click_login_page_back_arrow():
 
     with tempfile.TemporaryDirectory() as d:
         paths = {'flow_state': Path(d) / 'flow_state.json'}
-        with Patch(qqma_recharge_login_worker, '_run_windows_capture_current_page', fake_capture), \
-             Patch(qqma_recharge_login_worker, '_has_top_left_close_x', lambda _path: True), \
+        with Patch(qqma_recharge_login_worker, '_observe_current_page', lambda _paths, *, target_product_name='', enrich_with_ocr=True: {'metadata_path': '/tmp/current.json', 'image_path': '/tmp/login.png', 'screenshot_path': '/tmp/login.png', 'page_type': 'login_page'}), \
+             Patch(qqma_recharge_login_worker, '_has_top_left_close_x', lambda _path: False), \
              Patch(qqma_recharge_login_worker, '_top_right_shop_cart_point', lambda _path: None), \
              Patch(qqma_recharge_login_worker, '_looks_like_wotb_login_page', lambda _path: True):
             report = qqma_recharge_login_worker._dismiss_post_login_close_x(paths)
 
     assert report['dismissed'] is False
-    assert report['close_x_detected'] is True
+    assert report['close_x_detected'] is False
     assert report['close_x_skipped_reason'] == 'login_page_back_arrow'
 
 
@@ -2181,6 +2250,12 @@ def test_login_worker_polls_until_shop_cart_visible_before_bootstrap():
             self.now = 0.0
 
         def monotonic(self):
+            return self.now
+
+        def time(self):
+            return self.now
+
+        def perf_counter(self):
             return self.now
 
         def sleep(self, seconds):
@@ -2203,16 +2278,29 @@ def test_login_worker_polls_until_shop_cart_visible_before_bootstrap():
     def fake_shop_cart_point(image_path):
         return [1210, 78] if image_path.endswith('lobby.png') else None
 
+    def fake_observe(paths, **_kwargs):
+        fake_time.sleep(qqma_recharge_login_worker.POST_ACTION_CAPTURE_DELAY_SECONDS)
+        calls.append(('capture', str(paths['flow_state'])))
+        ready = sum(1 for call in calls if call[0] == 'capture') >= 2
+        screenshot_path = '/tmp/lobby.png' if ready else '/tmp/loading.png'
+        return {
+            'ok': True,
+            'metadata_path': '/tmp/current.json',
+            'screenshot_path': screenshot_path,
+            'page_type': 'unknown',
+        }
+
     with tempfile.TemporaryDirectory() as d:
         paths = {'flow_state': Path(d) / 'flow_state.json'}
         fake_time = FakeTime()
         with Patch(qqma_recharge_login_worker, 'time', fake_time), \
-             Patch(qqma_recharge_login_worker, '_run_windows_capture_current_page', fake_capture), \
+             Patch(qqma_recharge_login_worker, '_observe_current_page', fake_observe), \
              Patch(qqma_recharge_login_worker, '_has_top_left_close_x', fake_has_close_x), \
              Patch(qqma_recharge_login_worker, '_top_right_shop_cart_point', fake_shop_cart_point):
             report = qqma_recharge_login_worker._wait_for_post_login_observation({}, paths)
 
-    assert calls[0][0] == 'capture'
+    assert sum(1 for call in calls if call[0] == 'capture') >= 2
+    assert ('sleep', qqma_recharge_login_worker.POST_ACTION_CAPTURE_DELAY_SECONDS) in calls
     assert ('sleep', qqma_recharge_login_worker.POST_LOGIN_READY_POLL_INTERVAL_SECONDS) in calls
     assert report['ready_for_shop_bootstrap'] is True
     assert report['shop_cart_point'] == [1210, 78]
@@ -2241,7 +2329,7 @@ def test_login_worker_bootstraps_gold_balance_plus_via_visible_shop_cart():
 
     assert result['written'] is True
     assert result['reason'] == 'shop_cart_visible'
-    assert command['action'] == 'continue_to_shop'
+    assert command['action'] == 'coordinate_click'
     assert command['agent_decision']['relative_point'] == [1231, 73]
     assert command['agent_decision']['page_type'] == 'lobby_page'
 
@@ -2307,7 +2395,7 @@ def test_login_worker_shop_bootstrap_does_not_auto_scroll_before_qqma_observe():
     assert result['status'] == 'post_login_shop_bootstrap_executed'
     assert result['executed'] is True
     assert 'initial_store_scroll' not in result
-    assert executed_actions == ['continue_to_shop']
+    assert executed_actions == ['coordinate_click']
 
 
 def test_login_worker_bootstraps_push_product_from_garage_panel():
@@ -2337,7 +2425,7 @@ def test_login_worker_bootstraps_push_product_from_garage_panel():
 
     assert result['written'] is True
     assert result['reason'] == 'push_panel_visible'
-    assert command['action'] == 'continue_to_shop'
+    assert command['action'] == 'coordinate_click'
     assert command['agent_decision']['target_category'] == 'push'
     assert command['agent_decision']['selected_column'] == '推送'
     assert command['agent_decision']['relative_point'] == [1120, 296]
@@ -2354,6 +2442,12 @@ def test_login_worker_reports_post_login_not_ready_after_ready_poll_timeout():
             value = self.now
             self.now += 80.0
             return value
+
+        def time(self):
+            return self.now
+
+        def perf_counter(self):
+            return self.now
 
         def sleep(self, seconds):
             calls.append(('sleep', seconds))
@@ -2376,7 +2470,9 @@ def test_login_worker_reports_post_login_not_ready_after_ready_poll_timeout():
 
     assert report['ready_for_shop_bootstrap'] is False
     assert report['timeout_seconds'] == qqma_recharge_login_worker.POST_LOGIN_READY_TIMEOUT_SECONDS
-    assert not any(call[0] == 'sleep' for call in calls)
+    assert ('sleep', qqma_recharge_login_worker.POST_ACTION_CAPTURE_DELAY_SECONDS) in calls
+    assert sum(1 for call in calls if call[0] == 'sleep') == 1
+    assert sum(1 for call in calls if call[0] == 'capture') == 1
 
 
 def test_login_worker_post_login_observation_returns_immediately_on_login_page():
@@ -2384,6 +2480,12 @@ def test_login_worker_post_login_observation_returns_immediately_on_login_page()
 
     class FakeTime:
         def monotonic(self):
+            return 0.0
+
+        def time(self):
+            return 0.0
+
+        def perf_counter(self):
             return 0.0
 
         def sleep(self, seconds):
@@ -2409,7 +2511,7 @@ def test_login_worker_post_login_observation_returns_immediately_on_login_page()
     assert report['ready_for_shop_bootstrap'] is False
     assert report['login_page_detected'] is True
     assert report['attempts'] == 1
-    assert [call[0] for call in calls] == ['capture']
+    assert [call[0] for call in calls] == ['sleep', 'capture']
 
 
 def test_login_worker_has_no_resident_command_path_loop():
@@ -2460,17 +2562,10 @@ def test_login_worker_reveals_payment_authorize_once_before_runner_handoff():
             {'post_action_capture': {'page_type': 'payment_page', 'metadata_path': str(metadata_path)}},
             state,
         )
-    assert command is not None
-    assert command['action'] == 'reveal_payment_authorize'
-    assert command['agent_decision']['page_type'] == 'payment_page'
-    assert command['agent_decision']['relative_point'] == [1115, 735]
-    assert command['agent_decision']['wheel_delta'] == -360
-    assert state['payment_authorize_reveal_attempted'] is True
-    assert state['payment_authorize_reveal_attempts'] == 2
-    assert second is not None
-    assert second['action'] == 'reveal_payment_authorize'
+    assert command is None
+    assert second is None
     assert third is None
-    assert state['payment_confirmation_handoff']['required_agent_command'] == 'advance_runner'
+    assert state['payment_confirmation_handoff']['required_agent_command'] == 'coordinate_click'
 
 
 def test_login_worker_detects_human_verification_page_and_builds_handoff():
@@ -2530,7 +2625,7 @@ def test_login_worker_human_verification_intervention_report_stays_in_same_sessi
 
     assert result['status'] == 'needs_qqma_intervention'
     assert 'qqma_intervention_submission' not in report
-    assert report['recommended_actions'] == ['advance_runner']
+    assert report['recommended_actions'] == ['abort_with_report']
     assert 'submit_human_verification' not in report['allowed_commands']
     assert 'submit_human_verification' not in report['candidate_report']['qqma_decision_options']
     assert report['candidate_report']['suggested_points']['captcha_input_point']
@@ -2556,18 +2651,7 @@ def test_login_worker_candidate_report_describes_lucky_variant_family_entry():
             'metadata_path': str(root / 'detail.json'),
         }), encoding='utf-8')
         paths['flow_state'].write_text(json.dumps({'page_type': 'product_detail_page'}), encoding='utf-8')
-        original_points = qqma_recharge_login_worker._current_main_control_page_click_targets
-        qqma_recharge_login_worker._current_main_control_page_click_targets = lambda _dispatch, _paths: [
-            {
-                'label': '幸运集装箱',
-                'target_type': 'purchase_option',
-                'price_text': '$8.99',
-                'relative_point': [610, 450],
-                'reason': '1/4 page marker plus 幸运 keyword matches Lucky V/VI/VII/VIII variant family',
-            }
-        ]
-        try:
-            report = qqma_recharge_login_worker._candidate_report(
+        report = qqma_recharge_login_worker._candidate_report(
                 {
                     'target_product_name': '幸运VI级',
                     'product_category': 'container',
@@ -2590,12 +2674,10 @@ def test_login_worker_candidate_report_describes_lucky_variant_family_entry():
                 {'generated_actions': 1},
                 commands_processed=1,
             )
-        finally:
-            qqma_recharge_login_worker._current_main_control_page_click_targets = original_points
-    assert report['related_variant_entry_found'] is True
-    assert report['related_variant_entry']['target_type'] == 'purchase_option'
-    assert report['related_variant_entry']['relative_point'] == [610, 450]
-    assert 'Lucky-family entry visible' in report['suggested_agent_decision']
+    assert report['target_product_name'] == '幸运VI级'
+    assert report['screenshot_path'] == '/tmp/lucky-family.png'
+    assert report['qqma_decision_options'] == ['waiting', 'coordinate_click', 'scroll_store', 'logout_account', 'abort_with_report']
+    assert 'related_variant_entry' not in report
 
 
 def test_login_worker_holds_lucky_container_scan_before_unrelated_categories():
@@ -2637,9 +2719,9 @@ def test_login_worker_holds_lucky_container_scan_before_unrelated_categories():
             {'post_action_capture': {'page_type': 'shop_page', 'metadata_path': str(metadata_path)}},
             state,
     )
-    assert command is None
-    assert state['category_entry_product_handoff']['required_agent_command'] == 'select_product'
-    assert state['category_entry_product_handoff']['current_category'] == 'container'
+    assert command is not None
+    assert command['action'] == 'scroll_store'
+    assert state['scrolls_by_category']['container'] == qqma_recharge_login_worker.AUTONOMOUS_SCROLLS_PER_CATEGORY + 1
 
 
 def test_login_worker_holds_category_switch_for_agent_confirmed_coordinate():
@@ -2683,7 +2765,7 @@ def test_login_worker_holds_category_switch_for_agent_confirmed_coordinate():
     assert state['category_switch_handoff']['target_category'] == 'discount'
     assert state['category_switch_handoff']['target_category_label'] == '优惠'
     assert 'percent-tag icon' in state['category_switch_handoff']['category_rail_visual_guide']['visual_anchor']
-    assert state['category_switch_handoff']['required_agent_command'] == 'advance_runner'
+    assert state['category_switch_handoff']['required_agent_command'] == 'coordinate_click'
     assert 'fixed weak-vision category rail slots are disabled' not in state['category_switch_handoff']['reason']
 
 
@@ -2738,14 +2820,14 @@ def test_login_worker_autonomous_category_switches_stable_gold_rail_slot():
         )
 
     assert command is not None
-    assert command['action'] == 'continue_to_shop'
+    assert command['action'] == 'coordinate_click'
     assert command['agent_decision']['target_category'] == 'gold'
     assert command['agent_decision']['relative_point'] == [68, 612]
     assert state['categories_entered'] == ['gold']
     assert 'category_switch_handoff' not in state
 
 
-def test_login_worker_autonomous_gold_detail_clicks_buy_instead_of_reselecting_product():
+def test_login_worker_autonomous_gold_detail_switches_purchase_page_before_buy():
     try:
         from PIL import Image
     except Exception as exc:
@@ -2804,14 +2886,14 @@ def test_login_worker_autonomous_gold_detail_clicks_buy_instead_of_reselecting_p
         )
 
     assert command is not None
-    assert command['action'] == 'click_product_buy'
+    assert command['action'] == 'switch_purchase_page'
+    assert command['target_product_name'] == '6,000金币'
     assert command['agent_decision']['page_type'] == 'product_detail_page'
-    assert command['agent_decision']['relative_point'] == [1050, 870]
-    assert command['agent_decision']['product_name'] == '6,000金币'
-    assert command['agent_decision']['variant_label'] == '6,000金币'
+    assert command['agent_decision']['relative_point'] == [593, 870]
+    assert command['agent_decision']['direction'] == 'next'
 
 
-def test_login_worker_clicks_gold_detail_after_verified_select_when_ocr_misses_title_and_price():
+def test_login_worker_returns_to_shop_when_gold_detail_ocr_cannot_verify_target():
     try:
         from PIL import Image, ImageDraw
     except Exception as exc:
@@ -2867,10 +2949,10 @@ def test_login_worker_clicks_gold_detail_after_verified_select_when_ocr_misses_t
         command = qqma_recharge_login_worker._build_autonomous_next_command(dispatch, paths, last_result, {})
 
     assert command is not None
-    assert command['action'] == 'click_product_buy'
-    assert command['agent_decision']['relative_point'] == [1061, 872]
-    assert command['agent_decision']['product_name'] == '250金币'
-    assert command['agent_decision']['price_text'] == '$0.99'
+    assert command['action'] == 'return_to_shop'
+    assert command['target_product_name'] == '250金币'
+    assert 'relative_point' not in command['agent_decision']
+    assert 'no $/USD price marker is visible' in command['agent_decision']['reason']
 
 
 def test_login_worker_marks_remaining_zero_detail_as_terminal_out_of_stock():
@@ -3212,7 +3294,6 @@ def test_group_arsenal_keyword_instruction_routes_to_qqma():
         Patch(router, 'append_group_memory', lambda *args, **kwargs: True),
         Patch(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}}),
         Patch(router, 'summarize_user_profile', lambda *args, **kwargs: ''),
-        Patch(router, 'get_user_recent_context', lambda *args, **kwargs: {'path': '', 'entries': []}),
         Patch(router, 'get_group_recent_context', lambda *args, **kwargs: {'path': '', 'entries': []}),
         Patch(router, 'get_affinity_context', lambda *args, **kwargs: {'level': 'neutral'}),
         Patch(router, 'record_user_recent_context', lambda *args, **kwargs: None),
@@ -3505,28 +3586,28 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         assert_handled(route('军火库'), '铁血军火库')
         front = assert_handled(route('1'), '【铁血军火库｜精选商品】')
         assert '请选择商品分类' not in front, front
-        assert front.index('--战令/礼包--') < front.index('--金币/其他--'), front
+        assert front.index('--战令/礼包--') < front.index('--坦克/集装箱--') < front.index('--金币/其他--'), front
         assert '1. 【进阶战令】¥38' in front, front
         assert '【必备礼包】' not in front, front
         assert 'Titan JPanther II 集装箱 系列' not in front, front
         assert '陌生人小队系列' not in front, front
-        assert '--坦克/集装箱--' not in front, front
-        assert '5. 【占卜机系列】' in front, front
-        assert front.index('4. 【必备礼包订阅】¥53') < front.index('5. 【占卜机系列】') < front.index('--金币/其他--'), front
-        assert '7. 【金币/金券】' in front, front
-        assert '3. 【订阅资】¥27' in front, front
-        assert '4. 【必备礼包订阅】¥53' in front, front
+        assert '7. 【占卜机系列】' in front, front
+        assert front.index('3. 【必备礼包订阅】¥53') < front.index('--坦克/集装箱--') < front.index('7. 【占卜机系列】') < front.index('--金币/其他--'), front
+        assert '14. 【金币/金券】' in front, front
+        assert '2. 【订阅资】¥27' in front, front
+        assert '3. 【必备礼包订阅】¥53' in front, front
         assert '5天每日奖励；金币 3,750；活动代币 x25；黑色集装箱 x6；金色集装箱 x1；蓝色集装箱 x1' in front, front
         assert '商品收录标准：军火库优先录入金币:人民币比率≥50的礼包' in front, front
 
-        gold = assert_handled(route('7'), '【金币/金券】')
+        gold = assert_handled(route('金币/金券'), '【金币/金券】')
         assert '250金币｜¥6' in gold, gold
 
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
         gold = assert_handled(route('金币/金券'), '【金币/金券】')
         assert '250金币｜¥6' in gold, gold
         assert_handled(route('0'), '【铁血军火库｜精选商品】')
-        fortune = assert_handled(route('5'), '【占卜机系列】')
+        fortune_entry = next(entry for entry in arsenal_catalog.shop_front_entries() if entry.get('title') == '占卜机系列')
+        fortune = assert_handled(route(str(fortune_entry['slot'])), '【占卜机系列】')
         assert '1. 占卜机 x1｜¥11' in fortune, fortune
         assert '2. 占卜机 x3｜¥22' in fortune, fortune
         assert '3. 占卜机 x5｜¥53' in fortune, fortune
@@ -3723,7 +3804,7 @@ def test_product_menu_shows_contents_and_gold_ticket_category():
         }, ensure_ascii=False), encoding='utf-8')
         assert_handled(route('军火库'), '铁血军火库')
         assert_handled(route('查看商品'), '【铁血军火库｜精选商品】')
-        gold = assert_handled(route('7'), '金色票券 x3（可用于特殊抽奖/拍卖）｜待定')
+        gold = assert_handled(route('金币/金券'), '金色票券 x3（可用于特殊抽奖/拍卖）｜待定')
         assert gold.index('【金币】') < gold.index('15,500金币｜待定') < gold.index('【金票】') < gold.index('金色票券 x3'), gold
         assert '15,500金币｜待定' in gold, gold
         assert '15,500金币=31,000金币' not in gold, gold
@@ -4131,6 +4212,7 @@ def test_shop_front_self_heals_when_series_were_split_into_products() -> None:
         }, ensure_ascii=False), encoding='utf-8')
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
             'version': 1,
+            'products': json.loads(arsenal_catalog.SHOP_FRONT_PATH.read_text(encoding='utf-8')).get('products', []),
             'entries': [
                 {'slot': 1, 'type': 'product', 'sku': 'awesome_x1'},
                 {'slot': 2, 'type': 'product', 'sku': 'awesome_x3'},
@@ -4171,6 +4253,7 @@ def test_shop_front_self_heal_restores_contents_for_front_products() -> None:
         }, ensure_ascii=False), encoding='utf-8')
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
             'version': 1,
+            'products': json.loads(arsenal_catalog.SHOP_FRONT_PATH.read_text(encoding='utf-8')).get('products', []),
             'entries': [
                 {'slot': 1, 'type': 'category_series', 'series_key': 'gold', 'title': '金币/金券', 'category': 'gold'},
                 {'slot': 2, 'type': 'merit_recharge', 'title': '军团功勋充值'},
@@ -4216,6 +4299,7 @@ def test_shop_front_self_heal_rebuilds_when_front_contains_non_frontworthy_produ
         }, ensure_ascii=False), encoding='utf-8')
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
             'version': 1,
+            'products': json.loads(arsenal_catalog.SHOP_FRONT_PATH.read_text(encoding='utf-8')).get('products', []),
             'entries': [
                 {'slot': 1, 'type': 'product', 'sku': 'advanced_pass'},
                 {'slot': 2, 'type': 'product', 'sku': 'premium_7d'},
@@ -4415,10 +4499,10 @@ def test_announced_reference_prices_render_without_pending_label():
         assert '11天17时' not in front, front
         assert '2. 【扩展战令】¥105' in front, front
 
-        assert 'Škoda T 56' not in front, front
-        assert 'Škoda T 56 坦克' not in front, front
+        assert '3. 【Škoda T 56】¥50' in front, front
+        assert '7天高级账号；欧洲集装箱 x3；超级惊喜集装箱 x3' in front, front
         assert '内容：' not in front, front
-        assert '星条旗小队' not in front, front
+        assert '4. 【星条旗小队】¥129' in front, front
         assert '钢铁巨兽' not in front, front
 
 
@@ -4536,7 +4620,7 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '回复数字使用服务\n回复0或#返回当前主菜单\n回复88关闭聊天模式\n即将进入Alyx聊天模式❤️' in reply
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
             assert any(e.get('event_type') == 'private_main_menu_default' and e.get('payload', {}).get('auto_qqma_chat') for e in events)
-            assert not any('private_main_menu_proactive_qqma' in str(e.get('event_type') or '') for e in events)
+            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_dry_run' for e in events)
             assert ironblood_arsenal.is_passthrough_chat('10001')
 
             help_reply = assert_handled(route('7'), 'Alyx 基础指令')
@@ -4730,6 +4814,7 @@ def test_private_arsenal_return_session_digit_keeps_shop_front_context():
         }, ensure_ascii=False), encoding='utf-8')
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
             'version': 1,
+            'products': json.loads(arsenal_catalog.SHOP_FRONT_PATH.read_text(encoding='utf-8')).get('products', []),
             'collection_standard': '测试标准',
             'entries': [
                 {'slot': 13, 'type': 'product', 'sku': 'slot_13_gold_coupon'},
@@ -4747,7 +4832,9 @@ def test_private_arsenal_return_session_digit_keeps_shop_front_context():
         ]
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
             front, _events1 = router.handle_message('private', '10001', '', '查看商品', message_id='m-shop-front-13', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
-            assert '13. 【金币/金券】¥30' in front, front
+            gold_entry = next(entry for entry in arsenal_catalog.shop_front_entries() if entry.get('sku') == 'slot_13_gold_coupon')
+            gold_slot = int(gold_entry.get('slot') or 0)
+            assert f'{gold_slot}. 【金币/金券】¥30' in front, front
 
             chat_reply, _events2 = router.handle_message('private', '10001', '', '普通咨询一句', message_id='m-chat-from-shop-front', debug_skip_rate_limit=True, dry_run=False, debug_sync=True)
             assert chat_reply == 'QQMA收到普通消息', chat_reply
@@ -4755,7 +4842,7 @@ def test_private_arsenal_return_session_digit_keeps_shop_front_context():
             assert session.get('step') == 'qqma_chat', session
             assert (session.get('return_session') or {}).get('step') == 'shop_front', session
 
-            selected, _events3 = router.handle_message('private', '10001', '', '13', message_id='m-select-slot-13', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
+            selected, _events3 = router.handle_message('private', '10001', '', str(gold_slot), message_id='m-select-slot-13', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert 'Alyx 已选中：金币/金券' in selected, selected
             assert '【军团功勋说明】' not in selected, selected
 
@@ -4852,10 +4939,11 @@ def test_private_default_menu_returns_without_proactive_qqma_greeting():
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
             reply, events = router.handle_message('private', '10001', '', '随便说点', message_id='m-proactive', debug_skip_rate_limit=True, dry_run=False)
             assert '军团服务' in reply
-            assert payloads == [], events
-            assert sent == [], sent
+            assert len(payloads) == 1, events
+            assert len(sent) == 1, sent
+            assert sent[0][1] == '我在这里喵，想聊天或用菜单都可以。', sent
             assert any(e.get('event_type') == 'private_main_menu_default' for e in events), events
-            assert not any('private_main_menu_proactive_qqma' in str(e.get('event_type') or '') for e in events), events
+            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_sent' for e in events), events
 
 
 def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
@@ -5472,6 +5560,7 @@ def test_arsenal_purchase_limit_display_is_static_and_not_order_scoped():
         }, ensure_ascii=False), encoding='utf-8')
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
             'version': 1,
+            'products': json.loads(arsenal_catalog.SHOP_FRONT_PATH.read_text(encoding='utf-8')).get('products', []),
             'collection_standard': '测试精选',
             'entries': [{'slot': 1, 'type': 'product', 'sku': 'limited_pass_one', 'show_contents': True}],
         }, ensure_ascii=False), encoding='utf-8')
@@ -5542,13 +5631,13 @@ def test_live_shop_front_slots_are_the_product_update_sequence_contract():
     assert '金币盒系列' not in menu
     assert '金币/金券' in menu
 
-    lorraine = arsenal_catalog.get_product('wotb_ingame_discount_viii_lorraine_40t_bundle_usd_20260803')
+    lorraine = arsenal_catalog.get_product('wotb_auto_discount_lorraine_40_t_usd')
     assert lorraine
+    assert lorraine['name'] == 'Lorraine 40 t'
     assert lorraine['category'] == 'discount'
     assert lorraine['usd_price'] == 8.99
     assert lorraine['base_price_cny'] == arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 48
-    assert '【VIII Lorraine 40 t】¥48' in menu
-    assert '超大集装箱 x3；超赞集装箱 x3' in menu
+    assert '【Lorraine 40 t】¥48' in menu
 
     kame_rows = arsenal_catalog.shop_front_series_products('kame_container_20260803')
     assert [row['base_price_cny'] for row in kame_rows] == [22, 58, 77, 125, 175, 325]

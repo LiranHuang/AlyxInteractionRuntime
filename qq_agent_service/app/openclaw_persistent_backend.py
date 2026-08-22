@@ -24,6 +24,8 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
 )
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import mark_group_recent_context_prompt_injected
+from qq_agent_service.app.qqma_memory_v2.user_recent_context import mark_user_recent_context_prompt_injected
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -43,6 +45,7 @@ CATGIRL_SPEECH_REMINDER_BLOCK = (
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
     '只处理与 Alyx、HHC、群友或群秩序直接相关的明确事件；无关或证据不足就正常聊天或静默。\n'
+    '如果有上述言语攻击的行为则使用毒舌技能回击。\n'
     '回复要短、直接、就事论事；不要圣母、道德训话、教育、审判、居高临下或自视清高。警告只说边界和后果，不讲大道理。\n'
     '需要真实群管 API 动作时，最终 JSON 可带 `moderation_actions`；无需动作省略或写空数组。可用动作：recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence/poke。\n'
     '只基于明确证据；不要把口头建议写成已执行；执行层会校验 group_id/target/message_id/权限/NapCat 返回。'
@@ -58,8 +61,9 @@ QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
     'Only after all needed tool results are complete may the final assistant message be emitted, and that final message must be exactly one valid QQMA JSON object. '
     'Never claim an interim/progress reply was sent unless the corresponding message(action="send") tool call succeeded.'
 )
+QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-injected-marked-no-recent-image-placeholder-v2'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
-    QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT.encode('utf-8')
+    f'{QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT}\n{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}'.encode('utf-8')
 ).hexdigest()[:12]
 
 def _canonical_group_id(group_id: Any) -> str:
@@ -166,6 +170,15 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
         rewrite = packet.get('l2_query_rewrite') if isinstance(packet.get('l2_query_rewrite'), dict) else {}
         payload['_qqma_memory_v2_query_plan'] = rewrite.get('query_plan') if isinstance(rewrite.get('query_plan'), dict) else {}
         payload['_qqma_memory_v2_sections'] = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
+        front_prompt = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
+        injected_ids = front_prompt.get('l1_injected_message_refs') if isinstance(front_prompt.get('l1_injected_message_refs'), dict) else {}
+        if not injected_ids:
+            injected_ids = front_prompt.get('l1_injected_message_ids') if isinstance(front_prompt.get('l1_injected_message_ids'), dict) else {}
+        _mark_qqma_l1_prompt_injected(user_id=uid, group_id=gid, injected_ids=injected_ids, source='front_prompt')
+        l1_image_facts = front_prompt.get('l1_image_source_facts') if isinstance(front_prompt.get('l1_image_source_facts'), list) else []
+        if l1_image_facts:
+            existing_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+            payload['source_facts'] = _dedupe_image_source_facts([*existing_facts, *l1_image_facts])
         prompt_text = str(packet.get('prompt_text') or '').strip()
     except Exception as exc:
         _log('qqma_memory_v2_prompt_build_failed', {
@@ -197,6 +210,22 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
             current_text=current_text,
             task_type=task_type,
         )
+        _mark_qqma_l1_prompt_injected(
+            user_id='',
+            group_id=gid,
+            injected_ids={
+                'group_recent_context': (
+                    packet.get('l1_injected_message_refs')
+                    if isinstance(packet.get('l1_injected_message_refs'), list)
+                    else (packet.get('l1_injected_message_ids') if isinstance(packet.get('l1_injected_message_ids'), list) else [])
+                )
+            },
+            source='tick_prompt',
+        )
+        l1_image_facts = packet.get('l1_image_source_facts') if isinstance(packet.get('l1_image_source_facts'), list) else []
+        if l1_image_facts:
+            existing_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+            payload['source_facts'] = _dedupe_image_source_facts([*existing_facts, *l1_image_facts])
         prompt_text = str(packet.get('prompt_text') or '').strip()
     except Exception as exc:
         _log('qqma_memory_v2_tick_prompt_build_failed', {
@@ -208,26 +237,60 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
     return prompt_text.splitlines() if prompt_text else []
 
 
+def _mark_qqma_l1_prompt_injected(*, user_id: str, group_id: str, injected_ids: dict[str, Any], source: str) -> None:
+    if not isinstance(injected_ids, dict):
+        return
+    user_ids = injected_ids.get('user_recent_context') if isinstance(injected_ids.get('user_recent_context'), list) else []
+    group_ids = injected_ids.get('group_recent_context') if isinstance(injected_ids.get('group_recent_context'), list) else []
+    if not user_ids and not group_ids:
+        return
+    try:
+        user_result = mark_user_recent_context_prompt_injected(user_id, user_ids) if user_id and user_ids else {'marked': 0}
+        group_result = mark_group_recent_context_prompt_injected(group_id, group_ids) if group_id and group_ids else {'marked': 0}
+        _log('qqma_memory_v2_l1_prompt_injected_marked', {
+            'source': str(source or '')[:40],
+            'user_id': str(user_id or '')[:64],
+            'group_id': str(group_id or '')[:64],
+            'user_recent_marked': int(user_result.get('marked') or 0) if isinstance(user_result, dict) else 0,
+            'group_recent_marked': int(group_result.get('marked') or 0) if isinstance(group_result, dict) else 0,
+        })
+    except Exception as exc:
+        _log('qqma_memory_v2_l1_prompt_injected_mark_failed', {
+            'source': str(source or '')[:40],
+            'user_id': str(user_id or '')[:64],
+            'group_id': str(group_id or '')[:64],
+            'error_type': exc.__class__.__name__,
+            'error': str(exc)[:200],
+        })
+
+
+def _dedupe_image_source_facts(items: list[Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        path = str(raw.get('path') or '').strip()
+        media_ref = str(raw.get('media_ref') or '').strip()
+        if not path:
+            continue
+        key = (path, media_ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(raw))
+        if len(out) >= 4:
+            break
+    return out
+
+
 def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
     task_type = str(payload.get('task_type') or '').strip()
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
     delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
     if task_type == 'group_proactive_topic':
-        gid = _canonical_group_id(group_obj.get('group_id') or '').strip()
-        topic = payload.get('group_proactive_topic') if isinstance(payload.get('group_proactive_topic'), dict) else {}
-        candidates = topic.get('poke_candidates') if isinstance(topic.get('poke_candidates'), list) else []
-        if not gid or not candidates:
-            return []
-        return [
-            '【记忆构建触发评估】',
-            '这是群聊主动 tick；没有当前发言人，不要伪造 current user profile。',
-            '如某个候选用户最近发言足够稳定、可长期复用、且有短数字 message_id 证据，可在最终 JSON 增加 `memory_build_evidence` 数组。',
-            '每项格式: {"candidate_user_id":"QQ号","group_id":"当前群号","evidence_message_ids":["短数字消息id"],"confidence":0.0-1.0,"reason":"为什么值得构建记忆"}。',
-            '只允许从 poke_candidates 中选候选用户；低于 0.84、无短数字证据、即时闲聊/表情/口水/调侃不输出。',
-            f'current_group_id: {gid}',
-            'poke_candidates: ' + ', '.join(str(x) for x in candidates[:8]),
-        ]
+        return []
     if bool(delivery.get('direct_bot_mention')):
         uid = str(speaker.get('user_id') or '').strip()
         gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
@@ -306,6 +369,8 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
     chapter_progress = status.get('chapter_progress') if status.get('chapter_progress') not in (None, '') else affinity.get('chapter_progress')
     if chapter_progress in (None, ''):
         chapter_progress = storyline.get('chapter_progress')
+    if chapter_progress in (None, ''):
+        chapter_progress = storyline.get('chapter_progress')
     chapter_title = str(storyline.get('title') or '').strip()
     if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
         title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
@@ -374,10 +439,12 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
         return
     delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
     task_type = str(payload.get('task_type') or '').strip()
+    if task_type == 'group_proactive_topic':
+        return
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
     gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
-    source = 'tick_candidate' if task_type == 'group_proactive_topic' else ('active_mention_reply' if bool(delivery.get('direct_bot_mention')) else ('private_direct_reply' if not gid else ''))
+    source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else ('private_direct_reply' if not gid else '')
     if not source:
         return
     try:
@@ -1072,18 +1139,16 @@ def _memory_prompt_audit(message_text: str, payload: dict[str, Any]) -> dict[str
         'long_term.relevant_profile:',
     )
     marker_counts = {marker: context_text.count(marker) for marker in retired_markers}
-    front_marker = '【证据】'
-    old_v2_markers = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
-    old_v2_marker_counts = {marker: context_text.count(marker) for marker in old_v2_markers}
+    front_markers = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
+    front_marker_counts = {marker: context_text.count(marker) for marker in front_markers}
     query_plan = payload.get('_qqma_memory_v2_query_plan') if isinstance(payload.get('_qqma_memory_v2_query_plan'), dict) else {}
     llm_rewrite = query_plan.get('llm_query_rewrite') if isinstance(query_plan.get('llm_query_rewrite'), dict) else {}
     audit = {
         'owner': 'retired_memory_prompt_contract',
         'memory_prompt_retired': True,
         'memory_prompt_v2_owner': 'assemble_front_prompt',
-        'memory_prompt_v2_active': context_text.count(front_marker) == 1 and all(count == 0 for count in old_v2_marker_counts.values()),
-        'front_marker_count': context_text.count(front_marker),
-        'old_v2_marker_counts': old_v2_marker_counts,
+        'memory_prompt_v2_active': all(count == 1 for count in front_marker_counts.values()),
+        'front_marker_counts': front_marker_counts,
         'has_retired_memory_prompt_artifacts': any(count > 0 for count in marker_counts.values()),
         'retired_memory_prompt_artifact_count': sum(marker_counts.values()),
         'retired_marker_counts': marker_counts,
@@ -1141,8 +1206,8 @@ def _agent_id_for_payload(payload: dict[str, Any]) -> str:
 
 
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
-    image_facts = _image_facts_for_payload(payload)
-    direct_image_read = bool(image_facts) and (
+    initial_image_facts = _image_facts_for_payload(payload)
+    direct_image_read = bool(initial_image_facts) and (
         str(payload.get('task_type', '') or '') in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}
         or _session_uses_direct_image_model(session_key)
         or _should_force_direct_image_read(payload)
@@ -1152,6 +1217,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         message_text = str(prompt_payload.get('current_user_message') or prompt_payload.get('content') or '')
     else:
         message_text = _message_text_for_payload(prompt_payload)
+    image_facts = _image_facts_for_payload(prompt_payload)
     memory_prompt_audit = _memory_prompt_audit(message_text, prompt_payload)
     req: dict[str, Any] = {
         'request_id': f"qqagent-{int(time.time() * 1000)}",
@@ -1161,7 +1227,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'content': message_text,
         'task_type': str(payload.get('task_type', '') or 'chat'),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
-        'source_facts': payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else [],
+        'source_facts': prompt_payload.get('source_facts') if isinstance(prompt_payload.get('source_facts'), list) else [],
         'timeout_seconds': int(cfg.get('timeout_seconds', timeout_seconds) or timeout_seconds),
         'system_presence_enabled': system_presence_enabled,
         'system_presence_reason': system_presence_reason,

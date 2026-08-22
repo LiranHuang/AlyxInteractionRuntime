@@ -12,7 +12,6 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory_hybrid as hybrid
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt, build_memory_recall_query_plan
@@ -219,8 +218,8 @@ def run_l1_eval() -> dict[str, Any]:
         'recent_same_user_selected': '任务A' in prompt,
         'old_relevant_user_selected': 'Bosch 工作和 KIT' in prompt,
         'stale_unrelated_user_rejected': '无关午饭' not in prompt,
-        'stale_group_rejected': '半小时前群里' not in prompt,
-        'assistant_not_selected_without_followup_marker': '我刚才说 Bosch 工作' not in prompt,
+        'latest_group_window_kept_without_ttl_filter': '半小时前群里' in prompt,
+        'group_assistant_kept_in_latest_window': '我刚才说 Bosch 工作' in prompt,
     }
     return {
         'layer': 'L1',

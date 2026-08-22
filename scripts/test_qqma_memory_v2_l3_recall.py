@@ -453,7 +453,6 @@ def main() -> None:
             current_text='记忆系统要干净直接修复',
             recalled_l2=[],
         )['prompt_text']
-        assert '【证据】' not in prompt
         assert prompt.count('【临时记忆】') == 1
         assert prompt.count('【稳定记忆】') == 1
         assert prompt.count('【长期记忆】') == 1

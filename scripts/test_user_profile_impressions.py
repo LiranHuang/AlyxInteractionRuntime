@@ -163,10 +163,8 @@ def test_cross_user_legacy_impression_cannot_write_target_profile() -> None:
             'task_type': 'group_chat',
         })
         assert 'B医生是外科医生' not in prompt
-        assert '【证据】' not in prompt
-        assert prompt.count('【临时记忆】') == 1
-        assert prompt.count('【稳定记忆】') == 1
-        assert prompt.count('【长期记忆】') == 1
+        assert 'profile_summary:' not in prompt
+        assert '画像摘要:' not in prompt
 
 
 def test_profile_history_ambiguous_alias_is_not_reference_user_candidate() -> None:
@@ -506,20 +504,24 @@ def test_affinity_status_tags_use_profile_items_only() -> None:
         summary = ups.summarize_user_profile(ups.load_user_profile('10013'), include_private=True)
 
         assert '【标签】' not in status
-        assert '【印象】中性：偏好短回复；正面：愿意认真维护 Alyx 的稳定运行；负面：不喜欢补丁叠补丁式修复' in status
+        assert '不喜欢补丁叠补丁式修复（0.92）' in status
+        assert '喜欢 clean direct fix，不喜欢补丁叠补丁（0.90）' in status
+        assert '偏好短回复（0.90）' in status
+        assert '愿意认真维护 Alyx 的稳定运行（0.88）' in status
+        assert '干净修复控' not in status
         assert ctx['tags'] == ['干净修复控', '长期偏好', '关系事实', '沟通偏好']
         assert '关系标签: 干净修复控、长期偏好、关系事实、沟通偏好' in summary
         assert '投喂常客' not in status + ctx['summary'] + summary
         assert '特别在意的人' not in status + ctx['summary'] + summary
 
 
-def test_display_prioritizes_identity_over_tool_configuration_preferences() -> None:
+def test_display_hides_private_tool_configuration_and_keeps_identity() -> None:
     with ProfileTemp():
         profile = ups.load_user_profile('10015')
         aff = ups._ensure_affinity(profile)
         aff['level'] = 'soulmate'
         profile['profile_items'] = [
-            {'id': 'tool_config', 'category': 'long_term_preference', 'polarity': 'neutral', 'text': '用户要求Alyx生成私聊成人图片时默认使用固定Pony配置和种子池', 'semantic_key': 'long_term_preference:image_generation_config', 'confidence': 0.98, 'importance': 90, 'status': 'active', 'evidence_count': 1, 'updated_at': '2026-06-12T21:51:22+02:00'},
+            {'id': 'tool_config', 'category': 'long_term_preference', 'polarity': 'neutral', 'text': '用户要求Alyx生成私聊成人图片时默认使用固定Pony配置和种子池', 'semantic_key': 'long_term_preference:image_generation_config', 'confidence': 0.98, 'importance': 90, 'status': 'active', 'affinity_status_visibility': 'hidden', 'evidence_count': 1, 'updated_at': '2026-06-12T21:51:22+02:00'},
             {'id': 'identity1', 'category': 'identity', 'polarity': 'neutral', 'text': 'LeonYellow是系统主人身份，也是一直爱护Alyx的主人', 'semantic_key': 'identity:system_master', 'confidence': 0.86, 'importance': 60, 'status': 'active', 'evidence_count': 3, 'updated_at': '2026-06-18T17:00:00+02:00'},
             {'id': 'comm1', 'category': 'communication_preference', 'polarity': 'neutral', 'text': '偏好简洁直接的回复', 'semantic_key': 'communication_preference:reply_style_short', 'confidence': 0.9, 'importance': 70, 'status': 'active', 'evidence_count': 2, 'updated_at': '2026-06-18T17:00:00+02:00'},
         ]
@@ -528,8 +530,8 @@ def test_display_prioritizes_identity_over_tool_configuration_preferences() -> N
         status = ups.get_affinity_status_text('10015')
         summary = ups.summarize_user_profile(ups.load_user_profile('10015'), include_private=True)
 
-        assert '【印象】中性：LeonYellow是系统主人身份，也是一直爱护Alyx的主人' in status
-        assert '【印象】中性：用户要求Alyx生成私聊成人图片' not in status
+        assert 'LeonYellow是系统主人身份，也是一直爱护Alyx的主人（0.86）' in status
+        assert '用户要求Alyx生成私聊成人图片' not in status
         assert summary.index('LeonYellow是系统主人身份') < summary.index('用户要求Alyx生成私聊成人图片')
 
 
@@ -613,7 +615,7 @@ if __name__ == '__main__':
     test_profile_maintainer_marks_existing_conflicting_duplicates()
     test_prompt_selection_keeps_positive_and_negative_buckets_when_available()
     test_affinity_status_tags_use_profile_items_only()
-    test_display_prioritizes_identity_over_tool_configuration_preferences()
+    test_display_hides_private_tool_configuration_and_keeps_identity()
     test_prompt_selection_keeps_relevant_profile_items_inside_budget()
     test_render_profile_for_user_paginates_full_profile_without_prompt_budget()
     test_qqma_direct_impression_write_is_archived()

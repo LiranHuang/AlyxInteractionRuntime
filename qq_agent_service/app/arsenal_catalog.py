@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -638,6 +639,8 @@ def _shop_front_section_key(entry: dict[str, Any], products_by_sku: dict[str, di
         product = products_by_sku.get(str(entry.get('sku') or '').strip()) or {}
         category = frontend_category(product)
         sku = str(product.get('sku') or '').strip()
+        if category == 'push':
+            return 'push'
         if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
             return 'tank_container'
         if category == 'gold':
@@ -645,6 +648,8 @@ def _shop_front_section_key(entry: dict[str, Any], products_by_sku: dict[str, di
         return 'pass_bundle'
     if entry_type == 'series':
         category = str(entry.get('frontend_category') or entry.get('category') or '').strip()
+        if category == 'push':
+            return 'push'
         if category == 'tank' or category == 'container':
             return 'tank_container'
         if category == 'gold':
@@ -656,6 +661,8 @@ def _shop_front_section_key(entry: dict[str, Any], products_by_sku: dict[str, di
 def _fallback_shop_front_product_section(product: dict[str, Any]) -> str:
     category = frontend_category(product)
     sku = str(product.get('sku') or '').strip()
+    if category == 'push':
+        return 'push'
     if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
         return 'tank_container'
     if category == 'gold':
@@ -680,7 +687,7 @@ def _should_include_in_fallback_shop_front(product: dict[str, Any]) -> bool:
         str(product.get('source') or '').strip() == 'qqma_recording_product' or shop_hint == 'hot'
     ):
         return True
-    if category in {'discount', 'tank', 'container'}:
+    if category in {'discount', 'push', 'tank', 'container'}:
         return True
     if shop_hint in {'discount', 'tank'}:
         return True
@@ -1028,14 +1035,30 @@ def product_family_info(product: dict[str, Any]) -> dict[str, Any]:
 def _unique_image_paths(products: list[dict[str, Any]]) -> list[str]:
     paths: list[str] = []
     seen: set[str] = set()
+    seen_hashes: set[str] = set()
     for product in products:
         for raw in product.get('image_paths') if isinstance(product.get('image_paths'), list) else []:
             path = str(raw or '').strip()
             if not path or path in seen:
                 continue
+            digest = _image_content_hash(path)
+            if digest and digest in seen_hashes:
+                continue
             seen.add(path)
+            if digest:
+                seen_hashes.add(digest)
             paths.append(path)
     return paths
+
+
+def _image_content_hash(path: str) -> str:
+    try:
+        source = Path(path).expanduser()
+        if not source.is_file():
+            return ''
+        return hashlib.sha256(source.read_bytes()).hexdigest()
+    except Exception:
+        return ''
 
 
 def _sentence(text: str) -> str:
@@ -1185,7 +1208,7 @@ def _fallback_shop_front_entries_from_live_catalog() -> list[dict[str, Any]]:
         if str(product.get('category') or '').strip() != 'gold' and _should_include_in_fallback_shop_front(product)
     ]
     live_products.sort(key=lambda product: (
-        {'pass_bundle': 0, 'tank_container': 1, 'gold_other': 2}.get(_fallback_shop_front_product_section(product), 9),
+        {'push': 0, 'pass_bundle': 1, 'tank_container': 2, 'gold_other': 3}.get(_fallback_shop_front_product_section(product), 9),
         _product_sort_key(product),
     ))
     grouped_entries: list[dict[str, Any]] = []

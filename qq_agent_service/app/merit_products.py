@@ -15,8 +15,8 @@ DEFAULT_PRODUCTS: list[dict[str, Any]] = [dict(item) for item in TITLE_CARD_PROD
 
 
 def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix='products.', suffix='.tmp', dir=str(STATE_DIR))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='products.', suffix='.tmp', dir=str(path.parent))
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)

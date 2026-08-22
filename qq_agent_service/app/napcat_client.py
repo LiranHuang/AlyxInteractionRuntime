@@ -11,7 +11,7 @@ import yaml
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 
-QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
+QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
 DEFAULT_TIMEOUT_SECONDS = 12
 MEDIA_SEGMENT_TIMEOUT_SECONDS = 60

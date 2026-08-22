@@ -584,6 +584,7 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
 
 const OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw';
 const OPENCLAW_NODE_BIN_DIR = '/home/leon/.nvm/versions/node/v24.18.0/bin';
+const WINDOWS_NODE_BIN = process.env.QQAGENT_WINDOWS_NODE_BIN || '/mnt/c/Program Files/nodejs/node.exe';
 
 function openclawEnv() {
   return {
@@ -615,7 +616,37 @@ export async function runWrapperGatewayCall(method, params, expectFinal, timeout
   });
 }
 
+export async function runWindowsGatewayCall(method, params, expectFinal, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const helper = String(process.env.QQAGENT_WINDOWS_GATEWAY_HELPER || '').trim();
+    if (!helper) {
+      reject(new Error('QQAGENT_WINDOWS_GATEWAY_HELPER is required for windows_cli transport'));
+      return;
+    }
+    const encodedParams = Buffer.from(JSON.stringify(params || {}), 'utf8').toString('base64');
+    const args = [helper, method, encodedParams, expectFinal ? 'true' : 'false', String(timeoutMs)];
+    const p = spawn(WINDOWS_NODE_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const t = setTimeout(() => {
+      p.kill('SIGKILL');
+      reject(new Error('windows gateway transport timeout'));
+    }, timeoutMs + 5000);
+    p.stdout.on('data', (d) => (out += d.toString()));
+    p.stderr.on('data', (d) => (err += d.toString()));
+    p.on('error', (e) => { clearTimeout(t); reject(e); });
+    p.on('close', (code) => {
+      clearTimeout(t);
+      if (code !== 0) reject(new Error(safeErr(err || out)));
+      else resolve(parseJson(out));
+    });
+  });
+}
+
 export async function callInternalGateway(method, params, expectFinal, timeoutMs) {
+  if (String(process.env.QQAGENT_GATEWAY_TRANSPORT || '').trim() === 'windows_cli') {
+    return await runWindowsGatewayCall(method, params, expectFinal, timeoutMs);
+  }
   return await callGateway({ method, params: params || {}, expectFinal: !!expectFinal, timeoutMs, clientName: 'cli', clientDisplayName: 'qqagent-persistent-worker', mode: 'cli' });
 }
 

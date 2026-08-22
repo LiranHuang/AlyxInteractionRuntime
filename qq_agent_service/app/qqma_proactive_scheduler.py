@@ -559,8 +559,6 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     latest_poke_user_id = _latest_active_user_id_from_recent_context(recent_ctx)
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
     poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
-    source_facts = _image_source_facts_from_recent_context(recent_ctx)
-    image_hint = _recent_image_tool_hint(source_facts)
     message = (
         'QQA 主动找话题 tick：仅基于 30 分钟内的群消息/上下文选择一个动作。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
@@ -571,8 +569,6 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
     )
-    if image_hint:
-        message = f'{message}\n{image_hint}'
     payload = {
         'task_type': _TOPIC_TASK,
         'content': message,
@@ -604,65 +600,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'quote_from_metadata_message_id': True,
         },
     }
-    if source_facts:
-        payload['source_facts'] = source_facts
-        payload['image_tool_required'] = True
-        payload['image_content_review_required'] = True
-        payload['image_content_review_scope'] = {'current': False, 'quoted': False, 'forward_record': False, 'recent_context': True}
-        payload['group_proactive_topic']['recent_image_tool_available'] = True
     return payload
-
-
-def _image_source_facts_from_recent_context(recent_ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    entries = recent_ctx.get('entries') if isinstance(recent_ctx, dict) else []
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
-    for entry in entries if isinstance(entries, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        mid = prompt_message_id(entry.get('message_id'))
-        facts = entry.get('source_facts') if isinstance(entry.get('source_facts'), list) else []
-        for raw in facts:
-            if not isinstance(raw, dict):
-                continue
-            if str(raw.get('type') or '').strip() != 'qq_chat_image_path':
-                continue
-            path = str(raw.get('path') or '').strip()
-            if not path:
-                continue
-            idx = int(raw.get('index') or 0)
-            key = (mid, path, str(idx))
-            if key in seen:
-                continue
-            seen.add(key)
-            item = dict(raw)
-            item['type'] = 'qq_chat_image_path'
-            item['index'] = idx
-            item['path'] = path
-            item['source_message_id'] = prompt_message_id(item.get('source_message_id')) or mid
-            if item['source_message_id']:
-                item['media_ref'] = str(item.get('media_ref') or f"qq_image:{item['source_message_id']}:{idx}")
-            item['image_context'] = str(item.get('image_context') or 'group_context_memory')
-            item['recent_context_scope'] = 'group_recent_context'
-            out.append(item)
-            if len(out) >= 4:
-                return out
-    return out
-
-
-def _recent_image_tool_hint(source_facts: list[dict[str, Any]]) -> str:
-    refs: list[str] = []
-    for item in source_facts[:4]:
-        ref = str(item.get('media_ref') or '').strip()
-        mid = prompt_message_id(item.get('source_message_id'))
-        if not ref and mid:
-            ref = f"qq_image:{mid}:{int(item.get('index') or 0)}"
-        if not ref:
-            continue
-        refs.append(f"{ref}@message_id={mid}" if mid else ref)
-    if not refs:
-        return ''
-    return '近期上下文图片可通过 image 工具按 media_ref/source_message_id 查看；不要要求用户重发。available_recent_images: ' + ', '.join(refs)
 
 
 def _ingress_counter_key(*, route_scene: str, group_id: str, user_id: str) -> str:

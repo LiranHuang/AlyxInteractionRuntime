@@ -819,7 +819,8 @@ def test_weekly_memory_window_uses_weekly_report_enabled_groups_for_member_portr
 
             source = Path(weekly.__file__).read_text(encoding='utf-8')
             assert "WEEKLY_MEMORY_CORPUS_EXCLUDED_GROUP_IDS" not in source
-            assert '不要把触发/干部群当作语料边界' in source
+            assert 'group_memory_retrieval_request' in source
+            assert '不要把触发群/干部群当作语料边界' in source
             assert '禁止用进度截图 OCR 玩家名、未列出的群记忆、跨群常识或非候选用户资料生成群友画像' in source
         finally:
             weekly.get_qqmanager_group_memory_root = old_root
@@ -1483,7 +1484,7 @@ def test_weekly_qqma_summary_timeout_budget_is_300_seconds():
     assert weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS == 300
 
     source = Path(weekly.__file__).read_text(encoding='utf-8')
-    assert "section in {'topics', 'chat_quality_review'}" in source
+    assert "section in {'topics', 'high_energy_quotes', 'chat_quality_review'}" in source
     assert 'timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS' in source
     assert 'timeout_seconds=timeout' in source
     assert 'generate_model_reply(payload, 180)' not in source

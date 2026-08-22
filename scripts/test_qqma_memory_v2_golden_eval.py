@@ -7,7 +7,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 import qqma_memory_v2_golden_eval as golden
@@ -115,6 +114,8 @@ def test_golden_eval_reports_l1_and_l2_without_runtime_switch() -> None:
         assert payload['main_path_unchanged'] is True
         assert payload['runtime_prompt_integration'] == 'not_enabled'
         assert payload['l1']['pass_gate'] is True
+        assert payload['l1']['checks']['latest_group_window_kept_without_ttl_filter'] is True
+        assert payload['l1']['checks']['group_assistant_kept_in_latest_window'] is True
         assert payload['l2']['new_hit_at_k'] == 1.0
         assert payload['l2']['new_negative_false_positive_rate'] == 0.0
         assert payload['pass_gate'] is True

@@ -16,7 +16,7 @@ from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
-QQMA_IMAGE_RECOGNITION_EXTRA_COST = 1
+QQMA_IMAGE_RECOGNITION_EXTRA_COST = 0
 QQMA_IMAGE_GENERATION_EXTRA_COST = 1
 QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 5
 QQMA_PRIVATE_DAILY_FREE_ACCESSES = 10

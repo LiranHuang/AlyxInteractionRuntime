@@ -19,6 +19,8 @@ STATE_PATH = RECORDING_ROOT / 'scheduler.json'
 ARSENAL_PRODUCT_IMAGE_ROOT = STATE_DIR / 'arsenal' / 'images'
 PRODUCT_IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
 TARGET_SOURCE_CATEGORIES = ('hot', 'discount', 'tank', 'container')
+PUSH_SOURCE_CATEGORY = 'popup'
+RECORDED_SOURCE_CATEGORIES = (*TARGET_SOURCE_CATEGORIES, PUSH_SOURCE_CATEGORY)
 SOURCE_CATEGORY_ALIASES = {
     '当红爆款': 'hot',
     'hot': 'hot',
@@ -273,6 +275,8 @@ def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[
 
 
 def _category_for_product(source_category: str, title: str, labels: list[str]) -> str:
+    if source_category == PUSH_SOURCE_CATEGORY:
+        return 'push'
     text = ' '.join([title, *labels])
     if any(token in text for token in ('坦克', '战车', 'Tank', 'tank')):
         return 'tank'
@@ -376,7 +380,7 @@ def recorded_source_categories(run_id: str) -> list[str]:
     categories = {
         _source_category(item.get('source_category'))
         for item in records
-        if isinstance(item, dict) and _source_category(item.get('source_category')) in TARGET_SOURCE_CATEGORIES
+        if isinstance(item, dict) and _source_category(item.get('source_category')) in RECORDED_SOURCE_CATEGORIES
     }
     return sorted(categories)
 
@@ -492,12 +496,12 @@ def _recorded_contents(*, explicit_contents: list[str]) -> list[str]:
     return []
 
 
-def _recorded_image_paths(*, detail_screenshot_path: str, sku: str) -> list[str]:
+def _recorded_image_paths(*, detail_screenshot_path: str, image_owner_key: str) -> list[str]:
     source = Path(str(detail_screenshot_path or '').strip()).expanduser()
     if not source.is_file() or source.suffix.lower() not in PRODUCT_IMAGE_SUFFIXES:
         return []
     suffix = source.suffix.lower()
-    destination = ARSENAL_PRODUCT_IMAGE_ROOT / f'{_slugify(sku)}_detail{suffix}'
+    destination = ARSENAL_PRODUCT_IMAGE_ROOT / f'{_slugify(image_owner_key)}_detail{suffix}'
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if source.resolve() != destination.resolve():
@@ -524,6 +528,7 @@ def _recorded_product_row(
     source_price_currency: str = 'USD',
     eur_price: float | None = None,
     ebay_listing_price_eur: float | None = None,
+    image_owner_key: str = '',
 ) -> dict[str, Any]:
     category = _category_for_product(source_category, title, labels)
     sku = f'wotb_auto_{category}_{_slugify(title)}_usd'
@@ -547,9 +552,16 @@ def _recorded_product_row(
         'updated_at': beijing_iso(),
         'server_scope': ['asia', 'eu', 'na'],
     }
+    if source_category == PUSH_SOURCE_CATEGORY:
+        row['ingame_shop_category_hint'] = 'push'
+        row['shop_category_candidates'] = ['push']
+        row['show_in_shop_front'] = True
     if expires_at:
         row['expires_at'] = expires_at
-    image_paths = _recorded_image_paths(detail_screenshot_path=detail_screenshot_path, sku=sku)
+    image_paths = _recorded_image_paths(
+        detail_screenshot_path=detail_screenshot_path,
+        image_owner_key=image_owner_key or sku,
+    )
     if image_paths:
         row['image_paths'] = image_paths
     if series_key:
@@ -598,6 +610,7 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                 source_price_currency=str(member_price.get('source_currency') or 'USD'),
                 eur_price=float(member_eur) if member_eur is not None else None,
                 ebay_listing_price_eur=float(member_ebay_eur) if member_ebay_eur is not None else None,
+                image_owner_key=f'wotb_auto_family_{series_key}_usd',
             ))
         return rows
     usd = float(record.get('usd_price') or 0)
@@ -726,15 +739,17 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     recorded_products: dict[str, dict[str, Any]] = {}
     recorded_by_global_identity: dict[tuple[str, float], str] = {}
     observed_categories: set[str] = set()
+    record_source_categories = set(categories)
+    record_source_categories.add(PUSH_SOURCE_CATEGORY)
     for item in records:
         if not isinstance(item, dict):
             continue
         record_source_category = _source_category(item.get('source_category'))
-        if record_source_category not in categories:
+        if record_source_category not in record_source_categories:
             continue
         for product in _products_from_record(item):
             category = str(product.get('category') or '').strip()
-            if category not in TARGET_SOURCE_CATEGORIES:
+            if category not in (*TARGET_SOURCE_CATEGORIES, 'push'):
                 continue
             observed_categories.add(record_source_category)
             global_key = _global_identity_key(product)

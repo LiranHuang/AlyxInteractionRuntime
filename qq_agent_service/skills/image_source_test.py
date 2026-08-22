@@ -10,9 +10,9 @@ import imghdr
 import httpx
 import yaml
 
-from skills.weekly_legion_report import _extract_images, validate_weekly_report_image
+from qq_agent_service.skills.weekly_legion_report import _extract_images, validate_weekly_report_image
 
-BASE = Path('/home/leon/OpenClawWorkspaces/QQAgent')
+BASE = Path(__file__).resolve().parents[2]
 STATE_DIR = BASE / 'qq_agent_service' / 'state' / 'image_source_tests'
 LOG_PATH = BASE / 'qq_agent_service' / 'logs' / 'qqagent.log'
 NAPCAT_CFG = yaml.safe_load((BASE / 'config' / 'adapters' / 'napcat.yaml').read_text(encoding='utf-8')) or {}

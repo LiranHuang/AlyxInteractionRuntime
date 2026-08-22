@@ -26,14 +26,12 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 BASE = Path('/home/leon/OpenClawWorkspaces/QQAgent').resolve()
 QQMA_BASE = BASE.parent / 'QQManagerAgent'
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
-if str(QQ_SERVICE_BASE) not in sys.path:
-    sys.path.insert(0, str(QQ_SERVICE_BASE))
 
 from qq_agent_service.app.router import handle_message, _has_qq_image, _prepare_image_tool_sources  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_preserving_non_bot_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
@@ -1204,7 +1202,7 @@ def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | Non
 
 
 def _strip_bot_mentions_for_group_context(text: str, message_segments: list[dict] | None, self_id: str) -> str:
-    return render_text_preserving_context_mentions(text, message_segments, self_id)
+    return render_text_preserving_non_bot_mentions(text, message_segments, self_id)
 
 
 QQ_STICKER_SEGMENT_TYPES = {'face', 'mface', 'marketface', 'market_face'}
@@ -2399,23 +2397,13 @@ async def napcat_webhook(request: Request):
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
             image_placeholder_only = _has_inbound_image(media, message_segments) and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
             if str(user_id or '') != str(self_id or '') and _has_qq_image(media, message_segments) and (not text or image_placeholder_only):
-                _hold_mentioned_image_for_text(
-                    envelope,
-                    body,
-                    raw_text,
-                    clean_content,
-                    message_segments,
-                    group_id=str(group_id or ''),
-                    user_id=str(user_id or ''),
-                    display_name=str(display_name or ''),
-                    sender_card=str(sender_card or ''),
-                    nickname=str(nickname or ''),
-                    sender_title=str(sender_title or ''),
-                    sender_role=str(sender_role or ''),
-                    ingress_started_at=ingress_started_at,
-                    group_memory_recorded=group_memory_recorded,
-                )
-                return JSONResponse({'accepted': True, 'queued': True, 'reason': 'image_waiting_mentioned_text'})
+                audit('non_at_image_not_paired_with_later_mention', {
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                    'message_id': str(envelope.get('message_id', '') or ''),
+                    'group_memory_recorded': bool(group_memory_recorded),
+                })
+                return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
             try:
                 auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(clean_content, tm_ctx)
                 if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):

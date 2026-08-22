@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import contextlib
+
 from qq_agent_service.app import router
 
 
@@ -42,7 +44,9 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
 def test_acl_no_longer_blocks_group_entry_when_chat_gate_disabled():
     calls: list[dict] = []
     patches = _base_patches(calls, chat_gate_enabled=False)
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], patches[16]:
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
         reply, events = router.handle_message('group', 'u1', 'g1', '你好', message_id='acl-entry-open', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}])
     assert reply == 'QQMA回答'
     assert len(calls) == 1
@@ -53,7 +57,9 @@ def test_acl_no_longer_blocks_group_entry_when_chat_gate_disabled():
 def test_enabled_wotb_chat_gate_is_the_entry_gate():
     calls: list[dict] = []
     patches = _base_patches(calls, chat_gate_enabled=True, chat_gate_result={'allowed': False, 'reply': '请先通过WOTB门禁喵。'})
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], patches[16]:
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
         reply, events = router.handle_message('group', 'u1', 'g1', '你好', message_id='wotb-entry-gate', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}])
     assert reply == '请先通过WOTB门禁喵。'
     assert calls == []
