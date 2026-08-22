@@ -26,6 +26,42 @@ def test_mirror_writes_structured_scene_through_l1_owner():
     }]
 
 
+def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
+    calls = []
+    old_send = mirror.send_private_reply
+    old_notice = mirror.get_chapter_unlock_notice_text
+    try:
+        mirror.get_chapter_unlock_notice_text = lambda uid, ret: f'【章节解锁】{uid}:{ret["chapter"]}'
+        mirror.send_private_reply = lambda user_id, text, **kwargs: calls.append((user_id, text, kwargs)) or {'success': True}
+        sent = mirror._send_chapter_unlock_notice(
+            route={'route_key': 'private:534612161', 'session_id': 'sess1', 'user_id': '534612161'},
+            user_id='534612161',
+            affinity_ret={'chapter_unlocked': True, 'chapter': 4},
+            session_id='sess1',
+            output_id='out1',
+        )
+    finally:
+        mirror.send_private_reply = old_send
+        mirror.get_chapter_unlock_notice_text = old_notice
+
+    assert sent['success'] is True
+    assert calls == [(
+        '534612161',
+        '【章节解锁】534612161:4',
+        {
+            'source': 'qqma_chapter_unlock_notice',
+            'context': {
+                'session_id': 'sess1',
+                'output_id': 'out1',
+                'qqma_reply': False,
+                'suppress_affinity_display': True,
+                'chapter_unlock_notice': True,
+            },
+            'dedupe_ttl_seconds': 3600,
+        },
+    )]
+
+
 def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
     calls = {'apply': [], 'send': [], 'cursor': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}

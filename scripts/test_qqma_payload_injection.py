@@ -334,10 +334,21 @@ def main() -> None:
                 'theme': 'Alyx 不只是接受投喂，而是开始信任你。',
                 'required_affinity': 70,
                 'required_trust': 65,
+                'target_chapter': 4,
+                'target_required_affinity': 80,
+                'target_required_trust': 75,
+                'chapter_boundary_progress': 59,
                 'animation_node': 'chapter_3_trust_bridge',
                 'animation_title': '信任之桥',
                 'animation_prompt': '夜晚窗边，Alyx 放下戒备，靠近一点坐下，猫耳放松，cinematic anime, SFW。',
                 'animation_unlocked': False,
+                'chapter_unlock_interaction': {
+                    'target_chapter': 4,
+                    'field': 'chapter_3_to_4_unlock',
+                    'event_id': 'chapter_3_trust_bridge',
+                    'title': '建立羁绊',
+                    'requirement': '完成一次能证明用户可靠、认真倾听或兑现承诺的门槛互动。',
+                },
                 'next_nodes': [
                     {'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'progress': 40},
                     {'scene_id': 'conflict_repair_01', 'title': '关系修复', 'progress': 48},
@@ -380,8 +391,12 @@ def main() -> None:
     assert '语气参考:' not in long_message, 'affinity summary should not leak mood/route through prompt-facing text'
     assert '心情=' not in long_message and '路线=' not in long_message, 'mood/route should not leak from affinity summary'
     assert '剧情: 第3章《信任建立》 · 40%' in long_message, 'compact story state should be prompt-facing input for the affinity/story skill'
-    assert '下一节点: trust_bridge_01《信任之桥》@40%；conflict_repair_01《关系修复》@48%' in long_message, 'compact next story nodes should be prompt-facing input for the affinity/story skill'
-    assert '动画节点: chapter_3_trust_bridge《信任之桥》（待解锁）' in long_message, 'compact animation node should be prompt-facing input for the affinity/story skill'
+    assert '下一章解锁所需: 好感度=79；信任度=74；章节进度=59%' in long_message, 'next chapter lock caps should be prompt-facing'
+    assert '满足上述上限后正式解锁下一章的门槛互动:' in long_message, 'unlock interaction should trigger after current chapter caps'
+    assert '解锁印象画: chapter_3_trust_bridge《建立羁绊》' in long_message, 'impression image unlock event should be prompt-facing'
+    assert 'field:"chapter_3_to_4_unlock"' in long_message, 'chapter unlock field contract should be prompt-facing'
+    assert '下一节点:' not in long_message, 'next story nodes should not duplicate chapter unlock guidance'
+    assert '动画节点:' not in long_message, 'legacy animation-node line should be merged into unlock impression image'
     assert '剧情进度:' not in long_message, 'legacy galgame chapter progress label should not be injected'
     assert '章节主线:' not in long_message, 'chapter storyline should not be injected'
     assert '章节动画:' not in long_message, 'legacy chapter animation label should not be injected'
@@ -485,8 +500,9 @@ def main() -> None:
     assert '【已确认记忆/事实标记】' not in token_message, 'other-user prompt must not get a special hard-coded fact-mark block'
     assert worker_req.get('group_recent_context', {}).get('group_id') == '987654321', 'group recent context missing from worker request'
     assert '猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
-    assert '猫猫士多店库存: 小鱼干×2\n不要接受虚空投喂' in group_message, 'virtual feeding guard should sit directly below cat-feeding inventory'
-    assert group_message.count('不要接受虚空投喂') == 1, 'virtual feeding guard should be injected once'
+    assert '猫猫士多店库存: 小鱼干×2\n猫猫士多店道具: 不接受虚空投喂和互动' in group_message, 'virtual feeding guard should sit directly below cat-feeding inventory'
+    assert group_message.count('猫猫士多店道具:') == 1, 'cat-store evidence policy should be injected once'
+    assert '可用V3事件:' not in group_message, 'V3 item event list should not be prompt-facing unlock guidance'
     assert '小鱼干×2' in group_message, 'cat-feeding item count missing from prompt'
     assert '官方商店: 猫猫士多店' not in group_message, 'cat store name must not be a separate injected field'
     assert '使用说明:' not in group_message, 'static cat-feeding usage guide must not be injected into runtime message'

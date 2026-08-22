@@ -23,7 +23,7 @@ from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_ac
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.user_profile_service import apply_affinity_delta, load_user_profile
+from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_chapter_unlock_notice_text, load_user_profile
 from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature
 
 STOP = threading.Event()
@@ -341,7 +341,7 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
     original_chapter_progress_delta = affinity.get('chapter_progress_delta', affinity.get('progress_delta', None))
     suppressed_reason = ''
     item_targets = cat_feeding.item_story_targets_from_changes(metadata.get('item_changes'))
-    if item_targets and (affinity.get('chapter_progress_delta') is not None or affinity.get('progress_delta') is not None):
+    if item_targets and not isinstance(affinity.get('chapter_unlock'), dict) and (affinity.get('chapter_progress_delta') is not None or affinity.get('progress_delta') is not None):
         try:
             current_profile = load_user_profile(uid)
             current_aff = current_profile.get('affinity') if isinstance(current_profile.get('affinity'), dict) else {}
@@ -372,6 +372,7 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
         key_memory=str(affinity.get('key_memory', '') or ''),
         key_memories=affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else [],
         item_changes=metadata.get('item_changes'),
+        chapter_unlock=affinity.get('chapter_unlock') if isinstance(affinity.get('chapter_unlock'), dict) else {},
         group_id=str(route.get('group_id') or ''),
         message_id=str(output.get('id') or output.get('run_id') or ''),
     )
@@ -396,6 +397,69 @@ def _apply_output_profile_metadata(metadata: dict[str, Any], route: dict[str, An
     affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
     audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'), received_chapter_progress_delta=affinity_ret.get('received_chapter_progress_delta'), final_chapter_progress_delta=affinity_ret.get('chapter_progress_delta'), suppressed_reason=str(affinity_ret.get('suppressed_reason') or ''))
     return {'scene': scene_ret, 'affinity': affinity_ret}
+
+
+def _send_chapter_unlock_notice(
+    *,
+    route: dict[str, Any],
+    user_id: str,
+    group_id: str = '',
+    affinity_ret: dict[str, Any] | None = None,
+    session_id: str = '',
+    output_id: str = '',
+    mention_user_ids: list[str] | None = None,
+    mention_sender: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    ret = affinity_ret if isinstance(affinity_ret, dict) else {}
+    if not bool(ret.get('chapter_unlocked')):
+        return {'sent': False, 'reason': 'not_chapter_unlocked'}
+    uid = str(user_id or route.get('user_id') or '').strip()
+    if not uid:
+        return {'sent': False, 'reason': 'missing_user_id'}
+    text = get_chapter_unlock_notice_text(uid, ret)
+    if not text:
+        return {'sent': False, 'reason': 'empty_notice'}
+    context = {
+        'session_id': str(session_id or route.get('session_id') or ''),
+        'output_id': str(output_id or ''),
+        'qqma_reply': False,
+        'suppress_affinity_display': True,
+        'chapter_unlock_notice': True,
+    }
+    if dry_run:
+        audit('qqma_mirror_chapter_unlock_notice_dry_run', route_key=str(route.get('route_key') or ''), session_id=context['session_id'], output_id=context['output_id'], user_id=safe_user_id(uid), group_id=safe_group_id(group_id), notice_preview=preview_text(text, 160))
+        return {'sent': True, 'dry_run': True, 'notice': text}
+    if str(group_id or '').strip():
+        sent = send_group_reply(
+            str(group_id or ''),
+            text,
+            source='qqma_chapter_unlock_notice',
+            context=context,
+            dedupe_ttl_seconds=3600,
+            mention_user_ids=mention_user_ids or [],
+            mention_sender=bool(mention_sender),
+        )
+    else:
+        sent = send_private_reply(
+            uid,
+            text,
+            source='qqma_chapter_unlock_notice',
+            context=context,
+            dedupe_ttl_seconds=3600,
+        )
+    audit(
+        'qqma_mirror_chapter_unlock_notice_sent',
+        route_key=str(route.get('route_key') or ''),
+        session_id=context['session_id'],
+        output_id=context['output_id'],
+        user_id=safe_user_id(uid),
+        group_id=safe_group_id(group_id),
+        send_success=bool(sent.get('success', False)) if isinstance(sent, dict) else False,
+        skipped=bool(sent.get('skipped', False)) if isinstance(sent, dict) else False,
+        notice_preview=preview_text(text, 160),
+    )
+    return sent if isinstance(sent, dict) else {'sent': False, 'reason': 'invalid_send_result'}
 
 
 def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> str:
@@ -951,6 +1015,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 reply_preview=preview_text(text, 120),
             )
             continue
+        profile_meta_ret: dict[str, dict[str, Any]] = {}
         if dry_run:
             sent = {'success': True, 'dry_run': True}
         elif scene == 'group':
@@ -1029,7 +1094,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['reason'] = '投喂道具库存不足，未接受投喂'
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
             if not output_is_interim:
-                _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
+                profile_meta_ret = _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
                 moderation_results = apply_qqma_moderation_actions(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
@@ -1095,6 +1160,17 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 mention_sender=bool(mention_ids),
             )
             if bool(sent.get('success', False)):
+                _send_chapter_unlock_notice(
+                    route=route,
+                    user_id=speaker_user_id,
+                    group_id=group_id,
+                    affinity_ret=(profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
+                    session_id=session_id,
+                    output_id=output_id,
+                    mention_user_ids=mention_ids,
+                    mention_sender=bool(mention_ids),
+                    dry_run=dry_run,
+                )
                 try:
                     notice_ret = maybe_notify_division_leader(group_id=group_id, user_id=speaker_user_id, text=text, task_type=task_type, source='qqma_session_mirror')
                     audit('division_join_notice_checked', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), result=notice_ret)
@@ -1125,7 +1201,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['reason'] = '投喂道具库存不足，未接受投喂'
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
             if not output_is_interim:
-                _apply_output_profile_metadata(metadata, route, output, user_id)
+                profile_meta_ret = _apply_output_profile_metadata(metadata, route, output, user_id)
             sent = send_private_reply(
                 user_id,
                 text,
@@ -1135,6 +1211,15 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             )
             if not bool(sent.get('success', False)) and not _delivery_status_unknown(sent) and delivery_signature:
                 release_route_delivery_signature(route_key, delivery_signature)
+            if bool(sent.get('success', False)):
+                _send_chapter_unlock_notice(
+                    route=route,
+                    user_id=user_id,
+                    affinity_ret=(profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
+                    session_id=session_id,
+                    output_id=output_id,
+                    dry_run=dry_run,
+                )
         success = bool(sent.get('success', False))
         sent_output_id = str(sent.get('output_id') or '').strip() if isinstance(sent, dict) else ''
         sent_session_id = str(sent.get('session_id') or '').strip() if isinstance(sent, dict) else ''

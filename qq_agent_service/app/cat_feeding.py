@@ -13,25 +13,25 @@ CAT_FEEDING_PRODUCTS: tuple[dict[str, Any], ...] = (
     {'slug': 'cat_stick', 'name': '猫条', 'price': 2, 'section': '猫猫投喂', 'aliases': ('猫条条',), 'note': '顺滑猫条', 'affinity_hint': '中概率小幅好感：通常 delta=0 或 +1'},
     {'slug': 'cat_can', 'name': '猫罐头', 'price': 3, 'section': '猫猫投喂', 'aliases': ('罐头',), 'note': '正餐级投喂', 'affinity_hint': '较高概率好感：接受且态度友好时可 +1'},
     {'slug': 'freeze_dried', 'name': '冻干', 'price': 4, 'section': '猫猫投喂', 'aliases': ('猫冻干',), 'note': '高蛋白小零食', 'affinity_hint': '较高概率好感：接受且互动自然时可 +1'},
-    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'section': '猫猫投喂', 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头', 'affinity_hint': '高概率好感：接受且关系不紧张时可 +1，特别贴合时可 +2'},
+    {'slug': 'tuna_can', 'name': '金枪鱼罐头', 'price': 5, 'section': '猫猫投喂', 'aliases': ('金枪鱼', '吞拿鱼罐头'), 'note': '高级罐头', 'affinity_hint': '高概率小幅好感：接受且关系不紧张时可 +1；更高 delta 只看稀有关系证据'},
     {'slug': 'catnip_cookie', 'name': '猫薄荷饼干', 'price': 6, 'section': '猫猫投喂', 'aliases': ('猫薄荷', '薄荷饼干'), 'note': '会让猫耳抖一下的薄荷点心', 'affinity_hint': '特殊投喂：玩笑/放松语境可 +1，过度逗弄或越界时 delta=0'},
-    {'slug': 'salmon_cube', 'name': '三文鱼小方', 'price': 6, 'section': '猫猫投喂', 'aliases': ('三文鱼', '鲑鱼小方'), 'note': '鲜切三文鱼小点', 'affinity_hint': '高概率好感：接受且氛围轻松时可 +1，亲近互动可 +2'},
-    {'slug': 'cream_pudding', 'name': '奶油布丁', 'price': 6, 'section': '猫猫投喂', 'aliases': ('布丁', '猫猫布丁'), 'note': '甜口安抚小甜品', 'affinity_hint': '安抚向投喂：温柔照顾语境可 +1 或 +2'},
-    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 9, 'section': '猫猫投喂', 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐', 'affinity_hint': '高价值投喂：接受且上下文亲近时可 +2，极少数特别场景可 +3'},
-    {'slug': 'seafood_platter', 'name': '深海拼盘', 'price': 15, 'section': '猫猫投喂', 'aliases': ('海鲜拼盘', '深海猫饭'), 'note': '金枪鱼、虾仁和鱼籽拼盘', 'affinity_hint': '高价值投喂：关系友好且认真投喂时可 +2，特别场景可 +3'},
+    {'slug': 'salmon_cube', 'name': '三文鱼小方', 'price': 6, 'section': '猫猫投喂', 'aliases': ('三文鱼', '鲑鱼小方'), 'note': '鲜切三文鱼小点', 'affinity_hint': '高概率小幅好感：接受且氛围轻松时可 +1；更高 delta 只看稀有关系证据'},
+    {'slug': 'cream_pudding', 'name': '奶油布丁', 'price': 6, 'section': '猫猫投喂', 'aliases': ('布丁', '猫猫布丁'), 'note': '甜口安抚小甜品', 'affinity_hint': '安抚向投喂：温柔照顾语境可 +1；更高 delta 只看稀有关系证据'},
+    {'slug': 'premium_cat_meal', 'name': '豪华猫饭', 'price': 9, 'section': '猫猫投喂', 'aliases': ('猫饭', '豪华猫餐'), 'note': '豪华投喂套餐', 'affinity_hint': '高价值投喂：道具价值不自动放大好感；通常最多 +1，稀有关系证据由写入层判定'},
+    {'slug': 'seafood_platter', 'name': '深海拼盘', 'price': 15, 'section': '猫猫投喂', 'aliases': ('海鲜拼盘', '深海猫饭'), 'note': '金枪鱼、虾仁和鱼籽拼盘', 'affinity_hint': '高价值投喂：道具价值不自动放大好感；通常最多 +1，稀有关系证据由写入层判定'},
     {'slug': 'milk_tea_hk', 'name': '港奶茶', 'price': 4, 'section': '冰室饮品', 'aliases': ('港式奶茶', '奶茶', '港奶'), 'note': '茶底厚实的冰室奶茶', 'affinity_hint': '日常饮品：轻松聊天场景可 +1'},
     {'slug': 'lemon_tea_hk', 'name': '冻柠茶', 'price': 4, 'section': '冰室饮品', 'aliases': ('柠茶', '冻柠'), 'note': '酸甜解腻的冰柠檬茶', 'affinity_hint': '清爽饮品：互动自然时可 +1'},
     {'slug': 'yin_yang', 'name': '鸳鸯茶', 'price': 5, 'section': '冰室饮品', 'aliases': ('鸳鸯', '港式鸳鸯'), 'note': '咖啡和奶茶的经典拼配', 'affinity_hint': '偏好向饮品：投其所好可 +1'},
     {'slug': 'red_bean_ice', 'name': '红豆冰', 'price': 6, 'section': '冰室饮品', 'aliases': ('红豆冰沙',), 'note': '绵密红豆配冰沙', 'affinity_hint': '安抚向甜饮：氛围友好时可 +1'},
     {'slug': 'vanilla_cone', 'name': '香草雪糕', 'price': 5, 'section': '冰室雪糕', 'aliases': ('云呢拿雪糕筒', '香草雪糕筒', '雪糕筒'), 'note': '经典云呢拿口味', 'affinity_hint': '甜品投喂：轻松场景可 +1'},
-    {'slug': 'chocolate_sundae', 'name': '巧克力新地', 'price': 7, 'section': '冰室雪糕', 'aliases': ('朱古力新地', '新地'), 'note': '朱古力酱加双球雪糕', 'affinity_hint': '高满足甜品：亲近互动可 +1 或 +2'},
+    {'slug': 'chocolate_sundae', 'name': '巧克力新地', 'price': 7, 'section': '冰室雪糕', 'aliases': ('朱古力新地', '新地'), 'note': '朱古力酱加双球雪糕', 'affinity_hint': '高满足甜品：亲近互动通常 +1；更高 delta 只看稀有关系证据'},
     {'slug': 'strawberry_icecream', 'name': '草莓雪糕', 'price': 7, 'section': '冰室雪糕', 'aliases': ('士多啤梨雪糕',), 'note': '果香明显的草莓雪糕', 'affinity_hint': '甜品投喂：温柔照顾语境可 +1'},
     {'slug': 'teaser_wand', 'name': '逗猫棒', 'price': 2, 'section': '猫猫玩具', 'aliases': ('羽毛逗猫棒',), 'note': '经典高互动玩具', 'affinity_hint': '互动玩具：轻松玩闹可 +1，命令式/烦人使用 delta=0'},
     {'slug': 'yarn_ball', 'name': '毛线球', 'price': 3, 'section': '猫猫玩具', 'aliases': ('毛线团',), 'note': '滚来滚去的彩色毛线球', 'affinity_hint': '陪伴玩具：自然玩耍可 +1'},
     {'slug': 'laser_pointer', 'name': '激光笔', 'price': 4, 'section': '猫猫玩具', 'aliases': ('小红点', '红点笔'), 'note': '追逐小红点专用', 'affinity_hint': '高互动玩具：活泼玩梗可 +1，过度戏弄 delta=0'},
     {'slug': 'bell_mouse', 'name': '铃铛小鼠', 'price': 5, 'section': '猫猫玩具', 'aliases': ('小鼠玩具', '铃铛鼠'), 'note': '会叮铃响的仿真小鼠', 'affinity_hint': '互动玩具：投其所好时可 +1'},
-    {'slug': 'feather_bell', 'name': '羽毛铃铛', 'price': 6, 'section': '猫猫玩具', 'aliases': ('羽毛铃',), 'note': '羽毛和铃声双重诱惑', 'affinity_hint': '高互动玩具：气氛合适可 +1 或 +2'},
-    {'slug': 'cardboard_castle', 'name': '纸箱城堡', 'price': 9, 'section': '猫猫玩具', 'aliases': ('纸箱', '猫猫城堡'), 'note': '可以占领一整晚的纸箱据点', 'affinity_hint': '高价值陪伴玩具：温柔布置/专属感强时可 +2'},
+    {'slug': 'feather_bell', 'name': '羽毛铃铛', 'price': 6, 'section': '猫猫玩具', 'aliases': ('羽毛铃',), 'note': '羽毛和铃声双重诱惑', 'affinity_hint': '高互动玩具：气氛合适通常 +1；更高 delta 只看稀有关系证据'},
+    {'slug': 'cardboard_castle', 'name': '纸箱城堡', 'price': 9, 'section': '猫猫玩具', 'aliases': ('纸箱', '猫猫城堡'), 'note': '可以占领一整晚的纸箱据点', 'affinity_hint': '高价值陪伴玩具：道具价值不自动放大好感；通常最多 +1，稀有关系证据由写入层判定'},
     {'slug': 'star_bell_keepsake', 'name': '星愿铃铛', 'price': 18, 'section': '猫猫玩具', 'aliases': ('星愿铃', '纪念铃铛', '专属铃铛'), 'note': '只属于特别回忆的小铃铛', 'affinity_hint': 'C5剧情道具：专属纪念互动，真心接受时推进专属回忆'},
     {'slug': 'purple_mood', 'name': '紫色心情', 'price': 999, 'section': '猫猫玩具', 'aliases': ('紫麦', '紫色麦克风', '震动棒', '紫色震动棒'), 'note': '神秘的紫色震动棒', 'affinity_hint': '菜单特殊道具：保留购买与持有，不参与剧情节点推进'},
 )
@@ -76,7 +76,7 @@ _V3_ITEM_STORY_NODE_BY_SLUG = {
     'bell_mouse': (4, 'soft_preference_01', 62),
     'feather_bell': (4, 'special_bias_01', 64),
     'cardboard_castle': (4, 'cat_toy_cardboard_castle', 70),
-    'star_bell_keepsake': (5, 'star_bell_memory_01', 92),
+    'star_bell_keepsake': (7, 'star_bell_memory_01', 92),
 }
 
 
@@ -295,17 +295,6 @@ def item_story_targets_from_changes(changes: Any) -> list[dict[str, Any]]:
                 'progress': progress,
             })
     return targets
-
-
-def item_story_unlock_decision(changes: Any, *, next_chapter: int) -> dict[str, Any]:
-    target_chapter = int(next_chapter or 0)
-    targets = item_story_targets_from_changes(changes)
-    if target_chapter <= 1:
-        return {'allowed': True, 'reason': 'first_chapter_unlocked', 'targets': targets, 'unlock_targets': []}
-    unlock_targets = [t for t in targets if int(t.get('chapter') or 0) == target_chapter]
-    if unlock_targets:
-        return {'allowed': True, 'reason': 'chapter_unlock_item_consumed', 'targets': targets, 'unlock_targets': unlock_targets}
-    return {'allowed': False, 'reason': 'missing_chapter_unlock_item', 'targets': targets, 'unlock_targets': []}
 
 
 def item_story_progress_decision(changes: Any, *, current_progress: int, max_delta: int = 10) -> dict[str, Any]:

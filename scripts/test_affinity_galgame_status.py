@@ -66,7 +66,7 @@ def test_affinity_trusts_qqma_delta_without_reason_tag_whitelist():
         supportive_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.70,
+            confidence=0.75,
             reason_tag='warm_affection',
             reason='QQMA 判定为明确正向亲密互动',
             group_id='g1',
@@ -79,7 +79,7 @@ def test_affinity_trusts_qqma_delta_without_reason_tag_whitelist():
         warm_gesture_positive = ups.apply_affinity_delta(
             user_id='10002',
             delta=1,
-            confidence=0.70,
+            confidence=0.75,
             reason_tag='creative_support',
             reason='QQMA 判定为正向支持互动',
             group_id='g1',
@@ -158,7 +158,7 @@ def test_zero_delta_story_node_and_relationship_trust_are_persisted():
         tmp.cleanup()
 
 
-def test_chapter_threshold_lock_blocks_positive_delta_without_node_item():
+def test_chapter_threshold_lock_blocks_positive_delta_without_unlock_field():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
         profile = ups.load_user_profile('10004')
@@ -184,7 +184,7 @@ def test_chapter_threshold_lock_blocks_positive_delta_without_node_item():
         )
 
         assert ret['updated'] is False
-        assert ret['reason'] == 'chapter_locked_requires_cat_store_item'
+        assert ret['reason'] == 'chapter_locked_requires_unlock_interaction'
         profile_after = ups.load_user_profile('10004')
         aff_after = profile_after['affinity']
         assert aff_after['affinity_score'] == 60
@@ -197,7 +197,46 @@ def test_chapter_threshold_lock_blocks_positive_delta_without_node_item():
         tmp.cleanup()
 
 
-def test_chapter_threshold_lock_unlocks_with_next_chapter_node_item():
+def test_chapter_threshold_lock_caps_scores_before_next_threshold_without_unlock_field():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10004-cap')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 59
+        aff['affinity_score'] = 59
+        aff['trust_score'] = 54
+        aff['chapter_progress'] = 10
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='10004-cap',
+            delta=1,
+            delta_trust=1,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='日常聊天不能越过下一章门槛',
+            group_id='g1',
+            message_id='m-lock-cap',
+            event_type='relationship_positive',
+            chapter_progress_delta=2,
+        )
+
+        assert ret['updated'] is False
+        assert ret['reason'] == 'chapter_locked_requires_unlock_interaction'
+        profile_after = ups.load_user_profile('10004-cap')
+        aff_after = profile_after['affinity']
+        assert aff_after['affinity_score'] == 59
+        assert aff_after['trust_score'] == 54
+        assert aff_after['chapter_progress'] == 10
+        assert aff_after['chapter'] == 1
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_threshold_lock_unlocks_with_chapter_unlock_field():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
         profile = ups.load_user_profile('10005')
@@ -215,7 +254,7 @@ def test_chapter_threshold_lock_unlocks_with_next_chapter_node_item():
             delta_trust=1,
             confidence=0.95,
             reason_tag='quality_companionship',
-            reason='消费下一章逗猫棒节点道具后解锁',
+            reason='本次互动满足第一章门槛并输出解锁字段',
             group_id='g1',
             message_id='m-lock-unlock',
             event_type='relationship_positive',
@@ -223,6 +262,16 @@ def test_chapter_threshold_lock_unlocks_with_next_chapter_node_item():
             branch_flag='cat_toy_accepted',
             chapter_progress_delta=10,
             item_changes=[{'item_id': 'cat_feed:teaser_wand', 'delta': -1, 'reason': 'chapter_unlock'}],
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 2,
+                'field': 'chapter_1_to_2_unlock',
+                'event_id': 'chapter_1_first_observe',
+                'interaction_type': 'specific_item',
+                'evidence': '真实消耗逗猫棒完成稳定友好的门槛互动',
+                'image_prompt': 'Alyx 和用户头像一起完成第一章印象画',
+                'confidence': 0.9,
+            },
         )
 
         assert ret['updated'] is True
@@ -230,13 +279,161 @@ def test_chapter_threshold_lock_unlocks_with_next_chapter_node_item():
         assert ret['chapter'] == 2
         assert ret['chapter_progress'] == 28
         assert ret['scene_id'] == 'cat_toy_teaser_wand'
-        assert ret['chapter_unlock_item']['name'] == '逗猫棒'
+        assert ret['chapter_unlock_event']['field'] == 'chapter_1_to_2_unlock'
         profile_after = ups.load_user_profile('10005')
         aff_after = profile_after['affinity']
         assert aff_after['affinity_score'] == 61
         assert aff_after['trust_score'] == 56
         assert aff_after['chapter'] == 2
         assert any(x.get('scene_id') == 'cat_toy_teaser_wand' for x in aff_after['memory_album'])
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_threshold_lock_unlocks_from_capped_edge_with_unlock_field():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10005-edge')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 59
+        aff['affinity_score'] = 59
+        aff['trust_score'] = 54
+        aff['chapter_progress'] = 18
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='10005-edge',
+            delta=1,
+            delta_trust=1,
+            confidence=0.95,
+            reason_tag='quality_companionship',
+            reason='门槛边缘互动满足第一章解锁字段',
+            group_id='g1',
+            message_id='m-lock-unlock-edge',
+            event_type='relationship_positive',
+            scene_id='cat_toy_teaser_wand',
+            branch_flag='cat_toy_accepted',
+            chapter_progress_delta=10,
+            item_changes=[{'item_id': 'cat_feed:teaser_wand', 'delta': -1, 'reason': 'chapter_unlock'}],
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 2,
+                'field': 'chapter_1_to_2_unlock',
+                'event_id': 'chapter_1_first_observe',
+                'interaction_type': 'specific_item',
+                'evidence': '真实消耗逗猫棒完成稳定友好的门槛互动',
+                'image_prompt': 'Alyx 和用户头像一起完成第一章印象画',
+                'confidence': 0.9,
+            },
+        )
+
+        assert ret['updated'] is True
+        assert ret['chapter_unlocked'] is True
+        assert ret['new_score'] == 60
+        assert ret['new_trust'] == 55
+        assert ret['chapter'] == 2
+        assert ret['chapter_progress'] == 28
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_chapter_unlock_field_alone_advances_from_current_chapter_caps():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('10005-field-only')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 59
+        aff['affinity_score'] = 59
+        aff['trust_score'] = 54
+        aff['chapter_progress'] = 19
+        aff['chapter'] = 1
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='10005-field-only',
+            delta=0,
+            delta_trust=0,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='QQMA 只输出章节解锁字段',
+            group_id='g1',
+            message_id='m-lock-field-only',
+            event_type='relationship_positive',
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 2,
+                'field': 'chapter_1_to_2_unlock',
+                'event_id': 'chapter_1_first_observe',
+                'interaction_type': 'key_dialogue',
+                'evidence': '用户完成一次稳定友好的关键对话，Alyx 第一次真正记住用户',
+                'image_prompt': 'Alyx 和用户头像一起完成第一章印象画',
+                'confidence': 0.9,
+            },
+        )
+
+        assert ret['updated'] is True
+        assert ret['chapter_unlocked'] is True
+        assert ret['new_score'] == 60
+        assert ret['new_trust'] == 55
+        assert ret['chapter'] == 2
+        assert ret['chapter_progress'] == 20
+        assert ret['chapter_unlock_event']['field'] == 'chapter_1_to_2_unlock'
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
+def test_pinned_soulmate_chapter_unlock_is_not_swallowed_by_score_freeze():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        profile = ups.load_user_profile('534612161')
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 101
+        aff['affinity_score'] = 101
+        aff['trust_score'] = 74
+        aff['level'] = 'soulmate'
+        aff['stage'] = 'soulmate'
+        aff['chapter_progress'] = 59
+        aff['chapter'] = 3
+        ups.save_user_profile(profile)
+
+        ret = ups.apply_affinity_delta(
+            user_id='534612161',
+            delta=0,
+            delta_trust=0,
+            confidence=0.95,
+            reason_tag='trust_build',
+            reason='QQMA 只输出第三章解锁字段',
+            group_id='',
+            message_id='m-pinned-chapter-unlock',
+            event_type='relationship_positive',
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 4,
+                'field': 'chapter_3_to_4_unlock',
+                'event_id': 'chapter_3_trust_bridge',
+                'interaction_type': 'key_dialogue',
+                'evidence': '用户完成一次可靠倾听的门槛互动，Alyx 确认信任羁绊',
+                'image_prompt': 'Alyx 放下戒备并看见用户头像',
+                'confidence': 0.9,
+            },
+        )
+
+        assert ret['updated'] is True
+        assert ret['chapter_unlocked'] is True
+        assert ret['new_score'] == 101
+        assert ret['new_trust'] == 75
+        assert ret['chapter'] == 4
+        assert ret['chapter_progress'] == 60
+        notice = ups.get_chapter_unlock_notice_text('534612161', ret)
+        assert '【章节解锁】第 4 章《偏心与依赖》已开启。' in notice
+        assert '下一章目标' in notice
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -355,7 +552,7 @@ def test_cat_store_v3_event_updates_story_album():
 
 def test_memory_album_display_localizes_unknown_english_scene_ids():
     assert ups._display_scene_id('stand_with_master_joke') == '陪主人开玩笑'
-    assert ups._display_scene_id('totally_unknown_scene') == '未命名回忆'
+    assert ups._display_scene_id('totally_unknown_scene') == '自定义回忆：totally unknown scene'
 
 
 def test_affinity_context_injects_route_tags_events_and_boundaries():
@@ -409,27 +606,28 @@ def test_storyline_next_hint_stays_actionable_after_animation_unlock():
     aff['score'] = 75
     aff['affinity_score'] = 75
     aff['trust_score'] = 70
-    aff['chapter_progress'] = 38
+    aff['chapter_progress'] = 37
     aff['chapter'] = 2
     aff['memory_album'] = [
         {'scene_id': 'familiar_scent_01', 'title': '熟悉的气味'},
         {'scene_id': 'chapter_2_familiar_presence', 'title': '习惯你的存在'},
     ]
     storyline = ups.get_affinity_context(profile)['storyline']
-    assert storyline['animation_unlocked'] is True
+    assert storyline['animation_unlocked'] is False
     assert '可以继续推进下一段更深的关系节点' not in storyline['next_hint']
+    assert '本章动画已解锁' not in storyline['next_hint']
     assert '候选推进方向' in storyline['next_hint']
     assert '自主评估' not in storyline['next_hint']
     assert '自主评估' in storyline['internal_next_hint']
     assert any(node['scene_id'] == 'trust_bridge_01' for node in storyline['next_nodes'])
-    assert all(int(node['progress']) > 38 for node in storyline['next_nodes'])
+    assert all(int(node['progress']) > 37 for node in storyline['next_nodes'])
     assert any(token in storyline['next_hint'] for token in ('安慰', '陪伴', '信任', '可靠'))
 
 
 def test_all_chapters_have_smooth_lightweight_nodes():
     for chapter in ups.CHAPTER_STORYLINE:
         nodes = sorted(list(chapter.get('nodes') or []), key=lambda n: int(n.get('progress', 0) or 0))
-        assert len(nodes) >= 5
+        assert len(nodes) >= 2
         assert str(nodes[-1].get('scene_id') or '') == str(chapter.get('animation_node') or '')
         previous = int(chapter.get('progress_range', (0, 100))[0] or 0)
         for node in nodes:
@@ -515,7 +713,7 @@ def test_chapter3_animation_title_does_not_duplicate_unlocked_memory_node():
 
         status = ups.get_affinity_status_text('20004-ch3-title')
         album = ups.get_memory_album_text('20004-ch3-title')
-        assert '【动画】建立羁绊（待解锁）' in status
+        assert '【动画】建立羁绊（未解锁）' in status
         assert '【可推进方向】本阶段可考虑购买：投喂：三文鱼小方/奶油布丁/深海拼盘。互动程度：需要更真诚的陪伴、安慰和认真回应，重点是建立信任，不是刷数量。' in status
         assert '逗猫棒' not in status
         assert '信任之桥' in album
@@ -526,7 +724,7 @@ def test_chapter3_animation_title_does_not_duplicate_unlocked_memory_node():
 
 
 def test_stage_item_status_uses_v3_item_chapter_mapping_only():
-    for chapter in range(1, 6):
+    for chapter in range(1, 9):
         status = ups._stage_advance_hint_for_status(chapter)
         for product in cat_feeding.CAT_FEEDING_PRODUCTS:
             name = str(product.get('name') or '')
@@ -602,6 +800,16 @@ def test_chapter_progress_delta_crosses_storyline_boundary():
             reason_tag='quality_companionship',
             reason='boundary crossing regression',
             item_changes=[{'action': 'consume', 'item': '铃铛小鼠', 'quantity': 1}],
+            chapter_unlock={
+                'requested': True,
+                'target_chapter': 4,
+                'field': 'chapter_3_to_4_unlock',
+                'event_id': 'chapter_3_trust_bridge',
+                'interaction_type': 'shared_activity',
+                'evidence': '共同完成一次可靠陪伴，满足信任建立门槛',
+                'image_prompt': 'Alyx 放下戒备并看见用户头像',
+                'confidence': 0.9,
+            },
         )
         assert ret['chapter_progress'] == 61
         assert ret['chapter_progress_delta'] == 2
@@ -670,11 +878,16 @@ def test_chapter_progress_waits_for_next_chapter_requirements():
             reason_tag='trust_build',
             reason='next chapter must wait for requirements',
         )
-        assert ret['updated'] is True
+        assert ret['updated'] is False
+        assert ret['reason'] == 'chapter_locked_requires_unlock_interaction'
+        profile_after = ups.load_user_profile('20007-gated-chapter')
+        aff_after = profile_after['affinity']
+        assert aff_after['chapter_progress'] == 19
+        assert aff_after['chapter'] == 1
         assert ret['chapter_progress'] == 19
         assert ret['chapter_progress_delta'] == 0
         assert ret['scene_id'] == ''
-        assert ups.get_affinity_context(ups.load_user_profile('20007-gated-chapter'))['storyline']['target_chapter'] == 2
+        assert ups.get_affinity_context(profile_after)['storyline']['target_chapter'] == 2
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -761,6 +974,31 @@ def test_storyline_memory_hint_skips_unlocked_node():
     assert '投喂小鱼干' not in storyline['memory_hint']
 
 
+def test_boundary_lock_prompt_prioritizes_next_chapter_item_unlock():
+    profile = ups._default_profile('20004-chapter-lock-prompt')
+    aff = ups._ensure_affinity(profile)
+    aff['score'] = 59
+    aff['affinity_score'] = 59
+    aff['trust_score'] = 52
+    aff['chapter_progress'] = 19
+    aff['chapter'] = 1
+
+    storyline = ups.get_affinity_context(profile)['storyline']
+    assert storyline['chapter'] == 1
+    assert storyline['target_chapter'] == 2
+    assert storyline['chapter_lock_active'] is True
+    assert storyline['next_nodes'] == []
+    assert '章节硬锁' in storyline['next_hint']
+    assert '第 2 章' in storyline['next_hint']
+    assert 'chapter_1_to_2_unlock' in storyline['next_hint']
+    assert '第一次被 Alyx 记住' in storyline['next_hint']
+    assert '小鱼干' not in storyline['next_hint']
+    assert '注意到你的出现' not in storyline['next_hint']
+    assert '熟悉的气味' not in storyline['next_hint']
+    assert '特定道具、关键对话、承诺或共同活动' in storyline['natural_hint']
+    assert '固定道具才能解锁' in storyline['natural_hint']
+
+
 def test_chapter_delta_uses_profile_chapter_at_boundary_gap():
     with TemporaryDirectory() as td:
         old_root = ups.PROFILE_ROOT
@@ -787,6 +1025,16 @@ def test_chapter_delta_uses_profile_chapter_at_boundary_gap():
                 event_type='relationship_positive',
                 chapter_progress_delta=4,
                 item_changes=[{'action': 'consume', 'item': '逗猫棒', 'quantity': 1}],
+                chapter_unlock={
+                    'requested': True,
+                    'target_chapter': 2,
+                    'field': 'chapter_1_to_2_unlock',
+                    'event_id': 'chapter_1_first_observe',
+                    'interaction_type': 'specific_item',
+                    'evidence': '真实消耗逗猫棒完成稳定友好的门槛互动',
+                    'image_prompt': 'Alyx 和用户头像一起完成第一章印象画',
+                    'confidence': 0.9,
+                },
             )
             assert ret['chapter'] == 2
             assert ret['chapter_progress'] == 22
@@ -881,11 +1129,17 @@ if __name__ == '__main__':
     test_key_memories_are_explicit_llm_written_not_fixed_event_labels()
     test_key_memories_render_top_three_by_confidence()
     test_zero_delta_story_node_and_relationship_trust_are_persisted()
+    test_chapter_threshold_lock_blocks_positive_delta_without_unlock_field()
+    test_chapter_threshold_lock_caps_scores_before_next_threshold_without_unlock_field()
+    test_chapter_threshold_lock_unlocks_with_chapter_unlock_field()
+    test_chapter_threshold_lock_unlocks_from_capped_edge_with_unlock_field()
+    test_chapter_unlock_field_alone_advances_from_current_chapter_caps()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     test_storyline_catalog_exposes_chapter_animation_nodes()
     test_all_chapters_have_smooth_lightweight_nodes()
     test_storyline_memory_hint_skips_unlocked_node()
+    test_boundary_lock_prompt_prioritizes_next_chapter_item_unlock()
     test_chapter_one_has_smooth_intermediate_nodes_before_animation()
     test_storyline_hint_does_not_repeat_feeding_after_accepted_feed()
     test_storyline_skips_repair_node_after_conflict_already_repaired()

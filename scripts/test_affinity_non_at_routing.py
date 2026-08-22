@@ -46,12 +46,13 @@ def main() -> None:
                 delta_affinity=2,
                 delta_trust=1,
                 reason_tag='gift_feed',
-                confidence=0.9,
+                confidence=0.92,
                 reason='测试关键互动',
                 event_type='relationship_positive',
                 scene_id='',
                 branch_flag='test_branch',
                 chapter_progress_delta=8,
+                key_memory='测试关键互动达到高置信关系事件',
                 message_id='m-affinity-1',
             )
             assert ret['updated'] is True
@@ -89,12 +90,12 @@ def main() -> None:
                 delta_affinity=3,
                 delta_trust=0,
                 reason_tag='playful_banter',
-                confidence=0.9,
+                confidence=0.97,
                 reason='被查询用户测试互动',
                 event_type='relationship_positive',
-                scene_id='',
+                scene_id='first_normal_interaction',
                 branch_flag='other_query_branch',
-                chapter_progress_delta=0,
+                chapter_progress_delta=6,
                 message_id='m-affinity-target-1',
             )
             other = non_at_group_commands.route('他的好感度@目标用户', _ctx_with_mention('u-target'))

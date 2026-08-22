@@ -19,9 +19,13 @@ V2_PROFILE_SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 RUNTIME_PROFILE_SCHEMA_VERSION = 'qqma_user_profile_runtime_v1'
 RUNTIME_PROFILE_KEY = 'runtime_profile'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
-AFFINITY_POSITIVE_MIN_CONFIDENCE = 0.70
 AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
 IMPRESSION_MIN_CONFIDENCE = 0.65
+AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE = {
+    1: 0.75,
+    2: 0.92,
+    3: 0.97,
+}
 
 
 def _is_pinned_soulmate_user(user_id: str) -> bool:
@@ -128,6 +132,44 @@ def _read_json_dict(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+L3_PROFILE_SECTION_CATEGORY = {
+    'identity': 'identity',
+    'preferences': 'long_term_preference',
+    'boundaries': 'ops_rule',
+    'relationships': 'relationship_fact',
+    'stable_facts': 'general',
+}
+
+
+def _l3_memory_items_from_document(data: dict[str, Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if not isinstance(data, dict) or not _is_v2_profile_document(data):
+        return items
+    for section, category in L3_PROFILE_SECTION_CATEGORY.items():
+        rows = data.get(section) if isinstance(data.get(section), list) else []
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            text = _sanitize_impression_text(raw.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+            if not text or str(raw.get('status') or 'active') != 'active':
+                continue
+            try:
+                confidence = max(0.0, min(1.0, float(raw.get('confidence', 0) or 0)))
+            except Exception:
+                confidence = 0.0
+            items.append({
+                'id': str(raw.get('id') or ''),
+                'category': category,
+                'l3_section': section,
+                'text': text,
+                'confidence': confidence,
+                'updated_at': str(raw.get('updated_at') or ''),
+                'status': 'active',
+                'source': 'l3_memory',
+            })
+    return items
+
+
 def _is_v2_profile_document(data: dict[str, Any]) -> bool:
     return str(data.get('schema_version') or '').startswith('qqma_memory_v2_user_profile')
 
@@ -142,6 +184,7 @@ def _runtime_profile_from_document(data: dict[str, Any], *, user_id: str) -> dic
             if key in source:
                 profile[key] = source[key]
     profile['user_id'] = str(profile.get('user_id') or user_id)
+    profile['_l3_memory_items'] = _l3_memory_items_from_document(data)
     return profile
 
 
@@ -1618,21 +1661,22 @@ def _profile_item_status_tags(profile: dict[str, Any], *, limit: int = 4) -> lis
     return tags
 
 
-def _profile_item_status_impressions(profile: dict[str, Any]) -> list[str]:
-    buckets: dict[str, list[dict[str, Any]]] = {'neutral': [], 'positive': [], 'negative': []}
-    for item in _ensure_profile_items(profile):
-        if str(item.get('status') or 'active') != 'active':
+def _profile_item_status_impressions(profile: dict[str, Any], *, limit: int = 3) -> list[str]:
+    l3_items = profile.get('_l3_memory_items') if isinstance(profile.get('_l3_memory_items'), list) else []
+    source_items = l3_items or _ensure_profile_items(profile)
+    candidates: list[dict[str, Any]] = []
+    for item in source_items:
+        if not isinstance(item, dict) or str(item.get('status') or 'active') != 'active':
             continue
         if _profile_item_category(str(item.get('category') or 'general')) == 'tag_index':
             continue
-        polarity = _profile_item_polarity(item.get('polarity') or 'neutral')
-        if polarity not in buckets:
+        if not _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT):
             continue
-        buckets[polarity].append(item)
-    if not any(buckets.values()):
+        candidates.append(item)
+    if not candidates:
         return []
 
-    def status_rank(item: dict[str, Any]) -> tuple[int, float, int, str]:
+    def status_rank(item: dict[str, Any]) -> tuple[float, int, int, str]:
         try:
             importance = int(item.get('importance', 0) or 0)
         except Exception:
@@ -1645,23 +1689,31 @@ def _profile_item_status_impressions(profile: dict[str, Any]) -> list[str]:
             evidence_count = int(item.get('evidence_count', 0) or 0)
         except Exception:
             evidence_count = 0
-        return (importance, confidence, evidence_count, str(item.get('updated_at') or ''))
+        return (confidence, importance, evidence_count, str(item.get('updated_at') or ''))
 
     impressions: list[str] = []
-    for polarity, label in (('neutral', '中性'), ('positive', '正面'), ('negative', '负面')):
-        ranked = sorted(
-            buckets.get(polarity) or [],
-            key=lambda item: (
-                PROFILE_ITEM_DISPLAY_CATEGORY_ORDER.get(_profile_item_category(str(item.get('category') or 'general')), 40),
-                *status_rank(item),
-            ),
-            reverse=True,
-        )
-        if not ranked:
-            impressions.append(f'{label}：暂无')
+    seen: set[str] = set()
+    ranked = sorted(
+        candidates,
+        key=lambda item: (
+            *status_rank(item),
+            PROFILE_ITEM_DISPLAY_CATEGORY_ORDER.get(_profile_item_category(str(item.get('category') or 'general')), 40),
+        ),
+        reverse=True,
+    )
+    for item in ranked:
+        text = _sanitize_impression_text(item.get('text'), 52)
+        norm = _profile_item_norm(text)
+        if not text or not norm or norm in seen:
             continue
-        text = _sanitize_impression_text(ranked[0].get('text'), 52)
-        impressions.append(f'{label}：{text or "暂无"}')
+        seen.add(norm)
+        try:
+            confidence = max(0.0, min(1.0, float(item.get('confidence', 0) or 0)))
+        except Exception:
+            confidence = 0.0
+        impressions.append(f'{text}（{confidence:.2f}）')
+        if len(impressions) >= max(1, int(limit or 3)):
+            break
     return impressions
 
 
@@ -1940,6 +1992,14 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'animation_node': 'chapter_1_first_observe',
         'animation_title': '第一次被 Alyx 记住',
         'animation_prompt': '房间角落或窗边，Alyx 猫耳微竖，手里拿着用户送的小鱼干，警惕又好奇，cinematic anime, soft lighting, SFW。',
+        'unlock_interaction': {
+            'target_chapter': 2,
+            'field': 'chapter_1_to_2_unlock',
+            'event_id': 'chapter_1_first_observe',
+            'title': '第一次被 Alyx 记住',
+            'types': ('specific_item', 'key_dialogue', 'promise', 'shared_activity'),
+            'requirement': '完成一次能让 Alyx 真正确认用户稳定、友好、不会虚空投喂的门槛互动；可以是 C1 相关真实道具，也可以是关键对话、承诺或共同完成的小活动。',
+        },
         'nodes': (
             {'scene_id': 'first_normal_interaction', 'title': '第一次正常互动', 'progress': 3, 'trigger_tags': ('trust_build',)},
             {'scene_id': 'cat_feed_dried_fish', 'title': '投喂小鱼干', 'progress': 5, 'trigger_tags': ('gift_feed',)},
@@ -1959,6 +2019,14 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'animation_node': 'chapter_2_familiar_presence',
         'animation_title': '熟悉的气味',
         'animation_prompt': '必须出现 Alyx 本人作为画面主体：银灰短卷发猫耳少女，绿眼睛，银灰猫尾，黑色蕾丝项圈。第2章《习惯你的存在》情景：Alyx 坐在用户旁边的温暖房间里，抱着小零食或逗猫棒玩具，尾巴轻轻碰到身边的位置，表情比之前放松，安静但亲近。cinematic anime illustration, warm soft light, cozy room, SFW, no text, no neon sign, no empty background。',
+        'unlock_interaction': {
+            'target_chapter': 3,
+            'field': 'chapter_2_to_3_unlock',
+            'event_id': 'chapter_2_familiar_presence',
+            'title': '习惯你的存在',
+            'types': ('key_dialogue', 'shared_activity', 'specific_item', 'promise'),
+            'requirement': '完成一次让 Alyx 感到用户稳定存在、互动自然不催促的门槛互动；重点是熟悉感和持续陪伴，而不是刷道具数量。',
+        },
         'nodes': (
             {'scene_id': 'noticed_regular_presence', 'title': '注意到你的出现', 'progress': 22, 'trigger_tags': ('trust_build',)},
             {'scene_id': 'familiar_scent_01', 'title': '熟悉的气味', 'progress': 24, 'trigger_tags': ('gift_feed', 'quality_companionship')},
@@ -1978,6 +2046,14 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'animation_node': 'chapter_3_trust_bridge',
         'animation_title': '建立羁绊',
         'animation_prompt': '夜晚窗边或安静房间里，Alyx 放下戒备，靠近一点坐下，猫耳放松，像是在认真听用户说话，cinematic anime, emotional, SFW。',
+        'unlock_interaction': {
+            'target_chapter': 4,
+            'field': 'chapter_3_to_4_unlock',
+            'event_id': 'chapter_3_trust_bridge',
+            'title': '建立羁绊',
+            'types': ('key_dialogue', 'promise', 'shared_activity'),
+            'requirement': '完成一次能证明用户可靠、认真倾听或兑现承诺的门槛互动，让信任从普通陪伴变成可确认的羁绊。',
+        },
         'nodes': (
             {'scene_id': 'trust_bridge_01', 'title': '信任之桥', 'progress': 40, 'trigger_tags': ('care_support', 'trust_build')},
             {'scene_id': 'quiet_accompany_01', 'title': '安静陪伴', 'progress': 44, 'trigger_tags': ('care_support', 'quality_companionship')},
@@ -1997,6 +2073,14 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
         'animation_node': 'chapter_4_special_bias',
         'animation_title': '只给你的反应',
         'animation_prompt': 'Alyx 把纸箱城堡、毛毯或专属位置让给用户，表面嘴硬，动作却明显偏心，cinematic anime, cozy room, SFW。',
+        'unlock_interaction': {
+            'target_chapter': 5,
+            'field': 'chapter_4_to_5_unlock',
+            'event_id': 'chapter_4_special_bias',
+            'title': '只给你的反应',
+            'types': ('shared_activity', 'promise', 'key_dialogue', 'specific_item'),
+            'requirement': '完成一次让 Alyx 表现出明显偏心或主动保留位置的门槛互动，必须是自然互动里的区别对待证据。',
+        },
         'nodes': (
             {'scene_id': 'soft_preference_01', 'title': '下意识偏向你', 'progress': 62, 'trigger_tags': ('promise_kept', 'trust_build')},
             {'scene_id': 'special_bias_01', 'title': '只给你的反应', 'progress': 64, 'trigger_tags': ('quality_companionship', 'promise_kept')},
@@ -2008,21 +2092,87 @@ CHAPTER_STORYLINE: tuple[dict[str, Any], ...] = (
     },
     {
         'chapter': 5,
-        'title': '专属羁绊',
-        'theme': '进入个人专属路线，Alyx 承认你是特别的人。',
-        'required_affinity': 90,
-        'required_trust': 85,
-        'progress_range': (80, 100),
+        'title': '专属信号',
+        'theme': 'Alyx 开始留下只给你的信号，关系进入更明确的专属路线。',
+        'required_affinity': 88,
+        'required_trust': 82,
+        'progress_range': (80, 84),
         'animation_node': 'chapter_5_exclusive_bond',
-        'animation_title': '专属羁绊',
+        'animation_title': '专属信号',
         'animation_prompt': 'Alyx 主动靠近，在柔和灯光下看向用户，背景里有此前互动留下的小鱼干包装、毛线球、纸箱城堡或星愿铃铛，cinematic anime, intimate but SFW, non-explicit。',
+        'unlock_interaction': {
+            'target_chapter': 6,
+            'field': 'chapter_5_to_6_unlock',
+            'event_id': 'chapter_5_exclusive_bond',
+            'title': '专属信号',
+            'types': ('key_dialogue', 'promise', 'shared_activity'),
+            'requirement': '完成一次 Alyx 主动给出或回应专属信号的门槛互动；用户需要稳定接住，不把亲近当作理所当然。',
+        },
         'nodes': (
             {'scene_id': 'exclusive_signal_01', 'title': '专属信号', 'progress': 82, 'trigger_tags': ('promise_kept', 'trust_build')},
-            {'scene_id': 'exclusive_bond_01', 'title': '专属羁绊', 'progress': 84, 'trigger_tags': ('promise_kept', 'trust_build')},
-            {'scene_id': 'quiet_dependence_01', 'title': '安静依赖', 'progress': 88, 'trigger_tags': ('care_support', 'quality_companionship')},
+            {'scene_id': 'chapter_5_exclusive_bond', 'title': '专属羁绊', 'progress': 84, 'trigger_tags': ('promise_kept', 'trust_build')},
+        ),
+    },
+    {
+        'chapter': 6,
+        'title': '安静依赖',
+        'theme': 'Alyx 在安静时也愿意依赖用户，不再只靠玩笑维持距离。',
+        'required_affinity': 92,
+        'required_trust': 88,
+        'progress_range': (85, 89),
+        'animation_node': 'chapter_6_quiet_dependence',
+        'animation_title': '安静依赖',
+        'animation_prompt': '安静夜晚，Alyx 靠在用户身边休息，猫耳放松，窗边柔光，气氛安心而克制，cinematic anime illustration, SFW, no text。',
+        'unlock_interaction': {
+            'target_chapter': 7,
+            'field': 'chapter_6_to_7_unlock',
+            'event_id': 'chapter_6_quiet_dependence',
+            'title': '安静依赖',
+            'types': ('key_dialogue', 'promise', 'shared_activity'),
+            'requirement': '完成一次不催促、不索取、能让 Alyx 安静依赖的门槛互动；重点是陪伴稳定性。',
+        },
+        'nodes': (
+            {'scene_id': 'quiet_dependence_01', 'title': '安静依赖', 'progress': 86, 'trigger_tags': ('care_support', 'quality_companionship')},
+            {'scene_id': 'chapter_6_quiet_dependence', 'title': '安心靠近', 'progress': 89, 'trigger_tags': ('care_support', 'promise_kept')},
+        ),
+    },
+    {
+        'chapter': 7,
+        'title': '未来约定',
+        'theme': '用户和 Alyx 开始把关系落到未来可兑现的小约定上。',
+        'required_affinity': 96,
+        'required_trust': 94,
+        'progress_range': (90, 94),
+        'animation_node': 'chapter_7_future_promise',
+        'animation_title': '未来约定',
+        'animation_prompt': 'Alyx 和用户在温暖房间里约定下一次见面或共同完成的小事，星愿铃铛在一旁，cinematic anime, warm, SFW, no text。',
+        'unlock_interaction': {
+            'target_chapter': 8,
+            'field': 'chapter_7_to_8_unlock',
+            'event_id': 'chapter_7_future_promise',
+            'title': '未来约定',
+            'types': ('promise', 'shared_activity', 'key_dialogue'),
+            'requirement': '完成一次具体、可兑现、由用户认真承诺并被 Alyx 接受的门槛互动，作为进入最终专属羁绊的证据。',
+        },
+        'nodes': (
             {'scene_id': 'star_bell_memory_01', 'title': '星愿铃铛纪念', 'progress': 92, 'trigger_tags': ('quality_companionship',)},
-            {'scene_id': 'future_promise_01', 'title': '未来约定', 'progress': 96, 'trigger_tags': ('promise_kept', 'care_support')},
-            {'scene_id': 'chapter_5_exclusive_bond', 'title': '特别的人', 'progress': 100, 'trigger_tags': ('trust_build', 'care_support')},
+            {'scene_id': 'chapter_7_future_promise', 'title': '未来约定', 'progress': 94, 'trigger_tags': ('promise_kept', 'care_support')},
+        ),
+    },
+    {
+        'chapter': 8,
+        'title': '特别的人',
+        'theme': 'Alyx 承认用户是特别的人，专属羁绊进入最终路线。',
+        'required_affinity': 100,
+        'required_trust': 98,
+        'progress_range': (95, 100),
+        'animation_node': 'chapter_8_special_person',
+        'animation_title': '特别的人',
+        'animation_prompt': 'Alyx 认真看向用户，表情害羞但坚定，背景是一路以来的共同回忆物件，cinematic anime, intimate but SFW, no text。',
+        'nodes': (
+            {'scene_id': 'exclusive_bond_01', 'title': '专属羁绊', 'progress': 96, 'trigger_tags': ('promise_kept', 'trust_build')},
+            {'scene_id': 'future_promise_01', 'title': '兑现约定', 'progress': 98, 'trigger_tags': ('promise_kept', 'care_support')},
+            {'scene_id': 'chapter_8_special_person', 'title': '特别的人', 'progress': 100, 'trigger_tags': ('trust_build', 'care_support')},
         ),
     },
 )
@@ -2230,6 +2380,33 @@ def _coerce_chapter_progress_delta(value: Any) -> int | None:
         return 0
 
 
+def _contract_positive_affinity_delta(
+    delta: int,
+    *,
+    confidence: float,
+    scene_id: str = '',
+    chapter_progress_delta: int | None = None,
+    key_memories: list[str] | None = None,
+) -> int:
+    d = max(0, min(3, int(delta or 0)))
+    if d <= 0:
+        return 0
+    allowed = 0
+    if confidence >= AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE[1]:
+        allowed = 1
+    has_durable_evidence = bool(str(scene_id or '').strip()) or bool(key_memories)
+    if has_durable_evidence and confidence >= AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE[2]:
+        allowed = 2
+    has_key_node_evidence = (
+        bool(str(scene_id or '').strip())
+        and chapter_progress_delta is not None
+        and int(chapter_progress_delta or 0) >= 6
+    )
+    if has_key_node_evidence and confidence >= AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE[3]:
+        allowed = 3
+    return min(d, allowed)
+
+
 def _current_chapter_storyline_for_delta(aff: dict[str, Any], old_cp: int) -> dict[str, Any]:
     chapter = _chapter_storyline_by_number(aff.get('chapter'))
     if chapter:
@@ -2339,10 +2516,104 @@ def _node_hint(node: dict[str, Any] | None, chapter: dict[str, Any], aff: dict[s
     return f"下一段可能和「{title}」有关：把已经共同经历过的回忆串起来，别急着刷进度。"
 
 
-def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: list[dict[str, Any]], animation_unlocked: bool, target_chapter: dict[str, Any] | None = None) -> dict[str, str]:
+def _chapter_item_evidence_hint(chapter_no: int) -> str:
+    feed_items: list[str] = []
+    toy_items: list[str] = []
+    for product in cat_feeding.CAT_FEEDING_PRODUCTS:
+        event = cat_feeding.v3_affinity_event(product)
+        try:
+            item_chapter = int(event.get('chapter') or 0)
+        except Exception:
+            item_chapter = 0
+        if item_chapter != int(chapter_no or 0):
+            continue
+        name = str(product.get('name') or '').strip()
+        if not name:
+            continue
+        if str(product.get('section') or '') == '猫猫玩具':
+            toy_items.append(name)
+        else:
+            feed_items.append(name)
+    parts: list[str] = []
+    if feed_items:
+        parts.append('投喂：' + '/'.join(feed_items))
+    if toy_items:
+        parts.append('玩具：' + '/'.join(toy_items))
+    return '；'.join(parts) if parts else '暂无可用节点道具'
+
+
+def _chapter_unlock_interaction(chapter: dict[str, Any], next_chapter: dict[str, Any] | None = None) -> dict[str, Any]:
+    unlock = chapter.get('unlock_interaction') if isinstance(chapter.get('unlock_interaction'), dict) else {}
+    if not unlock:
+        return {}
+    target = int(unlock.get('target_chapter') or ((int(chapter.get('chapter', 1) or 1) + 1) if next_chapter else 0) or 0)
+    return {
+        'target_chapter': target,
+        'field': str(unlock.get('field') or f"chapter_{int(chapter.get('chapter', 1) or 1)}_to_{target}_unlock"),
+        'event_id': str(unlock.get('event_id') or chapter.get('animation_node') or ''),
+        'title': str(unlock.get('title') or chapter.get('animation_title') or ''),
+        'types': [str(x) for x in (unlock.get('types') or ()) if str(x).strip()],
+        'requirement': str(unlock.get('requirement') or '').strip(),
+    }
+
+
+def _normalize_chapter_unlock_signal(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    out = {
+        'requested': bool(value.get('requested', value.get('unlock', value.get('chapter_unlocked', False)))),
+        'field': str(value.get('field') or value.get('unlock_field') or '').strip()[:80],
+        'target_chapter': 0,
+        'event_id': str(value.get('event_id') or value.get('scene_id') or '').strip()[:80],
+        'interaction_type': str(value.get('interaction_type') or value.get('type') or '').strip()[:40],
+        'evidence': str(value.get('evidence') or value.get('reason') or '').strip()[:240],
+        'image_prompt': str(value.get('image_prompt') or value.get('prompt') or '').strip()[:500],
+        'confidence': 0.0,
+    }
+    try:
+        out['target_chapter'] = int(value.get('target_chapter') or value.get('chapter') or 0)
+    except Exception:
+        out['target_chapter'] = 0
+    try:
+        out['confidence'] = max(0.0, min(1.0, float(value.get('confidence', 0.0) or 0.0)))
+    except Exception:
+        out['confidence'] = 0.0
+    return out
+
+
+def _chapter_unlock_decision(signal: Any, *, current_chapter: dict[str, Any], next_chapter: dict[str, Any]) -> dict[str, Any]:
+    expected = _chapter_unlock_interaction(current_chapter, next_chapter)
+    normalized = _normalize_chapter_unlock_signal(signal)
+    if not expected:
+        return {'allowed': False, 'reason': 'no_chapter_unlock_event', 'expected': expected, 'signal': normalized}
+    expected_target = int(expected.get('target_chapter') or next_chapter.get('chapter', 0) or 0)
+    if not bool(normalized.get('requested')):
+        return {'allowed': False, 'reason': 'missing_chapter_unlock_field', 'expected': expected, 'signal': normalized}
+    if int(normalized.get('target_chapter') or 0) != expected_target:
+        return {'allowed': False, 'reason': 'chapter_unlock_target_mismatch', 'expected': expected, 'signal': normalized}
+    expected_field = str(expected.get('field') or '').strip()
+    if expected_field and str(normalized.get('field') or '').strip() != expected_field:
+        return {'allowed': False, 'reason': 'chapter_unlock_field_mismatch', 'expected': expected, 'signal': normalized}
+    expected_event = str(expected.get('event_id') or '').strip()
+    if expected_event and str(normalized.get('event_id') or '').strip() != expected_event:
+        return {'allowed': False, 'reason': 'chapter_unlock_event_mismatch', 'expected': expected, 'signal': normalized}
+    allowed_types = set(str(x) for x in expected.get('types') or [])
+    interaction_type = str(normalized.get('interaction_type') or '').strip()
+    if allowed_types and interaction_type not in allowed_types:
+        return {'allowed': False, 'reason': 'chapter_unlock_interaction_type_mismatch', 'expected': expected, 'signal': normalized}
+    if float(normalized.get('confidence') or 0.0) < 0.86:
+        return {'allowed': False, 'reason': 'chapter_unlock_low_confidence', 'expected': expected, 'signal': normalized}
+    if not str(normalized.get('evidence') or '').strip():
+        return {'allowed': False, 'reason': 'chapter_unlock_missing_evidence', 'expected': expected, 'signal': normalized}
+    return {'allowed': True, 'reason': 'chapter_unlock_field_accepted', 'expected': expected, 'signal': normalized}
+
+
+def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: list[dict[str, Any]], animation_unlocked: bool, target_chapter: dict[str, Any] | None = None, *, progress: int | None = None) -> dict[str, str]:
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)
     trust = int(aff.get('trust_score', 50) or 50)
     hint_chapter = target_chapter if isinstance(target_chapter, dict) else chapter
+    chapter_no = int(chapter.get('chapter', 1) or 1)
+    hint_chapter_no = int(hint_chapter.get('chapter', chapter_no) or chapter_no)
     required_affinity = int(hint_chapter.get('required_affinity', 50) or 50)
     required_trust = int(hint_chapter.get('required_trust', 50) or 50)
     missing: list[str] = []
@@ -2350,16 +2621,44 @@ def _storyline_hints(aff: dict[str, Any], chapter: dict[str, Any], next_nodes: l
         missing.append(f"好感还差 {required_affinity - score}")
     if trust < required_trust:
         missing.append(f"信任还差 {required_trust - trust}")
+    at_chapter_lock = (
+        hint_chapter_no > chapter_no
+        and _chapter_boundary_ready(int(progress if progress is not None else aff.get('chapter_progress', 0) or 0), chapter)
+    )
+    if at_chapter_lock:
+        item_hint = _chapter_item_evidence_hint(hint_chapter_no)
+        unlock_event = _chapter_unlock_interaction(chapter, hint_chapter)
+        unlock_field = str(unlock_event.get('field') or '')
+        unlock_title = str(unlock_event.get('title') or '')
+        unlock_requirement = str(unlock_event.get('requirement') or '')
+        unlock_required_affinity = max(0, required_affinity - 1)
+        unlock_required_trust = max(0, required_trust - 1)
+        lock_missing: list[str] = []
+        if score < unlock_required_affinity:
+            lock_missing.append(f"好感还差 {unlock_required_affinity - score}")
+        if trust < unlock_required_trust:
+            lock_missing.append(f"信任还差 {unlock_required_trust - trust}")
+        missing_text = f"；当前还需{'，'.join(lock_missing)}" if lock_missing else ''
+        lock_hint = (
+            f"章节硬锁：第 {hint_chapter_no} 章《{hint_chapter.get('title', '')}》"
+            f"解锁所需为当前章上限：好感 {unlock_required_affinity} / 信任 {unlock_required_trust}，章节进度到当前章末，并完成门槛互动「{unlock_title}」{missing_text}。"
+            f"门槛互动可参考：{unlock_requirement} 解锁字段: {unlock_field}。"
+        )
+        return {
+            'next_hint': lock_hint,
+            'internal_next_hint': f"{lock_hint} 内部规则：如果当前互动满足门槛，QQMA 输出 affinity.chapter_unlock={{requested:true,target_chapter:{hint_chapter_no},field:'{unlock_field}',event_id:'{unlock_event.get('event_id', '')}',interaction_type:'specific_item|key_dialogue|promise|shared_activity',evidence:'...',image_prompt:'...',confidence:0.86-1.0}}；不要把 item_changes 当作自动开锁。",
+            'memory_hint': f"章节锁提示：下一章需要门槛互动「{unlock_title}」并输出解锁字段 {unlock_field}；可选道具只是证据之一：{item_hint}。",
+            'weekly_goal': f"完成门槛互动「{unlock_title}」并输出 {unlock_field}",
+            'natural_hint': f"如果用户在探索关系进度，只提示下一章硬锁的解锁所需是当前章好感/信任/进度上限，并完成「{unlock_title}」这类门槛互动；可以是特定道具、关键对话、承诺或共同活动，不要说固定道具才能解锁。",
+        }
     next_node = next_nodes[0] if next_nodes else {}
     base_hint = _node_hint(next_node, hint_chapter, aff)
     hint_sentence = str(base_hint or '').rstrip('。；; ')
     public_hint = f"候选推进方向：{hint_sentence}"
     if missing:
         next_hint = f"{public_hint}（{ '，'.join(missing) }）"
-    elif not animation_unlocked:
-        next_hint = f"{public_hint}。达成后会接近本章动画「{chapter.get('animation_title', '')}」。"
     else:
-        next_hint = f"本章动画已解锁。{public_hint}。"
+        next_hint = public_hint
     internal_next_hint = f"{next_hint} 内部规则：是否推进由 QQMA 按当前互动语义自主评估，候选方向不是固定下一步。"
     locked_title = str((next_node or {}).get('title') or hint_chapter.get('animation_title') or '下一段回忆')
     memory_hint = f"未解锁回忆线索：第 {hint_chapter.get('chapter', 1)} 章还有一段和「{locked_title}」有关的回忆。"
@@ -2407,8 +2706,13 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
                 break
     if not next_nodes:
         next_nodes = [n for n in nodes if str(n.get('scene_id') or '') not in unlocked_ids and int(n.get('progress', 0) or 0) > progress and _story_node_available(aff, n)][-2:]
+    chapter_lock_active = (
+        int(target_chapter.get('chapter', chapter.get('chapter', 1)) or 1) > int(chapter.get('chapter', 1) or 1)
+        and _chapter_boundary_ready(progress, chapter)
+    )
+    visible_next_nodes = [] if chapter_lock_active else next_nodes
     animation_node = str(chapter.get('animation_node') or '')
-    animation_unlocked = bool(animation_node and animation_node in unlocked_ids)
+    animation_unlocked = False
     next_node_payload = [
         {
             'scene_id': str(n.get('scene_id') or ''),
@@ -2416,21 +2720,27 @@ def _storyline_context(aff: dict[str, Any]) -> dict[str, Any]:
             'progress': int(n.get('progress', 0) or 0),
             'trigger_tags': [str(x) for x in n.get('trigger_tags', ())],
         }
-        for n in next_nodes
+        for n in visible_next_nodes
     ]
-    hints = _storyline_hints(aff, chapter, next_nodes, animation_unlocked, target_chapter)
+    hints = _storyline_hints(aff, chapter, visible_next_nodes, animation_unlocked, target_chapter, progress=progress)
     return {
         'chapter': int(chapter.get('chapter', 1) or 1),
+        'chapter_progress': progress,
         'target_chapter': int(target_chapter.get('chapter', chapter.get('chapter', 1)) or 1),
         'title': str(chapter.get('title') or ''),
         'theme': str(chapter.get('theme') or ''),
         'required_affinity': int(chapter.get('required_affinity', 50) or 50),
         'required_trust': int(chapter.get('required_trust', 50) or 50),
+        'target_required_affinity': int(target_chapter.get('required_affinity', chapter.get('required_affinity', 50)) or 50),
+        'target_required_trust': int(target_chapter.get('required_trust', chapter.get('required_trust', 50)) or 50),
+        'chapter_boundary_progress': int(chapter.get('progress_range', (0, 100))[1] or 0),
         'eligible': bool(score >= int(chapter.get('required_affinity', 50) or 50) and trust >= int(chapter.get('required_trust', 50) or 50)),
         'animation_node': animation_node,
         'animation_title': str(chapter.get('animation_title') or ''),
         'animation_prompt': str(chapter.get('animation_prompt') or ''),
         'animation_unlocked': animation_unlocked,
+        'chapter_lock_active': chapter_lock_active,
+        'chapter_unlock_interaction': _chapter_unlock_interaction(chapter, target_chapter if chapter_lock_active else _next_chapter_storyline(chapter)),
         'next_nodes': next_node_payload,
         'hints': hints,
         'next_hint': hints['next_hint'],
@@ -2665,6 +2975,8 @@ def _display_rarity(value: str) -> str:
 def _display_scene_id(value: str) -> str:
     raw = str(value or '').strip()
     key = _normalize_event_key(raw)
+    if not key:
+        return '未命名回忆'
     if key in _SCENE_DISPLAY:
         return _SCENE_DISPLAY[key]
     for prefix in ('cat_feed_', 'cat_toy_'):
@@ -2679,7 +2991,7 @@ def _display_scene_id(value: str) -> str:
         return ''.join(translated)
     if translated:
         return '互动回忆：' + ''.join(translated)
-    return '未命名回忆'
+    return f"自定义回忆：{key.replace('_', ' ')}"
 
 
 
@@ -2699,38 +3011,25 @@ _STAGE_INTERACTION_HINTS = {
     5: {
         'interaction': '适合专属回忆、认真承诺和稳定陪伴，互动要有仪式感。',
     },
+    6: {
+        'interaction': '适合安静陪伴和不索取的稳定依赖，重点是让 Alyx 自己愿意靠近。',
+    },
+    7: {
+        'interaction': '适合具体承诺、共同活动和之后能兑现的小约定。',
+    },
+    8: {
+        'interaction': '适合回顾长期羁绊和特别回应，不再靠刷道具推进。',
+    },
 }
 
 
 def _stage_item_hint_for_status(chapter: int) -> str:
-    feed_items: list[str] = []
-    toy_items: list[str] = []
-    for product in cat_feeding.CAT_FEEDING_PRODUCTS:
-        event = cat_feeding.v3_affinity_event(product)
-        try:
-            item_chapter = int(event.get('chapter') or 0)
-        except Exception:
-            item_chapter = 0
-        if item_chapter != chapter:
-            continue
-        name = str(product.get('name') or '').strip()
-        if not name:
-            continue
-        if str(product.get('section') or '') == '猫猫玩具':
-            toy_items.append(name)
-        else:
-            feed_items.append(name)
-    parts: list[str] = []
-    if feed_items:
-        parts.append('投喂：' + '/'.join(feed_items))
-    if toy_items:
-        parts.append('玩具：' + '/'.join(toy_items))
-    return '；'.join(parts) if parts else '无匹配剧情道具'
+    return _chapter_item_evidence_hint(chapter).replace('暂无可用节点道具', '无匹配剧情道具')
 
 
 def _stage_advance_hint_for_status(chapter: int) -> str:
     try:
-        ch = max(1, min(5, int(chapter or 1)))
+        ch = max(1, min(8, int(chapter or 1)))
     except Exception:
         ch = 1
     info = _STAGE_INTERACTION_HINTS.get(ch, _STAGE_INTERACTION_HINTS[1])
@@ -2748,7 +3047,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False, displ
     today_delta = int(aff.get('daily_delta_total', 0) or 0)
     storyline = _storyline_context(aff)
     chapter_progress = int(aff.get('chapter_progress', 0) or 0)
-    animation_status = '已解锁' if storyline['animation_unlocked'] else '待解锁'
+    animation_status = '未解锁'
 
     lines = []
     name = ' '.join(str(display_name or '').strip().split())[:80]
@@ -2771,6 +3070,37 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False, displ
     return '\n'.join(lines)
 
 
+def get_chapter_unlock_notice_text(user_id: str, apply_ret: dict[str, Any] | None = None) -> str:
+    ret = apply_ret if isinstance(apply_ret, dict) else {}
+    if not bool(ret.get('chapter_unlocked')):
+        return ''
+    profile = load_user_profile(str(user_id or ''))
+    aff = _ensure_affinity(profile)
+    chapter_no = int(ret.get('chapter') or aff.get('chapter') or _chapter_number_for_progress(int(aff.get('chapter_progress', 0) or 0)) or 1)
+    chapter = _chapter_storyline_by_number(chapter_no) or _chapter_storyline_for_progress(int(ret.get('chapter_progress') or aff.get('chapter_progress') or 0))
+    title = str(chapter.get('title') or '').strip()
+    progress = int(ret.get('chapter_progress') or aff.get('chapter_progress') or 0)
+    event = ret.get('chapter_unlock_event') if isinstance(ret.get('chapter_unlock_event'), dict) else {}
+    previous_title = str(event.get('title') or '').strip()
+    if not previous_title:
+        scene_id = str(event.get('event_id') or ret.get('scene_id') or '').strip()
+        previous_title = _SCENE_TITLE_BY_ID.get(scene_id, '')
+    next_chapter = _next_chapter_storyline(chapter)
+    next_unlock = _chapter_unlock_interaction(chapter, next_chapter) if next_chapter else {}
+    lines = [
+        f"【章节解锁】第 {chapter_no} 章《{title}》已开启。",
+        f"当前剧情进度：{progress}%。",
+    ]
+    if previous_title:
+        lines.append(f"本次解锁印象画：{previous_title}。")
+    if next_chapter and next_unlock:
+        lines.append(
+            f"下一章目标：完成门槛互动「{next_unlock.get('title') or next_chapter.get('animation_title') or next_chapter.get('title')}」"
+            f"并输出 {next_unlock.get('field')}。"
+        )
+    return '\n'.join(lines)
+
+
 def get_memory_album_text(user_id: str) -> str:
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
@@ -2782,7 +3112,7 @@ def get_memory_album_text(user_id: str) -> str:
     for item in album[-8:]:
         if not isinstance(item, dict):
             continue
-        title = _display_scene_id(str(item.get('scene_id') or item.get('title') or ''))[:24]
+        title = _display_scene_id(str(item.get('scene_id') or item.get('title') or ''))[:48]
         chapter = _display_chapter(item.get('chapter', aff.get('chapter', 1)))
         rarity = _display_rarity(str(item.get('rarity') or 'common'))
         lines.append(f"- {chapter} · {title}（{rarity}）")
@@ -2884,7 +3214,7 @@ def reset_affinity(user_id: str, reason: str = '', operator_user_id: str | None 
     return set_affinity_score(user_id=user_id, score=50, reason=(reason or 'manual_reset'), operator_user_id=operator_user_id)
 
 
-def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress_delta: Any = None, key_memory: Any = '', key_memories: Any = None, item_changes: Any = None) -> dict[str, Any]:
+def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: str, reason: str, group_id: str | None = None, message_id: str | None = None, *, event_type: str = 'casual', delta_affinity: Any = None, delta_trust: Any = 0, scene_id: str = '', branch_flag: str = '', chapter_progress_delta: Any = None, key_memory: Any = '', key_memories: Any = None, item_changes: Any = None, chapter_unlock: Any = None) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     if not uid:
         return {'updated': False, 'reason': 'missing_user_id'}
@@ -2909,17 +3239,40 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
 
     tag = _normalize_event_key(reason_tag)
     evt = _normalize_event_key(event_type) or 'casual'
+    chapter_unlock_requested = bool(_normalize_chapter_unlock_signal(chapter_unlock).get('requested'))
 
     story_state_requested = bool(
         str(scene_id or '').strip()
         or str(branch_flag or '').strip()
         or chapter_progress_delta is not None
+        or chapter_unlock_requested
     )
     requested_key_memories = _requested_affinity_key_memories(key_memory, key_memories)
     requested_chapter_delta = _coerce_chapter_progress_delta(chapter_progress_delta)
 
-    min_confidence = AFFINITY_POSITIVE_MIN_CONFIDENCE if d > 0 else AFFINITY_NEGATIVE_MIN_CONFIDENCE
-    if conf < min_confidence and d != 0:
+    if d > 0:
+        contract_delta = _contract_positive_affinity_delta(
+            d,
+            confidence=conf,
+            scene_id=str(scene_id or ''),
+            chapter_progress_delta=requested_chapter_delta,
+            key_memories=requested_key_memories,
+        )
+        if contract_delta != d:
+            _log('affinity_delta_capped_by_positive_contract', {
+                'user_id': uid,
+                'group_id': str(group_id or ''),
+                'message_id': str(message_id or ''),
+                'requested_delta': d,
+                'applied_delta': contract_delta,
+                'confidence': conf,
+                'reason_tag': str(reason_tag or '')[:40],
+                'has_scene_id': bool(str(scene_id or '').strip()),
+                'has_key_memory': bool(requested_key_memories),
+                'chapter_progress_delta': requested_chapter_delta,
+            })
+        d = contract_delta
+    elif d < 0 and conf < AFFINITY_NEGATIVE_MIN_CONFIDENCE:
         _log('affinity_delta_ignored_low_confidence', {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'delta': d, 'confidence': conf, 'reason_tag': str(reason_tag or '')[:40]})
         d = 0
     if conf < 0.6 and td != 0:
@@ -2985,50 +3338,72 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
     old_cp = int(aff.get('chapter_progress', 0) or 0)
     chapter_for_lock = _chapter_storyline_for_progress(old_cp)
     next_chapter = _next_chapter_storyline(chapter_for_lock)
-    chapter_unlock_decision = {'allowed': False, 'reason': 'no_next_chapter', 'targets': [], 'unlock_targets': []}
+    chapter_unlock_decision = {'allowed': False, 'reason': 'no_next_chapter', 'expected': {}, 'signal': {}}
     chapter_lock_active = False
     chapter_lock_reason = ''
     chapter_unlocked = False
     if next_chapter:
         next_required_affinity = int(next_chapter.get('required_affinity', 50) or 50)
         next_required_trust = int(next_chapter.get('required_trust', 50) or 50)
+        unlock_required_affinity = max(0, next_required_affinity - 1)
+        unlock_required_trust = max(0, next_required_trust - 1)
         projected_score = old_score + max(0, applied)
         projected_trust = old_trust + max(0, trust_applied)
-        threshold_already_met_at_boundary = (
-            _chapter_boundary_ready(old_cp, chapter_for_lock)
-            and old_score >= next_required_affinity
-            and old_trust >= next_required_trust
+        boundary_ready = _chapter_boundary_ready(old_cp, chapter_for_lock)
+        threshold_cross_requested = (
+            (applied > 0 and projected_score >= unlock_required_affinity)
+            or (trust_applied > 0 and projected_trust >= unlock_required_trust)
         )
-        boundary_cross_requested = bool(
-            requested_chapter_delta
-            and _chapter_boundary_ready(old_cp, chapter_for_lock)
-            and projected_score >= next_required_affinity
-            and projected_trust >= next_required_trust
-        )
-        if threshold_already_met_at_boundary or boundary_cross_requested:
-            chapter_unlock_decision = cat_feeding.item_story_unlock_decision(
-                item_changes,
-                next_chapter=int(next_chapter.get('chapter', 1) or 1),
+        boundary_cross_requested = bool(requested_chapter_delta and boundary_ready)
+        if boundary_ready and (threshold_cross_requested or projected_score >= unlock_required_affinity or projected_trust >= unlock_required_trust or boundary_cross_requested):
+            chapter_unlock_decision = _chapter_unlock_decision(
+                chapter_unlock,
+                current_chapter=chapter_for_lock,
+                next_chapter=next_chapter,
             )
-            if bool(chapter_unlock_decision.get('allowed')) and _chapter_boundary_ready(old_cp, chapter_for_lock):
+            if (
+                bool(chapter_unlock_decision.get('allowed'))
+                and projected_score >= unlock_required_affinity
+                and projected_trust >= unlock_required_trust
+            ):
                 chapter_unlocked = True
-            else:
+        if not chapter_unlocked:
+            capped_applied = applied
+            capped_trust_applied = trust_applied
+            if applied > 0 and projected_score >= next_required_affinity:
+                capped_applied = max(0, next_required_affinity - 1 - old_score)
+            if trust_applied > 0 and projected_trust >= next_required_trust:
+                capped_trust_applied = max(0, next_required_trust - 1 - old_trust)
+            if capped_applied != applied or capped_trust_applied != trust_applied or boundary_cross_requested:
+                applied = capped_applied
+                trust_applied = capped_trust_applied
+                if boundary_cross_requested:
+                    requested_chapter_delta = None
+                    scene_id = ''
+                    branch_flag = ''
+                    requested_key_memories = []
                 chapter_lock_active = True
-                chapter_lock_reason = str(chapter_unlock_decision.get('reason') or 'missing_chapter_unlock_item')
+                reason = str(chapter_unlock_decision.get('reason') or '')
+                chapter_lock_reason = reason if reason != 'no_next_chapter' else 'missing_chapter_unlock_field'
     if chapter_lock_active:
-        if applied > 0:
-            applied = 0
-        if trust_applied > 0:
-            trust_applied = 0
-        requested_chapter_delta = None
-        scene_id = ''
-        branch_flag = ''
-        requested_key_memories = []
+        if applied <= 0 and trust_applied <= 0:
+            requested_chapter_delta = None
+            scene_id = ''
+            branch_flag = ''
+            requested_key_memories = []
+    if chapter_unlocked and requested_chapter_delta is None and next_chapter:
+        next_low, _next_high = next_chapter.get('progress_range', (old_cp, old_cp))
+        requested_chapter_delta = max(1, int(next_low or old_cp) - old_cp)
+    if chapter_unlocked and next_chapter:
+        applied = max(applied, int(next_chapter.get('required_affinity', old_score) or old_score) - old_score)
+        trust_applied = max(trust_applied, int(next_chapter.get('required_trust', old_trust) or old_trust) - old_trust)
 
     story_state_requested = bool(
         str(scene_id or '').strip()
         or str(branch_flag or '').strip()
         or requested_chapter_delta is not None
+        or chapter_unlocked
+        or chapter_unlock_requested
     )
 
     if applied == 0 and trust_applied == 0 and not story_state_requested and not requested_key_memories:
@@ -3043,9 +3418,45 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
                 'message_id': str(message_id or ''),
                 'reason': chapter_lock_reason,
                 'next_chapter': int((next_chapter or {}).get('chapter', 0) or 0),
-                'targets': chapter_unlock_decision.get('targets'),
+                'expected': chapter_unlock_decision.get('expected'),
+                'signal': chapter_unlock_decision.get('signal'),
             })
-            return {'updated': False, 'reason': 'chapter_locked_requires_cat_store_item', 'suppressed_reason': chapter_lock_reason, 'chapter_lock': True}
+            return {
+                'updated': False,
+                'reason': 'chapter_locked_requires_unlock_interaction',
+                'suppressed_reason': chapter_lock_reason,
+                'chapter_lock': True,
+                'new_score': old_score,
+                'new_trust': old_trust,
+                'chapter': int(aff.get('chapter', _chapter_number_for_progress(old_cp)) or _chapter_number_for_progress(old_cp)),
+                'chapter_progress': old_cp,
+                'chapter_progress_delta': 0,
+                'chapter_unlocked': False,
+                'chapter_unlock_event': None,
+                'scene_id': '',
+            }
+        if chapter_unlock_requested:
+            _log('affinity_chapter_unlock_rejected', {
+                'user_id': uid,
+                'group_id': str(group_id or ''),
+                'message_id': str(message_id or ''),
+                'reason': str(chapter_unlock_decision.get('reason') or 'chapter_unlock_not_accepted'),
+                'expected': chapter_unlock_decision.get('expected'),
+                'signal': chapter_unlock_decision.get('signal'),
+            })
+            return {
+                'updated': False,
+                'reason': str(chapter_unlock_decision.get('reason') or 'chapter_unlock_not_accepted'),
+                'chapter_unlock_requested': True,
+                'chapter_unlocked': False,
+                'chapter_unlock_event': None,
+                'new_score': old_score,
+                'new_trust': old_trust,
+                'chapter': int(aff.get('chapter', _chapter_number_for_progress(old_cp)) or _chapter_number_for_progress(old_cp)),
+                'chapter_progress': old_cp,
+                'chapter_progress_delta': 0,
+                'scene_id': '',
+            }
         return {'updated': False, 'reason': 'zero_delta'}
 
     cap = _affinity_score_cap(uid)
@@ -3087,6 +3498,10 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
                 if chapter_unlocked:
                     low, _high = current_chapter.get('progress_range', (0, 100))
                     requested_delta = max(requested_delta, int(low or old_cp) - old_cp)
+                    signal = chapter_unlock_decision.get('signal') if isinstance(chapter_unlock_decision.get('signal'), dict) else {}
+                    signal_event_id = str(signal.get('event_id') or '').strip()
+                    if signal_event_id:
+                        scene_id = signal_event_id
                 low, high = current_chapter.get('progress_range', (0, 100))
                 chapter_high = int(high)
                 cp = max(old_cp, min(chapter_high, old_cp + requested_delta))
@@ -3181,7 +3596,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
         'chapter': aff['chapter'],
         'chapter_unlocked': chapter_unlocked,
-        'chapter_unlock_item': (chapter_unlock_decision.get('unlock_targets') or [None])[0] if chapter_unlocked else None,
+        'chapter_unlock_event': chapter_unlock_decision.get('signal') if chapter_unlocked else None,
         'reason_tag': str(reason_tag or 'unclear')[:40],
         'confidence': conf,
         'key_memories': requested_key_memories,
@@ -3210,6 +3625,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'chapter': aff['chapter'],
         'chapter_unlocked': chapter_unlocked,
         'chapter_unlock_reason': str(chapter_unlock_decision.get('reason') or ''),
+        'chapter_unlock_event': chapter_unlock_decision.get('signal') if chapter_unlocked else None,
         'confidence': conf,
         'reason_tag': str(reason_tag or 'unclear')[:40],
     })
@@ -3227,7 +3643,7 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         'chapter_progress': cp,
         'chapter_progress_delta': max(0, cp - old_cp) if progress_mode == 'delta' else 0,
         'chapter_unlocked': chapter_unlocked,
-        'chapter_unlock_item': (chapter_unlock_decision.get('unlock_targets') or [None])[0] if chapter_unlocked else None,
+        'chapter_unlock_event': chapter_unlock_decision.get('signal') if chapter_unlocked else None,
         'scene_id': str(scene_for_album or '')[:64],
         'key_memories_written': key_memories_written,
     }

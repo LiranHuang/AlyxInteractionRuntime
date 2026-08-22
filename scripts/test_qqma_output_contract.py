@@ -42,7 +42,7 @@ def test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_reje
         'safety': 'ok',
         'reason': '',
         'scene': '{"number":1,"text":"主人正在上班","confidence":0.93}',
-        'affinity': '{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"scene_id":"quiet_accompany_01","branch_flag":"accepted_care","chapter_progress":99,"chapter_progress_delta":2,"confidence":0.91,"reason_tag":"gift_feed","reason":"确实投喂并陪伴","key_memory":"用户第一次认真投喂Alyx","key_memories":["一起完成一次关键修复"]}',
+        'affinity': '{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"scene_id":"quiet_accompany_01","branch_flag":"accepted_care","chapter_progress":99,"chapter_progress_delta":2,"chapter_unlock":{"requested":true,"target_chapter":2,"field":"chapter_1_to_2_unlock","event_id":"chapter_1_first_observe","interaction_type":"key_dialogue","evidence":"完成一次稳定友好的关键对话","image_prompt":"Alyx和用户头像","confidence":0.91},"confidence":0.91,"reason_tag":"gift_feed","reason":"确实投喂并陪伴","key_memory":"用户第一次认真投喂Alyx","key_memories":["一起完成一次关键修复"]}',
         'impression': '{"profile_ops":[{"op":"add","category":"preference","polarity":"positive","text":"偏好 affinity/impression/item_changes 顶层结构化","aliases":[],"confidence":0.86}],"confidence":0.86,"reason":"用户明确要求"}',
         'item_changes': '[{"item":"小鱼干","delta":-1,"reason":"主人奖励Alyx吃小鱼干"}]',
     }
@@ -59,6 +59,9 @@ def test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_reje
     assert meta['affinity']['delta_trust'] == 1
     assert 'chapter_progress' not in meta['affinity']
     assert meta['affinity']['chapter_progress_delta'] == 2
+    assert meta['affinity']['chapter_unlock']['field'] == 'chapter_1_to_2_unlock'
+    assert meta['affinity']['chapter_unlock']['event_id'] == 'chapter_1_first_observe'
+    assert meta['affinity']['chapter_unlock']['interaction_type'] == 'key_dialogue'
     assert meta['affinity']['key_memory'] == '用户第一次认真投喂Alyx'
     assert meta['affinity']['key_memories'] == ['一起完成一次关键修复']
     assert 'reason' not in meta['affinity']

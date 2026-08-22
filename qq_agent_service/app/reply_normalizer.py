@@ -166,6 +166,18 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     branch_flag = str(value.get('branch_flag', '') or '')[:64]
     key_memory = str(value.get('key_memory') or value.get('memory') or '').strip()[:120]
     key_memories = _normalize_string_list(value.get('key_memories') or value.get('memories'), limit=4, item_limit=120)
+    chapter_unlock = value.get('chapter_unlock') if isinstance(value.get('chapter_unlock'), dict) else {}
+    if chapter_unlock:
+        chapter_unlock = {
+            'requested': bool(chapter_unlock.get('requested', chapter_unlock.get('unlock', chapter_unlock.get('chapter_unlocked', False)))),
+            'target_chapter': chapter_unlock.get('target_chapter', chapter_unlock.get('chapter', 0)),
+            'field': str(chapter_unlock.get('field') or chapter_unlock.get('unlock_field') or '').strip()[:80],
+            'event_id': str(chapter_unlock.get('event_id') or chapter_unlock.get('scene_id') or '').strip()[:80],
+            'interaction_type': str(chapter_unlock.get('interaction_type') or chapter_unlock.get('type') or '').strip()[:40],
+            'evidence': str(chapter_unlock.get('evidence') or chapter_unlock.get('reason') or '').strip()[:240],
+            'image_prompt': str(chapter_unlock.get('image_prompt') or chapter_unlock.get('prompt') or '').strip()[:500],
+            'confidence': chapter_unlock.get('confidence', value.get('confidence', 0.5)),
+        }
     cpd_raw = value.get('chapter_progress_delta', value.get('progress_delta', None))
     chapter_progress_delta = None
     if cpd_raw is not None:
@@ -185,6 +197,7 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
         'reason_tag': reason_tag,
         'key_memory': key_memory,
         'key_memories': key_memories,
+        'chapter_unlock': chapter_unlock,
     }
 
 

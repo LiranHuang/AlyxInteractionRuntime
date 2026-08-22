@@ -180,12 +180,14 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
         if not is_chapter_unlock and (not animation_node or scene_id != animation_node):
             return ''
         avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={str(target_user_id or '').strip()}&s=640"
-        unlock_item = apply_ret.get('chapter_unlock_item') if isinstance(apply_ret.get('chapter_unlock_item'), dict) else {}
-        unlock_item_name = str((unlock_item or {}).get('name') or '').strip()
-        scene_prompt = animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
+        unlock_event = apply_ret.get('chapter_unlock_event') if isinstance(apply_ret.get('chapter_unlock_event'), dict) else {}
+        unlock_evidence = str((unlock_event or {}).get('evidence') or '').strip()
+        unlock_field = str((unlock_event or {}).get('field') or '').strip()
+        unlock_image_prompt = str((unlock_event or {}).get('image_prompt') or '').strip()
+        scene_prompt = unlock_image_prompt or animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
         prompt = (
             f"{scene_prompt}\n"
-            f"Chapter unlock: {'yes' if is_chapter_unlock else 'no'}; consumed cat-store node item: {unlock_item_name or 'current accepted node item'}.\n"
+            f"Chapter unlock: {'yes' if is_chapter_unlock else 'no'}; unlock field: {unlock_field or 'none'}; interaction evidence: {unlock_evidence or 'current accepted relationship-node interaction'}.\n"
             f"Current chat context should feel like a personal relationship-node animation: Alyx is the main character, the user's QQ avatar appears as a small circular framed avatar badge or chat-window portrait inside the scene, avatar reference URL: {avatar_url}. "
             "No readable text, no UI labels, SFW, warm cinematic anime composition."
         )
@@ -341,7 +343,7 @@ def _parse_affinity_command(text: str, message_segments: list[dict] | None) -> d
     compact = re.sub(r'\s+', ' ', raw).strip()
     if compact in {'查看我的好感度', '我的好感度'}:
         return {'handled': True, 'action': 'self_view'}
-    if compact in {'回忆', '查看回忆', '/回忆'}:
+    if compact in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
         return {'handled': True, 'action': 'self_memory_album'}
     if compact in {'本周结算', '章节结算', '周结算'}:
         return {'handled': True, 'action': 'self_weekly_settlement'}
@@ -2911,7 +2913,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
         if isinstance(affinity_meta, dict):
             item_targets = cat_feeding.item_story_targets_from_changes(metadata.get('item_changes'))
-            if item_targets and (affinity_meta.get('chapter_progress_delta') is not None or affinity_meta.get('progress_delta') is not None):
+            if item_targets and not isinstance(affinity_meta.get('chapter_unlock'), dict) and (affinity_meta.get('chapter_progress_delta') is not None or affinity_meta.get('progress_delta') is not None):
                 try:
                     current_profile = load_user_profile(qqma_target_user_id)
                     current_aff = current_profile.get('affinity') if isinstance(current_profile.get('affinity'), dict) else {}
@@ -2950,6 +2952,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                     key_memory=str(affinity_meta.get('key_memory', '') or ''),
                     key_memories=affinity_meta.get('key_memories') if isinstance(affinity_meta.get('key_memories'), list) else [],
                     item_changes=metadata.get('item_changes'),
+                    chapter_unlock=affinity_meta.get('chapter_unlock') if isinstance(affinity_meta.get('chapter_unlock'), dict) else {},
                     group_id=str(group_id or ''),
                     message_id=str(message_id or ''),
                 )

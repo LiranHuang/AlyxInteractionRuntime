@@ -143,7 +143,7 @@ def main() -> None:
             assert '章节动画:' not in prompt
             assert '探索提示:' not in prompt
             assert '猫猫士多店库存: 小鱼干×1' in prompt
-            assert '猫猫士多店库存: 小鱼干×1\n不要接受虚空投喂' in prompt
+            assert '猫猫士多店库存: 小鱼干×1\n猫猫士多店道具: 不接受虚空投喂和互动' in prompt
             assert '【用户画像上下文】' not in prompt
             assert '【猫娘道具库存】' not in prompt
             assert '画像项目:' not in prompt

@@ -268,9 +268,9 @@ def _cat_feeding_inventory_lines(payload: dict[str, Any]) -> list[str]:
     if not raw_lines:
         return []
     lines = [raw_lines[0]]
-    if int(inventory.get('total_count') or 0) > 0:
-        lines.append('不要接受虚空投喂')
-    lines.extend(raw_lines[1:3])
+    policy_line = next((line for line in raw_lines if str(line).startswith('猫猫士多店道具:')), '')
+    if policy_line:
+        lines.append(policy_line)
     return lines
 
 
@@ -281,7 +281,8 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
         return []
     status = affinity.get('status') if isinstance(affinity.get('status'), dict) else {}
     relation_level = str(status.get('level') or affinity.get('level') or '').strip()
-    affinity_score = str(status.get('score_display') or status.get('score') or affinity.get('score') or '').strip()
+    affinity_score_raw = status.get('score') if status.get('score') not in (None, '') else affinity.get('score')
+    affinity_score = str(affinity_score_raw if affinity_score_raw not in (None, '') else status.get('score_display') or '').strip()
     relationship_stage = str(status.get('stage') or affinity.get('stage') or '').strip()
     tone_rule = str(status.get('tone_rule') or affinity.get('tone_rule') or '').strip()
     lines = ['【用户好感度】']
@@ -299,39 +300,56 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
     storyline = status.get('storyline') if isinstance(status.get('storyline'), dict) else (affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {})
     chapter = storyline.get('chapter') if storyline.get('chapter') not in (None, '') else status.get('chapter')
     chapter_progress = status.get('chapter_progress') if status.get('chapter_progress') not in (None, '') else affinity.get('chapter_progress')
+    if chapter_progress in (None, ''):
+        chapter_progress = storyline.get('chapter_progress')
     chapter_title = str(storyline.get('title') or '').strip()
     if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
         title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
         progress_part = f' · {chapter_progress}%' if str(chapter_progress or '').strip() else ''
         lines.append(f'剧情: 第{chapter or 1}章{title_part}{progress_part}')
-    next_nodes = storyline.get('next_nodes') if isinstance(storyline.get('next_nodes'), list) else []
-    clean_next_nodes: list[str] = []
-    for raw in next_nodes:
-        if not isinstance(raw, dict):
-            continue
-        scene_id = str(raw.get('scene_id') or '').strip()
-        title = str(raw.get('title') or '').strip()
-        progress = raw.get('progress')
-        if not scene_id and not title:
-            continue
-        label = scene_id or title
-        if scene_id and title:
-            label += f'《{title[:32]}》'
-        if progress not in (None, ''):
-            label += f'@{progress}%'
-        clean_next_nodes.append(label)
-        if len(clean_next_nodes) >= 2:
-            break
-    if clean_next_nodes:
-        lines.append('下一节点: ' + '；'.join(clean_next_nodes))
-    animation_node = str(storyline.get('animation_node') or '').strip()
-    animation_title = str(storyline.get('animation_title') or '').strip()
-    if animation_node or animation_title:
-        animation_state = '已解锁' if bool(storyline.get('animation_unlocked')) else '待解锁'
-        label = animation_node or animation_title
-        if animation_node and animation_title:
-            label += f'《{animation_title[:32]}》'
-        lines.append(f'动画节点: {label}（{animation_state}）')
+    unlock = storyline.get('chapter_unlock_interaction') if isinstance(storyline.get('chapter_unlock_interaction'), dict) else {}
+    target_chapter = unlock.get('target_chapter') if unlock.get('target_chapter') not in (None, '') else storyline.get('target_chapter')
+    target_chapter_no = int(target_chapter or 0) if str(target_chapter or '').isdigit() else 0
+    if unlock and target_chapter_no:
+        target_chapter_data = {}
+        try:
+            from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE
+            target_chapter_data = next(
+                (dict(ch) for ch in CHAPTER_STORYLINE if int(ch.get('chapter', 0) or 0) == target_chapter_no),
+                {},
+            )
+        except Exception:
+            target_chapter_data = {}
+        target_affinity = target_chapter_data.get('required_affinity', storyline.get('next_required_affinity', storyline.get('target_required_affinity', storyline.get('required_affinity', 'xx'))))
+        target_trust = target_chapter_data.get('required_trust', storyline.get('next_required_trust', storyline.get('target_required_trust', storyline.get('required_trust', 'xx'))))
+        try:
+            required_affinity = max(0, int(target_affinity) - 1)
+        except Exception:
+            required_affinity = target_affinity
+        try:
+            required_trust = max(0, int(target_trust) - 1)
+        except Exception:
+            required_trust = target_trust
+        chapter_boundary = storyline.get('chapter_boundary_progress', storyline.get('chapter_progress_required', 'xx'))
+        if chapter_boundary in (None, '', 'xx'):
+            chapter_boundary = '当前章末'
+        requirement = str(unlock.get('requirement') or '完成一次符合当前关系阶段的门槛互动').strip()
+        event_id = str(unlock.get('event_id') or '').strip()
+        event_title = str(unlock.get('title') or '').strip()
+        unlock_field = str(unlock.get('field') or '').strip()
+        lines.append(f'下一章解锁所需: 好感度={required_affinity}；信任度={required_trust}；章节进度={chapter_boundary}%；')
+        lines.append(f'满足上述上限后正式解锁下一章的门槛互动: {requirement[:180]}')
+        if event_id or event_title or unlock_field:
+            label = event_id or event_title
+            if event_id and event_title:
+                label += f'《{event_title[:32]}》'
+            lines.append(f'解锁印象画: {label}（门槛互动触发后使用WAI生成，并输出解锁字段: {unlock_field}）')
+        lines.append(
+            "解锁字段格式: affinity.chapter_unlock={requested:true,"
+            f"target_chapter:{target_chapter_no},field:\"{unlock_field}\",event_id:\"{event_id}\","
+            "interaction_type:\"specific_item|key_dialogue|promise|shared_activity\","
+            "evidence:\"本次互动为何满足门槛\",image_prompt:\"Alyx形象+用户头像+当前聊天语境\",confidence:0.86-1.0}"
+        )
     key_memories = affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else []
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if clean_key_memories:

@@ -30,12 +30,14 @@ def test_cat_feeding_affinity_tier_rules_are_in_qqma_knowledge_docs():
     for text in (current, assets):
         assert '小鱼干低概率 +1' in text
         assert '猫条中概率 +1' in text
-        assert '金枪鱼罐头' in text and '特别贴合可 +2' in text
+        assert '金枪鱼罐头' in text and '较高概率 +1' in text
         assert '三文鱼小方' in text
         assert '猫薄荷饼干' in text
-        assert '深海拼盘' in text and '极少数特别场景可 +3' in text
+        assert '深海拼盘' in text and '不因价格自动放大好感' in text
         assert '逗猫棒' in text and '纸箱城堡' in text
-        assert '紫色心情' in text and '+3' in text
+        assert '紫色心情' in text and '+2/+3 只允许用于稀有关系事件或关键章节节点' in text
+        assert '特别贴合可 +2' not in text
+        assert '极少数特别场景可 +3' not in text
         assert '不是必涨' in text
 
 
