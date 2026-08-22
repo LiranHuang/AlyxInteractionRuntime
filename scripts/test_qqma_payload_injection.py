@@ -376,7 +376,7 @@ def main() -> None:
     assert '中性印象: 普通军团成员、经常讨论 WOTB、组队、军团相关话题' not in long_message, 'neutral impression should not be injected through user profile block'
     assert '正面印象: 喜欢短回复、重视系统稳定性和数据一致性' not in long_message, 'positive impression should not be injected through user profile block'
     assert '负面印象: 不喜欢patch-on-patch和fallback兜底、避免虚假修复' not in long_message, 'negative impression should not be injected through user profile block'
-    assert '关系: level=neutral；stage=普通；score=57' in long_message, 'compact relationship status missing or truncated mid-field'
+    assert '关系: level=neutral；stage=普通；好感度=57；信任度=62' in long_message, 'compact relationship status must include current affinity and trust scores'
     assert 'relation_level:' not in long_message, 'relationship level should not duplicate the compact relationship line'
     assert 'affinity_score:' not in long_message, 'affinity score should not duplicate the compact relationship line'
     assert 'relationship_stage:' not in long_message, 'relationship stage should not duplicate the compact relationship line'

@@ -126,7 +126,7 @@ def main() -> None:
             assert '记得第一次好感提升' not in prompt
             assert '最近更亲近了一点' not in prompt
             assert 'affinity_level:' not in prompt
-            assert '关系: level=neutral；stage=普通；score=51' in prompt
+            assert '关系: level=neutral；stage=普通；好感度=51；信任度=52' in prompt
             assert 'relation_level:' not in prompt
             assert 'affinity_score:' not in prompt
             assert 'relationship_stage:' not in prompt

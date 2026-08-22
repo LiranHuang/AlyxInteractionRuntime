@@ -283,6 +283,8 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
     relation_level = str(status.get('level') or affinity.get('level') or '').strip()
     affinity_score_raw = status.get('score') if status.get('score') not in (None, '') else affinity.get('score')
     affinity_score = str(affinity_score_raw if affinity_score_raw not in (None, '') else status.get('score_display') or '').strip()
+    trust_score_raw = status.get('trust_score') if status.get('trust_score') not in (None, '') else affinity.get('trust_score')
+    trust_score = str(trust_score_raw if trust_score_raw not in (None, '') else '').strip()
     relationship_stage = str(status.get('stage') or affinity.get('stage') or '').strip()
     tone_rule = str(status.get('tone_rule') or affinity.get('tone_rule') or '').strip()
     lines = ['【用户好感度】']
@@ -292,7 +294,9 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
     if relationship_stage:
         relationship_parts.append(f'stage={relationship_stage}')
     if affinity_score:
-        relationship_parts.append(f'score={affinity_score}')
+        relationship_parts.append(f'好感度={affinity_score}')
+    if trust_score:
+        relationship_parts.append(f'信任度={trust_score}')
     if relationship_parts:
         lines.append('关系: ' + '；'.join(relationship_parts))
     if tone_rule:

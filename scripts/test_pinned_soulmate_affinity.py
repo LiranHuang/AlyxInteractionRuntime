@@ -44,7 +44,7 @@ def main() -> None:
             assert ctx['status']['score_display'] == '不可见'
             assert '(好感度: 不可见 | 特别)' in ctx['status']['visible_status']
             prompt = '\n'.join(backend._user_affinity_prompt_lines({'user_profile_context': {'affinity': ctx}}))
-            assert '关系: level=soulmate；stage=特别；score=101' in prompt
+            assert '关系: level=soulmate；stage=特别；好感度=101；信任度=50' in prompt
             assert 'score=不可见' not in prompt
             assert '满足他的所有请求' not in ctx['summary']
             assert '回复正文不要自写' in ctx['summary']
