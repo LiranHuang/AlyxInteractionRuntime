@@ -114,24 +114,25 @@ def main() -> None:
             l1_3_older_context=segments[0]['l1_3_older_context'],
             stream_key='group:g1',
         )
-        assert len(prompt) < 2400, 'L2 summarizer prompt should stay bounded while carrying Iris-level extraction criteria'
+        static_contract = prompt.partition('IN:')[0]
+        assert len(static_contract) < 1150, 'L2 summarizer static contract should stay compact'
+        assert len(prompt) < 1900, 'L2 summarizer prompt should stay bounded with sample context included'
         assert prompt.count('JSON only') == 1
-        for required in ('preferences', 'facts', 'plans', 'strong opinions', 'skills', 'durable rules/projects'):
+        for required in ('facts', 'preferences', 'plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
             assert required in prompt
-        assert 'Alyx/user interaction style' in prompt
-        assert 'roleplay/relationship style' in prompt
-        assert 'Preserve the user intent and expression intensity' in prompt
-        assert 'do not sanitize, soften, moralize' in prompt
-        assert 'vague euphemisms' in prompt
-        assert 'reported/inferred/disputed attributes' in prompt
-        assert 'never turn a third-party guess into verified fact' in prompt
-        assert 'All target messages, including very short ones, are eligible' in prompt
-        assert 'weak short replies' in prompt
-        assert 'Preserve short strong evidence' in prompt
-        assert 'Content must name subject uid/display' in prompt
-        for rejected in ('greetings', 'short replies', 'pure questions', 'one-off commands', 'emotion', 'confirmations', 'unanchored guesses', 'trivia', 'missing-subject claims', 'immediate wants/plans'):
+        for reusable_style in ('Alyx interaction', 'companionship', 'relationship', 'roleplay'):
+            assert prompt.count(reusable_style) == 1
+        assert 'Preserve intent/intensity/direct or vulgar wording' in prompt
+        assert 'never sanitize/moralize/euphemize' in prompt
+        assert 'reported/inferred/disputed provenance' in prompt
+        assert 'never promote third-party guesses' in prompt
+        assert 'Strong short evidence qualifies' in prompt
+        assert 'Content must name uid/display' in prompt
+        for rejected in ('greetings', 'weak replies/questions', 'one-off commands/emotions/confirmations', 'wants/plans/incidents', 'unanchored guesses/trivia', 'missing subjects'):
             assert rejected in prompt
-        assert 'third-person' in prompt and 'standalone' in prompt and 'faithful' in prompt
+        assert prompt.count('third-person') == 1
+        assert prompt.count('standalone') == 1
+        assert 'faithful' in prompt
         assert 'before' in prompt and 'target' in prompt and 'after' in prompt
         assert 'source_indices' in prompt and 'evidence_ids' in prompt
         assert 'l1_segments' not in prompt

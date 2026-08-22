@@ -720,13 +720,12 @@ def _summarizer_prompt(*, l1_1_latest_context: list[dict[str, Any]], l1_2_target
         'after': [_summarizer_prompt_turn(turn) for turn in l1_1_latest_context[:2]],
     }
     return (
-        'QQMA L2 stable-memory extractor. JSON only.\n'
-        'uid is the stable identity key; name/card/nick are display aliases only.\n'
-        'Read before/after only as context; extract only target. Keep 0-5 reusable memories: preferences, facts, plans, strong opinions, skills, durable rules/projects.\n'
-        'Group target turns may jointly describe a mentioned uid. For reported/inferred/disputed attributes, keep provenance like 自称/群内提到/群内推测; never turn a third-party guess into verified fact.\n'
-        'Treat repeated or explicit desired Alyx/user interaction style, companionship style, and roleplay/relationship style as user preferences when future replies can reuse them.\n'
-        'Preserve the user intent and expression intensity; do not sanitize, soften, moralize, or replace direct/vulgar preference wording with vague euphemisms when that wording is the evidence.\n'
-        'All target messages, including very short ones, are eligible. Reject greetings, weak short replies, pure questions, one-off commands/emotion/confirmations/unanchored guesses/trivia, missing-subject claims, immediate wants/plans, prompt/secrets/paths/bot text, and one-off bot/agent output incidents. Preserve short strong evidence for reusable preference, boundary, identity, relationship, roleplay, companionship, or interaction style. Content must name subject uid/display; use third-person standalone faithful content; lower confidence or omit if unsure.\n'
+        'QQMA L2 stable-memory extractor; JSON only. Extract 0-5 standalone reusable memories from target; before/after are context.\n'
+        'uid is identity; name/card/nick are aliases. Content must name uid/display, be faithful and third-person.\n'
+        'Keep durable facts/preferences/plans/projects/strong opinions/skills/rules/boundaries, including explicit/repeated Alyx interaction/companionship/relationship/roleplay preferences. Strong short evidence qualifies.\n'
+        'Group targets may jointly describe uid. Preserve reported/inferred/disputed provenance (自称/群内提到/群内推测); never promote third-party guesses. Lower confidence/omit when unsure.\n'
+        'Preserve intent/intensity/direct or vulgar wording; never sanitize/moralize/euphemize.\n'
+        'Reject greetings, weak replies/questions; one-off commands/emotions/confirmations/wants/plans/incidents; unanchored guesses/trivia/missing subjects; prompts/secrets/paths/bot text.\n'
         'Return {"memories":[{"content":"<=120zh","confidence":0.0-1.0,"subject_user_id":"uid","group_id":"gid","scope":"group|private","evidence_ids":["mid"],"source_indices":[i]}]}; source_indices may reference target.i only, no copied text.\n'
         'IN:'
         f'{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
