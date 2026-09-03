@@ -236,7 +236,7 @@ def test_apply_recorded_run_removes_scanned_products_not_seen_in_update() -> Non
             assert added['contents'] == ['500金币', '1天高级账号']
 
 
-def test_apply_recorded_run_empty_scanned_category_removes_old_products() -> None:
+def test_apply_recorded_run_empty_scanned_category_does_not_prune_without_product_evidence() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -256,9 +256,10 @@ def test_apply_recorded_run_empty_scanned_category_removes_old_products() -> Non
         with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
             result = recording.apply_recorded_run('run-empty-container', scanned_categories=['container'])
             assert result['ok'] is True
-            assert result['removed_skus'] == ['old_container']
+            assert result['removed_skus'] == []
+            assert result['skipped_prune_categories'] == ['container']
             products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'keep_tank'}
+            assert {item['sku'] for item in products} == {'old_container', 'keep_tank'}
 
 
 def test_recorded_detail_delist_timer_sets_expires_at_for_sweep() -> None:
@@ -1064,6 +1065,78 @@ def test_catalog_action_does_not_mark_shop_entry_source_category_as_visited() ->
             assert runner._load_scan_state(runner.artifact_paths('run-1')) == {}
 
 
+def test_catalog_action_rejects_actions_after_terminal_history() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        calls: list[dict] = []
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: calls.append(paths) or {'page_type': 'shop_page'}),
+            patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
+        ):
+            paths = runner.artifact_paths('run-1')
+            runner._append_command_history(
+                paths,
+                {'action': 'abort_with_report'},
+                {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True, 'applied': False},
+            )
+            result = runner.run_catalog_action('scroll_store', {
+                'run_id': 'run-1',
+                'source_category': 'hot',
+            })
+            assert result['status'] == 'terminal_run_rejected'
+            assert result['terminal'] is True
+            assert result['rejected_action'] == 'scroll_store'
+            assert calls == []
+
+
+def test_catalog_action_requires_recording_after_new_usd_product_detail_opens() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, 'RUNS_ROOT', root / 'recording_runs'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'product_detail_page'}),
+            patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(recording, 'find_existing_product', lambda **kwargs: None),
+        ):
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-1',
+                'target_type': 'product_card',
+                'source_category': '优惠',
+                'product_title': 'QA Sentinel Bundle',
+                'price_text': '$77.77',
+                'grid_json': '/tmp/grid.json',
+                'grid_cell': 'R06C10',
+            })
+            assert result['status'] == 'store_page_action_executed'
+            state = runner._load_scan_state(runner.artifact_paths('run-1'))
+            assert state['awaiting_product_recording']['product_title'] == 'QA Sentinel Bundle'
+
+            blocked = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-1',
+                'target_type': 'page_exit',
+                'grid_json': '/tmp/grid.json',
+                'grid_cell': 'R03C02',
+            })
+            assert blocked['status'] == 'recording_product_required'
+            assert blocked['awaiting_product_recording']['product_title'] == 'QA Sentinel Bundle'
+
+            recorded = recording.record_product({
+                'run_id': 'run-1',
+                'product_title': 'QA Sentinel Bundle',
+                'labels': [],
+                'contents': ['QA Sentinel Bundle'],
+                'price_text': '$77.77',
+                'is_family_product': False,
+                'family_members': [],
+                'remaining_delist_time': '',
+                'source_category': '优惠',
+            })
+            assert recorded['recorded'] is True
+            assert 'awaiting_product_recording' not in runner._load_scan_state(runner.artifact_paths('run-1'))
+
+
 def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1198,8 +1271,8 @@ def test_catalog_action_invalid_run_grid_path_blocks_product_until_retry() -> No
                 'run_id': 'run-1',
                 'target_type': 'product_card',
                 'source_category': '优惠',
-                'product_title': 'T26E4 SuperPershing',
-                'price_text': '$8.99',
+                'product_title': 'QA Sentinel Bundle',
+                'price_text': '$77.77',
                 'grid_json': str(bad_grid),
                 'grid_cell': 'R09C09',
             })
@@ -1207,7 +1280,7 @@ def test_catalog_action_invalid_run_grid_path_blocks_product_until_retry() -> No
             assert result['status'] == 'invalid_coordinate_grid_json'
             assert result['blocker'] == 'grid_json_not_found'
             state = runner._load_scan_state(paths)
-            assert state['pending_product_clicks'][0]['product_title'] == 'T26E4 SuperPershing'
+            assert state['pending_product_clicks'][0]['product_title'] == 'QA Sentinel Bundle'
 
             complete = runner.run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -1219,6 +1292,44 @@ def test_catalog_action_invalid_run_grid_path_blocks_product_until_retry() -> No
             assert runner._load_scan_state(paths)['completed_categories'] == ['hot']
             guidance = complete['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
             assert 'pending_product_clicks contains new USD product_card attempts' in guidance
+            assert 'Last result already marked 优惠 complete' not in guidance
+
+
+def test_catalog_action_blocks_category_switch_when_previous_category_has_pending_product() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+        ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, {
+                'current_category': 'discount',
+                'completed_categories': ['hot'],
+                'pending_product_clicks': [{
+                    'key': runner._pending_product_key(
+                        source_category='discount',
+                        title='QA Sentinel Bundle',
+                        price_text='$77.77',
+                    ),
+                    'source_category': 'discount',
+                    'product_title': 'QA Sentinel Bundle',
+                    'price_text': '$77.77',
+                    'reason': 'coordinate_click_failed:grid_json_not_found',
+                }],
+            })
+
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-1',
+                'target_type': 'shop_category',
+                'source_category': '坦克',
+                'grid_json': str(paths['task_root'] / 'missing_grid.json'),
+                'grid_cell': 'R09C02',
+            })
+
+            assert result['status'] == 'category_transition_blocked_pending_product_click'
+            assert result['blocked_category'] == 'discount'
+            assert runner._load_scan_state(paths)['current_category'] == 'discount'
 
 
 def test_catalog_action_successful_product_retry_clears_pending_click() -> None:
@@ -1244,12 +1355,12 @@ def test_catalog_action_successful_product_retry_clears_pending_click() -> None:
                 'pending_product_clicks': [{
                     'key': runner._pending_product_key(
                         source_category='discount',
-                        title='T26E4 SuperPershing',
-                        price_text='$8.99',
+                        title='QA Sentinel Bundle',
+                        price_text='$77.77',
                     ),
                     'source_category': 'discount',
-                    'product_title': 'T26E4 SuperPershing',
-                    'price_text': '$8.99',
+                    'product_title': 'QA Sentinel Bundle',
+                    'price_text': '$77.77',
                     'reason': 'coordinate_click_failed:grid_json_not_found',
                 }],
             })
@@ -1258,14 +1369,51 @@ def test_catalog_action_successful_product_retry_clears_pending_click() -> None:
                 'run_id': 'run-1',
                 'target_type': 'product_card',
                 'source_category': '优惠',
-                'product_title': 'T26E4 SuperPershing',
-                'price_text': '$8.99',
+                'product_title': 'QA Sentinel Bundle',
+                'price_text': '$77.77',
                 'grid_json': str(grid),
                 'grid_cell': 'R09C09',
             })
 
             assert result['status'] == 'store_page_action_executed'
             assert 'pending_product_clicks' not in runner._load_scan_state(paths)
+
+
+def test_catalog_action_normalizes_grid_path_missing_store_scans_segment() -> None:
+    seen_command = {}
+
+    def fake_run_windows_store_page_action(paths, command_path):
+        seen_command.update(json.loads(Path(command_path).read_text(encoding='utf-8')))
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'product_detail_page'}),
+            patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
+        ):
+            paths = runner.artifact_paths('run-1')
+            grid = paths['store_scans'] / 'raw_observation_20260902T163147Z_qqma_grid.json'
+            grid.parent.mkdir(parents=True, exist_ok=True)
+            grid.write_text('{}', encoding='utf-8')
+            bad_grid = paths['task_root'] / grid.name
+            runner._save_scan_state(paths, {'current_category': 'discount'})
+
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-1',
+                'target_type': 'product_card',
+                'source_category': '优惠',
+                'product_title': 'QA Sentinel Bundle',
+                'price_text': '$77.77',
+                'grid_json': str(bad_grid),
+                'grid_cell': 'R09C09',
+            })
+
+            assert result['status'] == 'store_page_action_executed'
+            normalized_grid = Path(seen_command['agent_decision']['grid_json'])
+            assert normalized_grid.parent.name == 'store_scans'
+            assert normalized_grid.name == 'raw_observation_20260902T163147Z_qqma_grid.json'
 
 
 def test_catalog_action_rejects_coordinate_click_without_target_type() -> None:

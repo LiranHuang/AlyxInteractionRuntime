@@ -4,6 +4,7 @@ import hashlib
 import base64
 import json
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import get_bot_identity
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
 from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
 from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
@@ -22,6 +24,9 @@ from qq_agent_service.app.state import append_turn
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = SERVICE_ROOT.parent
+NAPCAT_SHARED_MEDIA_ROOT = PROJECT_ROOT
+NAPCAT_INLINE_MEDIA_MAX_BYTES = 0
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 OUTBOUND_DEDUPE_LOCK_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.lock'
 OUTBOUND_MEDIA_CACHE_DIR = SERVICE_ROOT / 'state' / 'outbound_media_cache'
@@ -29,10 +34,30 @@ _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
+WINDOWS_DRIVE_PATH_RE = re.compile(r'^(?P<drive>[A-Za-z]):[\\/](?P<rest>.*)$')
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*(?:\d+|不可见)\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*(?:\d+|不可见))\s*[）)](?:\s*今日\s*[+-]?\d+)?\s*$'
 )
 PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
+
+
+def _context_transport(context: dict[str, Any] | None) -> str:
+    ctx = context if isinstance(context, dict) else {}
+    current_turn = ctx.get('current_turn') if isinstance(ctx.get('current_turn'), dict) else {}
+    value = ctx.get('transport') or current_turn.get('transport')
+    transport = str(value or 'napcat').strip().lower()
+    return 'qqbot' if transport == 'qqbot' else 'napcat'
+
+
+def _outbound_message_transport(target_id: str, *, is_group: bool, context: dict[str, Any] | None = None) -> tuple[str, Any]:
+    # Keep outbound_service as the only transport selector. Passing the
+    # existing NapCat owner also preserves test/runtime dependency injection.
+    return message_transport(
+        target_id,
+        is_group=is_group,
+        napcat_client=get_napcat_client(),
+        transport=_context_transport(context),
+    )
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -78,6 +103,18 @@ def _text_with_media_dedupe_value(text: str, media_paths: list[str]) -> str:
     return str(text or '') + '\n' + '\n'.join(f'MEDIA:{p}' for p in media_paths)
 
 
+def _local_media_candidate_path(raw_path: str) -> Path:
+    value = str(raw_path or '').strip().strip('"\'')
+    if value.startswith('file://'):
+        value = value.removeprefix('file://')
+    match = WINDOWS_DRIVE_PATH_RE.match(value)
+    if match:
+        drive = str(match.group('drive') or '').lower()
+        rest = str(match.group('rest') or '').replace('\\', '/')
+        return (Path('/mnt') / drive / rest).resolve()
+    return Path(value).expanduser().resolve()
+
+
 def _filter_deliverable_media_paths(media_paths: list[str], *, source: str = '', target_id: str = '', is_group: bool = False) -> list[str]:
     deliverable: list[str] = []
     for raw in list(media_paths or []):
@@ -88,9 +125,9 @@ def _filter_deliverable_media_paths(media_paths: list[str], *, source: str = '',
             deliverable.append(path)
             continue
         try:
-            candidate = Path(path.replace('file://', '')).resolve() if path.startswith('file://') else Path(path).resolve()
+            candidate = _local_media_candidate_path(path)
             if candidate.exists() and candidate.is_file():
-                deliverable.append(path)
+                deliverable.append(str(candidate))
                 continue
         except Exception:
             pass
@@ -115,6 +152,32 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
         file_size=len(raw),
     )
     return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
+
+
+def _napcat_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
+    """Return one container-readable file URI for every local NapCat image."""
+    resolved = candidate.resolve()
+    file_size = int(resolved.stat().st_size)
+    shared_root = NAPCAT_SHARED_MEDIA_ROOT.resolve()
+    try:
+        resolved.relative_to(shared_root)
+        staged = resolved
+    except ValueError:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:20]
+        suffix = resolved.suffix.lower() or '.bin'
+        OUTBOUND_MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        staged = (OUTBOUND_MEDIA_CACHE_DIR / f'{digest}{suffix}').resolve()
+        if not staged.exists() or int(staged.stat().st_size) != file_size:
+            shutil.copyfile(resolved, staged)
+    file_uri = staged.as_uri()
+    audit(
+        'outbound_local_media_file_uri_prepared',
+        source=str(source or ''),
+        original_path=preview_text(str(resolved), 200),
+        shared_path=preview_text(str(staged), 200),
+        file_size=file_size,
+    )
+    return file_uri, file_size
 
 
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
@@ -229,13 +292,15 @@ def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
 def _napcat_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:
     if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
         return False
+    error = str(result.get('error') or '').strip().lower()
+    if error in {'temporary_private_no_viable_group', 'temporary_private_unsupported'}:
+        return False
     try:
         status_code = int(result.get('status_code') or 0)
     except Exception:
         status_code = 0
     if status_code == 0:
         return True
-    error = str(result.get('error') or '').strip().lower()
     if error in {'exception', 'timeout', 'transport_error'}:
         return True
     if _sendmsg_timeout_detail(result):
@@ -263,6 +328,118 @@ def _napcat_sendmsg_timeout_false_negative(result: dict[str, Any] | None) -> boo
     return status_code == 200 and retcode_int == 200 and status == 'failed' and _sendmsg_timeout_detail(result)
 
 
+def _private_send_requires_friend(result: dict[str, Any] | None) -> bool:
+    if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
+        return False
+    body = result.get('body') if isinstance(result.get('body'), dict) else {}
+    detail = ' '.join(
+        str(value or '').strip()
+        for value in (
+            result.get('message'),
+            result.get('wording'),
+            result.get('error'),
+            body.get('message'),
+            body.get('wording'),
+            body.get('error'),
+        )
+        if str(value or '').strip()
+    )
+    return '请先添加对方为好友' in detail or 'result=16' in detail
+
+
+def _temporary_private_group_candidates(client: Any, user_id: str, context: dict[str, Any] | None) -> list[str]:
+    ctx = context if isinstance(context, dict) else {}
+    candidates: list[str] = []
+    def append_candidate(value: Any) -> None:
+        gid = str(value or '').strip()
+        if gid and gid not in candidates:
+            candidates.append(gid)
+
+    for value in (ctx.get('temporary_group_id'), ctx.get('group_id'), ctx.get('source_group_id')):
+        append_candidate(value)
+    try:
+        from qq_agent_service.app.group_registry import get_groups_for_feature, get_official_groups
+        for gid in get_official_groups():
+            append_candidate(gid)
+        for gid in get_groups_for_feature('chat_gate'):
+            append_candidate(gid)
+    except Exception as exc:
+        audit('temporary_private_registry_groups_failed', user_id=safe_user_id(user_id), error_type=exc.__class__.__name__)
+    call_api = getattr(client, 'call_api', None)
+    if not callable(call_api):
+        return candidates
+    try:
+        response = call_api('get_group_list', {}, timeout=8, expected_generation=_napcat_expected_generation(context))
+    except TypeError:
+        response = call_api('get_group_list', {}, timeout=8)
+    except Exception as exc:
+        audit('temporary_private_group_list_failed', user_id=safe_user_id(user_id), error_type=exc.__class__.__name__)
+        return candidates
+    body = response.get('body') if isinstance(response, dict) and isinstance(response.get('body'), dict) else {}
+    groups = body.get('data') if isinstance(body.get('data'), list) else []
+    for row in groups:
+        if not isinstance(row, dict):
+            continue
+        append_candidate(row.get('group_id'))
+    return candidates
+
+
+def _user_is_viable_temporary_group_member(client: Any, group_id: str, user_id: str, context: dict[str, Any] | None) -> bool:
+    try:
+        if hasattr(client, 'get_group_member_info'):
+            response = client.get_group_member_info(group_id, user_id, no_cache=False)
+        else:
+            response = client.call_api(
+                'get_group_member_info',
+                {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': False},
+                timeout=8,
+                expected_generation=_napcat_expected_generation(context),
+            )
+    except TypeError:
+        try:
+            response = client.call_api('get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': False}, timeout=8)
+        except Exception:
+            return False
+    except Exception:
+        return False
+    body = response.get('body') if isinstance(response, dict) and isinstance(response.get('body'), dict) else {}
+    data = body.get('data') if isinstance(body.get('data'), dict) else {}
+    if not bool(response.get('ok')) or not data:
+        return False
+    if str(data.get('user_id') or '').strip() != str(user_id or '').strip():
+        return False
+    return bool(str(data.get('nickname') or data.get('card') or '').strip() or int(data.get('join_time') or 0) > 0)
+
+
+def _send_temporary_private_message(client: Any, user_id: str, message: Any, context: dict[str, Any] | None) -> dict[str, Any]:
+    if not hasattr(client, 'call_api'):
+        return {'ok': False, 'status_code': 0, 'body': {'error': 'temporary_private_unsupported'}, 'error': 'temporary_private_unsupported', 'duration_ms': 0}
+    message_payload = message if isinstance(message, list) else str(message or '')
+    message_preview = _segments_text(message_payload) if isinstance(message_payload, list) else str(message_payload)
+    for group_id in _temporary_private_group_candidates(client, user_id, context):
+        if not _user_is_viable_temporary_group_member(client, group_id, user_id, context):
+            continue
+        audit('temporary_private_send_attempt', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), message_preview=preview_text(message_preview, 120))
+        payload = {'user_id': int(user_id), 'group_id': int(group_id), 'message': message_payload}
+        try:
+            response = client.call_api('send_private_msg', payload, timeout=12, expected_generation=_napcat_expected_generation(context))
+        except TypeError:
+            response = client.call_api('send_private_msg', payload, timeout=12)
+        if bool(response.get('ok')):
+            audit('temporary_private_send_result', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), ok=True)
+            return response
+        body = response.get('body') if isinstance(response, dict) and isinstance(response.get('body'), dict) else {}
+        audit(
+            'temporary_private_send_failed',
+            user_id=safe_user_id(user_id),
+            group_id=safe_group_id(group_id),
+            status_code=int(response.get('status_code') or 0) if isinstance(response, dict) else 0,
+            retcode=body.get('retcode') if isinstance(body, dict) else None,
+            wording=preview_text(body.get('wording', '') if isinstance(body, dict) else '', 120),
+        )
+    return {'ok': False, 'status_code': 0, 'body': {'error': 'temporary_private_no_viable_group'}, 'error': 'temporary_private_no_viable_group', 'duration_ms': 0}
+
+
 def _finalize_dedupe_after_failed_send(result: dict[str, Any], target_id: str, source: str, text: str, key: str, *, ttl_seconds: int, is_group: bool) -> dict[str, Any]:
     if _napcat_delivery_status_unknown(result, is_group=is_group):
         _dedupe_mark_delivery_unknown(target_id, source, text, key, ttl_seconds=ttl_seconds)
@@ -288,9 +465,18 @@ def _recall_duplicate_message(message_id: str, *, source: str = '', target_id: s
         audit('outbound_duplicate_recall_skipped', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), reason='missing_message_id')
         return False
     try:
-        res = get_napcat_client().delete_msg(mid)
+        transport_name, transport_client = _outbound_message_transport(target_id, is_group=is_group)
+        res = (
+            transport_client.delete_msg(
+                mid,
+                group_id=target_id if is_group else '',
+                user_id='' if is_group else target_id,
+            )
+            if transport_name == 'qqbot'
+            else transport_client.delete_msg(mid)
+        )
         ok = bool(res.get('ok'))
-        audit('outbound_duplicate_recall_result', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), message_id=mid, ok=ok, status_code=int(res.get('status_code') or 0), reason=reason)
+        audit('outbound_duplicate_recall_result', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), message_id=mid, transport=transport_name, ok=ok, status_code=int(res.get('status_code') or 0), reason=reason)
         return ok
     except Exception as exc:
         audit('outbound_duplicate_recall_failed', source=str(source or ''), group_id=safe_group_id(target_id) if is_group else '', user_id='' if is_group else safe_user_id(target_id), message_id=mid, error_type=exc.__class__.__name__, reason=reason)
@@ -434,6 +620,7 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'status': (body or {}).get('status') if isinstance(body, dict) else None,
         'message': preview_text((body or {}).get('message', '') if isinstance(body, dict) else '', 120),
         'wording': preview_text((body or {}).get('wording', '') if isinstance(body, dict) else '', 120),
+        'error': preview_text((body or {}).get('error', '') if isinstance(body, dict) else '', 120),
         'source': str(source or ''),
         'group_id': safe_group_id(target_id) if is_group else '',
         'user_id': '' if is_group else safe_user_id(target_id),
@@ -443,6 +630,7 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'session_id': str(ctx.get('session_id') or ''),
         'output_id': str(ctx.get('output_id') or ''),
         'inbound_message_id': str(ctx.get('inbound_message_id') or ''),
+        'trace_id': str(ctx.get('trace_id') or ((ctx.get('current_turn') or {}).get('trace_id') if isinstance(ctx.get('current_turn'), dict) else '') or ''),
         'non_at_handler': str(ctx.get('non_at_handler') or ''),
         'handler_elapsed_ms': int(ctx.get('_handler_elapsed_ms') or 0),
         'elapsed_since_ingress_ms': _elapsed_since_ingress_ms(context),
@@ -505,6 +693,21 @@ def _quote_message_id_from_context(context: dict[str, Any] | None) -> str:
         if msg_id and msg_id.isdigit():
             return msg_id
     return ''
+
+
+def _napcat_expected_generation(context: dict[str, Any] | None) -> int | None:
+    """Bind an inbound reply to the NapCat account generation that received it."""
+    ctx = context or {}
+    value = ctx.get('napcat_account_generation')
+    if value is None:
+        current_turn = ctx.get('current_turn') if isinstance(ctx.get('current_turn'), dict) else {}
+        value = current_turn.get('napcat_account_generation')
+    if value is None or str(value).strip() == '':
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _prepend_quote_segment_if_needed(segments: list[dict[str, Any]], context: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -579,6 +782,7 @@ def build_image_segment(
     *,
     source: str = '',
     log_event: str = 'outbound_image_segment_normalized',
+    encode_local: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     file_value = str(image_url_or_path or '').strip()
     payload_type = 'unknown'
@@ -588,11 +792,16 @@ def build_image_segment(
         payload_type = 'url'
     else:
         try:
-            candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
+            candidate = _local_media_candidate_path(file_value)
             exists = candidate.exists() and candidate.is_file()
             if exists:
-                file_value, file_size = _base64_local_media_for_outbound(candidate, source=source)
-                payload_type = 'base64'
+                file_size = int(candidate.stat().st_size)
+                if encode_local:
+                    file_value, file_size = _napcat_local_media_for_outbound(candidate, source=source)
+                    payload_type = 'file_uri'
+                else:
+                    file_value = str(candidate)
+                    payload_type = 'local_path'
             else:
                 payload_type = 'file'
         except Exception:
@@ -752,7 +961,25 @@ def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str 
         data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
         if st == 'image':
             image_input = str(data.get('file') or '')
-            img_seg, _ = build_image_segment(image_input, source=source or 'outbound_segments', log_event='outbound_image_segment_normalized')
+            if image_input.startswith(('http://', 'https://', 'base64://')):
+                img_seg = {'type': 'image', 'data': {'file': image_input}}
+            else:
+                candidate = _local_media_candidate_path(image_input)
+                if candidate.exists() and candidate.is_file():
+                    file_size = int(candidate.stat().st_size)
+                    file_value, file_size = _napcat_local_media_for_outbound(candidate, source=source or 'outbound_segments')
+                    img_seg = {'type': 'image', 'data': {'file': file_value}}
+                    audit(
+                        'outbound_image_segment_normalized',
+                        source=str(source or 'outbound_segments'),
+                        image_path=preview_text(image_input, 200),
+                        image_exists=True,
+                        file_size=file_size,
+                        image_payload_type='file_uri',
+                        image_payload_preview=preview_text(file_value, 80),
+                    )
+                else:
+                    img_seg = {'type': 'image', 'data': {'file': image_input}}
             normalized.append(img_seg)
         elif not (drop_at_segments and st == 'at'):
             normalized.append(seg)
@@ -760,13 +987,29 @@ def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str 
 
 
 def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
-    normalized = _normalize_outbound_segments(segments, source=source or 'private_segments', drop_at_segments=True)
+    transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
+    normalized = list(segments or []) if transport_name == 'qqbot' else _normalize_outbound_segments(segments, source=source or 'private_segments', drop_at_segments=True)
     audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
-    res = get_napcat_client().send_private_segments(user_id, normalized)
+    res = client.send_private_segments(user_id, normalized, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_segments(user_id, normalized, expected_generation=_napcat_expected_generation(context))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context))
+    payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
+    if not ok and transport_name != 'qqbot' and _private_send_requires_friend(payload):
+        temp_res = _send_temporary_private_message(client, str(user_id or ''), normalized, context)
+        temp_body = temp_res.get('body') if isinstance(temp_res.get('body'), dict) else {}
+        temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context, napcat_duration_ms=int(temp_res.get('duration_ms') or 0)))
+        temp_payload['transport'] = transport_name
+        temp_payload['delivery_route'] = 'temporary_private'
+        temp_payload['direct_private_failed_requires_friend'] = True
+        temp_ok = bool(temp_payload.get('success'))
+        audit('outbound_temporary_private_segments_result' if temp_ok else 'outbound_temporary_private_segments_failed', **temp_payload)
+        if temp_ok:
+            _write_private_outbound_context(user_id, _segments_text(normalized), body=temp_body, source=source, context=context)
+            return temp_payload
+        temp_payload['direct_private_failure'] = payload
+        return temp_payload
     if ok:
         _write_private_outbound_context(user_id, _segments_text(normalized), body=body, source=source, context=context)
     return payload
@@ -782,12 +1025,20 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         audit('outbound_private_file_path_missing', source=str(source or ''), user_id=safe_user_id(user_id), file_path=preview_text(str(candidate), 200))
         return {'success': False, 'skipped': True, 'reason': 'missing_file_path'}
     upload_name = str(name or candidate.name).strip() or candidate.name
-    file_ref, file_size = _base64_local_media_for_outbound(candidate, source=source)
-    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type='base64')
-    res = get_napcat_client().upload_private_file(user_id, file_ref, upload_name)
+    transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
+    if transport_name == 'qqbot':
+        file_ref = str(candidate)
+        file_size = int(candidate.stat().st_size)
+        file_payload_type = 'local_path'
+    else:
+        file_ref, file_size = _base64_local_media_for_outbound(candidate, source=source)
+        file_payload_type = 'base64'
+    audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type=file_payload_type, transport=transport_name)
+    res = client.upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload['transport'] = transport_name
     payload['file_path'] = str(candidate)
     payload['file_name'] = upload_name
     audit('outbound_private_file_upload_result' if ok else 'outbound_private_file_upload_failed', **payload)
@@ -829,9 +1080,11 @@ def _forward_text_nodes(title: str, text: str, *, node_max_chars: int = FORWARD_
 def send_private_forward_text(user_id: str, title: str, text: str, *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
     nodes = _forward_text_nodes(title, text)
     audit('outbound_private_forward_text_attempt', source=str(source or ''), user_id=safe_user_id(user_id), title=preview_text(title, 120), node_count=len(nodes), text_chars=len(str(text or '')))
-    res = get_napcat_client().send_private_forward_msg(user_id, nodes)
+    transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
+    res = client.send_private_forward_msg(user_id, nodes)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     payload['node_count'] = len(nodes)
     payload['title'] = str(title or '').strip()
@@ -947,11 +1200,17 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     else:
         audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), non_at_handler=str((context or {}).get('non_at_handler') or ''), elapsed_since_ingress_ms=elapsed_since_ingress_ms, handler_elapsed_ms=int((context or {}).get('_handler_elapsed_ms') or 0))
     outbound_started_at = time.time()
-    res = get_napcat_client().send_group_segments(group_id, segments) if use_segments else get_napcat_client().send_group_msg(group_id, prepared)
+    transport_name, client = _outbound_message_transport(group_id, is_group=True, context=context)
+    reply_to_id = qqbot_reply_to_id(context)
+    if use_segments:
+        res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
+    else:
+        res = client.send_group_msg(group_id, prepared, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_msg(group_id, prepared, expected_generation=_napcat_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(group_id or ''), True, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
@@ -984,13 +1243,32 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
     audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
-    res = get_napcat_client().send_private_msg(user_id, prepared)
+    transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
+    res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_msg(user_id, prepared, expected_generation=_napcat_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
+    if not ok and transport_name != 'qqbot' and _private_send_requires_friend(payload):
+        temp_started_at = time.time()
+        temp_res = _send_temporary_private_message(client, str(user_id or ''), prepared, context)
+        temp_elapsed_ms = int((time.time() - temp_started_at) * 1000)
+        temp_body = temp_res.get('body') if isinstance(temp_res.get('body'), dict) else {}
+        temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=temp_elapsed_ms, napcat_duration_ms=int(temp_res.get('duration_ms') or 0)))
+        temp_payload['transport'] = transport_name
+        temp_payload['delivery_route'] = 'temporary_private'
+        temp_payload['direct_private_failed_requires_friend'] = True
+        temp_ok = bool(temp_payload.get('success'))
+        audit('outbound_temporary_private_result' if temp_ok else 'outbound_temporary_private_failed', **temp_payload)
+        if temp_ok:
+            _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(temp_body), is_group=False)
+            _write_private_outbound_context(user_id, prepared, body=temp_body, source=source, context=context)
+            return temp_payload
+        temp_payload['direct_private_failure'] = payload
+        payload = temp_payload
     if ok:
         _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
         _write_private_outbound_context(user_id, prepared, body=body, source=source, context=context)
@@ -1000,14 +1278,17 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
 
 
 def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
-    segments = _normalize_outbound_segments(segments, source=source or 'outbound_segments', drop_at_segments=False)
-    segments = _prepend_quote_segment_if_needed(segments, context)
+    transport_name, client = _outbound_message_transport(group_id, is_group=True, context=context)
+    segments = list(segments or []) if transport_name == 'qqbot' else _normalize_outbound_segments(segments, source=source or 'outbound_segments', drop_at_segments=False)
+    if transport_name != 'qqbot':
+        segments = _prepend_quote_segment_if_needed(segments, context)
     audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
-    res = get_napcat_client().send_group_segments(group_id, segments)
+    res = client.send_group_segments(group_id, segments, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
@@ -1021,7 +1302,11 @@ def send_group_image(group_id: str, image_url_or_path: str, *, text: str | None 
         msg = _prepare_text(text, source)
         if msg:
             segments.append({'type': 'text', 'data': {'text': msg}})
-    image_seg, _ = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_image')
+    image_seg, _ = build_image_segment(
+        str(image_url_or_path or ''),
+        source=source or 'outbound_image',
+        encode_local=False,
+    )
     segments.append(image_seg)
     return send_group_segments(group_id, segments, source=source or 'outbound_image', context=context)
 
@@ -1034,7 +1319,11 @@ def send_group_mixed_text_image(group_id: str, text: str, image_url_or_path: str
     if not str(prepared or '').strip() or '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'invalid_text'}
-    image_seg, meta = build_image_segment(str(image_url_or_path or ''), source=source or 'outbound_mixed')
+    image_seg, meta = build_image_segment(
+        str(image_url_or_path or ''),
+        source=source or 'outbound_mixed',
+        encode_local=False,
+    )
     segments = [
         {'type': 'text', 'data': {'text': str(prepared).strip() + '\n'}},
         image_seg,

@@ -9,11 +9,11 @@ class FakeNapcat:
         self.private_msgs = []
         self.private_segments = []
 
-    def send_private_msg(self, user_id, message):
+    def send_private_msg(self, user_id, message, **_kwargs):
         self.private_msgs.append((user_id, message))
         return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': '9001'}}}
 
-    def send_private_segments(self, user_id, segments):
+    def send_private_segments(self, user_id, segments, **_kwargs):
         self.private_segments.append((user_id, segments))
         return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': '9002'}}}
 
@@ -112,3 +112,109 @@ def test_private_segments_write_text_to_context() -> None:
         ('1844718750', '', 'assistant', '你的铁血军火库订单已确认收款：ARM2026071807100793EC')
     ]
     assert recent_calls[0][1]['message_id'] == '9002'
+
+
+def test_non_friend_private_text_falls_back_to_group_temporary_session() -> None:
+    conversation_calls = []
+    recent_calls = []
+
+    class TemporaryFakeNapcat(FakeNapcat):
+        def __init__(self):
+            super().__init__()
+            self.api_calls = []
+
+        def send_private_msg(self, user_id, message, **_kwargs):
+            self.private_msgs.append((user_id, message))
+            return {
+                'ok': False,
+                'status_code': 200,
+                'body': {
+                    'retcode': 100,
+                    'status': 'failed',
+                    'wording': 'send private message rejected: result=16 err=发送失败，请先添加对方为好友',
+                },
+            }
+
+        def call_api(self, action, payload, timeout=10, **_kwargs):
+            self.api_calls.append((action, payload, timeout))
+            if action == 'get_group_list':
+                return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'data': [{'group_id': 111840729}]}}
+            if action == 'get_group_member_info':
+                return {
+                    'ok': True,
+                    'status_code': 200,
+                    'body': {'retcode': 0, 'data': {'group_id': 111840729, 'user_id': 768571962, 'nickname': 'Road', 'card': '总部 t50zgo', 'join_time': 1784540252}},
+                }
+            if action == 'send_private_msg':
+                return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': 'tmp-9003'}}}
+            raise AssertionError(action)
+
+    def run(_fake):
+        fake = TemporaryFakeNapcat()
+        outbound.get_napcat_client = lambda: fake
+        outbound.append_turn = lambda *args, **kwargs: conversation_calls.append(args)
+        outbound.record_user_recent_context = lambda *args, **kwargs: recent_calls.append((args, kwargs))
+
+        result = outbound.send_private_reply('768571962', '军火库菜单', source='router_reply')
+
+        assert result['success'] is True
+        assert result['delivery_route'] == 'temporary_private'
+        assert ('send_private_msg', {'user_id': 768571962, 'group_id': 111840729, 'message': '军火库菜单'}, 12) in fake.api_calls
+
+    _with_fake(run)
+
+    assert conversation_calls == [('768571962', '', 'assistant', '军火库菜单')]
+    assert recent_calls[0][1]['message_id'] == 'tmp-9003'
+
+
+def test_temporary_private_candidates_prefer_official_groups_before_group_list() -> None:
+    class CandidateFakeNapcat:
+        def call_api(self, action, payload, timeout=10, **_kwargs):
+            assert action == 'get_group_list'
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'data': [{'group_id': 894271601}, {'group_id': 111840729}]}}
+
+    candidates = outbound._temporary_private_group_candidates(CandidateFakeNapcat(), '768571962', {})
+
+    assert candidates[:3] == ['111840729', '469117293', '894271601']
+
+
+def test_non_friend_private_no_temporary_group_releases_dedupe_claim() -> None:
+    class NoTemporaryFakeNapcat(FakeNapcat):
+        def send_private_msg(self, user_id, message, **_kwargs):
+            self.private_msgs.append((user_id, message))
+            return {
+                'ok': False,
+                'status_code': 200,
+                'body': {
+                    'retcode': 100,
+                    'status': 'failed',
+                    'wording': 'send private message rejected: result=16 err=发送失败，请先添加对方为好友',
+                },
+            }
+
+        def call_api(self, action, payload, timeout=10, **_kwargs):
+            if action == 'get_group_list':
+                return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'data': []}}
+            if action == 'get_group_member_info':
+                return {'ok': False, 'status_code': 200, 'body': {'retcode': 100, 'data': None}}
+            raise AssertionError(action)
+
+    def run(fake):
+        result1 = outbound.send_private_reply('768571962', '军火库菜单', source='router_reply')
+        result2 = outbound.send_private_reply('768571962', '军火库菜单', source='router_reply')
+
+        assert result1['success'] is False
+        assert result2['success'] is False
+        assert len(fake.private_msgs) == 2
+
+    with tempfile.TemporaryDirectory() as td:
+        fake = NoTemporaryFakeNapcat()
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            run(fake)
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe

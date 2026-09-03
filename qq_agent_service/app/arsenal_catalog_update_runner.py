@@ -360,6 +360,7 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         for item in (state.get('pending_product_clicks') or [])
         if isinstance(item, dict) and str(item.get('product_title') or '').strip()
     ]
+    awaiting = _awaiting_product_recording(state)
     return {
         'current_category': current_category,
         'current_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(current_category, current_category),
@@ -367,6 +368,12 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         'completed_category_labels': [TARGET_CATEGORY_LABEL_BY_KEY.get(key, key) for key in completed],
         'observed_existing_products': observed_existing[-12:],
         'pending_product_clicks': pending_product_clicks[-8:],
+        'awaiting_product_recording': {
+            'source_category': _category_key(str(awaiting.get('source_category') or '')),
+            'product_title': str(awaiting.get('product_title') or '').strip(),
+            'price_text': str(awaiting.get('price_text') or '').strip(),
+            'reason': str(awaiting.get('reason') or '').strip(),
+        } if awaiting else {},
         'next_target_category': next_category,
         'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category),
         'last_action': str(last_action or ''),
@@ -380,6 +387,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         'Use raw screenshot for visual judgment and grid overlay only to choose same-frame grid_cell. '
         'This is a catalog scan contract: no purchase, no authorization, no target product. '
         'For every coordinate_click, copy the exact current page.capture.visual_grid.grid_json from this tool result verbatim; keep its Windows drive path unchanged, never translate it to /mnt/...; do not reuse older grid_json or invent a grid_json path. '
+        'Before the first shop category is active: if garage/lobby is visible, do not wait; click only the right-top green shop cart body with target_type=shop_entry, preferring R01C23/R02C23 and avoiding the red gift badge. '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'If the screen has reached 资源/金币/高级账号/单人优惠 or any non-target section, call category_complete for the previous current target category; do not open product details.'
     )
@@ -412,6 +420,10 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         guidance += (
             ' pending_product_clicks contains new USD product_card attempts that failed before details opened; '
             'do not call category_complete for that source_category until each pending product is retried with the exact current same-frame grid_json or recorded from its detail page.'
+        )
+    if scan_progress.get('awaiting_product_recording'):
+        guidance += (
+            ' awaiting_product_recording means a new USD product detail was opened; the next successful call must be recording_product for that exact product before any page_exit, scroll_store, category_complete, shop_category, or logout_account.'
         )
     return guidance
 
@@ -470,6 +482,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         'tool_names: arsenal_catalog_action, recording_product',
         '使用 arsenal_catalog_action：coordinate_click / scroll_store / back_to_shop / waiting / logout_account / abort_scan。关闭/返回详情页、商店页或弹窗时只用 coordinate_click + target_type=page_exit，点击当前截图左上区域可见的 ← 或 X，不要使用 close_page。',
         *qqma_main_control_pre_shop_rulebook_lines(),
+        '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点右上绿色购物车主体，优先 R01C23/R02C23，避开右上红色礼物角标；若进入“经验/金币/资源兑换”页，page_exit 回车库后重新点购物车主体，不要滚动资源页。',
         '使用 recording_product：仅在商品详情页记录可见事实；必须带 product_title / price_text / labels / contents / is_family_product / family_members / remaining_delist_time / source_category；若详情页可见下架日期或倒计时，remaining_delist_time 必须原文记录，后台会写入该商品 expires_at 并到期自动下架；contents 只写详情页可见商品内容/奖励行，不能写折扣、剩余、倒计时或“店内限时商品”这类标签说明，没看见真实内容才写空数组；系统会自动把当前详情页截图绑定为商品展示图，不要手填图片路径；不要用它点击或猜商品；详情页确认 USD 后，下一次工具调用必须是 recording_product，不能只在 arsenal_catalog_action 的 reason 中写“已记录”。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能看见 USD 价格或点进后能确认 USD，则先按商品详情页规则调用 recording_product(source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗，再进入商店。',
@@ -792,6 +805,41 @@ def _clear_pending_product_click(state: dict[str, Any], payload: dict[str, Any])
         state.pop('pending_product_clicks', None)
 
 
+def _set_awaiting_product_recording(state: dict[str, Any], payload: dict[str, Any]) -> None:
+    pending = _pending_product_from_payload(payload, reason='recording_product_required_after_detail_open')
+    if pending:
+        state['awaiting_product_recording'] = pending
+
+
+def _awaiting_product_recording(state: dict[str, Any]) -> dict[str, Any] | None:
+    awaiting = state.get('awaiting_product_recording')
+    if isinstance(awaiting, dict) and str(awaiting.get('product_title') or '').strip():
+        return awaiting
+    return None
+
+
+def _clear_awaiting_product_recording(state: dict[str, Any], payload: dict[str, Any]) -> None:
+    awaiting = _awaiting_product_recording(state)
+    if not awaiting:
+        return
+    recorded = _pending_product_from_payload(payload, reason='')
+    if not recorded:
+        return
+    if str(awaiting.get('key') or '') == str(recorded.get('key') or ''):
+        state.pop('awaiting_product_recording', None)
+
+
+def clear_awaiting_product_recording(run_id: str, payload: dict[str, Any]) -> None:
+    requested_run_id = str(run_id or '').strip()
+    if not requested_run_id:
+        return
+    paths = artifact_paths(requested_run_id)
+    state = _load_scan_state(paths)
+    _clear_awaiting_product_recording(state, payload)
+    _clear_pending_product_click(state, payload)
+    _save_scan_state(paths, state)
+
+
 def _pending_product_clicks_for_category(state: dict[str, Any], source_category: str) -> list[dict[str, Any]]:
     category = _category_key(source_category)
     return [
@@ -801,13 +849,17 @@ def _pending_product_clicks_for_category(state: dict[str, Any], source_category:
 
 
 def _coordinate_grid_blocker(paths: dict[str, Path], payload: dict[str, Any]) -> str:
-    raw_grid = str(payload.get('grid_json') or payload.get('visual_grid_json') or '').strip()
+    raw_grid = _normalize_coordinate_grid_path(paths, payload)
     if not raw_grid:
         return 'missing_grid_json'
     readable = Path(openclaw_readable_path(raw_grid))
     task_root = paths['task_root']
     path_text = str(readable).replace('\\', '/')
-    if '/artifacts/arsenal_catalog_update_runs/' not in path_text:
+    try:
+        in_current_run = readable.resolve().is_relative_to(task_root.resolve())
+    except Exception:
+        in_current_run = False
+    if '/artifacts/arsenal_catalog_update_runs/' not in path_text and not in_current_run:
         return ''
     if not readable.is_file():
         return 'grid_json_not_found'
@@ -816,6 +868,26 @@ def _coordinate_grid_blocker(paths: dict[str, Path], payload: dict[str, Any]) ->
     except ValueError:
         return 'grid_json_not_in_current_run'
     return ''
+
+
+def _normalize_coordinate_grid_path(paths: dict[str, Path], payload: dict[str, Any]) -> str:
+    raw_grid = str(payload.get('grid_json') or payload.get('visual_grid_json') or '').strip()
+    if not raw_grid:
+        return ''
+    readable = Path(openclaw_readable_path(raw_grid))
+    if readable.is_file():
+        return raw_grid
+    path_text = str(readable).replace('\\', '/')
+    task_root_text = str(paths['task_root']).replace('\\', '/')
+    if not path_text.startswith(task_root_text.rstrip('/') + '/'):
+        return raw_grid
+    candidate = paths['store_scans'] / readable.name
+    if not candidate.is_file():
+        return raw_grid
+    for key in ('grid_json', 'visual_grid_json'):
+        if key in payload:
+            payload[key] = str(candidate)
+    return str(candidate)
 
 
 def _invalid_coordinate_grid_result(
@@ -855,6 +927,64 @@ def _invalid_coordinate_grid_result(
     return result
 
 
+def _pending_category_transition_result(
+    paths: dict[str, Path],
+    state: dict[str, Any],
+    run_id: str,
+    action: str,
+    payload: dict[str, Any],
+    pending_category: str,
+) -> dict[str, Any]:
+    capture = _observe_current_page(paths, enrich_with_ocr=False)
+    _write_json(paths['page_fact'], capture)
+    result = {
+        'ok': False,
+        'status': 'category_transition_blocked_pending_product_click',
+        'run_id': run_id,
+        'action': action,
+        'blocked_category': pending_category,
+        'pending_product_clicks': _pending_product_clicks_for_category(state, pending_category),
+        '_openclaw_tool_result_bridge': bridge_for_capture(
+            capture,
+            state=state,
+            last_action='pending_product_click_blocked',
+            source_category=pending_category,
+        ),
+    }
+    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
+def _recording_required_result(
+    paths: dict[str, Path],
+    state: dict[str, Any],
+    run_id: str,
+    action: str,
+    payload: dict[str, Any],
+    awaiting: dict[str, Any],
+) -> dict[str, Any]:
+    capture = _observe_current_page(paths, enrich_with_ocr=False)
+    _write_json(paths['page_fact'], capture)
+    result = {
+        'ok': False,
+        'status': 'recording_product_required',
+        'run_id': run_id,
+        'action': action,
+        'awaiting_product_recording': awaiting,
+        'reason': 'recording_product must be called for the opened USD product detail before continuing the catalog scan',
+        '_openclaw_tool_result_bridge': bridge_for_capture(
+            capture,
+            state=state,
+            last_action='awaiting_product_recording',
+            source_category=_category_key(str(awaiting.get('source_category') or payload.get('source_category') or '')),
+        ),
+    }
+    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
 def _append_command_history(paths: dict[str, Path], command: dict[str, Any], result: dict[str, Any] | None = None) -> None:
     paths['command_history'].mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -863,6 +993,36 @@ def _append_command_history(paths: dict[str, Path], command: dict[str, Any], res
     if isinstance(result, dict):
         payload['result'] = result
     _write_json(paths['command_history'] / f'{stamp}_{action}.json', payload)
+
+
+def _terminal_result_from_history(paths: dict[str, Path]) -> dict[str, Any] | None:
+    history_dir = paths.get('command_history')
+    if not history_dir or not history_dir.exists():
+        return None
+    for path in sorted(history_dir.glob('*.json'), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        result = payload.get('result')
+        if isinstance(result, dict) and result.get('terminal') is True:
+            return result
+    return None
+
+
+def _terminal_run_rejected_result(run_id: str, terminal_result: dict[str, Any], action: str) -> dict[str, Any]:
+    return {
+        'ok': False,
+        'status': 'terminal_run_rejected',
+        'run_id': run_id,
+        'terminal': True,
+        'applied': bool(terminal_result.get('applied')),
+        'terminal_status': str(terminal_result.get('status') or ''),
+        'rejected_action': str(action or ''),
+        'reason': 'run already reached terminal state; start a new run_id before sending more catalog actions',
+    }
 
 
 def _grid_cell_row(value: object) -> int:
@@ -918,13 +1078,15 @@ def _completed_categories(paths: dict[str, Path]) -> set[str]:
 
 
 def _completion_blocker(paths: dict[str, Path], *, run_id: str | None = None) -> str:
+    state = _load_scan_state(paths)
+    if _awaiting_product_recording(state):
+        return 'recording_product_required'
     completed = _completed_categories(paths)
     missing_categories = sorted(set(TARGET_CATEGORIES) - completed)
     if missing_categories:
         return 'scan_incomplete'
     recording_run_id = str(run_id or '').strip() or active_run_id()
     recorded = set(arsenal_catalog_update_recording.recorded_source_categories(recording_run_id))
-    state = _load_scan_state(paths)
     observed = {
         _category_key(str(item.get('category') or ''))
         for item in state.get('observed_existing_products') or []
@@ -1059,6 +1221,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not run_id:
         raise ValueError('missing_run_id')
     paths = artifact_paths(run_id)
+    if action != 'abort_scan':
+        terminal_result = _terminal_result_from_history(paths)
+        if terminal_result:
+            result = _terminal_run_rejected_result(run_id, terminal_result, action)
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            return result
     if action == 'coordinate_click' and not ((payload.get('grid_json') or payload.get('visual_grid_json')) and payload.get('grid_cell')):
         raise ValueError('coordinate_click requires same-frame grid_json and grid_cell')
     target_type = str(payload.get('target_type') or '').strip()
@@ -1070,6 +1238,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     state = _load_scan_state(paths)
     previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
+    awaiting_recording = _awaiting_product_recording(state)
+    if awaiting_recording and action not in {'waiting', 'abort_scan'}:
+        return _recording_required_result(paths, state, run_id, action, payload, awaiting_recording)
 
     if action == 'category_complete':
         if source_category not in TARGET_CATEGORIES:
@@ -1087,7 +1258,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 '_openclaw_tool_result_bridge': bridge_for_capture(
                     capture,
                     state=state,
-                    last_action=action,
+                    last_action='pending_product_click_blocked',
                     source_category=source_category,
                 ),
             }
@@ -1176,6 +1347,18 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             return result
 
+    if action == 'coordinate_click' and target_type == 'shop_category':
+        pending_previous = _pending_product_clicks_for_category(state, previous_category)
+        if previous_category in TARGET_CATEGORIES and source_category != previous_category and pending_previous:
+            return _pending_category_transition_result(
+                paths,
+                state,
+                run_id,
+                action,
+                payload,
+                previous_category,
+            )
+
     if action == 'coordinate_click':
         grid_blocker = _coordinate_grid_blocker(paths, payload)
         if grid_blocker:
@@ -1223,6 +1406,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _write_json(paths['page_fact'], capture)
     if proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
         _clear_pending_product_click(state, payload)
+        if '$' in str(payload.get('price_text') or ''):
+            _set_awaiting_product_recording(state, payload)
         _save_last_product_detail_capture(paths, payload, capture)
     if proc.returncode == 0 and action == 'scroll_store':
         _mark_successful_category_scroll(state, source_category)

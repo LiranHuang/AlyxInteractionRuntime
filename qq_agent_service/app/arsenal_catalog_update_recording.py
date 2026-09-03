@@ -364,6 +364,11 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     records.append(record)
     data = {'version': 1, 'run_id': record['run_id'], 'updated_at': beijing_iso(), 'records': records}
     _write_json(path, data)
+    try:
+        from qq_agent_service.app import arsenal_catalog_update_runner
+        arsenal_catalog_update_runner.clear_awaiting_product_recording(str(record.get('run_id') or ''), record)
+    except Exception:
+        pass
     return {
         'ok': True,
         'recorded': True,
@@ -789,6 +794,11 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     updated_skus: list[str] = []
     added_skus: list[str] = []
     seen_live_skus: set[str] = set(observed_existing)
+    observed_existing_categories = {
+        str(existing_by_sku[sku].get('category') or '').strip()
+        for sku in observed_existing
+        if sku in existing_by_sku
+    }
     observed_family_keys = {
         _family_presence_key(existing_by_sku[sku])
         for sku in observed_existing
@@ -831,12 +841,14 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
     removed_skus: list[str] = []
     categories_set = set(categories)
+    prune_categories = categories_set & (observed_categories | observed_existing_categories)
+    skipped_prune_categories = sorted(categories_set - prune_categories)
     retained_products: list[dict[str, Any]] = []
     for product in next_products:
         sku = str(product.get('sku') or '').strip()
         category = str(product.get('category') or '').strip()
         status = str(product.get('status') or 'available')
-        if category in categories_set and status != 'retired' and sku and sku not in seen_live_skus:
+        if category in prune_categories and status != 'retired' and sku and sku not in seen_live_skus:
             removed_skus.append(sku)
             continue
         retained_products.append(product)
@@ -853,6 +865,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
         'observed_existing_skus': sorted(observed_existing),
+        'skipped_prune_categories': skipped_prune_categories,
     }
     arsenal_catalog._write_shop_front_payload(payload)
     arsenal_catalog._self_heal_shop_front_from_live_catalog()
@@ -865,5 +878,6 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
+        'skipped_prune_categories': skipped_prune_categories,
         'product_count': final_product_count,
     }

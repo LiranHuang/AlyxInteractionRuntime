@@ -46,3 +46,11 @@ def start_catalog_update(
         password=password,
         wait_launch_seconds=wait_launch_seconds,
     )
+
+
+def active_catalog_run_id() -> str:
+    return arsenal_catalog_update_runner.active_run_id()
+
+
+def catalog_run_finalized(run_id: str) -> bool:
+    return arsenal_catalog_update_runner.catalog_run_finalized(run_id)
