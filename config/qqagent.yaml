@@ -42,6 +42,7 @@ acl:
   - '111840729'
   - '1051881741'
   - '572532390'
+  - '1138387946'
   private_allowed_users:
   - '534612161'
   - '999001'
@@ -332,13 +333,13 @@ manager:
   endpoint: http://127.0.0.1:18914/internal/qq-manager/generate
   timeout_seconds: 75
   cache_ttl_seconds: 3600
+agent_runtime:
+  active_agent_id: qqmanageragent
 model_backend:
   mode: persistent
   gateway_mode: single_ws_reuse_auth
   gateway_url: ws://127.0.0.1:18789
   cli_path: /home/leon/.npm-global/bin/openclaw
-  agent_id: qqmanageragent
-  session_key: agent:qqmanageragent:main
   timeout_seconds: 75
   fallback_to_cli: false
   gateway_debug: false
@@ -350,8 +351,6 @@ persistent_backend:
   worker_mode: server
   worker_url: http://127.0.0.1:18916
   fallback_to_subprocess_worker: false
-  session_key: agent:qqmanageragent:main
-  default_session_key: agent:qqmanageragent:main
   per_conversation_session: true
   fallback_to_default_session: false
   gateway_url: ws://127.0.0.1:18789
@@ -376,7 +375,6 @@ qqma_session_mirror:
 openclaw_fallback:
   enabled: true
   cli_path: /home/leon/.npm-global/bin/openclaw
-  agent_id: qqmanageragent
   timeout_seconds: 75
 direct_model:
   enabled: true
@@ -513,14 +511,26 @@ wotb_identity:
     - HCSR
     军团:
     - HHC
+external_dependencies:
+  qqmanageragent:
+    project_root: QQManagerAgent
+    memory_root: QQManagerAgent/memory
+    knowledge_root: QQManagerAgent/memory/knowledge_base
+    wotb_state_root: QQManagerAgent/memory/wotb
+    memory_knowledge_root: QQManagerAgent/memory/knowledge_base
+  leon:
+    project_root: Leon
+    memory_root: Leon/memory
+    knowledge_root: Leon/memory/knowledge_base
+    wotb_state_root: Leon/memory/wotb
+    memory_knowledge_root: Leon/memory/knowledge_base
 startup_wake_notice:
   enabled: false
   timezone: Asia/Shanghai
   message: ''
   send_after_startup_seconds: 10
   groups: []
-wotb:
-  bindings_path: QQManagerAgent/memory/wotb/bindings.json
+wotb: {}
 join_request_review:
   enabled: true
   verify_game_id_with_blitzstars: true

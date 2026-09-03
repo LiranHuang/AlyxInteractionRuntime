@@ -3,7 +3,7 @@ export declare const PLUGIN_ID = "qqma-recharge-action";
 export declare const TOOL_NAME = "qqma_recharge_action";
 export declare const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
 export declare const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
-export declare const TARGET_TYPE_VALUES: readonly ["shop_entry", "close_button", "shop_category", "target_product", "buy_button", "authorize_button", "verified_steam_authorization_skip_logout"];
+export declare const TARGET_TYPE_VALUES: readonly ["shop_entry", "page_exit", "shop_category", "target_product", "buy_button", "authorize_button", "verified_steam_authorization_skip_logout"];
 export declare const configSchema: Type.TObject<{
     qqagentActionUrl: Type.TOptional<Type.TString>;
     arsenalCatalogActionUrl: Type.TOptional<Type.TString>;
@@ -27,7 +27,7 @@ export declare const ACTION_PARAMETERS: Type.TObject<{
     product_name: Type.TOptional<Type.TString>;
     variant_label: Type.TOptional<Type.TString>;
     price_text: Type.TOptional<Type.TString>;
-    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"close_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"target_product">, Type.TLiteral<"buy_button">, Type.TLiteral<"authorize_button">, Type.TLiteral<"verified_steam_authorization_skip_logout">]>>;
+    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"page_exit">, Type.TLiteral<"shop_category">, Type.TLiteral<"target_product">, Type.TLiteral<"buy_button">, Type.TLiteral<"authorize_button">, Type.TLiteral<"verified_steam_authorization_skip_logout">]>>;
     metadata_json: Type.TOptional<Type.TString>;
     precise_scroll: Type.TOptional<Type.TBoolean>;
     reason: Type.TOptional<Type.TString>;
@@ -52,7 +52,7 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     visual_grid_json: Type.TOptional<Type.TString>;
     grid_cell: Type.TOptional<Type.TString>;
     wheel_delta: Type.TOptional<Type.TNumber>;
-    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"close_button">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
+    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"page_exit">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
     source_category: Type.TOptional<Type.TString>;
     product_title: Type.TOptional<Type.TString>;
     visible_product_title: Type.TOptional<Type.TString>;

@@ -5,17 +5,20 @@ import json
 import contextlib
 import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
 from qq_agent_service.app import qqma_proactive_scheduler as scheduler
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 
 
 class Patch:
@@ -108,16 +111,142 @@ def test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_min
     assert scheduler.L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
 
 
-def test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_wednesday_friday() -> None:
+def test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_to_friday() -> None:
     calls: list[dict] = []
     monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
     data: dict = {}
-    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}):
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-1'))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
         scheduler._process_arsenal_catalog_update(data, monday_17_bj)
         scheduler._process_arsenal_catalog_update(data, monday_17_bj + 60)
     assert len(calls) == 1
-    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27T17'
+    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
     assert data['arsenal_catalog_update']['last_start_result']['submitted'] is True
+
+
+def test_arsenal_catalog_update_accepts_each_configured_weekday() -> None:
+    calls: list[dict] = []
+    target_utc_times = [
+        datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 28, 9, 0, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 29, 9, 0, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 30, 9, 0, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 31, 9, 0, tzinfo=timezone.utc).timestamp(),
+    ]
+    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': f'run-{len(calls)}', 'started': True}):
+        for target_time in target_utc_times:
+            scheduler._process_arsenal_catalog_update({}, target_time)
+    assert len(calls) == 5
+
+
+def test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day() -> None:
+    calls: list[dict] = []
+    monday_18_bj = datetime(2026, 7, 27, 10, 0, tzinfo=timezone.utc).timestamp()
+    data: dict = {}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-catchup', 'task_id': 'task-catchup', 'started': True, 'submitted': True}))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-catchup'))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
+        scheduler._process_arsenal_catalog_update(data, monday_18_bj)
+        scheduler._process_arsenal_catalog_update(data, monday_18_bj + 60)
+    assert len(calls) == 1
+    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
+
+
+def test_arsenal_catalog_update_failed_start_retries_without_marking_day_complete() -> None:
+    calls: list[dict] = []
+    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    data: dict = {}
+
+    def fake_start() -> dict:
+        calls.append({})
+        if len(calls) == 1:
+            return {'started': False, 'submitted': False, 'reason': 'missing_credentials'}
+        return {'run_id': 'run-retry', 'task_id': 'task-retry', 'started': True, 'submitted': True}
+
+    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', fake_start):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-retry'))
+            stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
+            scheduler._process_arsenal_catalog_update(data, monday_17_bj)
+            scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS - 1)
+            scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+
+    assert len(calls) == 2
+    state = data['arsenal_catalog_update']
+    assert state['last_started_run_key'] == '2026-07-27'
+    assert state['last_start_result']['started'] is True
+    assert state['last_failure_result']['reason'] == 'missing_credentials'
+
+
+def test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_marker() -> None:
+    calls: list[dict] = []
+    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'last_attempt_at': monday_17_bj,
+            'last_attempt_run_key': '2026-07-27',
+            'last_started_run_key': '2026-07-27',
+            'last_start_result': {'run_id': 'run-stale', 'started': True, 'submitted': True},
+        }
+    }
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: False))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-retry', 'started': True, 'submitted': True}))
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS - 1)
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+
+    assert len(calls) == 1
+    state = data['arsenal_catalog_update']
+    assert state['last_incomplete_result']['run_id'] == 'run-stale'
+    assert state['last_incomplete_result']['reason'] == 'catalog_run_not_finalized_and_not_active'
+    assert state['last_started_run_key'] == '2026-07-27'
+    assert state['last_start_result']['run_id'] == 'run-retry'
+
+
+def test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start() -> None:
+    calls: list[dict] = []
+    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'last_attempt_at': monday_17_bj,
+            'last_attempt_run_key': '2026-07-27',
+            'last_started_run_key': '2026-07-27',
+            'last_start_result': {'run_id': 'run-active', 'started': True, 'submitted': True},
+        }
+    }
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: False))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: 'run-active'))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+
+    assert calls == []
+    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
+    assert 'last_incomplete_result' not in data['arsenal_catalog_update']
+
+
+def test_arsenal_catalog_update_ignores_legacy_false_success_marker() -> None:
+    calls: list[dict] = []
+    monday_18_bj = datetime(2026, 7, 27, 10, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'last_started_run_key': '2026-07-27T17',
+            'last_start_result': {'started': False, 'submitted': False, 'reason': 'missing_credentials'},
+        }
+    }
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-recovered', 'started': True}))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-recovered'))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
+        scheduler._process_arsenal_catalog_update(data, monday_18_bj)
+    assert len(calls) == 1
+    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
 
 
 def test_arsenal_catalog_update_does_not_run_outside_beijing_17_target_days() -> None:
@@ -128,6 +257,28 @@ def test_arsenal_catalog_update_does_not_run_outside_beijing_17_target_days() ->
         scheduler._process_arsenal_catalog_update({}, monday_16_bj)
         scheduler._process_arsenal_catalog_update({}, saturday_17_bj)
     assert calls == []
+
+
+def test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path() -> None:
+    calls: list[dict] = []
+    tuesday_15_bj = datetime(2026, 7, 28, 7, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'force_request_id': 'credential-validation-20260825',
+            'force_requested_at': tuesday_15_bj,
+        }
+    }
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-forced', 'started': True}))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-forced'))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
+        scheduler._process_arsenal_catalog_update(data, tuesday_15_bj)
+        scheduler._process_arsenal_catalog_update(data, tuesday_15_bj + 60)
+    assert len(calls) == 1
+    state = data['arsenal_catalog_update']
+    assert state['last_started_run_key'] == 'force:credential-validation-20260825'
+    assert 'force_request_id' not in state
+    assert 'force_requested_at' not in state
 
 
 def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
@@ -173,6 +324,7 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
@@ -223,6 +375,7 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '优先随机轻拍' not in payload['current_user_message']
     assert 'action_weights:' not in payload['current_user_message']
     assert 'preferred_poke_user_id:' in payload['current_user_message']
+
     fake_tick_prompt = '\n'.join([
         '【临时记忆】',
         '- role=user; user_id=1001; message_id=9001: 这车今天又被秒了',
@@ -277,9 +430,8 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '【群聊上下文】' not in message_text_for_payload
     assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【临时记忆】') < message_text_for_payload.index('【稳定记忆】') < message_text_for_payload.index('【长期记忆】')
     assert '【QQA主动协作任务】' in message_text_for_payload
-    assert message_text_for_payload.count('【猫娘发言提醒】') == 1
-    assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【猫娘发言提醒】')
-    assert message_text_for_payload.rstrip().endswith(openclaw_persistent_backend.CATGIRL_SPEECH_REMINDER_BLOCK)
+    assert message_text_for_payload.count('【猫娘发言提醒】') == 0
+    assert payload['current_user_message'].rstrip() in message_text_for_payload
     assert 'group_recent_turns' not in message_text_for_payload
     assert '近期群上下文：' not in message_text_for_payload
     assert 'message_id=9001' in message_text_for_payload
@@ -287,6 +439,30 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '【记忆构建触发评估】' not in message_text_for_payload
     assert 'memory_build_evidence' not in message_text_for_payload
     assert '低于 0.84' not in message_text_for_payload
+
+
+def test_topic_probe_skips_groups_without_chat_gate() -> None:
+    calls: list[dict] = []
+    now = {'value': 1000.0}
+
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        state_path = Path(td) / 'state.json'
+        state_path.write_text('{"groups":{"1138387946":{"next_topic_probe_at":1}}}', encoding='utf-8')
+        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
+        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
+        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1138387946']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: False))
+        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: calls.append({'gid': gid}) or _recent(gid, now=now['value'])))
+        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 's', 'run_id': 'r'}))
+        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        _patch_noop_non_topic_ticks(stack)
+        result = scheduler.run_once()
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+
+    assert result['topic_probes_submitted'] == 0
+    assert calls == []
+    assert state['groups']['1138387946']['next_topic_probe_at'] == 9999.0
 
 
 def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
@@ -357,6 +533,7 @@ def test_topic_probe_submits_with_one_recent_user_message() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['894271601']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
@@ -383,6 +560,7 @@ def test_topic_probe_missing_run_identity_is_not_counted_as_submitted() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['894271601']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
@@ -410,6 +588,7 @@ def test_topic_probe_skips_when_group_main_route_has_pending_run() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['111840729']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'route_has_pending_run', lambda **kwargs: kwargs.get('group_id') == '111840729'))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}))
@@ -443,6 +622,7 @@ def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 1.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_with_latest_message(latest_message['value'], gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
         stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
@@ -475,6 +655,7 @@ def test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply(
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_latest_user_already_answered(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
@@ -500,6 +681,7 @@ def test_topic_probe_skips_when_only_old_context_exists() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'], old=True)))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
@@ -521,6 +703,7 @@ def test_topic_probe_skips_context_older_than_30_minutes() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
+        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'], age_seconds=1860)))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
@@ -779,6 +962,75 @@ def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> N
     assert queued['subtype'] == 'l1_recent_candidate'
     assert queued['evidence_message_ids'] == ['1631356131', '1631356132', '1631356133', '901982512', '896368229']
     assert state_after['memory_build']['ingress_counters']['group:1138387946']['count_since_last_candidate'] == 0
+
+
+def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
+    native_ids = [f'ROBOT1.0_memory-build-{index}' for index in range(5)]
+    ctx = {
+        'entries': [
+            {
+                'role': 'user',
+                'user_id': '1677023143',
+                'message_id': prompt_message_id(native_id),
+                'text': f'QQBot recent 稳定事实 {index}',
+            }
+            for index, native_id in enumerate(native_ids)
+        ],
+    }
+    now = {'value': 1000.0}
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        state_path = Path(td) / 'state.json'
+        state_path.write_text('{}', encoding='utf-8')
+        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
+        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
+        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
+        for native_id in native_ids:
+            scheduler.record_inbound_activity(
+                route_scene='group',
+                group_id='1138387946',
+                user_id='1677023143',
+                message_id=native_id,
+                text='QQBot recent 稳定事实',
+            )
+            now['value'] += 1
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+
+    queued = state['memory_build']['queue']['1138387946:1677023143']
+    assert queued['evidence_message_ids'] == [prompt_message_id(value) for value in native_ids]
+    assert all(value.startswith('qqbot:') for value in queued['evidence_message_ids'])
+
+
+def test_l2_source_stream_reads_explicit_group_and_user_recent_context() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+
+    group_mid = prompt_message_id('ROBOT1.0_group-source')
+    private_mid = prompt_message_id('ROBOT1.0_private-source')
+    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'get_qqmanager_memory_root', lambda: Path(td)))
+        stack.enter_context(Patch(l2_builder, 'get_group_recent_context', lambda gid, limit=80: {
+            'entries': [{'ts': _iso(900.0), 'role': 'user', 'user_id': '1001', 'group_id': gid, 'message_id': group_mid, 'text': '群内稳定事实'}],
+        }))
+        stack.enter_context(Patch(l2_builder, 'get_user_recent_context', lambda uid, limit=80: {
+            'entries': [{'ts': _iso(901.0), 'role': 'user', 'user_id': uid, 'scope': 'private', 'group_id': '', 'message_id': private_mid, 'text': '私聊稳定事实'}],
+        }))
+        group_turns = list(l2_builder._iter_source_turns(
+            user_id=None,
+            group_id='1072756612',
+            max_source_files=1,
+            include_group_recent=True,
+            source_message_ids={group_mid},
+        ))
+        private_turns = list(l2_builder._iter_source_turns(
+            user_id='1001',
+            group_id='private',
+            max_source_files=1,
+            include_user_recent=True,
+            source_message_ids={private_mid},
+        ))
+
+    assert [(row.source_type, row.message_id) for row in group_turns] == [('group_recent_context', group_mid.replace(':', ''))]
+    assert [(row.source_type, row.message_id) for row in private_turns] == [('user_recent_context', private_mid.replace(':', ''))]
 
 
 def test_l1_recent_candidate_keeps_latest_five_evidence_messages() -> None:
@@ -1114,7 +1366,8 @@ def test_l1_recent_triggered_build_uses_group_memory_scope() -> None:
     assert result['ok'] is True
     assert l2_calls[0]['user_id'] is None
     assert l2_calls[0]['group_id'] == '1138387946'
-    assert l2_calls[0]['include_group_recent'] is False
+    assert l2_calls[0]['include_group_recent'] is True
+    assert l2_calls[0]['include_user_recent'] is False
     assert l2_calls[0]['source_message_ids'] == ['1631356133', '901982512', '896368229']
     assert l2_calls[0]['staging'] is False
     assert 'llm_chunk_size' not in l2_calls[0]
@@ -1154,6 +1407,7 @@ def test_private_triggered_memory_build_uses_private_source_scope() -> None:
     assert l2_calls[0]['group_id'] == 'private'
     assert l2_calls[0]['staging'] is False
     assert l2_calls[0]['include_group_recent'] is False
+    assert l2_calls[0]['include_user_recent'] is True
     assert l2_calls[0]['source_message_ids'] == ['546879007']
 
 
@@ -1259,8 +1513,18 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 if __name__ == '__main__':
     test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes()
+    test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_to_friday()
+    test_arsenal_catalog_update_accepts_each_configured_weekday()
+    test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day()
+    test_arsenal_catalog_update_failed_start_retries_without_marking_day_complete()
+    test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_marker()
+    test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start()
+    test_arsenal_catalog_update_ignores_legacy_false_success_marker()
+    test_arsenal_catalog_update_does_not_run_outside_beijing_17_target_days()
+    test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path()
     test_obsolete_user_followup_state_is_purged_without_submit()
     test_topic_probe_uses_group_recent_context_and_allows_metadata_mention()
+    test_topic_probe_skips_groups_without_chat_gate()
     test_topic_payload_exposes_selected_recent_context_image_refs()
     test_topic_probe_submits_with_one_recent_user_message()
     test_topic_probe_waits_for_new_group_message_after_one_tick()
@@ -1276,6 +1540,8 @@ if __name__ == '__main__':
     test_proactive_tick_memory_build_contract_and_enqueue_are_disabled()
     test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound()
     test_inbound_activity_enqueues_l1_candidate_every_five_group_messages()
+    test_qqbot_opaque_message_ids_trigger_recent_memory_build()
+    test_l2_source_stream_reads_explicit_group_and_user_recent_context()
     test_private_inbound_activity_enqueues_private_l1_candidate_every_five_messages()
     test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
     test_memory_build_enqueue_is_event_driven_and_drains_one_item()

@@ -5,18 +5,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from qq_agent_service.app.napcat_account_runtime import active_napcat_account_id
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
-QQMANAGER_PROJECT_ROOT_FALLBACK = PROJECT_ROOT.parent / 'QQManagerAgent'
-QQMANAGER_MEMORY_ROOT_FALLBACK = QQMANAGER_PROJECT_ROOT_FALLBACK / 'memory'
-QQMANAGER_KNOWLEDGE_ROOT_FALLBACK = QQMANAGER_PROJECT_ROOT_FALLBACK / 'knowledge_base'
-QQMANAGER_WOTB_STATE_ROOT_FALLBACK = QQMANAGER_MEMORY_ROOT_FALLBACK / 'wotb'
-QQMANAGER_MEMORY_KNOWLEDGE_ROOT_FALLBACK = QQMANAGER_MEMORY_ROOT_FALLBACK / 'knowledge_base'
-
-
+SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
 def load_runtime_config() -> dict[str, Any]:
     try:
         data = yaml.safe_load(RUNTIME_CONFIG_PATH.read_text(encoding='utf-8')) or {}
@@ -44,6 +39,32 @@ def get_persistent_backend_config() -> dict[str, Any]:
     return get_feature_config('persistent_backend')
 
 
+def get_active_chat_agent_id() -> str:
+    """Return the single OpenClaw agent selected for every QQA model lane."""
+    runtime = get_feature_config('agent_runtime')
+    agent_id = str(runtime.get('active_agent_id') or '').strip().lower()
+    if agent_id not in SUPPORTED_CHAT_AGENT_IDS:
+        raise ValueError(f'invalid active_agent_id: {agent_id}')
+    return agent_id
+
+
+def active_agent_session_key(suffix: str = 'main') -> str:
+    clean_suffix = str(suffix or 'main').strip().strip(':') or 'main'
+    return f'agent:{get_active_chat_agent_id()}:{clean_suffix}'
+
+
+def active_agent_session_prefix() -> str:
+    return f'agent:{get_active_chat_agent_id()}:'
+
+
+def session_key_matches_active_agent(session_key: str) -> bool:
+    return str(session_key or '').strip().startswith(active_agent_session_prefix())
+
+
+def get_active_agent_sessions_path() -> Path:
+    return Path.home() / '.openclaw' / 'agents' / get_active_chat_agent_id() / 'sessions' / 'sessions.json'
+
+
 def get_wotb_config() -> dict[str, Any]:
     return get_feature_config('wotb_identity')
 
@@ -69,15 +90,19 @@ def _resolve_configured_path(raw: str, fallback: Path) -> Path:
 def get_external_dependency_roots() -> dict[str, Path]:
     cfg = load_runtime_config()
     external_cfg = cfg.get('external_dependencies', {}) if isinstance(cfg, dict) else {}
-    qqma_cfg = external_cfg.get('qqmanageragent', {}) if isinstance(external_cfg, dict) else {}
-    if not isinstance(qqma_cfg, dict):
-        qqma_cfg = {}
-    project_root = _resolve_configured_path(str(qqma_cfg.get('project_root', '') or ''), QQMANAGER_PROJECT_ROOT_FALLBACK)
-    memory_root = _resolve_configured_path(str(qqma_cfg.get('memory_root', '') or ''), QQMANAGER_MEMORY_ROOT_FALLBACK)
-    knowledge_root = _resolve_configured_path(str(qqma_cfg.get('knowledge_root', '') or ''), QQMANAGER_KNOWLEDGE_ROOT_FALLBACK)
-    wotb_state_root = _resolve_configured_path(str(qqma_cfg.get('wotb_state_root', '') or ''), QQMANAGER_WOTB_STATE_ROOT_FALLBACK)
-    memory_knowledge_root = _resolve_configured_path(str(qqma_cfg.get('memory_knowledge_root', '') or ''), QQMANAGER_MEMORY_KNOWLEDGE_ROOT_FALLBACK)
-    group_memory_root = _resolve_configured_path(str(qqma_cfg.get('group_memory_root', '') or ''), memory_root / 'group_memory')
+    agent_id = get_active_chat_agent_id()
+    agent_cfg = external_cfg.get(agent_id, {}) if isinstance(external_cfg, dict) else {}
+    if not isinstance(agent_cfg, dict):
+        agent_cfg = {}
+    workspace_name = 'QQManagerAgent' if agent_id == 'qqmanageragent' else 'Leon'
+    project_fallback = PROJECT_ROOT.parent / workspace_name
+    memory_fallback = project_fallback / 'memory'
+    project_root = _resolve_configured_path(str(agent_cfg.get('project_root', '') or ''), project_fallback)
+    memory_root = _resolve_configured_path(str(agent_cfg.get('memory_root', '') or ''), memory_fallback)
+    knowledge_root = _resolve_configured_path(str(agent_cfg.get('knowledge_root', '') or ''), memory_fallback / 'knowledge_base')
+    wotb_state_root = _resolve_configured_path(str(agent_cfg.get('wotb_state_root', '') or ''), memory_fallback / 'wotb')
+    memory_knowledge_root = _resolve_configured_path(str(agent_cfg.get('memory_knowledge_root', '') or ''), memory_fallback / 'knowledge_base')
+    group_memory_root = _resolve_configured_path(str(agent_cfg.get('group_memory_root', '') or ''), memory_root / 'group_memory')
     return {
         'project_root': project_root,
         'memory_root': memory_root,
@@ -114,6 +139,9 @@ def get_qqmanager_group_memory_root() -> Path:
 
 def get_bot_identity() -> dict[str, str]:
     """Return the QQ bot identity used for first-party outbound records."""
+    active_id = active_napcat_account_id()
+    if active_id:
+        return {'self_id': active_id, 'name': 'Alyx'}
     for path in (PROJECT_ROOT / 'config' / 'bridge.yaml', PROJECT_ROOT / 'config' / 'adapters' / 'napcat.yaml'):
         try:
             data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}

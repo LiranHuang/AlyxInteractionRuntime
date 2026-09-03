@@ -31,6 +31,8 @@ SOURCE_CATEGORY_ALIASES = {
     '集装箱': 'container',
     'container': 'container',
     'popup': 'popup',
+    'push': PUSH_SOURCE_CATEGORY,
+    '推送': PUSH_SOURCE_CATEGORY,
 }
 GOLD_PRICE_RE = re.compile(r'(?:金币|金幣|gold|金券|票券|^\s*[\d,\s]+\s*$)', re.I)
 USD_PRICE_RE = re.compile(r'(?:US\s*\$|\$|USD)\s*([0-9]+(?:\.[0-9]{1,2})?)|([0-9]+(?:\.[0-9]{1,2})?)\s*USD', re.I)
@@ -682,6 +684,26 @@ def _preserve_existing_family_metadata(product: dict[str, Any], existing: dict[s
     return row
 
 
+def _family_presence_key(product: dict[str, Any]) -> tuple[str, str]:
+    series = str(product.get('series_key') or '').strip()
+    if series:
+        return ('series_key', series)
+    label = str(product.get('family_label') or product.get('family_name') or product.get('family_key') or '').strip()
+    if label:
+        return ('family_label', label)
+    return ('', '')
+
+
+def _refresh_observed_existing_product(product: dict[str, Any], *, now_iso: str) -> dict[str, Any]:
+    row = dict(product)
+    row['status'] = 'available'
+    row['updated_at'] = now_iso
+    row['last_observed_existing_at'] = now_iso
+    row.pop('expires_at', None)
+    row.pop('expired_at', None)
+    return row
+
+
 def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[str, float]] = set()
@@ -767,6 +789,15 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     updated_skus: list[str] = []
     added_skus: list[str] = []
     seen_live_skus: set[str] = set(observed_existing)
+    observed_family_keys = {
+        _family_presence_key(existing_by_sku[sku])
+        for sku in observed_existing
+        if sku in existing_by_sku and _family_presence_key(existing_by_sku[sku]) != ('', '')
+    }
+    if observed_family_keys:
+        for sku, product in existing_by_sku.items():
+            if _family_presence_key(product) in observed_family_keys:
+                seen_live_skus.add(sku)
     next_products: list[dict[str, Any]] = []
     for product in existing:
         sku = str(product.get('sku') or '').strip()
@@ -777,6 +808,9 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             updated_skus.append(sku)
             if sku:
                 seen_live_skus.add(sku)
+            continue
+        if sku in seen_live_skus and str(product.get('category') or '').strip() in set(categories):
+            next_products.append(_refresh_observed_existing_product(product, now_iso=now_iso))
             continue
         next_products.append(product)
     for sku, product in recorded_products.items():

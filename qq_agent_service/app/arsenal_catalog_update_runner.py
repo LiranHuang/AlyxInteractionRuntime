@@ -8,13 +8,16 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders
+from qq_agent_service.app.config_service import active_agent_session_key
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.outbound_service import send_group_reply
+from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from qq_agent_service.app.qqma_recharge_dispatcher import (
     MAIN_CONTROL_PROMPT_MODE,
     _pin_recharge_session_direct_image_model,
@@ -38,6 +41,9 @@ TASK_TYPE = 'arsenal_catalog_update_dispatch'
 SCHEMA_VERSION = 'arsenal_catalog_update_task_v2'
 RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts' / 'arsenal_catalog_update_runs'
 ACTIVE_RUN_PATH = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
+CATALOG_CREDENTIAL_PATH = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'credentials.json'
+FORCED_START_REQUEST_ROOT = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'forced_start_requests'
+FORCED_START_CONSUMED_ROOT = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'forced_start_consumed'
 TARGET_CATEGORIES = ('hot', 'discount', 'tank', 'container')
 TARGET_CATEGORY_LABELS = ('当红爆款', '优惠', '坦克', '集装箱')
 TARGET_CATEGORY_LABEL_BY_KEY = dict(zip(TARGET_CATEGORIES, TARGET_CATEGORY_LABELS))
@@ -45,7 +51,7 @@ TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIE
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '1072756612')
-CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
+CATALOG_SESSION_KEY_PREFIX = active_agent_session_key('arsenal-catalog-update')
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
@@ -140,6 +146,113 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 
+def store_catalog_update_credentials(email: str, password: str) -> dict[str, Any]:
+    email_value = str(email or '').strip()
+    password_value = str(password or '').strip()
+    if not email_value or not password_value:
+        return {'stored': False, 'reason': 'empty_credentials'}
+    payload = {
+        'version': 1,
+        'email_ciphertext': arsenal_orders.encrypt_secret(email_value),
+        'password_ciphertext': arsenal_orders.encrypt_secret(password_value),
+        'updated_at': datetime.now(timezone.utc).isoformat(),
+    }
+    path = CATALOG_CREDENTIAL_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f'{path.suffix}.tmp')
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    try:
+        temporary.chmod(0o600)
+    except OSError:
+        pass
+    temporary.replace(path)
+    return {'stored': True, 'path': str(path)}
+
+
+def load_catalog_update_credentials() -> tuple[str, str]:
+    try:
+        payload = json.loads(CATALOG_CREDENTIAL_PATH.read_text(encoding='utf-8'))
+        email = arsenal_orders.decrypt_secret(str(payload.get('email_ciphertext') or '')).strip()
+        password = arsenal_orders.decrypt_secret(str(payload.get('password_ciphertext') or '')).strip()
+    except Exception as exc:
+        audit('arsenal_catalog_update_credentials_unavailable', reason=exc.__class__.__name__)
+        return '', ''
+    if not email or not password:
+        return '', ''
+    return email, password
+
+
+def resolve_catalog_update_credentials(
+    *,
+    email: str | None = None,
+    password: str | None = None,
+) -> tuple[str, str]:
+    if email is not None or password is not None:
+        if email is None or password is None:
+            return '', ''
+        return str(email).strip(), str(password).strip()
+    return load_catalog_update_credentials()
+
+
+def issue_forced_start_request(run_id: str, *, ttl_seconds: int = 120) -> dict[str, Any]:
+    requested_run_id = str(run_id or '').strip()
+    if not requested_run_id:
+        raise ValueError('missing_run_id')
+    nonce = uuid.uuid4().hex
+    now = time.time()
+    request_path = FORCED_START_REQUEST_ROOT / f'{nonce}.json'
+    _write_json(request_path, {
+        'schema_version': 1,
+        'action': 'start_arsenal_catalog_update',
+        'nonce': nonce,
+        'run_id': requested_run_id,
+        'requested_at': datetime.now(timezone.utc).isoformat(),
+        'expires_at_epoch': now + max(30, min(600, int(ttl_seconds))),
+    })
+    return {'nonce': nonce, 'run_id': requested_run_id, 'request_path': str(request_path)}
+
+
+def start_catalog_update_from_forced_request(
+    *,
+    nonce: str,
+    run_id: str,
+    wait_launch_seconds: int = 90,
+) -> dict[str, Any]:
+    request_nonce = str(nonce or '').strip().lower()
+    requested_run_id = str(run_id or '').strip()
+    if not re.fullmatch(r'[0-9a-f]{32}', request_nonce):
+        raise ValueError('invalid_forced_start_nonce')
+    request_path = FORCED_START_REQUEST_ROOT / f'{request_nonce}.json'
+    try:
+        request = json.loads(request_path.read_text(encoding='utf-8'))
+    except FileNotFoundError as exc:
+        raise ValueError('forced_start_request_not_found') from exc
+    except Exception as exc:
+        raise ValueError('invalid_forced_start_request') from exc
+    if not isinstance(request, dict):
+        raise ValueError('invalid_forced_start_request')
+    if (
+        int(request.get('schema_version') or 0) != 1
+        or str(request.get('action') or '') != 'start_arsenal_catalog_update'
+        or str(request.get('nonce') or '').strip().lower() != request_nonce
+        or str(request.get('run_id') or '').strip() != requested_run_id
+    ):
+        raise ValueError('forced_start_request_mismatch')
+    if float(request.get('expires_at_epoch') or 0) < time.time():
+        raise ValueError('forced_start_request_expired')
+    current_run_id = active_run_id()
+    if current_run_id:
+        return {'started': False, 'reason': 'active_catalog_update_exists', 'active_run_id': current_run_id}
+    FORCED_START_CONSUMED_ROOT.mkdir(parents=True, exist_ok=True)
+    consumed_path = FORCED_START_CONSUMED_ROOT / request_path.name
+    request_path.replace(consumed_path)
+    result = start_catalog_update(
+        run_id=requested_run_id,
+        wait_launch_seconds=max(1, min(300, int(wait_launch_seconds))),
+    )
+    return {**result, 'forced_start_nonce': request_nonce, 'forced_start_request_consumed': True}
+
+
 def _active_run_payload(run_id: str, paths: dict[str, Path]) -> dict[str, Any]:
     return {
         'run_id': run_id,
@@ -174,8 +287,20 @@ def active_run_id() -> str:
     return str(payload.get('run_id') or '').strip()
 
 
+def catalog_run_finalized(run_id: str) -> bool:
+    requested_run_id = str(run_id or '').strip()
+    if not requested_run_id:
+        return False
+    final_apply_path = artifact_paths(requested_run_id)['final_apply']
+    try:
+        payload = json.loads(final_apply_path.read_text(encoding='utf-8'))
+    except Exception:
+        return False
+    return isinstance(payload, dict) and payload.get('ok') is not False
+
+
 def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:
-    path = _host_path_text(path)
+    path = openclaw_readable_path(path)
     name = Path(path).name
     return {
         'type': 'qq_chat_image_path',
@@ -189,23 +314,13 @@ def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:
     }
 
 
-def _host_path_text(path: Any) -> str:
-    text = str(path or '').strip()
-    if not text:
-        return ''
-    normalized = text.replace('\\', '/')
-    if normalized.startswith('/home/'):
-        return normalized
-    return text
-
-
 def source_facts_for_capture(capture: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    screenshot_path = _host_path_text(capture.get('screenshot_path') or capture.get('image_path'))
-    if not screenshot_path:
+    native_screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    if not native_screenshot_path:
         return [], {}
-    visual_grid = _visual_grid_for_screenshot(screenshot_path)
+    visual_grid = _visual_grid_for_screenshot(native_screenshot_path)
     facts = [
-        _source_fact(screenshot_path, source='arsenal_catalog_update_raw_screenshot', role='visual_judgment'),
+        _source_fact(native_screenshot_path, source='arsenal_catalog_update_raw_screenshot', role='visual_judgment'),
     ]
     overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
     if overlay:
@@ -235,12 +350,23 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         for item in (state.get('observed_existing_products') or [])
         if isinstance(item, dict) and str(item.get('sku') or '').strip()
     ]
+    pending_product_clicks = [
+        {
+            'source_category': _category_key(str(item.get('source_category') or '')),
+            'product_title': str(item.get('product_title') or '').strip(),
+            'price_text': str(item.get('price_text') or '').strip(),
+            'reason': str(item.get('reason') or '').strip(),
+        }
+        for item in (state.get('pending_product_clicks') or [])
+        if isinstance(item, dict) and str(item.get('product_title') or '').strip()
+    ]
     return {
         'current_category': current_category,
         'current_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(current_category, current_category),
         'completed_categories': completed,
         'completed_category_labels': [TARGET_CATEGORY_LABEL_BY_KEY.get(key, key) for key in completed],
         'observed_existing_products': observed_existing[-12:],
+        'pending_product_clicks': pending_product_clicks[-8:],
         'next_target_category': next_category,
         'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category),
         'last_action': str(last_action or ''),
@@ -253,7 +379,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     guidance = (
         'Use raw screenshot for visual judgment and grid overlay only to choose same-frame grid_cell. '
         'This is a catalog scan contract: no purchase, no authorization, no target product. '
-        'For shop-category coordinate_click, copy the exact current page.capture.visual_grid.grid_json from this tool result; do not reuse older grid_json or invent a grid_json path. '
+        'For every coordinate_click, copy the exact current page.capture.visual_grid.grid_json from this tool result verbatim; keep its Windows drive path unchanged, never translate it to /mnt/...; do not reuse older grid_json or invent a grid_json path. '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'If the screen has reached 资源/金币/高级账号/单人优惠 or any non-target section, call category_complete for the previous current target category; do not open product details.'
     )
@@ -263,7 +389,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         if next_label:
             guidance += (
                 f' Last result already marked {completed_label} complete; do not call category_complete for {completed_label} again. '
-                f'Next action: coordinate_click target_type=shop_category source_category={next_label} on the current left category rail.'
+                f'Next action: if the shop left rail is not visible, open the top-right shop_entry first; then coordinate_click target_type=shop_category source_category={next_label} on the current left category rail.'
             )
         else:
             guidance += (
@@ -281,6 +407,11 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         guidance += (
             ' observed_existing_products lists catalog products already marked observed in this run, including cross-category same name/USD matches; '
             'do not call product_card for the same name/USD again on the unchanged screen.'
+        )
+    if scan_progress.get('pending_product_clicks'):
+        guidance += (
+            ' pending_product_clicks contains new USD product_card attempts that failed before details opened; '
+            'do not call category_complete for that source_category until each pending product is retried with the exact current same-frame grid_json or recorded from its detail page.'
         )
     return guidance
 
@@ -341,16 +472,17 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         *qqma_main_control_pre_shop_rulebook_lines(),
         '使用 recording_product：仅在商品详情页记录可见事实；必须带 product_title / price_text / labels / contents / is_family_product / family_members / remaining_delist_time / source_category；若详情页可见下架日期或倒计时，remaining_delist_time 必须原文记录，后台会写入该商品 expires_at 并到期自动下架；contents 只写详情页可见商品内容/奖励行，不能写折扣、剩余、倒计时或“店内限时商品”这类标签说明，没看见真实内容才写空数组；系统会自动把当前详情页截图绑定为商品展示图，不要手填图片路径；不要用它点击或猜商品；详情页确认 USD 后，下一次工具调用必须是 recording_product，不能只在 arsenal_catalog_action 的 reason 中写“已记录”。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
-        '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱。',
+        '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能看见 USD 价格或点进后能确认 USD，则先按商品详情页规则调用 recording_product(source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗，再进入商店。',
+        '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录，不作为商店四栏目之后的第五个扫描栏目。',
         '橙色高亮为当前商品栏；原始截图用于判断，grid 图只用于选择同帧 grid_cell。',
         '商品卡处理只有四类：1) 外层清晰 USD 且商品卡完整露出：点击详情页，详情页显示 USD 后调用 recording_product；2) 外层清晰金币/免费/非现金标记：跳过；3) 商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情；4) 商品卡完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认，不允许 category_complete。',
         '无下标/不确定但完整露出商品卡点击格式：arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=可见标题,price_text="",source_category=当前栏目,grid_cell=同帧格子)。详情页若显示 USD，按上一条记录规则处理；详情页仍是金币/免费/非现金再返回商店继续扫描。',
-        '商品卡 source_category 必须是当前橙色高亮栏目；如果画面已进入资源/金币/高级账号/单人优惠/下一个栏目，不属于当前目标栏目，必须 category_complete 当前栏目，禁止点击这些商品进详情。',
+        '商品卡 source_category 必须是当前橙色高亮栏目；推送商品只允许来自进入游戏后的弹出推送/活动/新闻商品弹窗并写 source_category=推送。如果画面已进入资源/金币/高级账号/单人优惠/下一个栏目，不属于当前目标栏目，必须 category_complete 当前栏目，禁止点击这些商品进详情。',
         '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=...,price_text=...,source_category=...) 标记已观察，工具会跳过点击。',
         '优惠栏目下滑到“单人优惠”标题时，单人优惠不属于优惠栏目商品；视为优惠栏目结束，调用 arsenal_catalog_action(action=category_complete,source_category=优惠,boundary_status=next_section_single_offer)，不要点击单人优惠商品。',
         '每个栏目由 QQMA 判断已 scroll_store 到边界/重复屏/下个栏目标题后调用 arsenal_catalog_action(action=category_complete,source_category=...,boundary_status=...)，再切换下个栏目；boundary_status 是可选证据，工具不会因缺字段拒绝。',
         *qqma_main_control_shop_category_rulebook_lines(tool_name='arsenal_catalog_action', source_category_field='source_category'),
-        '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=同帧grid_json,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
+        '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；禁止把 Windows 路径改写成 /mnt/... 或复用旧帧；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
         'terminal report => output exactly NO_REPLY。',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
@@ -402,6 +534,74 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
         'session_key': str(result.get('session_key') or session_key),
         'run_id': str(result.get('run_id') or ''),
         'reason': str(result.get('reason') or ''),
+    }
+
+
+def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[str, Any]:
+    """Resume the canonical persistent catalog session after an interrupted tool turn."""
+    requested_run_id = str(run_id or '').strip()
+    if not requested_run_id:
+        raise ValueError('missing_run_id')
+    paths = artifact_paths(requested_run_id)
+    if paths['final_apply'].exists():
+        return {'submitted': False, 'run_id': requested_run_id, 'reason': 'catalog_run_already_finalized'}
+    try:
+        dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+        capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+    except FileNotFoundError as exc:
+        raise ValueError('catalog_run_artifacts_missing') from exc
+    if not isinstance(dispatch, dict) or str(dispatch.get('run_id') or '').strip() != requested_run_id:
+        raise ValueError('catalog_run_dispatch_mismatch')
+    if not isinstance(capture, dict) or not str(capture.get('screenshot_path') or capture.get('image_path') or '').strip():
+        raise ValueError('catalog_run_capture_missing')
+
+    state = _load_scan_state(paths)
+    base_content, facts = dispatch_message(dispatch, capture)
+    progress = _scan_progress_payload(state, last_action='resume_after_interrupted_tool_turn')
+    content = (
+        '【Continue the existing canonical arsenal catalog run】\n'
+        f'run_id: {requested_run_id}\n'
+        'The prior persistent turn was interrupted while waiting for a tool result. '
+        'Do not restart login, do not create a new run, and do not repeat already recorded products. '
+        'Continue from the attached current screenshot and scan_progress using the same tools until final_apply.\n'
+        f'scan_progress: {json.dumps(progress, ensure_ascii=False, sort_keys=True)}\n\n'
+        + base_content
+    )
+    session_key = f'{CATALOG_SESSION_KEY_PREFIX}:{safe_task_id(requested_run_id)}'
+    payload = {
+        'task_type': TASK_TYPE,
+        'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
+        'content': content,
+        'raw_content': content,
+        'current_user_message': content,
+        'persistent_submit_only': True,
+        'persistent_session_key': session_key,
+        'source_facts': facts,
+        'user': {'user_id': str(dispatch.get('operator_user_id') or '')},
+        'current_speaker': {'user_id': str(dispatch.get('operator_user_id') or '')},
+    }
+    from qq_agent_service.app import model_backend
+
+    result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
+    reason = str(result.get('reason') or '')
+    turn_run_id = str(result.get('run_id') or '')
+    submitted = bool(turn_run_id or reason == 'submitted_to_qqma_session' or (result.get('reply_suppressed') and reason != 'persistent_unavailable'))
+    if submitted:
+        set_active_run(requested_run_id, paths)
+        _pin_recharge_session_direct_image_model(str(result.get('session_key') or session_key))
+    audit(
+        'arsenal_catalog_update_session_resumed',
+        run_id=requested_run_id,
+        submitted=submitted,
+        reason=reason,
+        session_key=session_key,
+    )
+    return {
+        'submitted': submitted,
+        'session_key': str(result.get('session_key') or session_key),
+        'run_id': requested_run_id,
+        'turn_run_id': turn_run_id,
+        'reason': reason,
     }
 
 
@@ -459,10 +659,9 @@ def start_catalog_update(
     password: str | None = None,
     wait_launch_seconds: int = 90,
 ) -> dict[str, Any]:
-    email_value = str(email if email is not None else os.environ.get('QQMA_VALIDATION_EMAIL', '')).strip()
-    password_value = str(password if password is not None else os.environ.get('QQMA_VALIDATION_PASSWORD', '')).strip()
+    email_value, password_value = resolve_catalog_update_credentials(email=email, password=password)
     if not email_value or not password_value:
-        return {'started': False, 'reason': 'missing_QQMA_VALIDATION_EMAIL_or_PASSWORD'}
+        return {'started': False, 'reason': 'missing_arsenal_catalog_update_credentials'}
     update_run_id = run_id or utc_run_id()
     dispatch = build_dispatch(
         run_id=update_run_id,
@@ -544,6 +743,118 @@ def _save_scan_state(paths: dict[str, Path], state: dict[str, Any]) -> None:
     _write_json(paths['scan_state'], state)
 
 
+def _pending_product_key(*, source_category: str, title: str, price_text: str) -> str:
+    return '|'.join([
+        _category_key(source_category),
+        re.sub(r'\s+', ' ', str(title or '').strip()).casefold(),
+        re.sub(r'\s+', '', str(price_text or '').strip()).casefold(),
+    ])
+
+
+def _pending_product_from_payload(payload: dict[str, Any], *, reason: str) -> dict[str, Any] | None:
+    source_category = _category_key(str(payload.get('source_category') or ''))
+    title = str(payload.get('product_title') or payload.get('visible_product_title') or '').strip()
+    price_text = str(payload.get('price_text') or '').strip()
+    if source_category not in TARGET_CATEGORIES or not title:
+        return None
+    return {
+        'key': _pending_product_key(source_category=source_category, title=title, price_text=price_text),
+        'source_category': source_category,
+        'product_title': title,
+        'price_text': price_text,
+        'reason': reason,
+        'updated_at': datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _add_pending_product_click(state: dict[str, Any], pending: dict[str, Any] | None) -> None:
+    if not pending:
+        return
+    items = [item for item in state.get('pending_product_clicks') or [] if isinstance(item, dict)]
+    key = str(pending.get('key') or '')
+    items = [item for item in items if str(item.get('key') or '') != key]
+    items.append(pending)
+    state['pending_product_clicks'] = items
+
+
+def _clear_pending_product_click(state: dict[str, Any], payload: dict[str, Any]) -> None:
+    pending = _pending_product_from_payload(payload, reason='')
+    if not pending:
+        return
+    key = str(pending.get('key') or '')
+    items = [
+        item for item in state.get('pending_product_clicks') or []
+        if isinstance(item, dict) and str(item.get('key') or '') != key
+    ]
+    if items:
+        state['pending_product_clicks'] = items
+    else:
+        state.pop('pending_product_clicks', None)
+
+
+def _pending_product_clicks_for_category(state: dict[str, Any], source_category: str) -> list[dict[str, Any]]:
+    category = _category_key(source_category)
+    return [
+        item for item in state.get('pending_product_clicks') or []
+        if isinstance(item, dict) and _category_key(str(item.get('source_category') or '')) == category
+    ]
+
+
+def _coordinate_grid_blocker(paths: dict[str, Path], payload: dict[str, Any]) -> str:
+    raw_grid = str(payload.get('grid_json') or payload.get('visual_grid_json') or '').strip()
+    if not raw_grid:
+        return 'missing_grid_json'
+    readable = Path(openclaw_readable_path(raw_grid))
+    task_root = paths['task_root']
+    path_text = str(readable).replace('\\', '/')
+    if '/artifacts/arsenal_catalog_update_runs/' not in path_text:
+        return ''
+    if not readable.is_file():
+        return 'grid_json_not_found'
+    try:
+        readable.resolve().relative_to(task_root.resolve())
+    except ValueError:
+        return 'grid_json_not_in_current_run'
+    return ''
+
+
+def _invalid_coordinate_grid_result(
+    paths: dict[str, Path],
+    state: dict[str, Any],
+    run_id: str,
+    action: str,
+    payload: dict[str, Any],
+    blocker: str,
+) -> dict[str, Any]:
+    target_type = str(payload.get('target_type') or '').strip()
+    if target_type == 'product_card':
+        _add_pending_product_click(
+            state,
+            _pending_product_from_payload(payload, reason=f'coordinate_click_failed:{blocker}'),
+        )
+        _save_scan_state(paths, state)
+    capture = _observe_current_page(paths, enrich_with_ocr=False)
+    _write_json(paths['page_fact'], capture)
+    result = {
+        'ok': False,
+        'status': 'invalid_coordinate_grid_json',
+        'run_id': run_id,
+        'action': action,
+        'returncode': 2,
+        'blocker': blocker,
+        'pending_product_clicks': _pending_product_clicks_for_category(state, _category_key(str(payload.get('source_category') or ''))),
+        '_openclaw_tool_result_bridge': bridge_for_capture(
+            capture,
+            state=state,
+            last_action=action,
+            source_category=_category_key(str(payload.get('source_category') or '')),
+        ),
+    }
+    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
 def _append_command_history(paths: dict[str, Path], command: dict[str, Any], result: dict[str, Any] | None = None) -> None:
     paths['command_history'].mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -585,6 +896,9 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         decision['reason'] = '底部裁切商品卡必须先 scroll_store 完整露出，不执行 product_card 点击。'
     if runner_action == 'scroll_store':
         decision.setdefault('wheel_delta', -1800)
+    for grid_key in ('grid_json', 'visual_grid_json'):
+        if grid_key in decision:
+            decision[grid_key] = windows_native_path(decision.get(grid_key))
     return {
         'action': runner_action,
         'agent_decision': decision,
@@ -760,6 +1074,26 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if action == 'category_complete':
         if source_category not in TARGET_CATEGORIES:
             raise ValueError('category_complete requires source_category')
+        pending = _pending_product_clicks_for_category(state, source_category)
+        if pending:
+            capture = _observe_current_page(paths, enrich_with_ocr=False)
+            _write_json(paths['page_fact'], capture)
+            result = {
+                'ok': False,
+                'status': 'category_complete_blocked_pending_product_click',
+                'run_id': run_id,
+                'source_category': source_category,
+                'pending_product_clicks': pending,
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    capture,
+                    state=state,
+                    last_action=action,
+                    source_category=source_category,
+                ),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
         _mark_category_visited(state, source_category)
         completed = set(state.get('completed_categories') or [])
         completed.add(source_category)
@@ -842,6 +1176,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             return result
 
+    if action == 'coordinate_click':
+        grid_blocker = _coordinate_grid_blocker(paths, payload)
+        if grid_blocker:
+            return _invalid_coordinate_grid_result(paths, state, run_id, action, payload, grid_blocker)
+
     if action == 'waiting':
         capture = _observe_current_page(paths, enrich_with_ocr=False)
         _write_json(paths['page_fact'], capture)
@@ -883,12 +1222,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         capture = _observe_current_page(paths, enrich_with_ocr=False)
         _write_json(paths['page_fact'], capture)
     if proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
+        _clear_pending_product_click(state, payload)
         _save_last_product_detail_capture(paths, payload, capture)
     if proc.returncode == 0 and action == 'scroll_store':
         _mark_successful_category_scroll(state, source_category)
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type in {'shop_category', 'product_card'}:
         _mark_category_visited(state, source_category)
+        _save_scan_state(paths, state)
+    elif proc.returncode != 0 and action == 'coordinate_click' and target_type == 'product_card':
+        _add_pending_product_click(
+            state,
+            _pending_product_from_payload(payload, reason='coordinate_click_failed:runner_returncode'),
+        )
         _save_scan_state(paths, state)
     logout_verified = action == 'logout_account' and proc.returncode == 0 and _logout_capture_verified(capture)
     terminal = logout_verified

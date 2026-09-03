@@ -9,7 +9,7 @@ export const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
 export const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export const TARGET_TYPE_VALUES = [
     "shop_entry",
-    "close_button",
+    "page_exit",
     "shop_category",
     "target_product",
     "buy_button",
@@ -18,14 +18,14 @@ export const TARGET_TYPE_VALUES = [
 ];
 const TARGET_TYPE_PARAMETER = Type.Union([
     Type.Literal("shop_entry"),
-    Type.Literal("close_button"),
+    Type.Literal("page_exit"),
     Type.Literal("shop_category"),
     Type.Literal("target_product"),
     Type.Literal("buy_button"),
     Type.Literal("authorize_button"),
     Type.Literal("verified_steam_authorization_skip_logout"),
 ], {
-    description: "QQMA main-control target_type enum: shop_entry is only the right-top green cart, not popup CTA; close_button is the same-frame visible in-game close X/control or confirmation button on activity/carousel/promo popups; shop_category, target_product, buy_button, authorize_button, verified_steam_authorization_skip_logout.",
+    description: "QQMA main-control target_type enum: shop_entry is only the right-top green cart, not popup CTA; page_exit is the same-frame visible in-game upper-left X/back control on activity/carousel/promo/detail pages; shop_category, target_product, buy_button, authorize_button, verified_steam_authorization_skip_logout.",
 });
 export const configSchema = Type.Object({
     qqagentActionUrl: Type.Optional(Type.String({ default: DEFAULT_QQAGENT_ACTION_URL })),
@@ -45,7 +45,7 @@ export const ACTION_PARAMETERS = Type.Object({
             "finalize_purchase_success",
             "abort_with_report",
         ],
-        description: "Action to execute. Use coordinate_click with target_type=close_button for activity/carousel/promo close X and confirmation buttons; use same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
+        description: "Action to execute. Use coordinate_click with target_type=page_exit for the current page's visible upper-left X/back control; use same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
     }),
     task_id: Type.Optional(Type.String({
         description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
@@ -110,14 +110,14 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
 }, { additionalProperties: false });
 const ARSENAL_CATALOG_TARGET_TYPE_PARAMETER = Type.Union([
     Type.Literal("shop_entry"),
-    Type.Literal("close_button"),
+    Type.Literal("page_exit"),
     Type.Literal("confirm_button"),
     Type.Literal("shop_category"),
     Type.Literal("product_card"),
     Type.Literal("back_button"),
     Type.Literal("logout_button"),
 ], {
-    description: "Catalog scan target type for page movement and product-detail inspection.",
+    description: "Catalog scan target type for page movement and product-detail inspection. Use page_exit for the visible dynamic upper-left X/back control on promo pages, details, and other in-game overlays.",
 });
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     action: Type.String({
@@ -137,8 +137,12 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
         description: "Catalog update run id. Omit only when the QQAgent server has one active catalog update run.",
     })),
     page_type: Type.Optional(Type.String()),
-    grid_json: Type.Optional(Type.String()),
-    visual_grid_json: Type.Optional(Type.String()),
+    grid_json: Type.Optional(Type.String({
+        description: "Exact same-frame Windows grid_json path returned by the latest arsenal_catalog_action result. Copy verbatim; never translate it to /mnt/... or reuse an older frame.",
+    })),
+    visual_grid_json: Type.Optional(Type.String({
+        description: "Alias for grid_json; use only the exact latest same-frame Windows path without translating or reusing it.",
+    })),
     grid_cell: Type.Optional(Type.String({
         description: "Same-frame grid cell id from current_grid_source. For shop_category, choose the visible left-rail category button cell for source_category.",
     })),

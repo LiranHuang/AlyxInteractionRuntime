@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
 from qq_agent_service.app import arsenal_catalog_update_flow
 from qq_agent_service.app import arsenal_catalog_update_runner as runner
+from qq_agent_service.app import qqma_recharge_login_worker
 from qq_agent_service.skills import ironblood_arsenal
 
 
@@ -117,6 +118,65 @@ def test_popup_recording_products_enter_push_shop_front_section() -> None:
             assert '--推送--' in menu
             assert '注意：超级优惠！' in menu
             assert '--推送--' not in ironblood_arsenal._shop_front_menu('test-user').split('--推送--', 1)[1]
+
+
+def test_catalog_update_target_categories_keep_push_as_pre_shop_popup_only() -> None:
+    assert runner.TARGET_CATEGORIES == ('hot', 'discount', 'tank', 'container')
+    assert runner.TARGET_CATEGORY_LABELS == ('当红爆款', '优惠', '坦克', '集装箱')
+
+    dispatch = runner.build_dispatch(
+        run_id='arsenal-catalog-update-test',
+        email='test@example.com',
+        password='dummy-password',
+    )
+    assert dispatch['catalog_update']['target_categories'] == ['hot', 'discount', 'tank', 'container']
+    assert dispatch['catalog_update']['target_category_labels'] == ['当红爆款', '优惠', '坦克', '集装箱']
+
+
+def test_push_recording_aliases_enter_push_shop_front_section() -> None:
+    for source_category in ('push', '推送'):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shop_front = root / 'shop_front.json'
+            shop_front.write_text(
+                '''{
+  "version": 1,
+  "updated_at": "",
+  "products": [],
+  "entries": []
+}
+''',
+                encoding='utf-8',
+            )
+            with (
+                patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+                patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            ):
+                recorded = recording.record_product({
+                    'run_id': f'run-push-alias-{source_category}',
+                    'product_title': '注意：超级优惠！',
+                    'labels': ['OFFER OF THE MONTH', '-84%'],
+                    'contents': ['红色集装箱 x5', '木制集装箱 x1'],
+                    'price_text': '$9.99',
+                    'is_family_product': False,
+                    'family_members': [],
+                    'remaining_delist_time': '',
+                    'source_category': source_category,
+                })
+                assert recorded['ok'] is True
+                assert recorded['source_category'] == 'popup'
+
+                result = recording.apply_recorded_run(
+                    f'run-push-alias-{source_category}',
+                    scanned_categories=['hot', 'discount', 'tank', 'container'],
+                )
+
+                assert result['added_skus'] == ['wotb_auto_push_注意_超级优惠_usd']
+                product = arsenal_catalog.shop_front_config()['products'][0]
+                assert product['category'] == 'push'
+                assert product['frontend_category'] == 'push'
+                assert product['ingame_shop_category_hint'] == 'push'
+                assert ironblood_arsenal._shop_front_menu('test-user').count('--推送--') == 1
 
 
 def test_recording_product_requires_family_members() -> None:
@@ -552,6 +612,68 @@ def test_apply_recorded_run_keeps_observed_existing_product() -> None:
             assert result['removed_skus'] == ['stale_discount']
             products = arsenal_catalog.shop_front_config()['products']
             assert {item['sku'] for item in products} == {'old_discount'}
+
+
+def test_apply_recorded_run_refreshes_observed_existing_expired_product() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(
+            '''{
+  "version": 1,
+  "updated_at": "",
+  "products": [
+    {"sku": "old_discount", "name": "旧优惠", "category": "discount", "status": "available", "usd_price": 5.99, "base_price_cny": 30, "expires_at": "2026-01-01T00:00:00+08:00", "expired_at": "2026-01-01T00:00:00+08:00"}
+  ],
+  "entries": []
+}
+''',
+            encoding='utf-8',
+        )
+        with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
+            result = recording.apply_recorded_run(
+                'run-refresh-observed',
+                scanned_categories=['discount'],
+                observed_existing_skus=['old_discount'],
+            )
+            assert result['removed_skus'] == []
+            product = arsenal_catalog.shop_front_config()['products'][0]
+            assert product['sku'] == 'old_discount'
+            assert product['status'] == 'available'
+            assert 'expires_at' not in product
+            assert 'expired_at' not in product
+            assert product['last_observed_existing_at']
+
+
+def test_apply_recorded_run_keeps_observed_existing_family_products() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(
+            '''{
+  "version": 1,
+  "updated_at": "",
+  "products": [
+    {"sku": "latest_x1", "name": "最新坦克集装箱 x1", "category": "tank", "status": "available", "usd_price": 4.99, "base_price_cny": 30, "series_key": "最新坦克集装箱", "family_label": "最新坦克集装箱系列", "expires_at": "2026-01-01T00:00:00+08:00"},
+    {"sku": "latest_x5", "name": "最新坦克集装箱 x5", "category": "tank", "status": "available", "usd_price": 22.99, "base_price_cny": 120, "series_key": "最新坦克集装箱", "family_label": "最新坦克集装箱系列", "expires_at": "2026-01-01T00:00:00+08:00"},
+    {"sku": "latest_x20", "name": "最新坦克集装箱 x20", "category": "tank", "status": "available", "usd_price": 79.99, "base_price_cny": 420, "series_key": "最新坦克集装箱", "family_label": "最新坦克集装箱系列", "expires_at": "2026-01-01T00:00:00+08:00"},
+    {"sku": "stale_tank", "name": "旧坦克", "category": "tank", "status": "available", "usd_price": 8.99, "base_price_cny": 48}
+  ],
+  "entries": []
+}
+''',
+            encoding='utf-8',
+        )
+        with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
+            result = recording.apply_recorded_run(
+                'run-family-observed',
+                scanned_categories=['tank'],
+                observed_existing_skus=['latest_x5'],
+            )
+            assert result['removed_skus'] == ['stale_tank']
+            products = arsenal_catalog.shop_front_config()['products']
+            assert {item['sku'] for item in products} == {'latest_x1', 'latest_x5', 'latest_x20'}
+            assert all('expires_at' not in item for item in products)
 
 
 def test_apply_recorded_run_expands_family_members_and_preserves_existing_skus() -> None:
@@ -1061,6 +1183,91 @@ def test_catalog_action_product_card_saves_last_detail_capture() -> None:
             assert snapshot['screenshot_path'] == str(detail)
 
 
+def test_catalog_action_invalid_run_grid_path_blocks_product_until_retry() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+        ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, {'current_category': 'discount', 'completed_categories': ['hot']})
+            bad_grid = root / 'artifacts' / 'arsenal_catalog_update_runs' / 'run-1_20260902T163147Z_qqma_grid.json'
+
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-1',
+                'target_type': 'product_card',
+                'source_category': '优惠',
+                'product_title': 'T26E4 SuperPershing',
+                'price_text': '$8.99',
+                'grid_json': str(bad_grid),
+                'grid_cell': 'R09C09',
+            })
+
+            assert result['status'] == 'invalid_coordinate_grid_json'
+            assert result['blocker'] == 'grid_json_not_found'
+            state = runner._load_scan_state(paths)
+            assert state['pending_product_clicks'][0]['product_title'] == 'T26E4 SuperPershing'
+
+            complete = runner.run_catalog_action('category_complete', {
+                'run_id': 'run-1',
+                'source_category': '优惠',
+                'boundary_status': 'repeated_screen',
+            })
+
+            assert complete['status'] == 'category_complete_blocked_pending_product_click'
+            assert runner._load_scan_state(paths)['completed_categories'] == ['hot']
+            guidance = complete['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
+            assert 'pending_product_clicks contains new USD product_card attempts' in guidance
+
+
+def test_catalog_action_successful_product_retry_clears_pending_click() -> None:
+    detail = Path(tempfile.gettempdir()) / 'catalog-pending-clear-detail.png'
+    detail.write_bytes(b'fake-png')
+
+    def fake_run_windows_store_page_action(paths, command_path):
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'product_detail_page', 'screenshot_path': str(detail)}),
+            patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
+        ):
+            paths = runner.artifact_paths('run-1')
+            grid = paths['store_scans'] / 'raw_observation_20260902T163147Z_qqma_grid.json'
+            grid.parent.mkdir(parents=True, exist_ok=True)
+            grid.write_text('{}', encoding='utf-8')
+            runner._save_scan_state(paths, {
+                'current_category': 'discount',
+                'pending_product_clicks': [{
+                    'key': runner._pending_product_key(
+                        source_category='discount',
+                        title='T26E4 SuperPershing',
+                        price_text='$8.99',
+                    ),
+                    'source_category': 'discount',
+                    'product_title': 'T26E4 SuperPershing',
+                    'price_text': '$8.99',
+                    'reason': 'coordinate_click_failed:grid_json_not_found',
+                }],
+            })
+
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-1',
+                'target_type': 'product_card',
+                'source_category': '优惠',
+                'product_title': 'T26E4 SuperPershing',
+                'price_text': '$8.99',
+                'grid_json': str(grid),
+                'grid_cell': 'R09C09',
+            })
+
+            assert result['status'] == 'store_page_action_executed'
+            assert 'pending_product_clicks' not in runner._load_scan_state(paths)
+
+
 def test_catalog_action_rejects_coordinate_click_without_target_type() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1353,10 +1560,13 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert 'R01C24' in text
         assert '单人优惠不属于优惠栏目商品' in text
         assert text.count('boundary_status=next_section_single_offer') == 1
+        assert '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗' in text
+        assert '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录' in text
+        assert 'recording_product(source_category=推送)' in text
         assert '商品卡处理只有四类' in text
         assert '商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情' in text
         assert '完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认' in text
-        assert '商品卡 source_category 必须是当前橙色高亮栏目' in text
+        assert '推送商品只允许来自进入游戏后的弹出推送/活动/新闻商品弹窗' in text
         assert '资源/金币/高级账号/单人优惠/下一个栏目' in text
         assert 'price_text=""' in text
         assert '详情页确认 USD 后，下一次工具调用必须是 recording_product' in text
@@ -1373,6 +1583,9 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert '不要复用旧 grid_json' in text
         assert '目标栏目左侧栏可见按钮格子' in text
         assert text.count('商品卡处理只有四类') == 1
+        assert text.count('扫描范围只限') == 1
+        assert '四个商店栏目完成后，先退回车库/大厅检查推送' not in text
+        assert '五个目标' not in text
         assert text.count('下一次工具调用必须是 recording_product') == 1
         assert '商品卡必须同时看清标题和 USD 价格才可点进详情' not in text
         assert '继续下滑确认' not in text
@@ -1397,6 +1610,45 @@ def test_catalog_update_legacy_close_page_maps_to_coordinate_page_exit() -> None
     assert command['action'] == 'coordinate_click'
     assert command['agent_decision']['target_type'] == 'page_exit'
     assert command['reason'] == 'legacy close'
+
+
+def test_catalog_update_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:
+    command = runner._command_for_action('coordinate_click', {
+        'target_type': 'shop_category',
+        'grid_json': '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_grid.json',
+        'grid_cell': 'R05C02',
+    })
+    assert command['agent_decision']['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_grid.json'
+
+
+def test_catalog_bridge_converts_windows_capture_path_for_openclaw_runtime() -> None:
+    fact = runner._source_fact(
+        r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png',
+        source='test',
+        role='visual_judgment',
+    )
+    assert fact['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
+
+
+def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
+    capture_path = r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png'
+    observed: list[str] = []
+
+    def fake_visual_grid(path: str) -> dict:
+        observed.append(path)
+        return {
+            'ok': True,
+            'grid_json': r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json',
+            'overlay_image': r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.png',
+        }
+
+    with patch.object(runner, '_visual_grid_for_screenshot', fake_visual_grid):
+        facts, visual_grid = runner.source_facts_for_capture({'screenshot_path': capture_path})
+
+    assert observed == [capture_path]
+    assert facts[0]['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
+    assert facts[1]['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.png'
+    assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
 
 
 def test_catalog_update_submit_retries_persistent_unavailable() -> None:
@@ -1435,3 +1687,103 @@ def test_catalog_update_flow_delegates_to_independent_runner() -> None:
     source = Path(arsenal_catalog_update_flow.__file__).read_text(encoding='utf-8')
     assert 'start_autonomous_login_runner' not in source
     assert '_submit_to_recharge_session' not in source
+
+
+def test_catalog_update_credentials_are_encrypted_at_rest() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        credential_path = Path(tmp) / 'credentials.json'
+        with patch.object(runner, 'CATALOG_CREDENTIAL_PATH', credential_path):
+            stored = runner.store_catalog_update_credentials('a@example.com', 'dummy-password')
+            loaded = runner.load_catalog_update_credentials()
+
+        raw = credential_path.read_text(encoding='utf-8')
+        assert stored['stored'] is True
+        assert 'a@example.com' not in raw
+        assert 'dummy-password' not in raw
+        assert loaded == ('a@example.com', 'dummy-password')
+
+
+def test_catalog_update_credentials_use_one_canonical_source() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        credential_path = Path(tmp) / 'credentials.json'
+        with patch.object(runner, 'CATALOG_CREDENTIAL_PATH', credential_path):
+            runner.store_catalog_update_credentials('stored@example.com', 'stored-password')
+            assert runner.resolve_catalog_update_credentials() == ('stored@example.com', 'stored-password')
+            assert runner.resolve_catalog_update_credentials(
+                email='explicit@example.com',
+                password='explicit-password',
+            ) == ('explicit@example.com', 'explicit-password')
+            assert runner.resolve_catalog_update_credentials(email='partial@example.com') == ('', '')
+
+    source = Path(runner.__file__).read_text(encoding='utf-8')
+    assert 'QQMA_VALIDATION_EMAIL' not in source
+    assert 'QQMA_VALIDATION_PASSWORD' not in source
+
+
+def test_catalog_forced_start_request_is_single_use() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        request_root = root / 'requests'
+        consumed_root = root / 'consumed'
+        with (
+            patch.object(runner, 'FORCED_START_REQUEST_ROOT', request_root),
+            patch.object(runner, 'FORCED_START_CONSUMED_ROOT', consumed_root),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'start_catalog_update', lambda **kwargs: {'started': True, 'run_id': kwargs['run_id']}),
+        ):
+            issued = runner.issue_forced_start_request('arsenal-catalog-update-forced-test')
+            result = runner.start_catalog_update_from_forced_request(
+                nonce=issued['nonce'],
+                run_id='arsenal-catalog-update-forced-test',
+            )
+            assert result['started'] is True
+            assert result['forced_start_request_consumed'] is True
+            assert not Path(issued['request_path']).exists()
+            assert (consumed_root / f"{issued['nonce']}.json").exists()
+            try:
+                runner.start_catalog_update_from_forced_request(
+                    nonce=issued['nonce'],
+                    run_id='arsenal-catalog-update-forced-test',
+                )
+            except ValueError as exc:
+                assert str(exc) == 'forced_start_request_not_found'
+            else:
+                raise AssertionError('forced start request must be single-use')
+
+
+def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        run_id = 'arsenal-catalog-update-resume-test'
+        paths = runner.artifact_paths(run_id)
+        remapped = {key: root / value.name for key, value in paths.items()}
+        remapped['task_root'] = root
+        dispatch = runner.build_dispatch(run_id=run_id, email='a@example.com', password='dummy')
+        capture = {'screenshot_path': 'D:\\OpenClawWorkspaces\\QQAgent\\capture.png', 'metadata_path': 'D:\\OpenClawWorkspaces\\QQAgent\\capture.json'}
+        remapped['dispatch'].write_text(json.dumps(dispatch), encoding='utf-8')
+        remapped['page_fact'].write_text(json.dumps(capture), encoding='utf-8')
+        remapped['scan_state'].write_text(json.dumps({'current_category': 'hot', 'completed_categories': []}), encoding='utf-8')
+        calls: list[dict] = []
+        with (
+            patch.object(runner, 'artifact_paths', lambda _run_id: remapped),
+            patch.object(runner, 'source_facts_for_capture', lambda _capture: ([{'path': '/mnt/d/capture.png', 'mimeType': 'image/png', 'role': 'visual_judgment'}], {})),
+            patch.object(runner, '_known_catalog_lines', lambda: []),
+            patch.object(runner, 'set_active_run', lambda _run_id, _paths: calls.append({'active': _run_id})),
+            patch.object(runner, '_pin_recharge_session_direct_image_model', lambda _key: None),
+            patch('qq_agent_service.app.model_backend.generate_reply', lambda payload, timeout_seconds: calls.append(payload) or {'reply_suppressed': True, 'reason': 'submitted_to_qqma_session', 'session_key': payload['persistent_session_key'], 'run_id': 'turn-1'}),
+        ):
+            result = runner.resume_catalog_session(run_id)
+        assert result['submitted'] is True
+        payload = next(item for item in calls if 'persistent_session_key' in item)
+        assert payload['persistent_session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:{run_id}'
+        assert 'Do not restart login' in payload['content']
+        assert f'run_id: {run_id}' in payload['content']
+
+
+def test_catalog_grid_artifact_converts_windows_path_for_wsl_runtime() -> None:
+    with patch.object(qqma_recharge_login_worker.os, 'name', 'posix'):
+        path = qqma_recharge_login_worker._local_artifact_path(
+            r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png'
+        )
+
+    assert path == Path('/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png')

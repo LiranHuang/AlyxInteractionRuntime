@@ -45,11 +45,11 @@ describe("qqma recharge plugin metadata", () => {
     };
     expect(action.enum).not.toContain("close_page");
     expect(action.enum).toContain("coordinate_click");
-    expect(action.description).toContain("target_type=close_button");
-    expect(action.description).toContain("confirmation buttons");
+    expect(action.description).toContain("target_type=page_exit");
+    expect(action.description).not.toContain("close_button");
     expect(TARGET_TYPE_VALUES).toEqual([
       "shop_entry",
-      "close_button",
+      "page_exit",
       "shop_category",
       "target_product",
       "buy_button",
@@ -61,8 +61,8 @@ describe("qqma recharge plugin metadata", () => {
       description?: string;
     };
     expect(targetType.anyOf?.map((item) => item.const)).toEqual([...TARGET_TYPE_VALUES]);
-    expect(targetType.description).toContain("same-frame visible in-game close X/control");
-    expect(targetType.description).not.toContain("top-left X");
+    expect(targetType.description).toContain("upper-left X/back control");
+    expect(targetType.description).not.toContain("close_button");
     const wheelDelta = ACTION_PARAMETERS.properties.wheel_delta as unknown as {
       description?: string;
     };
@@ -130,6 +130,9 @@ describe("qqma recharge plugin metadata", () => {
     const gridCell = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_cell as unknown as { description?: string };
     expect(gridCell.description).toContain("For shop_category");
     expect(gridCell.description).toContain("visible left-rail category button cell");
+    const gridJson = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_json as unknown as { description?: string };
+    expect(gridJson.description).toContain("Copy verbatim");
+    expect(gridJson.description).toContain("never translate it to /mnt/");
     const sourceCategory = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.source_category as unknown as { description?: string };
     expect(sourceCategory.description).toContain("For target_type=shop_category");
     const priceText = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.price_text as unknown as { description?: string };
@@ -138,6 +141,10 @@ describe("qqma recharge plugin metadata", () => {
     expect(priceText.description).toContain("Skip only clear gold/free/non-cash card markers");
     expect(priceText.description).not.toContain("Required when target_type=product_card");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("product_name");
+    const targetType = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.target_type as unknown as { anyOf?: Array<{ const?: string }> };
+    const targetValues = (targetType.anyOf ?? []).map((item) => item.const);
+    expect(targetValues).toContain("page_exit");
+    expect(targetValues).not.toContain("close_button");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
   });
 

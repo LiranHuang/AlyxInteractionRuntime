@@ -590,9 +590,11 @@ def detect_login_selected_server_bottom_status(image) -> dict[str, object]:
     )
     crop = image.crop(crop_box)
     text = ocr_text(crop.resize((crop.width * 3, crop.height * 3)), psm=6)
+    server_lines = [line for line in text.splitlines() if "服务器" in line or "服務器" in line]
+    server_text = "\n".join(server_lines)
     for server, aliases in SERVER_ALIASES.items():
         for alias in aliases:
-            if _alias_matches_text(alias, text):
+            if server_text and _alias_matches_text(alias, server_text):
                 return {
                     "server": server,
                     "server_click_point": [round(width * 0.535), round(height * 0.925)],
