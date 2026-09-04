@@ -8,7 +8,9 @@ perform payment actions.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import platform
 import time
 from dataclasses import asdict, dataclass
@@ -179,7 +181,44 @@ def focus_window(title_keyword: str) -> int | None:
     return hwnd
 
 
+def _dxgi_region(window_rect: list[int] | None) -> tuple[int, int, int, int] | None:
+    if not window_rect:
+        return None
+    x, y, width, height = (int(value) for value in window_rect)
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"invalid capture rectangle: {window_rect}")
+    return x, y, x + width, y + height
+
+
+def _image_from_rgb_frame(frame):
+    from PIL import Image
+
+    return Image.fromarray(frame, "RGB")
+
+
 def capture_image(window_rect: list[int] | None):
+    if platform.system().lower() == "windows":
+        try:
+            import dxcam
+        except Exception as exc:
+            raise RuntimeError(f"DXGI desktop duplication unavailable: {exc}") from exc
+
+        camera = dxcam.create(output_color="RGB")
+        if camera is None:
+            raise RuntimeError("DXGI desktop duplication did not provide a capture device")
+        try:
+            frame = camera.grab(region=_dxgi_region(window_rect))
+        except Exception as exc:
+            raise RuntimeError(f"DXGI desktop duplication capture failed: {exc}") from exc
+        finally:
+            try:
+                camera.stop()
+            except Exception:
+                pass
+        if frame is None:
+            raise RuntimeError("DXGI desktop duplication returned no current frame")
+        return _image_from_rgb_frame(frame)
+
     try:
         from PIL import ImageGrab
     except Exception as exc:
@@ -189,6 +228,92 @@ def capture_image(window_rect: list[int] | None):
         x, y, width, height = window_rect
         return ImageGrab.grab(bbox=(x, y, x + width, y + height))
     return ImageGrab.grab()
+
+
+STALE_FRAME_LOG_MARKERS = (
+    "ScreensFlow::RequestToShowScreen",
+    "Controller activated:",
+    "Controller deactivated:",
+    "LobbyBaseController destroyed:",
+    "LoadResources begin",
+    "MarketData: shop synchronized",
+    "ShopManager: synchronize data",
+)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _latest_game_log_snapshot() -> dict[str, object] | None:
+    if platform.system().lower() != "windows":
+        return None
+    local_app_data = str(os.environ.get("LOCALAPPDATA") or "").strip()
+    if not local_app_data:
+        return None
+    log_root = Path(local_app_data) / "wotblitz" / "DAVAProject"
+    logs = sorted(log_root.glob("blitz-logs_*.txt"), key=lambda path: path.stat().st_mtime, reverse=True)
+    if not logs:
+        return None
+    path = logs[0]
+    stat = path.stat()
+    return {
+        "path": str(path),
+        "size": int(stat.st_size),
+        "mtime_ns": int(stat.st_mtime_ns),
+    }
+
+
+def _previous_capture_metadata(output_dir: Path, prefix: str) -> dict[str, object] | None:
+    for path in sorted(output_dir.glob(f"{prefix}_*.json"), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(payload, dict) and payload.get("image_sha256"):
+            return payload
+    return None
+
+
+def _game_log_transition_since(previous: dict[str, object], current: dict[str, object]) -> str | None:
+    previous_path = str(previous.get("path") or "")
+    current_path = str(current.get("path") or "")
+    current_size = int(current.get("size") or 0)
+    if not current_path or current_size <= 0:
+        return None
+    start = int(previous.get("size") or 0) if previous_path == current_path else 0
+    if current_size <= start:
+        return None
+    start = max(start, current_size - 512 * 1024)
+    try:
+        with Path(current_path).open("rb") as handle:
+            handle.seek(start)
+            appended = handle.read(512 * 1024).decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+    return next((marker for marker in STALE_FRAME_LOG_MARKERS if marker in appended), None)
+
+
+def _stale_frame_reason(
+    output_dir: Path,
+    prefix: str,
+    image_sha256: str,
+    game_log: dict[str, object] | None,
+) -> str | None:
+    previous = _previous_capture_metadata(output_dir, prefix)
+    if not previous or not image_sha256 or previous.get("image_sha256") != image_sha256:
+        return None
+    previous_log = previous.get("game_log")
+    if not isinstance(previous_log, dict) or not isinstance(game_log, dict):
+        return None
+    marker = _game_log_transition_since(previous_log, game_log)
+    if not marker:
+        return None
+    return f"stale frame rejected: identical screenshot while game log advanced ({marker})"
 
 
 def parse_args() -> argparse.Namespace:
@@ -244,6 +369,9 @@ def capture_page_sample(
     image_path = output_dir / f"{prefix}_{timestamp}.png"
     metadata_path = output_dir / f"{prefix}_{timestamp}.json"
 
+    image_sha256 = ""
+    game_log = _latest_game_log_snapshot()
+    stale_frame_reason = None
     try:
         image_grab_started = time.perf_counter()
         image = capture_image(window_rect)
@@ -251,7 +379,11 @@ def capture_page_sample(
         image_save_started = time.perf_counter()
         image.save(image_path)
         image_save_elapsed_ms = round((time.perf_counter() - image_save_started) * 1000.0, 1)
-        ok = True
+        image_sha256 = _sha256_file(image_path)
+        stale_frame_reason = _stale_frame_reason(output_dir, prefix, image_sha256, game_log)
+        if stale_frame_reason:
+            blockers.append(stale_frame_reason)
+        ok = stale_frame_reason is None
     except Exception as exc:
         blockers.append(str(exc))
         ok = False
@@ -278,6 +410,10 @@ def capture_page_sample(
     metadata = asdict(report)
     metadata["note"] = note
     metadata["artifact_prefix"] = prefix
+    metadata["capture_backend"] = "dxgi_desktop_duplication" if platform.system().lower() == "windows" else "pil_imagegrab"
+    metadata["image_sha256"] = image_sha256
+    metadata["game_log"] = game_log
+    metadata["stale_frame_detected"] = bool(stale_frame_reason)
     metadata_write_started = time.perf_counter()
     metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     metadata_write_elapsed_ms = round((time.perf_counter() - metadata_write_started) * 1000.0, 1)

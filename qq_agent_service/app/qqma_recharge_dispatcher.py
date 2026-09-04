@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
+
+from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path
 
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_TOOL_NAMES_LINE,
@@ -11,11 +14,12 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_dispatch_rulebook_text,
 )
 
-OPENCLAW_QQMA_SESSIONS_PATH = Path('/home/leon/.openclaw/agents/qqmanageragent/sessions/sessions.json')
+OPENCLAW_QQMA_SESSIONS_PATH = Path(os.environ.get('QQAGENT_QQMA_SESSIONS_PATH') or get_active_agent_sessions_path())
+RECHARGE_DIRECT_IMAGE_PROVIDER = 'openai'
 RECHARGE_DIRECT_IMAGE_MODEL = 'gpt-5.5'
 
 
-RECHARGE_SESSION_KEY_PREFIX = 'agent:qqmanageragent:recharge'
+RECHARGE_SESSION_KEY_PREFIX = active_agent_session_key('recharge')
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS = 8
 RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
@@ -97,27 +101,48 @@ def _submit_to_recharge_session(
 
 
 def _pin_recharge_session_direct_image_model(session_key: str) -> None:
+    """Legacy session-store helper retained for catalog-update callers only.
+
+    Recharge dispatches select their model through the Gateway request because
+    current OpenClaw releases persist sessions in SQLite, not sessions.json.
+    """
     key = str(session_key or '').strip()
-    if not key or not OPENCLAW_QQMA_SESSIONS_PATH.exists():
+    if not key:
         return
     try:
-        payload = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
+        payload = (
+            json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
+            if OPENCLAW_QQMA_SESSIONS_PATH.exists()
+            else {}
+        )
     except Exception:
         return
     if not isinstance(payload, dict):
         return
     entry = payload.get(key)
     if not isinstance(entry, dict):
-        return
-    if str(entry.get('modelOverride') or entry.get('model') or '').strip() == RECHARGE_DIRECT_IMAGE_MODEL:
+        entry = {'label': key}
+    if (
+        str(entry.get('modelOverride') or '').strip() == RECHARGE_DIRECT_IMAGE_MODEL
+        and str(entry.get('providerOverride') or '').strip() == RECHARGE_DIRECT_IMAGE_PROVIDER
+    ):
         return
     entry = dict(entry)
+    entry['label'] = str(entry.get('label') or key)
+    entry['model'] = RECHARGE_DIRECT_IMAGE_MODEL
+    entry['modelProvider'] = RECHARGE_DIRECT_IMAGE_PROVIDER
     entry['modelOverride'] = RECHARGE_DIRECT_IMAGE_MODEL
+    entry['providerOverride'] = RECHARGE_DIRECT_IMAGE_PROVIDER
+    entry['modelOverrideSource'] = 'system'
+    entry['updatedAt'] = int(time.time() * 1000)
     payload[key] = entry
-    OPENCLAW_QQMA_SESSIONS_PATH.write_text(
+    OPENCLAW_QQMA_SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OPENCLAW_QQMA_SESSIONS_PATH.with_suffix(OPENCLAW_QQMA_SESSIONS_PATH.suffix + '.tmp')
+    tmp.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
         encoding='utf-8',
     )
+    tmp.replace(OPENCLAW_QQMA_SESSIONS_PATH)
 
 
 def _lines(*items: object) -> str:
@@ -342,6 +367,4 @@ def submit_recharge_dispatch(
         message,
         **submit_kwargs,
     )
-    if bool(result.get('submitted')):
-        _pin_recharge_session_direct_image_model(str(result.get('session_key') or ''))
     return result

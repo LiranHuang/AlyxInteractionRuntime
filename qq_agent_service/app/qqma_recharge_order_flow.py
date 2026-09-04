@@ -42,8 +42,8 @@ SHOP_CATEGORY_CANDIDATE_POLICY = {
     "search_categories_field": "shop_category_candidates",
     "search_categories_legacy_inputs": ["ingame_shop_category_hint", "category"],
     "allowed_categories": list(SHOP_CATEGORY_LABELS),
-    "search_order": "Use the ordered shop_category_candidates list. Once a category is entered, keep scrolling downward inside that same category until the current page shows another category title; only then may runner treat the current category visit as exhausted and move to the next ordered category.",
-    "category_exit_rule": "While the current page still shows the same category title and no other category title has appeared, keep scrolling downward and do not switch early to a fallback category or abort.",
+    "search_order": "Use the ordered shop_category_candidates list. After entering the shop or switching category, first read the category title above the product list and require it to match the intended target category; if it does not match or is unknown, switch to the intended category and verify the fresh title before any product scan or scroll. Once verified, keep scrolling downward inside that same category until the current page shows another category title; only then may runner treat the current category visit as exhausted and move to the next ordered category.",
+    "category_exit_rule": "Never scan or scroll unless the product-list title confirms the intended target category. While the verified current page still shows the same category title and no other category title has appeared, keep scrolling downward and do not switch early to a fallback category or abort.",
     "exhausted": "Only after every candidate category is exhausted under the same-category-until-other-category-title rule may runner report live_store_not_found or request QQMA/manual intervention.",
 }
 

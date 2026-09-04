@@ -1,5 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { extname } from "node:path";
+
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
-import { imageResultFromFile, payloadTextResult } from "openclaw/plugin-sdk/agent-runtime";
 import { Type } from "typebox";
 
 import { DEFAULT_ARSENAL_CATALOG_ACTION_URL, DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_RECORDING_PRODUCT_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
@@ -54,16 +56,16 @@ export const ACTION_PARAMETERS = Type.Object({
     description: "Action to execute. Use coordinate_click with target_type=page_exit for the current page's visible upper-left X/back control; use same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
   }),
   task_id: Type.Optional(Type.String({
-    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+    description: "Exact recharge task id from the current QQMA dispatch. Forwarded to QQAgent so the action cannot drift to another active order.",
   })),
   source_order_id: Type.Optional(Type.String({
-    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+    description: "Exact source order id from the current QQMA dispatch. Forwarded to QQAgent for order-scoped action routing.",
   })),
   order_id: Type.Optional(Type.String({
-    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+    description: "Exact order id from the current QQMA dispatch. Forwarded to QQAgent for order-scoped action routing.",
   })),
   schema_version: Type.Optional(Type.String({
-    description: "Optional context echo from the recharge dispatch. Accepted by the plugin for QQMA compatibility and stripped before QQAgent execution.",
+    description: "Recharge action schema version forwarded unchanged to QQAgent.",
   })),
   page_type: Type.Optional(Type.String()),
   relative_point: Type.Optional(Type.Array(Type.Number(), { minItems: 2, maxItems: 2 })),
@@ -73,7 +75,7 @@ export const ACTION_PARAMETERS = Type.Object({
     description: "Same-frame grid cell id. Use RxxCyy for full-cell center, or RxxCyy:1..4 for quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.",
   })),
   wheel_delta: Type.Optional(Type.Number({
-    description: "scroll_store wheel delta. On shop_page use exactly -1800; on payment_page use default -360 and abs(wheel_delta)<=360.",
+    description: "scroll_store wheel delta. On shop_page use exactly -1800; on payment_page use default -480 and abs(wheel_delta)<=480.",
   })),
   product_name: Type.Optional(Type.String()),
   variant_label: Type.Optional(Type.String()),
@@ -206,27 +208,43 @@ function bridgeImages(result: JsonObject): JsonObject[] {
   return out;
 }
 
+type RechargeToolContent =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+function imageMimeType(path: string): string {
+  const suffix = extname(path).toLowerCase();
+  if (suffix === ".jpg" || suffix === ".jpeg") return "image/jpeg";
+  if (suffix === ".webp") return "image/webp";
+  if (suffix === ".gif") return "image/gif";
+  return "image/png";
+}
+
+function payloadTextResult(payload: JsonObject): { content: RechargeToolContent[]; details: unknown } {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    details: payload,
+  };
+}
+
 async function buildRechargeToolResult(result: JsonObject): Promise<{
-  content: Awaited<ReturnType<typeof payloadTextResult>>["content"];
+  content: RechargeToolContent[];
   details: unknown;
 }> {
   const images = bridgeImages(result);
   if (!images.length) return payloadTextResult(bridgeTextPayload(result));
-  const content: Awaited<ReturnType<typeof payloadTextResult>>["content"] = [];
+  const content: RechargeToolContent[] = [];
   for (const [index, image] of images.entries()) {
     const imagePath = String(image.path ?? "").trim();
-    const label = String(image.label ?? image.role ?? (index === 0 ? "qqma_recharge_image" : `qqma_recharge_image_${index + 1}`));
-    const item = await imageResultFromFile({
-      label,
-      path: imagePath,
-      extraText: index === 0 ? JSON.stringify(bridgeTextPayload(result), null, 2) : "",
-      details: result,
-      imageSanitization: {
-        maxBytes: 1_900_000,
-        maxDimensionPx: 2000,
-      },
+    if (index === 0) {
+      content.push({ type: "text", text: JSON.stringify(bridgeTextPayload(result), null, 2) });
+    }
+    const imageBytes = await readFile(imagePath);
+    content.push({
+      type: "image",
+      data: imageBytes.toString("base64"),
+      mimeType: imageMimeType(imagePath),
     });
-    content.push(...item.content);
   }
   return { content, details: result };
 }
@@ -251,7 +269,7 @@ export default defineToolPlugin({
           parameters: ACTION_PARAMETERS,
           execute: async (_toolCallId, params, signal) => {
             signal?.throwIfAborted();
-            const { action, task_id: _taskId, source_order_id: _sourceOrderId, order_id: _orderId, schema_version: _schemaVersion, ...payload } = params as { action: RechargeAction } & JsonObject;
+            const { action, ...payload } = params as { action: RechargeAction } & JsonObject;
             const result = await runRechargeTool(action, payload, config, {
               signal,
             });

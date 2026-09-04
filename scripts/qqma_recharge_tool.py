@@ -13,8 +13,10 @@ from qq_agent_service.app import arsenal_orders
 from qq_agent_service.app import qqma_recharge_login_worker as worker
 from qq_agent_service.app import qqma_session_routes
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_decision_from_payload
+from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
+    QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE,
     QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
     QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
     QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
@@ -54,6 +56,7 @@ from qq_agent_service.app.qqma_recharge_login_worker import (
     _logout_completed,
     _payment_authorization_completed,
     _payment_authorization_click_skipped,
+    _payment_authorization_marker_path,
     _top_left_close_point,
     _visual_grid_for_screenshot,
     _write_flow_state,
@@ -349,7 +352,10 @@ def _normalize_coordinate_click_decision(
         if isinstance(visual_grid, dict) and visual_grid.get('ok'):
             grid_json = _path_value(visual_grid.get('grid_json'))
     if grid_json:
-        normalized.setdefault('grid_json', grid_json)
+        normalized['grid_json'] = windows_native_path(grid_json)
+    for path_key in ('visual_grid_json', 'metadata_json', 'sample_metadata'):
+        if normalized.get(path_key):
+            normalized[path_key] = windows_native_path(normalized.get(path_key))
     return normalized
 
 
@@ -785,20 +791,16 @@ def _started_category_visits(state: dict[str, Any], category: str) -> int:
 def _priority_category_scan_gate(dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any] | None:
     priority_category = _priority_shop_category(dispatch)
     current_category = _current_shop_category(paths)
-    if not priority_category or not current_category:
-        return None
-    if current_category not in {_normalize_category_key(item) for item in (dispatch.get('shop_category_candidates') or []) if item}:
+    if not priority_category:
         return None
     state = _load_autonomous_state(paths)
     completed_visits = _completed_category_visits(state, priority_category)
     started_visits = _started_category_visits(state, priority_category)
-    if completed_visits >= 2:
-        return None
     return {
         'priority_category': priority_category,
         'priority_category_label': CATEGORY_KEY_TO_LABEL.get(priority_category, priority_category),
         'current_category': current_category,
-        'current_category_label': CATEGORY_KEY_TO_LABEL.get(current_category, current_category),
+        'current_category_label': CATEGORY_KEY_TO_LABEL.get(current_category, current_category) if current_category else '未确认',
         'completed_visits': completed_visits,
         'started_visits': started_visits,
         'next_pass_index': completed_visits + 1,
@@ -845,16 +847,25 @@ def _priority_category_scan_incomplete_blocked(
     dispatch: dict[str, Any],
     paths: dict[str, Path],
 ) -> dict[str, Any] | None:
+    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
+    requested_page_type = _page_type_value(decision, default='').strip()
+    if requested_page_type and requested_page_type != 'shop_page':
+        return None
+    if not requested_page_type:
+        _flow_state, metadata = _flow_state_context(paths)
+        if _page_type_value(metadata, default='').strip() != 'shop_page':
+            return None
     gate = _priority_category_scan_gate(dispatch, paths)
     if not gate:
         return None
     priority_category = str(gate.get('priority_category') or '')
     current_category = str(gate.get('current_category') or '')
-    if not priority_category or not current_category:
+    if not priority_category:
         return None
     if current_category == priority_category:
         return None
-    if tool == 'coordinate_click':
+    target_type = str(decision.get('target_type') or '').strip().lower()
+    if tool == 'coordinate_click' and target_type == 'shop_category':
         return None
     if tool == 'scroll_store':
         return {
@@ -863,11 +874,12 @@ def _priority_category_scan_incomplete_blocked(
             'preferred_tool': 'coordinate_click',
             'reason': (
                 f'priority category {gate["priority_category_label"]} has only completed {gate["completed_visits"]}/2 passes. '
-                f'The current screenshot is on {gate["current_category_label"]}; click the left {gate["priority_category_label"]} category button to return to the top of that category and run pass {gate["next_pass_index"]} before scanning any other front-end tag.'
+                f'The current top category title is {gate["current_category_label"]}; it does not confirm the target category {gate["priority_category_label"]}. '
+                f'Click the left {gate["priority_category_label"]} category button, then verify the fresh screenshot top title matches before any product scan or scroll.'
             ),
             'decision_prompt': (
-                f'priority category {gate["priority_category_label"]} has only completed {gate["completed_visits"]}/2 passes | '
-                f'the current screenshot is on {gate["current_category_label"]}; click the left {gate["priority_category_label"]} category button to return to the top of that category and run pass {gate["next_pass_index"]} before scanning any other front-end tag'
+                f'shop category title gate blocked scroll | current top title={gate["current_category_label"]} | '
+                f'target category title={gate["priority_category_label"]} | click the matching left-rail category with target_type=shop_category, then verify the returned fresh screenshot title before scanning or scrolling'
             ),
         }
     return None
@@ -1193,9 +1205,9 @@ def _steam_authorization_chain_result(
         if decision_prompt:
             result['decision_prompt'] = decision_prompt
         elif preferred_tool == 'coordinate_click':
-            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary | read the current Steam screenshot directly | verify target product name, expected USD price, and final green authorize button from the current screenshot before acting | if all three match, issue coordinate_click with agent_decision.page_type=payment_page and target_type=authorize_button on the authorize button | if target product and expected USD price match but the authorize button is still not visible after the runner-owned first reveal, QQMA may issue one bounded scroll_store follow-up from the current payment page before observing again | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-360; use only bounded payment-page scroll distances with abs(wheel_delta)<=360, default -360, and add precise_scroll=true only when a short bounded reveal scroll is intended'
+            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary | read the current Steam screenshot directly | verify target product name, expected USD price, and final green authorize button from the current screenshot before acting | if all three match, issue coordinate_click with agent_decision.page_type=payment_page and target_type=authorize_button on the authorize button | if target product and expected USD price match but the authorize button is still not visible after the runner-owned first reveal, QQMA may issue one bounded scroll_store follow-up from the current payment page before observing again | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and add precise_scroll=true only when a short bounded reveal scroll is intended'
         elif preferred_tool == 'scroll_store':
-            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary_followup_scroll | runner-owned first reveal is already complete | read the current Steam screenshot directly | only if target product name and expected USD price already match but the final authorize button is still not visible, issue one bounded scroll_store on payment_page and then re-observe the returned fresh screenshot before any click | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-360; use only bounded payment-page scroll distances with abs(wheel_delta)<=360, default -360, and add precise_scroll=true only when a short bounded reveal scroll is intended'
+            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary_followup_scroll | runner-owned first reveal is already complete | read the current Steam screenshot directly | only if target product name and expected USD price already match but the final authorize button is still not visible, issue one bounded scroll_store on payment_page and then re-observe the returned fresh screenshot before any click | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and add precise_scroll=true only when a short bounded reveal scroll is intended'
         elif preferred_tool == 'logout_account':
             result['decision_prompt'] = 'steam_authorization_chain=authorization_boundary_complete | the Steam authorization boundary is already recorded | lobby/login is visible, so QQMA must dispatch logout_account next'
         elif preferred_tool == 'abort_with_report':
@@ -1206,6 +1218,47 @@ def _steam_authorization_chain_result(
     if isinstance(runner_actions, list) and runner_actions:
         result['runner_actions'] = runner_actions
     return result
+
+
+def _write_skip_click_authorization_boundary_marker(
+    dispatch: dict[str, Any],
+    paths: dict[str, Path],
+    metadata: dict[str, Any],
+    flow_state: dict[str, Any],
+) -> None:
+    marker_path = _payment_authorization_marker_path(paths)
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    marker_path.write_text(
+        json.dumps(
+            {
+                'status': 'store_page_action_executed',
+                'action': 'coordinate_click',
+                'executed': False,
+                'authorization_channel': 'qqma_visual_authorization_click',
+                'authorization_result': 'skip_click_completed',
+                'skip_click_execution': True,
+                'authorization_button_visible': True,
+                'source_order_id': dispatch.get('source_order_id'),
+                'target_product_name': dispatch.get('target_product_name'),
+                'expected_usd_price': dispatch.get('expected_usd_price') or dispatch.get('max_usd_price'),
+                'screenshot_path': str(metadata.get('image_path') or metadata.get('screenshot_path') or ''),
+                'metadata_path': str(metadata.get('metadata_path') or ''),
+                'flow_state': {
+                    **flow_state,
+                    'authorization_button_visible': True,
+                    'authorization_result': 'skip_click_completed',
+                    'skip_click_execution': True,
+                },
+                'recorded_at': datetime.now(timezone.utc).isoformat(),
+                'reason': 'skip-click validation reached the Steam authorization boundary with the final authorize button visible; the final click was intentionally skipped',
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + '\n',
+        encoding='utf-8',
+    )
 
 
 def _advance_runner_for_main_control_steam_authorization(
@@ -1262,6 +1315,8 @@ def _advance_runner_for_main_control_steam_authorization(
         return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='runner is still waiting for the Steam authorization page to stabilize after the buy click; main-control runtime must keep the wait internal until the payment screenshot is ready', signal='steam_authorization_chain_running', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths), decision_prompt='steam_authorization_chain=runner_internal_wait | runner is still stabilizing the Steam authorization page after the buy click | do not issue another tool yet; wait for the returned fresh screenshot that exits the internal authorization wait')
     if payment_page_observed:
         skip_click_execution = _dispatch_skip_final_authorization_click(dispatch)
+        if authorize_visible and skip_click_execution:
+            _write_skip_click_authorization_boundary_marker(dispatch, paths, metadata, flow_state)
         preferred_tool = (
             'logout_account'
             if authorize_visible and skip_click_execution
@@ -1273,9 +1328,10 @@ def _advance_runner_for_main_control_steam_authorization(
             else
             'runner has already completed the 3s plus downward reveal; QQMA must now use the current Steam screenshot as primary evidence, verify product name, USD price, and authorize button, then issue coordinate_click on the authorize button'
             if authorize_visible
-            else 'the current Steam screenshot still does not show the final authorize button; the authorize button is still not visible, so QQMA must read the current Steam screenshot directly and issue one bounded payment-page scroll_store follow-up before observing again. If the runner-owned first reveal failed to prove movement, treat this as a handoff to QQMA bounded scroll rather than a reason to logout. Output the canonical payment_page scroll agent_decision with page_type=payment_page and wheel_delta=-360; use only bounded payment-page scroll distances with abs(wheel_delta)<=360, default -360, and precise_scroll=true only when a short bounded reveal scroll is intended'
+            else 'the current Steam screenshot still does not show the final authorize button; the authorize button is still not visible, so QQMA must read the current Steam screenshot directly and issue one bounded payment-page scroll_store follow-up before observing again. If the runner-owned first reveal failed to prove movement, treat this as a handoff to QQMA bounded scroll rather than a reason to logout. Output the canonical payment_page scroll agent_decision with page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and precise_scroll=true only when a short bounded reveal scroll is intended'
         )
-        return _steam_authorization_chain_result(status='qqma_main_control_observed', reason=reason, signal='steam_authorization_visual_handoff_ready', preferred_tool=preferred_tool, metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths))
+        authorization_result = 'skip_click_completed' if authorize_visible and skip_click_execution else ''
+        return _steam_authorization_chain_result(status='qqma_main_control_observed', reason=reason, signal='steam_authorization_visual_handoff_ready', preferred_tool=preferred_tool, authorization_result=authorization_result, metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths))
     movement_verified = last_reveal.get('movement_verified') if isinstance(last_reveal, dict) else None
     if movement_verified is False:
         reason = 'runner-owned post-buy Steam checkout reveal failed to prove viewport movement; require QQMA intervention immediately and do not continue logout'
@@ -1351,6 +1407,7 @@ def _main_control_decision_prompt(
             f'scan visible cards for exact product name, same-family member when product_family is present, quantity/variant, and expected USD; if not visible, use scroll_store with wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA} and inspect the returned fresh screenshot; '
             'when the exact product/card or allowed same-family card is visible, click it with coordinate_click; product-card clicks must choose a grid_cell inside the card body, not on the price text'
         )
+        parts.append(QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE)
         parts.append(QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE)
     if _payment_authorization_click_skipped(paths) and not _logout_completed(paths):
         parts.append('logout_rule=skip-click authorization boundary is already recorded; issue logout_account now')
@@ -1491,7 +1548,7 @@ def _autofill_main_control_decision(
     if tool == 'scroll_store':
         runner = _load_store_page_runner()
         if _page_type_value(metadata, default='').strip() == 'payment_page':
-            decision = runner.default_payment_page_scroll_decision(metadata, wheel_delta=-360, precise_scroll=True, reason=(
+            decision = runner.default_payment_page_scroll_decision(metadata, wheel_delta=-480, precise_scroll=True, reason=(
                 'runner-owned first Steam reveal has completed; QQMA may use one bounded payment-page follow-up scroll '
                 'only when target product/price are verified but the authorize button is still not in view'
             ))
@@ -1587,7 +1644,7 @@ def _image_source_for_path(path: Path, *, source: str, role: str) -> dict[str, A
     mime_type = 'image/png' if path.suffix.lower() == '.png' else 'image/jpeg'
     return {
         'type': 'qq_chat_image_path',
-        'path': str(path),
+        'path': openclaw_readable_path(path),
         'name': path.name,
         'mimeType': mime_type,
         'mime_type': mime_type,

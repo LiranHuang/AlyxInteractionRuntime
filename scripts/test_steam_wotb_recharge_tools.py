@@ -3029,7 +3029,7 @@ def test_store_page_runner_uses_exact_scroll_steps_by_default() -> None:
     )
     assert payment_report.ok is False
     assert payment_report.wheel_delta == -720
-    assert any("payment page scroll wheel_delta exceeds bounded reveal follow-up limit 360" in blocker for blocker in payment_report.blockers)
+    assert any("payment page scroll wheel_delta exceeds bounded reveal follow-up limit 480" in blocker for blocker in payment_report.blockers)
 
     precise_report = runner.build_store_page_action(
         {"target_product_name": "500金币", "max_usd_price": "0.99"},
@@ -3079,94 +3079,10 @@ def test_store_page_runner_blocks_large_payment_page_scroll() -> None:
     assert report.ok is False
     assert report.wheel_delta == -720
     assert report.scroll_method == "mouse_wheel"
-    assert any("payment page scroll wheel_delta exceeds bounded reveal follow-up limit 360" in blocker for blocker in report.blockers)
+    assert any("payment page scroll wheel_delta exceeds bounded reveal follow-up limit 480" in blocker for blocker in report.blockers)
 
 
 def test_store_page_runner_allows_payment_page_manual_view_adjust() -> None:
-    runner = load_script("steam_wotb_store_page_runner.py")
-    with tempfile.TemporaryDirectory() as td:
-        image_path = Path(td) / "payment.png"
-        try:
-            from PIL import Image
-        except Exception as exc:
-            raise AssertionError(f"PIL is required for this test: {exc}") from exc
-        Image.new("RGB", (1816, 1290), (10, 12, 16)).save(image_path)
-
-        report = runner.build_store_page_action(
-            {"target_product_name": "超级惊喜 x10", "max_usd_price": "44.99"},
-            {
-                "action": "scroll_store",
-                "agent_decision": {
-                    "page_type": "payment_page",
-                    "page_type": "payment_page",
-                    "relative_point": [980, 760],
-                    "wheel_delta": -360,
-                    "precise_scroll": True,
-                },
-            },
-            {
-                "page_type": "payment_page",
-                "window_rect": [313, 0, 1816, 1290],
-                "image_path": str(image_path),
-            },
-            execute=False,
-        )
-    assert report.ok is True
-    assert report.wheel_delta == -360
-    assert report.scroll_method == "mouse_wheel"
-    assert report.flow_state["pre_scroll_click"] == "canonical_payment_page_scroll_origin_single_left_click"
-    assert report.flow_state["window_activation"] == "shared_with_post_checkout_reveal"
-
-
-def test_store_page_runner_payment_page_scroll_clicks_before_wheel() -> None:
-    runner = load_script("steam_wotb_store_page_runner.py")
-    calls: list[tuple[str, object]] = []
-
-    original_focus_window = runner.focus_window
-    original_execution_absolute_point = runner.execution_absolute_point
-    original_click = runner.click_point_repeated
-    original_scroll_window = runner.scroll_window
-    try:
-        runner.focus_window = lambda _title: 42
-        runner.execution_absolute_point = lambda metadata, relative_point, hwnd=None: [700, 500]
-        runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", tuple(point), count, hwnd))
-        runner.scroll_window = lambda point, delta, hwnd=None, activate_window=True, reposition_cursor=True: calls.append(
-            ("mouse_wheel", tuple(point), delta, hwnd, activate_window, reposition_cursor)
-        )
-
-        report = runner.build_store_page_action(
-            {"target_product_name": "超级惊喜 x10", "max_usd_price": "44.99"},
-            {
-                "action": "scroll_store",
-                "agent_decision": {
-                    "page_type": "payment_page",
-                    "relative_point": [980, 760],
-                    "wheel_delta": -360,
-                    "precise_scroll": True,
-                },
-            },
-            {
-                "page_type": "payment_page",
-                "window_title": "WoT Blitz",
-                "window_rect": [313, 0, 1816, 1290],
-                "image_path": "/tmp/payment.png",
-            },
-            execute=True,
-        )
-    finally:
-        runner.focus_window = original_focus_window
-        runner.execution_absolute_point = original_execution_absolute_point
-        runner.click_point_repeated = original_click
-        runner.scroll_window = original_scroll_window
-
-    assert report.ok is True
-    assert calls == [
-        ("click", (700, 500), 1, 42),
-        ("mouse_wheel", (700, 500), -360, 42, True, True),
-    ]
-
-
-def test_store_page_runner_blocks_large_payment_page_manual_view_adjust() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     with tempfile.TemporaryDirectory() as td:
         image_path = Path(td) / "payment.png"
@@ -3195,8 +3111,109 @@ def test_store_page_runner_blocks_large_payment_page_manual_view_adjust() -> Non
             },
             execute=False,
         )
+    assert report.ok is True
+    assert report.wheel_delta == -480
+    assert report.scroll_method == "mouse_wheel"
+    assert report.flow_state["pre_scroll_click"] == "canonical_payment_page_scroll_origin_single_left_click"
+    assert report.flow_state["window_activation"] == "shared_with_post_checkout_reveal"
+
+
+def test_store_page_runner_payment_page_scroll_clicks_before_wheel() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    calls: list[tuple[str, object]] = []
+
+    original_focus_window = runner.focus_window
+    original_execution_absolute_point = runner.execution_absolute_point
+    original_click = runner.click_point_repeated
+    original_scroll_window = runner.scroll_window
+    try:
+        runner.focus_window = lambda _title: 42
+        runner.execution_absolute_point = lambda metadata, relative_point, hwnd=None: [700, 500]
+        runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", tuple(point), count, hwnd))
+        runner.scroll_window = lambda point, delta, hwnd=None, activate_window=True, reposition_cursor=True: calls.append(
+            ("mouse_wheel", tuple(point), delta, hwnd, activate_window, reposition_cursor)
+        )
+
+        report = runner.build_store_page_action(
+            {"target_product_name": "超级惊喜 x10", "max_usd_price": "44.99"},
+            {
+                "action": "scroll_store",
+                "agent_decision": {
+                    "page_type": "payment_page",
+                    "relative_point": [980, 760],
+                    "wheel_delta": -480,
+                    "precise_scroll": True,
+                },
+            },
+            {
+                "page_type": "payment_page",
+                "window_title": "WoT Blitz",
+                "window_rect": [313, 0, 1816, 1290],
+                "image_path": "/tmp/payment.png",
+            },
+            execute=True,
+        )
+    finally:
+        runner.focus_window = original_focus_window
+        runner.execution_absolute_point = original_execution_absolute_point
+        runner.click_point_repeated = original_click
+        runner.scroll_window = original_scroll_window
+
+    assert report.ok is True
+    assert calls == [
+        ("click", (700, 500), 1, 42),
+        ("mouse_wheel", (700, 500), -480, 42, True, True),
+    ]
+
+
+def test_store_page_runner_blocks_large_payment_page_manual_view_adjust() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "payment.png"
+        try:
+            from PIL import Image
+        except Exception as exc:
+            raise AssertionError(f"PIL is required for this test: {exc}") from exc
+        Image.new("RGB", (1816, 1290), (10, 12, 16)).save(image_path)
+
+        report = runner.build_store_page_action(
+            {"target_product_name": "超级惊喜 x10", "max_usd_price": "44.99"},
+            {
+                "action": "scroll_store",
+                "agent_decision": {
+                    "page_type": "payment_page",
+                    "page_type": "payment_page",
+                    "relative_point": [980, 760],
+                    "wheel_delta": -600,
+                    "precise_scroll": True,
+                },
+            },
+            {
+                "page_type": "payment_page",
+                "window_rect": [313, 0, 1816, 1290],
+                "image_path": str(image_path),
+            },
+            execute=False,
+        )
     assert report.ok is False
-    assert any("payment page scroll wheel_delta exceeds bounded reveal follow-up limit 360" in blocker for blocker in report.blockers)
+    assert any("payment page scroll wheel_delta exceeds bounded reveal follow-up limit 480" in blocker for blocker in report.blockers)
+
+
+def test_qqma_recharge_tool_payment_page_scroll_contract_uses_480() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    for preferred_tool in ("coordinate_click", "scroll_store"):
+        result = tool._steam_authorization_chain_result(
+            status="qqma_main_control_observed",
+            reason="Steam authorization page ready",
+            signal="steam_authorization_visual_handoff_ready",
+            preferred_tool=preferred_tool,
+        )
+        prompt = result["decision_prompt"]
+        assert "wheel_delta=-480" in prompt
+        assert "abs(wheel_delta)<=480" in prompt
+        assert "wheel_delta=-360" not in prompt
+        assert "abs(wheel_delta)<=360" not in prompt
 
 
 def test_store_page_runner_agent_screen_overrides_weak_payment_screen_guess() -> None:
@@ -4350,7 +4367,7 @@ def test_store_page_runner_post_checkout_reveal_scrolls_before_ocr_recapture() -
     assert calls == [
         ("wait", 3.0),
         ("click", (700, 500), 1, 42),
-        ("mouse_wheel", (700, 500), -120, True, True),
+        ("mouse_wheel", (700, 500), -480, True, True),
         ("capture", "/tmp/pre_scroll_payment.png"),
     ]
     assert payload["post_buy_payment_reveal"]["executed"] is True
@@ -4360,7 +4377,7 @@ def test_store_page_runner_post_checkout_reveal_scrolls_before_ocr_recapture() -
     assert payload["post_buy_payment_reveal"]["input_method"] == "mouse_wheel"
     assert payload["post_buy_payment_reveal"]["window_activation"] == "shared_with_scroll_store"
     assert payload["post_buy_payment_reveal"]["pre_scroll_click"] == "canonical_payment_page_scroll_origin_single_left_click"
-    assert payload["post_buy_payment_reveal"]["wheel_delta"] == -120
+    assert payload["post_buy_payment_reveal"]["wheel_delta"] == -480
     assert payload["post_buy_payment_reveal"]["focus_relative_point"] == [727, 584]
     assert payload["post_buy_payment_reveal"]["movement_verified"] is True
     assert payload["post_buy_payment_reveal"]["movement_signal"] == "scroll_thumb_shift"
@@ -5714,6 +5731,7 @@ def test_login_worker_capture_current_page_prefers_windows_runner_host() -> None
     legacy_calls: list[dict[str, Path]] = []
     original_host_call = worker._call_windows_runner_host
     original_legacy = worker._run_windows_capture_current_page_legacy
+    original_windows_path = worker._windows_path
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -5736,16 +5754,18 @@ def test_login_worker_capture_current_page_prefers_windows_runner_host() -> None
 
             worker._call_windows_runner_host = fake_host_call
             worker._run_windows_capture_current_page_legacy = lambda _paths: legacy_calls.append(dict(_paths)) or SimpleNamespace(returncode=99, stdout="", stderr="")
+            worker._windows_path = lambda path: f"WIN({path})"
             result = worker._run_windows_capture_current_page(paths)
     finally:
         worker._call_windows_runner_host = original_host_call
         worker._run_windows_capture_current_page_legacy = original_legacy
+        worker._windows_path = original_windows_path
 
     assert result.returncode == 0
     assert not legacy_calls
     assert len(host_calls) == 1
     assert host_calls[0]["op"] == "capture_current_page"
-    assert host_calls[0]["payload"]["output_dir"] == str(paths["store_scans"])
+    assert host_calls[0]["payload"]["output_dir"] == f"WIN({paths['store_scans']})"
 
 
 def test_login_worker_capture_current_page_falls_back_to_legacy_when_host_fails() -> None:
@@ -5811,6 +5831,7 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
     fallback_calls: list[Path] = []
     original_host_call = worker._call_windows_runner_host
     original_legacy = worker._run_windows_store_page_action_legacy
+    original_windows_path = worker._windows_path
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -5844,16 +5865,21 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
                 "stderr": "",
             }
             worker._run_windows_store_page_action_legacy = lambda _paths, _command_path: fallback_calls.append(Path(_command_path)) or SimpleNamespace(returncode=9, stdout="legacy", stderr="legacy")
+            worker._windows_path = lambda path: f"WIN({path})"
             result = worker._run_windows_store_page_action(paths, command_path)
     finally:
         worker._call_windows_runner_host = original_host_call
         worker._run_windows_store_page_action_legacy = original_legacy
+        worker._windows_path = original_windows_path
 
     assert result.returncode == 0
     assert len(host_calls) == 1
     assert host_calls[0]["op"] == "store_page_action"
-    assert host_calls[0]["payload"]["metadata_path"] == str(metadata_path)
-    assert host_calls[0]["payload"]["command_path"] == str(command_path)
+    assert host_calls[0]["payload"]["metadata_path"] == f"WIN({metadata_path})"
+    assert host_calls[0]["payload"]["command_path"] == f"WIN({command_path})"
+    assert host_calls[0]["payload"]["dispatch_path"] == f"WIN({paths['dispatch']})"
+    assert host_calls[0]["payload"]["output_path"] == f"WIN({paths['store_action_result']})"
+    assert host_calls[0]["payload"]["capture_dir"] == f"WIN({paths['store_scans']})"
     assert fallback_calls == []
 
 
@@ -6006,7 +6032,7 @@ def test_login_worker_coordinate_click_purchase_option_reveals_payment_page_imme
                 infer_page_type=lambda enriched: enriched,
                                 enrich_metadata_with_ocr=lambda observed, target_product_name="": observed,
                 image_size=lambda _path: (1920, 1080),
-                PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA=-360,
+                PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA=-480,
             )
             worker._run_windows_store_page_action = lambda _paths, _command_path: SimpleNamespace(
                 returncode=0,
@@ -6711,6 +6737,131 @@ def test_capture_sample_labels_cover_canonical_screen_anchor_pages() -> None:
     missing = set(flow_module.SCREEN_VISUAL_ANCHORS) - set(capture.PAGE_TYPES)
 
     assert missing == set()
+
+
+def test_capture_sample_windows_uses_dxgi_desktop_duplication_not_gdi() -> None:
+    capture = load_script("steam_wotb_capture_sample.py")
+
+    class FakeFrame:
+        shape = (900, 1600, 3)
+
+    class FakeCamera:
+        def __init__(self) -> None:
+            self.regions: list[tuple[int, int, int, int] | None] = []
+            self.stopped = False
+
+        def grab(self, *, region=None):
+            self.regions.append(region)
+            return FakeFrame()
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    camera = FakeCamera()
+    observed: dict[str, Any] = {}
+    original_system = capture.platform.system
+    original_dxcam = sys.modules.get("dxcam")
+    original_image_from_frame = capture._image_from_rgb_frame
+    try:
+        capture.platform.system = lambda: "Windows"
+        sys.modules["dxcam"] = SimpleNamespace(
+            create=lambda **kwargs: observed.update(kwargs) or camera,
+        )
+        capture._image_from_rgb_frame = lambda frame: (frame, "RGB")
+
+        image = capture.capture_image([10, 20, 300, 400])
+    finally:
+        capture.platform.system = original_system
+        capture._image_from_rgb_frame = original_image_from_frame
+        if original_dxcam is None:
+            sys.modules.pop("dxcam", None)
+        else:
+            sys.modules["dxcam"] = original_dxcam
+
+    assert observed == {"output_color": "RGB"}
+    assert camera.regions == [(10, 20, 310, 420)]
+    assert camera.stopped is True
+    assert image[1] == "RGB"
+    assert isinstance(image[0], FakeFrame)
+
+
+def test_capture_sample_windows_does_not_fall_back_to_gdi_when_dxgi_fails() -> None:
+    capture = load_script("steam_wotb_capture_sample.py")
+    original_system = capture.platform.system
+    original_dxcam = sys.modules.get("dxcam")
+    try:
+        capture.platform.system = lambda: "Windows"
+        sys.modules["dxcam"] = SimpleNamespace(create=lambda **_kwargs: None)
+        try:
+            capture.capture_image([0, 0, 100, 100])
+        except RuntimeError as exc:
+            assert "DXGI desktop duplication" in str(exc)
+        else:
+            raise AssertionError("Windows capture must fail closed when DXGI capture is unavailable")
+    finally:
+        capture.platform.system = original_system
+        if original_dxcam is None:
+            sys.modules.pop("dxcam", None)
+        else:
+            sys.modules["dxcam"] = original_dxcam
+
+
+def test_capture_sample_rejects_identical_frame_when_game_log_advances() -> None:
+    capture = load_script("steam_wotb_capture_sample.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        log_path = root / "blitz-logs_test.txt"
+        log_path.write_text("before\n", encoding="utf-8")
+        previous = {
+            "image_sha256": "same-hash",
+            "game_log": {"path": str(log_path), "size": log_path.stat().st_size},
+        }
+        (root / "raw_observation_20260904T000000Z.json").write_text(
+            json.dumps(previous),
+            encoding="utf-8",
+        )
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write("ScreensFlow::RequestToShowScreen ConnectingScreen -> GarageScreen\n")
+
+        reason = capture._stale_frame_reason(
+            root,
+            "raw_observation",
+            "same-hash",
+            {"path": str(log_path), "size": log_path.stat().st_size},
+        )
+
+    assert reason is not None
+    assert "stale frame rejected" in reason
+    assert "ScreensFlow::RequestToShowScreen" in reason
+
+
+def test_capture_sample_allows_identical_frame_without_game_state_transition() -> None:
+    capture = load_script("steam_wotb_capture_sample.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        log_path = root / "blitz-logs_test.txt"
+        log_path.write_text("before\n", encoding="utf-8")
+        previous = {
+            "image_sha256": "same-hash",
+            "game_log": {"path": str(log_path), "size": log_path.stat().st_size},
+        }
+        (root / "raw_observation_20260904T000000Z.json").write_text(
+            json.dumps(previous),
+            encoding="utf-8",
+        )
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write("background heartbeat only\n")
+
+        reason = capture._stale_frame_reason(
+            root,
+            "raw_observation",
+            "same-hash",
+            {"path": str(log_path), "size": log_path.stat().st_size},
+        )
+
+    assert reason is None
 
 
 def test_capture_sample_refreshes_window_rect_after_focus_move() -> None:
@@ -7434,6 +7585,60 @@ def test_login_worker_main_control_waits_10s_then_hands_off_first_frame() -> Non
     assert report["ready_for_first_qqma_decision"] is True
     assert report["first_capture"]["page_type"] == worker.QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE
     assert report["first_capture"]["screenshot_path"] == "/tmp/post_login_first.png"
+
+
+def test_login_worker_main_control_retries_failed_first_capture_before_handoff() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    sleep_calls: list[float] = []
+    captures = iter([
+        {"ok": False, "returncode": 9, "page_type": "unknown", "screenshot_path": ""},
+        {"ok": True, "returncode": 0, "page_type": "unknown", "screenshot_path": "/tmp/fresh.png"},
+    ])
+    original_sleep = worker.time.sleep
+    original_observe = worker._observe_current_page
+    try:
+        worker.time.sleep = lambda seconds: sleep_calls.append(float(seconds))
+        worker._observe_current_page = lambda *_args, **_kwargs: next(captures)
+        report = worker._capture_main_control_first_post_login_frame(
+            {"recharge_flow_mode": "qqma_intervention_recharge_flow"},
+            {},
+        )
+    finally:
+        worker.time.sleep = original_sleep
+        worker._observe_current_page = original_observe
+
+    assert sleep_calls == [
+        worker.MAIN_CONTROL_POST_LOGIN_CAPTURE_DELAY_SECONDS,
+        worker.MAIN_CONTROL_FIRST_CAPTURE_RETRY_INTERVAL_SECONDS,
+    ]
+    assert report["ready_for_first_qqma_decision"] is True
+    assert [item["ok"] for item in report["capture_attempts"]] == [False, True]
+    assert report["first_capture"]["screenshot_path"] == "/tmp/fresh.png"
+
+
+def test_login_worker_main_control_does_not_mark_failed_capture_ready() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    original_sleep = worker.time.sleep
+    original_observe = worker._observe_current_page
+    try:
+        worker.time.sleep = lambda _seconds: None
+        worker._observe_current_page = lambda *_args, **_kwargs: {
+            "ok": False,
+            "returncode": 9,
+            "page_type": "unknown",
+            "screenshot_path": "",
+        }
+        report = worker._capture_main_control_first_post_login_frame(
+            {"recharge_flow_mode": "qqma_intervention_recharge_flow"},
+            {},
+        )
+    finally:
+        worker.time.sleep = original_sleep
+        worker._observe_current_page = original_observe
+
+    assert report["ready_for_first_qqma_decision"] is False
+    assert len(report["capture_attempts"]) == worker.MAIN_CONTROL_FIRST_CAPTURE_MAX_ATTEMPTS
+    assert report["first_capture"]["screenshot_path"] == ""
 
 
 def test_safe_action_plan_execute_click_uses_settle_before_mouse_down() -> None:
@@ -8966,6 +9171,43 @@ def test_recharge_dispatcher_uses_order_isolated_session() -> None:
     assert result["session_key"] != dispatcher.RECHARGE_SESSION_KEY_PREFIX
 
 
+def test_recharge_dispatcher_uses_qqma_default_model_without_gateway_override() -> None:
+    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    captured: dict[str, object] = {}
+
+    def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
+        captured.update(payload)
+        session_key = str(payload.get("persistent_session_key") or "")
+        return {"run_id": "sync-run-1", "session_key": session_key}
+
+    from qq_agent_service.app import model_backend
+
+    original_generate_reply = model_backend.generate_reply
+    try:
+        model_backend.generate_reply = fake_generate_reply
+        result = dispatcher._submit_to_recharge_session(
+            "payload",
+            operator_user_id="534612161",
+            source_order_id="ARM-MODEL-TEST",
+        )
+    finally:
+        model_backend.generate_reply = original_generate_reply
+
+    assert result["submitted"] is True
+    assert "model" not in captured
+
+
+def test_recharge_first_turn_requires_tool_before_no_reply() -> None:
+    rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
+    prompt = rules.qqma_main_control_system_prompt()
+    combined = prompt + "\n" + rules.qqma_main_control_dispatch_rulebook_text()
+
+    assert "never return NO_REPLY before any recharge tool call" in prompt
+    assert "only after a qqma_recharge_action result explicitly reports a terminal state" in prompt
+    assert combined.count("never return NO_REPLY before any recharge tool call") == 1
+    assert "terminal report => output exactly NO_REPLY" not in combined
+
+
 def test_recharge_dispatcher_has_no_watchdog_poke_submitter() -> None:
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
 
@@ -9746,6 +9988,61 @@ def test_login_worker_taskkill_timeout_still_restarts_game() -> None:
     assert len(warnings) == 1
     assert warnings[0]["phase"] == "prelaunch_taskkill_timeout"
     assert warnings[0]["image_name"] == "wotblitz.exe"
+
+
+def test_login_worker_taskkill_exec_error_still_restarts_game() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    calls: list[list[str]] = []
+
+    class Result:
+        def __init__(self, *, returncode=0, stdout="ok", stderr="") -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def fake_run(args, **kwargs):
+        calls.append(list(args))
+        if args[:3] == ['/mnt/c/Windows/System32/taskkill.exe', '/IM', 'wotblitz.exe']:
+            raise OSError(8, "Exec format error", args[0])
+        return Result()
+
+    original_run = worker.subprocess.run
+    original_windows_path = worker._windows_path
+    original_powershell_bin = worker._powershell_bin
+    original_time_sleep = worker.time.sleep
+    try:
+        worker.subprocess.run = fake_run
+        worker._windows_path = lambda path: str(path)
+        worker._powershell_bin = lambda: "powershell.exe"
+        worker.time.sleep = lambda _seconds: None
+
+        result = worker._run_windows_login(
+            username="user@example.invalid",
+            password="secret",
+            target_server="asia",
+            timing_path=Path("/tmp/login_timing.json"),
+            wait_launch_seconds=30,
+            launch_game=True,
+        )
+    finally:
+        worker.subprocess.run = original_run
+        worker._windows_path = original_windows_path
+        worker._powershell_bin = original_powershell_bin
+        worker.time.sleep = original_time_sleep
+
+    assert result.returncode == 0
+    taskkill_calls = [
+        call for call in calls
+        if call[:2] == ['/mnt/c/Windows/System32/taskkill.exe', '/IM']
+    ]
+    assert len(taskkill_calls) == 1
+    assert any(call[:3] == ['powershell.exe', '-NoProfile', '-Command'] and 'Start-Process' in call[3] for call in calls)
+    assert any(call[:3] == ['powershell.exe', '-NoProfile', '-Command'] and 'steam_wotb_login_once.py' in call[3] for call in calls)
+    warnings = getattr(result, "prelaunch_warnings", [])
+    assert len(warnings) == 1
+    assert warnings[0]["phase"] == "prelaunch_taskkill_exec_error"
+    assert warnings[0]["image_name"] == "wotblitz.exe"
+    assert warnings[0]["errno"] == 8
 
 
 def test_login_worker_returns_to_shop_when_detail_has_no_usd_marker() -> None:
@@ -11927,6 +12224,85 @@ def test_qqma_recharge_tool_allows_return_to_priority_category_before_two_passes
     assert blocked is None
 
 
+def test_qqma_recharge_tool_blocks_scroll_until_top_title_matches_target_category() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        metadata_path.write_text(
+            json.dumps({"page_type": "shop_page", "shop_column": "tank", "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        flow_state_path = root / "flow_state.json"
+        flow_state_path.write_text(json.dumps({"page_type": "shop_page", "metadata_path": str(metadata_path)}), encoding="utf-8")
+        dispatch = {"ingame_shop_category_hint": "discount", "shop_category_candidates": ["discount", "tank"]}
+        blocked = tool._priority_category_scan_incomplete_blocked(
+            "scroll_store",
+            {"action": "scroll_store", "agent_decision": {"page_type": "shop_page", "wheel_delta": -1800}},
+            dispatch,
+            {"flow_state": flow_state_path, "autonomous_state": root / "missing.json"},
+        )
+
+    assert blocked is not None
+    assert blocked["preferred_tool"] == "coordinate_click"
+    assert "current top category title" in blocked["reason"]
+    assert "target category 优惠" in blocked["reason"]
+
+
+def test_qqma_recharge_tool_allows_scroll_after_top_title_matches_target_category() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "shop.json"
+        metadata_path.write_text(
+            json.dumps({"page_type": "shop_page", "shop_column": "discount", "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        flow_state_path = root / "flow_state.json"
+        flow_state_path.write_text(json.dumps({"page_type": "shop_page", "metadata_path": str(metadata_path)}), encoding="utf-8")
+        dispatch = {"ingame_shop_category_hint": "discount", "shop_category_candidates": ["discount"]}
+        blocked = tool._priority_category_scan_incomplete_blocked(
+            "scroll_store",
+            {"action": "scroll_store", "agent_decision": {"page_type": "shop_page", "wheel_delta": -1800}},
+            dispatch,
+            {"flow_state": flow_state_path, "autonomous_state": root / "missing.json"},
+        )
+
+    assert blocked is None
+
+
+def test_qqma_recharge_tool_never_applies_shop_category_gate_to_payment_page_scroll() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        metadata_path = root / "payment.json"
+        metadata_path.write_text(
+            json.dumps({"page_type": "payment_page", "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        flow_state_path = root / "flow_state.json"
+        flow_state_path.write_text(
+            json.dumps({"page_type": "payment_page", "metadata_path": str(metadata_path)}),
+            encoding="utf-8",
+        )
+        dispatch = {"ingame_shop_category_hint": "hot", "shop_category_candidates": ["hot"]}
+        blocked = tool._priority_category_scan_incomplete_blocked(
+            "scroll_store",
+            {
+                "action": "scroll_store",
+                "agent_decision": {
+                    "page_type": "payment_page",
+                    "wheel_delta": -480,
+                    "precise_scroll": True,
+                },
+            },
+            dispatch,
+            {"flow_state": flow_state_path, "autonomous_state": root / "missing.json"},
+        )
+
+    assert blocked is None
+
+
 def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -> None:
     tool = load_script("qqma_recharge_tool.py")
     dispatch = {
@@ -13019,6 +13395,131 @@ def test_qqma_recharge_tool_payment_boundary_result_sends_raw_and_grid_sources()
     assert len(bridge_images) == 1
     assert bridge_images[0]["path"] == str(overlay_path)
     assert bridge_images[0]["role"] == "visual_judgment_and_grid_cell_selection"
+
+
+def test_openclaw_tool_bridge_path_contract_is_shared_by_recharge_and_catalog() -> None:
+    paths = load_repo_module("qq_agent_service/app/openclaw_tool_bridge_paths.py")
+    tool = load_script("qqma_recharge_tool.py")
+
+    windows_grid = r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.png"
+    assert paths.openclaw_readable_path(windows_grid) == "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.png"
+    assert paths.windows_native_path("/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.json") == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.json"
+    source = tool._image_source_for_path(Path(windows_grid), source="test", role="grid")
+    assert source["path"] == "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.png"
+
+
+def test_qqma_recharge_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    normalized = tool._normalize_coordinate_click_decision(
+        "coordinate_click",
+        {
+            "target_type": "target_product",
+            "page_type": "shop_page",
+            "grid_json": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.json",
+            "visual_grid_json": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.json",
+            "metadata_json": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame.json",
+            "sample_metadata": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame.json",
+            "grid_cell": "R08C13",
+        },
+        {"recharge_flow_mode": "qqma_intervention_recharge_flow"},
+        {},
+        {"recharge_flow_mode": "qqma_intervention_recharge_flow"},
+    )
+
+    assert normalized["grid_json"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.json"
+    assert normalized["visual_grid_json"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.json"
+    assert normalized["metadata_json"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame.json"
+    assert normalized["sample_metadata"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame.json"
+
+
+def test_qqma_recharge_skip_click_authorize_visible_writes_boundary_marker() -> None:
+    tool = load_script("qqma_recharge_tool.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        event_path = root / "qqma-recharge-ARMTEST_runner_event.json"
+        event_path.write_text("{}", encoding="utf-8")
+        paths = {
+            "event": event_path,
+            "flow_state": root / "qqma-recharge-ARMTEST_flow_state.json",
+            "logout_marker": root / "missing_logout.json",
+        }
+        paths["flow_state"].write_text("{}", encoding="utf-8")
+
+        result = tool._advance_runner_for_main_control_steam_authorization(
+            {
+                "source_order_id": "ARMTEST",
+                "target_product_name": "必备礼包",
+                "expected_usd_price": "0.99",
+                "max_usd_price": "0.99",
+                "final_purchase_execution": {"skip_click_execution": True},
+            },
+            paths,
+            {
+                "page_type": "payment_page",
+                "image_path": str(root / "payment.png"),
+                "metadata_path": str(root / "payment.json"),
+            },
+            {
+                "page_type": "payment_page",
+                "matched_target": {
+                    "product_name": "必备礼包",
+                    "price_text": "$0.99 USD",
+                },
+                "authorization_button_visible": True,
+            },
+        )
+
+        marker_path = root / "qqma-recharge-ARMTEST_payment_authorization_marker.json"
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+
+    assert result is not None
+    assert result["preferred_tool"] == "logout_account"
+    assert result["authorization_result"] == "skip_click_completed"
+    assert marker["status"] == "store_page_action_executed"
+    assert marker["authorization_channel"] == "qqma_visual_authorization_click"
+    assert marker["skip_click_execution"] is True
+    assert marker["authorization_button_visible"] is True
+    assert marker["executed"] is False
+
+
+def test_login_worker_skip_click_terminal_ready_requires_boundary_marker() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        event_path = root / "qqma-recharge-ARMTEST_runner_event.json"
+        event_path.write_text("{}", encoding="utf-8")
+        history_dir = root / "history"
+        history_dir.mkdir()
+        (history_dir / "old_coordinate_click.json").write_text(
+            json.dumps({"action": "coordinate_click", "executed": True}),
+            encoding="utf-8",
+        )
+        paths = {
+            "event": event_path,
+            "command_history": history_dir,
+        }
+        dispatch = {"final_purchase_execution": {"skip_click_execution": True}}
+
+        assert worker._skip_click_terminal_ready(dispatch, paths) is False
+
+        marker_path = root / "qqma-recharge-ARMTEST_payment_authorization_marker.json"
+        marker_path.write_text(
+            json.dumps(
+                {
+                    "status": "store_page_action_executed",
+                    "action": "coordinate_click",
+                    "authorization_channel": "qqma_visual_authorization_click",
+                    "skip_click_execution": True,
+                    "executed": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert worker._skip_click_terminal_ready(dispatch, paths) is True
 
 
 def test_qqma_recharge_tool_after_authorization_detail_recommends_page_exit() -> None:
@@ -14914,6 +15415,9 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
     assert 'current_grid_source 网格图是唯一真实界面参考' in text
     assert 'target_type_enum:' in text
     assert 'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta=-1800' in text
+    assert text.count('shop_category_title_gate:') == 1
+    assert '商品列表正上方的栏目标题' in text
+    assert '标题不一致或无法确认时，禁止扫描商品和 scroll_store' in text
     assert 'shop_entry=only the right-top green button with the white cart icon' in text
     assert 'shop_category=visible left-rail shop category' in text
     assert 'target_product=exact target product card or same product_family member card on shop_page' in text

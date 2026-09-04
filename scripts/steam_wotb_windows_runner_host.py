@@ -13,6 +13,7 @@ import argparse
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import asdict
@@ -28,6 +29,7 @@ CAPTURE_SAMPLE_PATH = ROOT / "scripts" / "steam_wotb_capture_sample.py"
 DEFAULT_POLL_INTERVAL_SECONDS = 0.10
 DEFAULT_IDLE_TIMEOUT_SECONDS = 900.0
 HEARTBEAT_INTERVAL_SECONDS = 1.0
+CAPTURE_SUBPROCESS_TIMEOUT_SECONDS = 25.0
 
 
 def utc_now() -> str:
@@ -114,24 +116,36 @@ def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str,
     )
 
 
-def _handle_capture_current_page(capture_sample: Any, payload: dict[str, Any]) -> dict[str, Any]:
+def _handle_capture_current_page(_capture_sample: Any, payload: dict[str, Any]) -> dict[str, Any]:
     output_dir = Path(str(payload.get("output_dir") or ""))
     if not str(output_dir):
         raise ValueError("output_dir is required for capture_current_page")
     output_dir.mkdir(parents=True, exist_ok=True)
-    metadata = capture_sample.capture_page_sample(
-        page_type="unknown",
-        output_dir=output_dir,
-        window_title_keyword="Blitz",
-        note="qqma_runner_post_action_observation",
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(CAPTURE_SAMPLE_PATH),
+            "--page-type",
+            "unknown",
+            "--window-title-keyword",
+            "Blitz",
+            "--note",
+            "qqma_runner_post_action_observation",
+            "--output-dir",
+            str(output_dir),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=CAPTURE_SUBPROCESS_TIMEOUT_SECONDS,
     )
-    stdout = json.dumps(metadata, ensure_ascii=False, indent=2)
     return _completed_payload(
         op="capture_current_page",
-        returncode=0,
-        stdout=stdout,
-        stderr="",
-        extra={"result_payload": metadata},
+        returncode=int(completed.returncode),
+        stdout=str(completed.stdout or ""),
+        stderr=str(completed.stderr or ""),
     )
 
 

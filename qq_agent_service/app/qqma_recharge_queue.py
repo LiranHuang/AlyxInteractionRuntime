@@ -78,7 +78,7 @@ def _dispatch_runner(
     if flow_mode != QQMA_INTERVENTION_RECHARGE_FLOW:
         return {'runner': runner_info, 'session': {}}
     if submit_session_async:
-        session_key = f"agent:qqmanageragent:recharge:{str(dispatch.get('source_order_id') or '').strip()}"
+        session_key = qqma_recharge_dispatcher._recharge_session_key_for_order(str(dispatch.get('source_order_id') or '').strip())
 
         def submit_session() -> None:
             try:

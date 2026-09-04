@@ -67,7 +67,9 @@ describe("qqma recharge plugin metadata", () => {
       description?: string;
     };
     expect(wheelDelta.description).toContain("shop_page use exactly -1800");
-    expect(wheelDelta.description).toContain("payment_page use default -360");
+    expect(wheelDelta.description).toContain("payment_page use default -480");
+    expect(wheelDelta.description).toContain("abs(wheel_delta)<=480");
+    expect(wheelDelta.description).not.toContain("default -360");
     const relativePoint = ACTION_PARAMETERS.properties.relative_point as unknown as {
       items: unknown;
       minItems: number;
@@ -322,7 +324,7 @@ describe("qqma recharge client", () => {
     }
   });
 
-  it("registered runtime tool strips recharge dispatch context echoes before QQAgent execution", async () => {
+  it("registered runtime tool forwards recharge dispatch identity for order-scoped execution", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "waiting" } }));
     const oldFetch = globalThis.fetch;
     globalThis.fetch = fetchImpl as unknown as typeof fetch;
@@ -355,7 +357,14 @@ describe("qqma recharge client", () => {
       });
 
       const requestInit = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
-      expect(JSON.parse(String(requestInit.body))).toEqual({ action: "waiting", reason: "handoff" });
+      expect(JSON.parse(String(requestInit.body))).toEqual({
+        action: "waiting",
+        task_id: "qqma-recharge-ARMTEST",
+        source_order_id: "ARMTEST",
+        order_id: "ARMTEST",
+        schema_version: "steam_wotb_qqma_task_v1",
+        reason: "handoff",
+      });
     } finally {
       globalThis.fetch = oldFetch;
     }

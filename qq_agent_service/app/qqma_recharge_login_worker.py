@@ -49,6 +49,8 @@ RUNTIME_LOCK_PATH = QQAGENT_ROOT / 'state' / 'qqma_recharge_runtime.lock'
 WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS = 900.0
 WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS = 12.0
 WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS = 5.0
+WINDOWS_RUNNER_PYTHON_LAUNCHER = "py"
+WINDOWS_RUNNER_PYTHON_VERSION = "-3.13"
 
 
 def _load_dispatch_override(order_id: str, operator_user_id: str) -> dict[str, Any] | None:
@@ -74,6 +76,8 @@ POST_ACTION_CAPTURE_DELAY_SECONDS = POST_ACTION_STABILIZE_SECONDS
 POST_LOGIN_READY_TIMEOUT_SECONDS = 75.0
 POST_LOGIN_READY_POLL_INTERVAL_SECONDS = 2.0
 MAIN_CONTROL_POST_LOGIN_CAPTURE_DELAY_SECONDS = 10.0
+MAIN_CONTROL_FIRST_CAPTURE_MAX_ATTEMPTS = 3
+MAIN_CONTROL_FIRST_CAPTURE_RETRY_INTERVAL_SECONDS = 2.0
 AUTONOMOUS_SCAN_MAX_ACTIONS = 8
 AUTONOMOUS_SCROLLS_PER_CATEGORY = 2
 AUTONOMOUS_CATEGORY_PASSES = 2
@@ -312,8 +316,8 @@ def _start_windows_runner_host(paths: dict[str, Path]) -> None:
     session_root = _windows_path(host_paths['dir'])
     command_text = (
         f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        '$p = Start-Process -FilePath "python" '
-        f'-ArgumentList @({_ps_quote(host_script)}, "--session-root", {_ps_quote(session_root)}, "--idle-timeout-seconds", "{WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS}") '
+        f'$p = Start-Process -FilePath {_ps_quote(WINDOWS_RUNNER_PYTHON_LAUNCHER)} '
+        f'-ArgumentList @({_ps_quote(WINDOWS_RUNNER_PYTHON_VERSION)}, {_ps_quote(host_script)}, "--session-root", {_ps_quote(session_root)}, "--idle-timeout-seconds", "{WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS}") '
         f'-WorkingDirectory {_ps_quote(cwd)} -WindowStyle Hidden -PassThru; '
         'Write-Output $p.Id; '
         'exit 0'
@@ -397,6 +401,16 @@ def _stop_existing_wotb() -> list[dict[str, Any]]:
                 'error_type': exc.__class__.__name__,
                 'error': str(exc),
             })
+        except OSError as exc:
+            warnings.append({
+                'phase': 'prelaunch_taskkill_exec_error',
+                'taskkill': taskkill,
+                'image_name': image_name,
+                'error_type': exc.__class__.__name__,
+                'errno': getattr(exc, 'errno', None),
+                'error': str(exc),
+            })
+            break
     return warnings
 
 
@@ -421,6 +435,9 @@ def _local_artifact_path(value: str) -> Path | None:
     text = str(value or '').strip().replace('\\', '/')
     if not text:
         return None
+    drive_match = re.match(r'^([A-Za-z]):/(.+)$', text)
+    if drive_match and os.name != 'nt':
+        text = f'/mnt/{drive_match.group(1).lower()}/{drive_match.group(2)}'
     stripped = text.lstrip('/')
     if stripped.startswith('wsl.localhost/') or stripped.startswith('wsl$/'):
         while '//' in stripped:
@@ -1187,11 +1204,11 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
             paths,
             'store_page_action',
             {
-                'dispatch_path': str(paths['dispatch']),
-                'command_path': str(command_path),
-                'output_path': str(paths.get('store_action_result') or paths.get('flow_state') or Path('store_action_result.json')),
-                'capture_dir': str(paths.get('store_scans') or ((paths.get('flow_state') or Path('.')).parent / 'store_scans')),
-                'metadata_path': str(metadata_path) if metadata_path else '',
+                'dispatch_path': _windows_path(paths['dispatch']),
+                'command_path': _windows_path(command_path),
+                'output_path': _windows_path(paths.get('store_action_result') or paths.get('flow_state') or Path('store_action_result.json')),
+                'capture_dir': _windows_path(paths.get('store_scans') or ((paths.get('flow_state') or Path('.')).parent / 'store_scans')),
+                'metadata_path': _windows_path(metadata_path) if metadata_path else '',
                 'execute': True,
             },
             timeout_seconds=host_timeout + WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS,
@@ -1363,7 +1380,7 @@ def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.Comp
             paths,
             'capture_current_page',
             {
-                'output_dir': str(store_scans_dir),
+                'output_dir': _windows_path(store_scans_dir),
             },
             timeout_seconds=35.0,
         )
@@ -2030,17 +2047,36 @@ def _capture_main_control_first_post_login_frame(
     paths: dict[str, Path],
 ) -> dict[str, Any]:
     time.sleep(MAIN_CONTROL_POST_LOGIN_CAPTURE_DELAY_SECONDS)
-    first_capture = _main_control_capture_for_qqma(
-        _observe_current_page(
-            paths,
-            target_product_name=dispatch.get('target_product_name'),
-            enrich_with_ocr=False,
+    capture_attempts: list[dict[str, Any]] = []
+    first_capture: dict[str, Any] = {}
+    for attempt in range(1, MAIN_CONTROL_FIRST_CAPTURE_MAX_ATTEMPTS + 1):
+        first_capture = _main_control_capture_for_qqma(
+            _observe_current_page(
+                paths,
+                target_product_name=dispatch.get('target_product_name'),
+                enrich_with_ocr=False,
+            )
         )
-    )
+        capture_ready = bool(
+            first_capture.get('ok') is not False
+            and str(first_capture.get('screenshot_path') or '').strip()
+        )
+        capture_attempts.append({
+            'attempt': attempt,
+            'ok': capture_ready,
+            'returncode': first_capture.get('returncode'),
+            'screenshot_path': str(first_capture.get('screenshot_path') or ''),
+        })
+        if capture_ready:
+            break
+        if attempt < MAIN_CONTROL_FIRST_CAPTURE_MAX_ATTEMPTS:
+            time.sleep(MAIN_CONTROL_FIRST_CAPTURE_RETRY_INTERVAL_SECONDS)
+    ready = bool(capture_attempts and capture_attempts[-1].get('ok'))
     return {
         'capture_delay_seconds': MAIN_CONTROL_POST_LOGIN_CAPTURE_DELAY_SECONDS,
         'awaiting_same_session_tool': True,
-        'ready_for_first_qqma_decision': True,
+        'ready_for_first_qqma_decision': ready,
+        'capture_attempts': capture_attempts,
         'first_capture': first_capture,
     }
 
@@ -2445,13 +2481,7 @@ def _main_control_capture_enrich_with_ocr(
 
 
 def _skip_click_terminal_ready(dispatch: dict[str, Any], paths: dict[str, Path]) -> bool:
-    if _payment_authorization_click_skipped(paths):
-        return True
-    if not _dispatch_skip_final_authorization_click(dispatch):
-        return False
-    return (
-        _command_history_contains_action(paths, 'coordinate_click')
-    )
+    return _payment_authorization_click_skipped(paths)
 
 
 def _command_history_contains_action(paths: dict[str, Path], action: str) -> bool:
@@ -5002,7 +5032,7 @@ def run_dispatch(
                     break
                 if _dispatch_uses_main_control_flow(dispatch):
                     post_login = _capture_main_control_first_post_login_frame(dispatch, paths)
-                    attempt_report['post_login_capture_ready'] = bool(_post_login_observation_capture(post_login))
+                    attempt_report['post_login_capture_ready'] = bool(post_login.get('ready_for_first_qqma_decision'))
                     status['post_login_observation'] = post_login
                     write_runner_status(paths['status'], status)
                     break

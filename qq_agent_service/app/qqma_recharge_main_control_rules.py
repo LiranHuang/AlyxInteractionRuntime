@@ -28,6 +28,10 @@ QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE = (
 QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE = (
     f'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA}'
 )
+QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE = (
+    'shop_category_title_gate: 进入商店/切换栏目后先核对商品列表正上方的栏目标题。'
+    '标题不一致或无法确认时，禁止扫描商品和 scroll_store；必须 coordinate_click(target_type=shop_category) 切至目标栏目，收到新截图并确认标题匹配后才可继续。'
+)
 QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE = (
     'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。'
 )
@@ -53,9 +57,9 @@ def qqma_main_control_shop_category_rulebook_lines(*, tool_name: str = 'qqma_rec
     return [
         QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
         (
-            f'栏目切换必须复用主控 coordinate_click 合同：{tool_name}(action=coordinate_click,target_type=shop_category,'
-            f'{source_category_field}=目标栏目,grid_json=当前工具回包 page.capture.visual_grid.grid_json,grid_cell=目标栏目左侧栏可见按钮格子)。'
-            '必须复制当前同帧 visual_grid.grid_json；不要复用旧 grid_json，不要按原始截图行号自造 grid_json，不要用 relative_point。'
+            f'栏目切换：{tool_name}(action=coordinate_click,target_type=shop_category,'
+            f'{source_category_field}=目标栏目,grid_json=同帧 visual_grid.grid_json,grid_cell=左栏目标按钮格子)。'
+            '禁用旧帧、自造 grid_json 和 relative_point。'
         ),
     ]
 
@@ -79,9 +83,9 @@ def qqma_main_control_rulebook_lines() -> list[str]:
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
         *qqma_main_control_shop_category_rulebook_lines(),
+        QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE,
         QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE,
         '商品详情页购买按钮用 page_type=product_detail_page、target_type=buy_button；授权后若仍在详情/商店/奖励或购买后弹窗，继续 coordinate_click + target_type=page_exit 点击左上区域的 ← 或 X 等动态退出控件，直到车库/登录页可见后才调用 logout_account。',
-        'terminal report => output exactly NO_REPLY.',
     ]
 
 
@@ -95,7 +99,8 @@ def qqma_main_control_system_prompt() -> str:
         'QQMA decides the next action in this session; runner executes and returns fresh screenshots/tool guidance. '
         'Only tool: qqma_recharge_action. No image tool, action JSON, shell, or command_path. '
         'Minimal recharge-flow contract; step guidance arrives in tool results. '
-        'Terminal report => output exactly NO_REPLY.'
+        'The first turn must call qqma_recharge_action exactly as required by the current screenshot; never return NO_REPLY before any recharge tool call. '
+        'Output exactly NO_REPLY only after a qqma_recharge_action result explicitly reports a terminal state.'
     )
 
 

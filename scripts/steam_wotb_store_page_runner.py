@@ -46,9 +46,9 @@ CAPTURE_PATH = ROOT / "scripts/steam_wotb_capture_sample.py"
 SAFE_ACTION_PATH = ROOT / "scripts/steam_wotb_safe_action_plan.py"
 RECOGNIZER_PATH = ROOT / "scripts/steam_wotb_screen_recognizer.py"
 DEFAULT_SCROLL_WHEEL_DELTA = 1800
-PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA = -360
-PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTAS = (-360, -720, -960)
-PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA = 360
+PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA = -480
+PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTAS = (-480, -720, -960)
+PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA = 480
 VIEW_ADJUST_MAX_WHEEL_DELTA = 2400
 STEAM_CHECKOUT_BACK_POINT_RATIO = (0.155, 0.220)
 STEAM_CANCEL_TRANSACTION_BUTTON_RATIO = (0.437, 0.577)
@@ -59,7 +59,6 @@ STEAM_POST_CANCEL_LOGOUT_DELAY_SECONDS = 5.0
 LOGOUT_BACK_TRANSITION_TIMEOUT_SECONDS = 3.0
 LOGOUT_BACK_TRANSITION_POLL_SECONDS = 0.35
 POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS = 3.0
-POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA = -120
 POST_ACTION_OBSERVE_STABILIZE_SECONDS = POST_ACTION_STABILIZE_SECONDS
 DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS = 1.2
 POST_BUY_PAYMENT_REVEAL_POINT_RATIO = (0.56, 0.58)
@@ -1526,7 +1525,7 @@ def default_store_scroll_decision(metadata: dict[str, Any], *, wheel_delta: int 
 def default_payment_page_scroll_decision(
     metadata: dict[str, Any],
     *,
-    wheel_delta: int = POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+    wheel_delta: int = PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
     precise_scroll: bool = True,
     reason: str = "",
 ) -> dict[str, Any]:
@@ -3685,13 +3684,13 @@ def perform_post_checkout_reveal(
     metadata = _normalize_page_type_owner(metadata)
     reveal_decision = default_payment_page_scroll_decision(
         metadata,
-        wheel_delta=POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+        wheel_delta=PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
         precise_scroll=True,
         reason="runner-owned first Steam reveal uses the canonical payment-page bounded scroll contract",
     )
     focus_relative_point = post_buy_payment_reveal_point(image_size(str(metadata.get("image_path") or "")))
     payload[payload_key] = {
-        "wheel_delta": int(reveal_decision.get("wheel_delta") or POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA),
+        "wheel_delta": int(reveal_decision.get("wheel_delta") or PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA),
         "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
         "post_action_observe_delay_seconds": POST_ACTION_OBSERVE_STABILIZE_SECONDS,
         "execution_owner": "runner_same_operation",
@@ -3736,14 +3735,14 @@ def perform_same_operation_post_checkout_reveal(
     metadata = _normalize_page_type_owner(metadata)
     reveal_decision = default_payment_page_scroll_decision(
         metadata,
-        wheel_delta=POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+        wheel_delta=PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
         precise_scroll=True,
         reason="runner same-operation Steam reveal uses the canonical payment-page bounded scroll contract without an extra pre-scroll click",
     )
     size = image_size(str(metadata.get("image_path") or ""))
     focus_relative_point = steam_checkout_escape_anchor_point(size) or relative_point
     payload[payload_key] = {
-        "wheel_delta": int(reveal_decision.get("wheel_delta") or POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA),
+        "wheel_delta": int(reveal_decision.get("wheel_delta") or PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA),
         "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
         "post_action_observe_delay_seconds": POST_ACTION_OBSERVE_STABILIZE_SECONDS,
         "execution_owner": "runner_same_operation",
@@ -4336,7 +4335,7 @@ def build_store_page_action(
             blockers.append("agent decision price_text does not match expected/max USD price")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
         payload["post_variant_payment_reveal"] = {
-            "wheel_delta": POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+            "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
             "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
             "execution_owner": "runner_same_operation",
             "reason": "some product-detail variant price controls open Steam checkout directly; runner reveals authorization if checkout appears",
@@ -4359,7 +4358,7 @@ def build_store_page_action(
             "target_product_name": str(dispatch.get("target_product_name") or ""),
         }
         payload["post_switch_payment_reveal"] = {
-            "wheel_delta": POST_BUY_PAYMENT_REVEAL_WHEEL_DELTA,
+            "wheel_delta": PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTA,
             "delay_seconds": POST_BUY_PAYMENT_REVEAL_DELAY_SECONDS,
             "execution_owner": "runner_same_operation",
             "reason": "some detail-page purchase-mode switches open Steam checkout directly; runner reveals authorization if checkout appears",
@@ -4416,7 +4415,7 @@ def build_store_page_action(
             }
         requires_post_action_screenshot = True
     elif action == "reveal_payment_authorize":
-        blockers.append("standalone reveal_payment_authorize is removed; rely on the runner-owned post-buy 2s + -120 reveal and then QQMA-native visual verification on the returned Steam screenshot")
+        blockers.append("standalone reveal_payment_authorize is removed; rely on the runner-owned post-buy 3s + -480 reveal and then QQMA-native visual verification on the returned Steam screenshot")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
     elif action == "logout_account":
         points = logout_sequence_points(decision, metadata)
