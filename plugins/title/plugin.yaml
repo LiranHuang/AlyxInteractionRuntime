@@ -1,0 +1,19 @@
+name: title
+module: plugins.title.plugin
+factory: create_plugin
+priority: 44
+enabled: true
+permissions:
+  - title.customize
+  - title.manage
+state_dir: qq_agent_service/state/plugins/title
+config:
+  legacy_handler: plugins.title.runtime.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  title_rules:
+    max_chars: 6
+  expiry:
+    check_interval_seconds: 300

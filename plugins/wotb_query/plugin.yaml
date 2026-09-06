@@ -1,0 +1,10 @@
+name: wotb_query
+module: plugins.wotb_query.plugin
+factory: create_plugin
+priority: 30
+enabled: true
+permissions:
+  - wotb.query
+state_dir: qq_agent_service/state/plugins/wotb_query
+config:
+  legacy_handler: qq_agent_service.skills.wotb_stats.try_handle

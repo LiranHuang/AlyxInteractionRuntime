@@ -5,11 +5,10 @@ import json
 import re
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query, render_front_memory_sections
+from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query, recall_l2_for_front_prompt, render_front_memory_sections
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import clean_recent_context_prompt_text, resolve_user_qq_nickname, select_l1_prompt_messages
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 DEFAULT_GROUP_RECENT_LIMIT = 16
@@ -37,18 +36,17 @@ def assemble_qqma_tick_memory_prompt(
         return _empty_packet(task_type=task_type)
     group_ctx = group_recent_context if isinstance(group_recent_context, dict) else get_group_recent_context(gid, limit=DEFAULT_GROUP_RECENT_LIMIT)
     group_entries = _normalize_group_entries(group_ctx.get('entries') if isinstance(group_ctx, dict) else [], current_group_id=gid)
-    topic_query = _topic_query(group_entries, fallback=current_text)
-    selected_group_entries = _select_group_prompt_entries(group_entries, topic_query=topic_query, current_group_id=gid)
+    # Reuse the canonical L1 selector before building the tick topic. Otherwise
+    # stale rows can disappear from 【临时记忆】 yet still contaminate the L2/L3
+    # recall query assembled from the same group window.
+    selected_group_entries = _select_group_prompt_entries(group_entries, topic_query='', current_group_id=gid)
+    topic_query = _topic_query(selected_group_entries, fallback=current_text)
     candidates = _candidate_user_ids(candidate_user_ids or [], selected_group_entries, limit=DEFAULT_CANDIDATE_LIMIT)
     recall_query = build_memory_recall_query(user_id='', current_text=topic_query, include_user_profile_terms=False)
-    group_l2 = recall_l2_memory(
-        user_id='',
-        group_id=gid,
-        query=recall_query,
-        top_k=DEFAULT_GROUP_L2_TOP_K,
-        min_score=DEFAULT_TICK_L2_MIN_SCORE,
-        prompt_budget_chars=760,
-    )
+    # Tick/proactive uses the same rollout owner as ordinary replies. In
+    # dual_debug it only queues shadow evaluation and never injects L2.
+    group_l2_packet = recall_l2_for_front_prompt(user_id='', group_id=gid, query=recall_query)
+    group_l2 = group_l2_packet.get('items') if isinstance(group_l2_packet.get('items'), list) else []
     candidate_l2 = _candidate_l2(candidates, current_group_id=gid, query=recall_query)
     stable = _dedupe_memory_items([*group_l2, *candidate_l2], text_key='content', limit=8)
     long_term = _dedupe_memory_items([
@@ -76,7 +74,11 @@ def assemble_qqma_tick_memory_prompt(
                 'items': len(temporary),
                 'group_recent_items': len(selected_group_entries),
             },
-            'stable_memory': {'source': 'recall_l2_memory_tick', 'items': len(stable)},
+            'stable_memory': {
+                'source': 'recall_l2_front_rollout',
+                'items': len(stable),
+                'rollout_mode': str((group_l2_packet.get('backend') or {}).get('mode') or ''),
+            },
             'long_term_memory': {'source': 'recall_l3_group_profile_plus_candidate_user_profile', 'items': len(long_term)},
         },
         'l1_injected_message_ids': [str(item.get('message_id') or '') for item in temporary if str(item.get('message_id') or '')],
@@ -198,14 +200,8 @@ def _topic_query(group_entries: list[dict[str, str]], *, fallback: str) -> str:
 def _candidate_l2(candidate_user_ids: list[str], *, current_group_id: str, query: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for uid in candidate_user_ids[:DEFAULT_CANDIDATE_LIMIT]:
-        recalled = recall_l2_memory(
-            user_id=uid,
-            group_id=current_group_id,
-            query=query,
-            top_k=DEFAULT_CANDIDATE_L2_TOP_K,
-            min_score=DEFAULT_TICK_L2_MIN_SCORE,
-            prompt_budget_chars=360,
-        )
+        packet = recall_l2_for_front_prompt(user_id=uid, group_id=current_group_id, query=query)
+        recalled = packet.get('items') if isinstance(packet.get('items'), list) else []
         for item in recalled:
             if str(item.get('subject_user_id') or '') != uid:
                 continue
@@ -382,12 +378,14 @@ def _render_long_term(items: list[dict[str, Any]], *, current_group_id: str = ''
 def _display_name(item: dict[str, Any]) -> str:
     metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
     candidates: list[Any] = [
-        item.get('user_name'),
         item.get('display_name'),
-        metadata.get('user_name'),
-        metadata.get('sender_card'),
+        item.get('nickname'),
+        item.get('user_name'),
+        item.get('sender_card'),
         metadata.get('display_name'),
         metadata.get('nickname'),
+        metadata.get('user_name'),
+        metadata.get('sender_card'),
     ]
     aliases = item.get('aliases') if isinstance(item.get('aliases'), list) else metadata.get('aliases')
     if isinstance(aliases, list):

@@ -1,0 +1,17 @@
+owner_user_ids:
+  - "534612161"
+
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+retention:
+  pending_days: 30
+  max_candidates: 500
+
+feedback:
+  auto_promote_score: 3
+
+outputs:
+  persona_memes_path: qq_agent_service/state/plugins/meme_learning/PERSONA_MEMES.md

@@ -1,0 +1,23 @@
+name: meme_learning
+module: plugins.meme_learning.plugin
+factory: create_plugin
+priority: 46
+enabled: true
+permissions:
+  - meme_learning.candidates
+  - meme_learning.feedback
+  - meme_learning.persona_render
+  - meme_learning.manage
+state_dir: qq_agent_service/state/plugins/meme_learning
+config:
+  owner_user_ids:
+    - "534612161"
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  retention:
+    pending_days: 30
+    max_candidates: 500
+  feedback:
+    auto_promote_score: 3

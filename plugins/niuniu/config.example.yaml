@@ -1,0 +1,10 @@
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+economy:
+  item_price_mode: legacy
+  win_judgement_mode: legacy
+  balance_profile: legacy
+admin:
+  expose_state_inspection: true

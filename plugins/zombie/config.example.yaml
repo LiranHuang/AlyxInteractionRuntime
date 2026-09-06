@@ -1,0 +1,10 @@
+legacy_handler: qq_agent_service.skills.zombie_base.try_handle
+
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+balance:
+  action_recovery_mode: legacy
+  resource_pool_mode: legacy

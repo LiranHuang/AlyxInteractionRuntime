@@ -1,0 +1,19 @@
+name: team_match
+module: plugins.team_match.plugin
+factory: create_plugin
+priority: 43
+enabled: true
+permissions:
+  - team_match.play
+  - team_match.manage
+state_dir: qq_agent_service/state/plugins/team_match
+config:
+  legacy_handler: qq_agent_service.skills.team_match.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  matching:
+    mode: legacy
+  tick:
+    enabled: true

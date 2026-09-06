@@ -1,0 +1,12 @@
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+catalog:
+  mode: legacy
+
+orders:
+  review_mode: legacy
+
+legacy_handler: qq_agent_service.skills.ironblood_arsenal.try_handle

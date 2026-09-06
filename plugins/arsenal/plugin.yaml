@@ -1,0 +1,21 @@
+name: arsenal
+module: plugins.arsenal.plugin
+factory: create_plugin
+priority: 35
+enabled: true
+permissions:
+  - arsenal.catalog
+  - arsenal.orders
+  - arsenal.recharge
+  - arsenal.manage
+state_dir: qq_agent_service/state/plugins/arsenal
+config:
+  legacy_handler: qq_agent_service.skills.ironblood_arsenal.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  catalog:
+    mode: legacy
+  orders:
+    review_mode: legacy

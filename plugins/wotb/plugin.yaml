@@ -1,0 +1,16 @@
+name: wotb
+module: plugins.wotb.plugin
+factory: create_plugin
+priority: 30
+enabled: true
+permissions:
+  - wotb.query
+  - wotb.binding
+  - wotb.identity_gate
+state_dir: qq_agent_service/state/plugins/wotb
+config:
+  legacy_handler: qq_agent_service.skills.wotb_stats.try_handle
+  query_provider: frontend_then_blitzstars
+  player_cache_ttl_seconds: 21600
+  identity_cache_ttl_seconds: 86400
+  bound_account_fast_path: true

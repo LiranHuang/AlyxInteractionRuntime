@@ -1,0 +1,9 @@
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+calendar:
+  render_mode: legacy
+  allow_makeup: true
+admin:
+  expose_state_inspection: true

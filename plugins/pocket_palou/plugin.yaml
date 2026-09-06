@@ -1,0 +1,20 @@
+name: pocket_palou
+module: plugins.pocket_palou.plugin
+factory: create_plugin
+priority: 39
+enabled: true
+permissions:
+  - pocket_palou.play
+  - pocket_palou.manage
+state_dir: qq_agent_service/state/plugins/pocket_palou
+config:
+  legacy_handler: qq_agent_service.skills.pocket_palou.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  economy:
+    price_mode: legacy
+  balance:
+    capture_mode: legacy
+    duel_mode: legacy

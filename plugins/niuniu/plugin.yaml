@@ -1,0 +1,19 @@
+name: niuniu
+module: plugins.niuniu.plugin
+factory: create_plugin
+priority: 38
+enabled: true
+permissions:
+  - niuniu.play
+  - niuniu.manage
+state_dir: qq_agent_service/state/plugins/niuniu
+config:
+  legacy_handler: qq_agent_service.skills.niuniu_duel.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  economy:
+    item_price_mode: legacy
+    win_judgement_mode: legacy
+    balance_profile: legacy

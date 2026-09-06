@@ -1,0 +1,21 @@
+name: farm
+module: plugins.farm.plugin
+factory: create_plugin
+priority: 42
+enabled: true
+permissions:
+  - farm.play
+  - farm.manage
+state_dir: qq_agent_service/state/plugins/farm
+config:
+  legacy_handler: qq_agent_service.skills.ironblood_farm.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  economy:
+    price_mode: legacy
+  growth:
+    energy_mode: legacy
+  rendering:
+    status_card_mode: legacy

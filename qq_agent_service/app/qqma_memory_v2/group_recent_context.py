@@ -60,10 +60,10 @@ def _identity_fields(*, user_name: Any = '', nickname: Any = '', display_name: A
     display = _trim_identity(display_name)
     nick = _trim_identity(nickname)
     explicit_name = _trim_identity(user_name)
-    readable = card or display or nick or explicit_name
+    readable = explicit_name or display or nick or card
     aliases: list[str] = []
     seen: set[str] = set()
-    for value in (card, display, nick, explicit_name):
+    for value in (explicit_name, display, nick, card):
         key = value.lower()
         if not key or key in seen:
             continue
@@ -202,6 +202,12 @@ def record_group_recent_context(
             item['source_facts'] = facts
     entries = _read_entries(path)
     if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('group_id', 'user_id', 'role', 'text')):
+        if mid and not prompt_message_id(entries[-1].get('message_id')):
+            entries[-1]['message_id'] = mid
+            facts = _safe_source_facts(source_facts, message_id=mid)
+            if facts:
+                entries[-1]['source_facts'] = facts
+            _write_entries(path, gid, entries)
         return
     entries.append(item)
     _write_entries(path, gid, entries)

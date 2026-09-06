@@ -1,0 +1,12 @@
+legacy_handler: qq_agent_service.skills.team_match.try_handle
+
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+matching:
+  mode: legacy
+
+tick:
+  enabled: true

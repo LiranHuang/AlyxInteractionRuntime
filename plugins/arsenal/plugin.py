@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.skills import ironblood_arsenal
+
+
+ARSENAL_HANDLER_KEY = 'qq_agent_service.skills.ironblood_arsenal.try_handle'
+
+
+def _strip(text: str) -> str:
+    return ' '.join(str(text or '').strip().split())
+
+
+def _has_arsenal_session(user_id: str, text: str) -> bool:
+    if not user_id:
+        return False
+    try:
+        session = ironblood_arsenal._session(user_id)  # noqa: SLF001
+    except Exception:
+        return False
+    step = str((session or {}).get('step') or '')
+    return step in {'arsenal_menu', 'product', 'shop_front', 'shop_front_series'} and (text in {'#', '0'} or text.isdigit())
+
+
+def looks_like_arsenal_command(text: str, user_id: str = '') -> bool:
+    text = _strip(text)
+    if not text:
+        return False
+    if _has_arsenal_session(user_id, text):
+        return True
+    exact_commands = {
+        '铁血军火库', '军火库', '铁血军火库指令', '军火库指令',
+        '查看商品', '军火库商品', '金币商品', '金币/金券', '我的订单', '查看我的订单',
+        '订单帮助', '军火库帮助', '功勋充值',
+    }
+    prefixes = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
+    if text in exact_commands or text.startswith(prefixes):
+        return True
+    return bool(re.search(r'(铁血军火库|军火库|代充|充值功勋|功勋充值)', text))
+
+
+class ArsenalPlugin:
+    name = 'arsenal'
+    priority = 35
+
+    def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
+        self.config = config or {}
+        self.services = services or PluginServices()
+        self.economy = self.services.economy_service()
+
+    def setup(self, services: PluginServices) -> None:
+        self.services = services
+        self.economy = self.services.economy_service()
+
+    def on_message(self, context: PluginContext) -> PluginResult:
+        legacy_context = context.to_legacy()
+        text = _strip(context.content)
+        if not looks_like_arsenal_command(text, context.user_id):
+            return PluginResult.pass_(plugin=self.name, reason='not_arsenal')
+        result = ironblood_arsenal.try_handle(text, legacy_context)
+        if isinstance(result, dict) and result.get('handled'):
+            payload = dict(result)
+            payload.setdefault('arsenal_handler', 'ironblood_arsenal')
+            self._audit_claim(context, text)
+            return PluginResult.from_legacy(payload, plugin=self.name)
+        if isinstance(result, str) and result.strip():
+            self._audit_claim(context, text)
+            return PluginResult.reply_(result, plugin=self.name, payload={'handled': True, 'reply': result, 'arsenal_handler': 'ironblood_arsenal'})
+        return PluginResult.pass_(plugin=self.name, reason='no_arsenal_handler_matched')
+
+    def _audit_claim(self, context: PluginContext, text: str) -> None:
+        self.services.audit(
+            'arsenal_plugin_claimed',
+            message_id=context.message_id,
+            group_id=context.group_id,
+            user_id=context.user_id,
+            command=text[:80],
+        )
+
+    def on_command(self, context: PluginContext) -> PluginResult:
+        return self.on_message(context)
+
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        return PluginResult.pass_(plugin=self.name)
+
+    def on_tick(self) -> None:
+        return None
+
+    def shutdown(self) -> None:
+        return None
+
+    def admin_schema(self) -> dict[str, Any]:
+        scope = self.config.get('scope') or {}
+        catalog = self.config.get('catalog') or {}
+        orders = self.config.get('orders') or {}
+        return {
+            'name': self.name,
+            'title': 'Ironblood Arsenal',
+            'description': 'Recharge, product catalog, order workflow, payment review, and arsenal-specific live maintenance.',
+            'settings': [
+                {'key': 'scope.enabled_groups', 'type': 'group_list', 'label': 'Enabled groups', 'default': list(scope.get('enabled_groups') or [])},
+                {'key': 'scope.disabled_groups', 'type': 'group_list', 'label': 'Disabled groups', 'default': list(scope.get('disabled_groups') or [])},
+                {'key': 'catalog.mode', 'type': 'select', 'label': 'Catalog mode', 'options': ['legacy', 'locked', 'custom'], 'default': str(catalog.get('mode') or 'legacy')},
+                {'key': 'orders.review_mode', 'type': 'select', 'label': 'Order review mode', 'options': ['legacy', 'manual', 'strict'], 'default': str(orders.get('review_mode') or 'legacy')},
+            ],
+            'actions': [
+                {'key': 'inspect_catalog', 'label': 'Inspect catalog', 'danger': False},
+                {'key': 'inspect_orders', 'label': 'Inspect orders', 'danger': False},
+                {'key': 'apply_catalog_update', 'label': 'Apply catalog update', 'danger': True},
+                {'key': 'repair_order_state', 'label': 'Repair order state', 'danger': True},
+            ],
+            'status': {
+                'handlers': [ARSENAL_HANDLER_KEY],
+                'state_dir': str(self.services.state_dir or ''),
+                'economy_service': 'PluginServices.economy_service()',
+            },
+        }
+
+
+def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> ArsenalPlugin:
+    return ArsenalPlugin(config=config, services=services)

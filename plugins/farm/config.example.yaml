@@ -1,0 +1,15 @@
+legacy_handler: qq_agent_service.skills.ironblood_farm.try_handle
+
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+economy:
+  price_mode: legacy
+
+growth:
+  energy_mode: legacy
+
+rendering:
+  status_card_mode: legacy

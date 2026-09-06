@@ -1,0 +1,41 @@
+{
+  "id": "leon-cn-meme-runtime",
+  "name": "Leon Chinese Meme Runtime",
+  "description": "Manage Leon's one canonical Chinese meme candidate and promotion runtime.",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "required": [
+      "actionToken"
+    ],
+    "properties": {
+      "actionUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18912/internal/leon-meme-action"
+      },
+      "actionToken": {
+        "type": "string",
+        "minLength": 16
+      },
+      "timeoutMs": {
+        "type": "number",
+        "minimum": 1,
+        "default": 15000
+      }
+    },
+    "additionalProperties": false
+  },
+  "version": "1.0.0",
+  "contracts": {
+    "tools": [
+      "leon_meme_action"
+    ]
+  },
+  "toolMetadata": {
+    "leon_meme_action": {
+      "optional": true
+    }
+  }
+}

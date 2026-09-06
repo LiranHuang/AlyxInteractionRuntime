@@ -11,30 +11,26 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, active_agent_session_key
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import user_profile_path, user_profile_root
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, openclaw_cli_env
+from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env, pin_memory_session_model
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import debug_compare_l2_recall, recall_l2_memory_hybrid
+from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import enqueue_dual_debug_request, recall_l2_memory_hybrid
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 MAX_RECALL_QUERY_CHARS = 600
 SYSTEM_MASTER_USER_ID = '534612161'
 CURRENT_ASSISTANT_USER_ID = '2267236706'
-LLM_QUERY_REWRITE_MODEL = 'gpt-5.4-mini'
+LLM_QUERY_REWRITE_MODEL = QQMA_MEMORY_MODEL_ID
 LLM_QUERY_REWRITE_MODEL_PROVIDER = 'openai'
-LLM_QUERY_REWRITE_SESSION_KEY = 'agent:qqmanageragent:qqma-memory-v2-l2-query-rewrite-gpt-5-4-mini'
-LLM_QUERY_REWRITE_TIMEOUT_SECONDS = 12
+LLM_QUERY_REWRITE_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l2-query-rewrite-gpt-5-4-mini')
+LLM_QUERY_REWRITE_TIMEOUT_SECONDS = 30
 LLM_QUERY_REWRITE_CACHE_TTL_SECONDS = 600
 LLM_QUERY_REWRITE_CACHE_LIMIT = 128
-OPENCLAW_QQMA_SESSIONS_PATH = Path('/home/leon/.openclaw/agents/qqmanageragent/sessions/sessions.json')
 _SELF_REFERENCE_TERMS = ('我', '自己', '本人', '俺')
 _OWNER_REFERENCE_TERMS = ('主人', '老大', 'leon', 'leonyellow')
 _ADDRESSED_AGENT_REFERENCE_TERMS = ('你', '妳', '宝宝', 'alyx', '@alyx', '猫娘')
-_ADDRESSED_AGENT_PROMOTION_TERMS = (
-    '喜欢', '爱你', '想你', '亲密', '关系', '陪伴', '角色', '扮演', '撒娇',
-    '宝宝', '主人', '亲近', '调情', '表达',
-)
 _CONCEPT_CLUSTERS = {
     'time': {
         'seeds': ('明天', '今天', '后天', '周五', '周末', '截止'),
@@ -48,9 +44,12 @@ _CONCEPT_CLUSTERS = {
             '公司', '实习',
         ),
     },
+    # Memory markers request retrieval; they are not semantic retrieval terms.
+    # Expanding "还记得" into broad taxonomy words pollutes both FTS and vector
+    # ranking with unrelated identity/preferences.
     'memory': {
         'seeds': ('记得', '还记得', '记住', '忘了'),
-        'terms': ('记忆', '事实', '偏好', '身份', '背景'),
+        'terms': (),
     },
     'identity': {
         'seeds': ('我是谁', '我是什么人', '我的身份', '身份是什么', '你认识我', '认得我'),
@@ -59,6 +58,10 @@ _CONCEPT_CLUSTERS = {
     'age_identity': {
         'seeds': ('几岁', '多少岁', '年龄', '年纪', '岁数', '多大', '未成年', '成年', '中考', '高考'),
         'terms': ('年龄', '年纪', '岁数', '几岁', '多少岁', '自称年龄', '自称', '中考', '高考', '未成年', '成年', '身份'),
+    },
+    'height_identity': {
+        'seeds': ('多高', '身高', '多少厘米', '几厘米'),
+        'terms': ('身高', '多高', '厘米', 'cm', '自称身高', '身份'),
     },
     'rule': {
         'seeds': ('规则', '权限', '触发', '禁言', '主动回复', '管理'),
@@ -72,13 +75,13 @@ _QUERY_EXPANSIONS = {
 }
 _PROFILE_EXPANSION_TRIGGERS = {
     '上班', '工作', '打工', '职业', '岗位', '专业', '学历', '背景', '班表', '工资',
-    '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', '主人', 'system master', 'wotb',
+    '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', 'system master', 'wotb',
     '年龄', '年纪', '岁数', '几岁', '多少岁', '自称年龄', '中考', '高考', '未成年', '成年',
 }
 _PROFILE_TERM_HINTS = {
     '工作', '职业', '岗位', '专业', '学历', '背景', '硕士', '博士', '毕业', '学校',
     '大学', '公司', '实习', 'bosch', '博世', 'kit', '机械', '汽车', '机器人',
-    '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', 'leonyellow', '主人', 'system', 'master',
+    '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', 'leonyellow', 'system', 'master',
     'wotb', '绑定', '年龄', '年纪', '岁数', '几岁', '多少岁', '自称年龄', '自称', '中考', '高考', '未成年', '成年',
 }
 OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
@@ -88,6 +91,7 @@ L2_RECALL_BACKEND_LOCAL = 'local_faiss'
 L2_RECALL_BACKEND_HYBRID = 'qqma_hybrid_v2'
 L2_RECALL_BACKEND_DUAL_DEBUG = 'dual_debug'
 _LLM_QUERY_REWRITE_CACHE: dict[str, tuple[float, str]] = {}
+_ALIAS_GLOBAL_GROUP = '__global__'
 
 
 def assemble_front_prompt(
@@ -122,9 +126,15 @@ def assemble_front_prompt(
         l2_backend = l2_result['backend']
     if recalled_l3 is not None:
         long_term = list(recalled_l3)
+        l3_subject_user_ids = _l3_subject_user_ids(recall_plan, current_user_id=user_id)
     else:
+        l3_subject_user_ids = _l3_subject_user_ids(recall_plan, current_user_id=user_id)
         long_term = [
-            *recall_l3_user_profile(user_id=user_id, query=recall_query, seed_l2_items=stable),
+            *_recall_l3_subject_profiles(
+                subject_user_ids=l3_subject_user_ids,
+                query=recall_query,
+                seed_l2_items=stable,
+            ),
             *recall_l3_group_profile(group_id=group_id, query=recall_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable),
         ]
     # L1 prompt_messages have already passed the canonical TTL/relevance/role
@@ -135,6 +145,11 @@ def assemble_front_prompt(
     l1_image_source_facts = _l1_prompt_image_source_facts(l1_candidates)
     stable_prompt_candidates = _filter_prompt_section_items(stable)
     long_term_prompt_candidates = _filter_prompt_section_items(long_term)
+    l1_candidates, stable_prompt_candidates, long_term_prompt_candidates = dedupe_front_memory_layers(
+        l1_candidates=l1_candidates,
+        l2_candidates=stable_prompt_candidates,
+        l3_candidates=long_term_prompt_candidates,
+    )
     prompt_text = render_front_memory_sections(
         l1_candidates=l1_candidates,
         l2_candidates=stable_prompt_candidates,
@@ -166,8 +181,41 @@ def assemble_front_prompt(
             'l2': len(stable_prompt_candidates),
             'l3': len(long_term_prompt_candidates),
         },
+        'l3_subject_user_ids': l3_subject_user_ids,
         'prompt_text': prompt_text,
     }
+
+
+def _l3_subject_user_ids(recall_plan: dict[str, Any], *, current_user_id: str | None) -> list[str]:
+    resolved = [_safe_id(value) for value in list(recall_plan.get('resolved_subject_user_ids') or [])]
+    resolved = [value for value in resolved if value]
+    if resolved:
+        return list(dict.fromkeys(resolved))[:4]
+    current = _safe_id(current_user_id)
+    return [current] if current else []
+
+
+def _recall_l3_subject_profiles(
+    *,
+    subject_user_ids: list[str],
+    query: str,
+    seed_l2_items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    subjects = [_safe_id(value) for value in subject_user_ids if _safe_id(value)][:4]
+    if not subjects:
+        return []
+    per_subject_top_k = max(1, 6 // len(subjects))
+    per_subject_budget = max(250, 1000 // len(subjects))
+    out: list[dict[str, Any]] = []
+    for subject_user_id in subjects:
+        out.extend(recall_l3_user_profile(
+            user_id=subject_user_id,
+            query=query,
+            top_k=per_subject_top_k,
+            prompt_budget_chars=per_subject_budget,
+            seed_l2_items=seed_l2_items,
+        ))
+    return out
 
 
 def _l1_prompt_message_ids(items: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -241,6 +289,23 @@ def recall_l2_for_front_prompt(
     query_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     mode = _l2_recall_backend_mode()
+    if mode == L2_RECALL_BACKEND_DUAL_DEBUG:
+        observation = enqueue_dual_debug_request(
+            user_id=user_id,
+            group_id=group_id,
+            query=query,
+            query_plan=query_plan,
+        )
+        return {
+            'items': [],
+            'backend': {
+                'mode': mode,
+                'prompt_source': 'none',
+                'enabled': False,
+                'returned_count': 0,
+                'observation': observation,
+            },
+        }
     if mode == L2_RECALL_BACKEND_HYBRID:
         items = recall_l2_memory_hybrid(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
         return {
@@ -252,50 +317,25 @@ def recall_l2_for_front_prompt(
                 'returned_count': len(items),
             },
         }
-    if mode == L2_RECALL_BACKEND_DUAL_DEBUG:
-        compare = debug_compare_l2_recall(
-            user_id=user_id,
-            group_id=group_id,
-            query=query,
-            query_plan=query_plan,
-            persist_observation=True,
-        )
-        old_debug = compare.get('old_debug') if isinstance(compare.get('old_debug'), dict) else {}
-        new_debug = compare.get('new_debug') if isinstance(compare.get('new_debug'), dict) else {}
-        old_items = old_debug.get('items') if isinstance(old_debug.get('items'), list) else []
-        return {
-            'items': old_items,
-            'backend': {
-                'mode': mode,
-                'prompt_source': L2_RECALL_BACKEND_LOCAL,
-                'enabled': True,
-                'old_returned_count': int(compare.get('old_returned_count') or len(old_items)),
-                'new_returned_count': int(compare.get('new_returned_count') or len(new_debug.get('items') or [])),
-                'overlap_ids': compare.get('overlap_ids') or [],
-                'new_only_ids': compare.get('new_only_ids') or [],
-                'old_only_ids': compare.get('old_only_ids') or [],
-                'old_elapsed_ms': old_debug.get('elapsed_ms'),
-                'new_elapsed_ms': new_debug.get('elapsed_ms'),
-                'observation_persisted': bool((compare.get('observation') or {}).get('persisted')),
-            },
-        }
     items = recall_l2_memory(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
     return {
         'items': items,
         'backend': {
             'mode': mode,
             'prompt_source': L2_RECALL_BACKEND_LOCAL,
-            'enabled': mode != L2_RECALL_BACKEND_LOCAL,
+            'enabled': True,
             'returned_count': len(items),
         },
     }
 
 
 def _l2_recall_backend_mode() -> str:
-    raw = str(os.environ.get(L2_RECALL_BACKEND_ENV) or L2_RECALL_BACKEND_LOCAL).strip().lower()
+    raw = str(os.environ.get(L2_RECALL_BACKEND_ENV) or L2_RECALL_BACKEND_DUAL_DEBUG).strip().lower()
     if raw in {L2_RECALL_BACKEND_LOCAL, L2_RECALL_BACKEND_HYBRID, L2_RECALL_BACKEND_DUAL_DEBUG}:
         return raw
-    return L2_RECALL_BACKEND_LOCAL
+    # An unknown mode is an experiment configuration error: retain shadow
+    # comparison while withholding prompt-facing L2 until an explicit rollout.
+    return L2_RECALL_BACKEND_DUAL_DEBUG
 
 
 def _l1_prompt_candidates(l1_packet: dict[str, Any]) -> list[dict[str, Any]]:
@@ -371,6 +411,82 @@ def _front_candidate(item: dict[str, Any], *, layer: str, current_user_id: str, 
     return normalized
 
 
+def dedupe_front_memory_layers(
+    *,
+    l1_candidates: Iterable[dict[str, Any]],
+    l2_candidates: Iterable[dict[str, Any]],
+    l3_candidates: Iterable[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    l1_items = list(l1_candidates)
+    l2_items = list(l2_candidates)
+    l3_items = _dedupe_section_items(list(l3_candidates))
+    l3_evidence_ids = {
+        str(l2_id)
+        for item in l3_items
+        if not _is_conflict_memory_item(item)
+        for l2_id in (item.get('evidence_l2_ids') if isinstance(item.get('evidence_l2_ids'), list) else [])
+        if str(l2_id)
+    }
+    l2_by_id = {str(item.get('id') or ''): item for item in l2_items}
+    covered_l1_message_ids = {
+        str(source_id)
+        for l2_id in l3_evidence_ids
+        for source_id in (
+            l2_by_id.get(l2_id, {}).get('source_ids')
+            if isinstance(l2_by_id.get(l2_id, {}).get('source_ids'), list)
+            else []
+        )
+        if str(source_id)
+    }
+    retained_l2: list[dict[str, Any]] = []
+    for item in l2_items:
+        if _is_conflict_memory_item(item):
+            retained_l2.append(item)
+            continue
+        fact_id = str(item.get('id') or '')
+        if fact_id and fact_id in l3_evidence_ids:
+            covered_l1_message_ids.update(str(value) for value in item.get('source_ids') or [] if str(value))
+            continue
+        if any(_cross_layer_same_fact(item, higher) for higher in l3_items if not _is_conflict_memory_item(higher)):
+            covered_l1_message_ids.update(str(value) for value in item.get('source_ids') or [] if str(value))
+            continue
+        retained_l2.append(item)
+    for item in retained_l2:
+        covered_l1_message_ids.update(str(value) for value in item.get('source_ids') or [] if str(value))
+    retained_l1 = [
+        item
+        for item in l1_items
+        if _is_conflict_memory_item(item)
+        or str(item.get('message_id') or '') not in covered_l1_message_ids
+        and not any(_cross_layer_same_fact(item, higher) for higher in [*retained_l2, *l3_items] if not _is_conflict_memory_item(higher))
+    ]
+    return _dedupe_section_items(retained_l1), _dedupe_section_items(retained_l2), l3_items
+
+
+def _is_conflict_memory_item(item: dict[str, Any]) -> bool:
+    return str(item.get('status') or '').lower() == 'conflict_pending' or 'conflict' in str(item.get('type') or '').lower()
+
+
+def _cross_layer_same_fact(lower: dict[str, Any], higher: dict[str, Any]) -> bool:
+    lower_subject = str(lower.get('subject_user_id') or lower.get('user_id') or '')
+    higher_subject = str(higher.get('subject_user_id') or higher.get('profile_user_id') or higher.get('user_id') or '')
+    if lower_subject and higher_subject and lower_subject != higher_subject:
+        return False
+    left = _clean_text(lower.get('content') or lower.get('text') or lower.get('summary') or '')
+    right = _clean_text(higher.get('content') or higher.get('text') or higher.get('summary') or '')
+    if not left or not right:
+        return False
+    left_norm = re.sub(r'\s+', '', left).strip().lower()
+    right_norm = re.sub(r'\s+', '', right).strip().lower()
+    if left_norm in right_norm or right_norm in left_norm:
+        return min(len(left_norm), len(right_norm)) >= 8
+    left_terms = set(re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]', left_norm))
+    right_terms = set(re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]', right_norm))
+    if not left_terms or not right_terms:
+        return False
+    return len(left_terms & right_terms) / max(1, min(len(left_terms), len(right_terms))) >= 0.8
+
+
 def render_front_memory_sections(
     *,
     l1_candidates: Iterable[dict[str, Any]] | None = None,
@@ -384,6 +500,11 @@ def render_front_memory_sections(
     l1_items = list(l1_candidates or [])
     l2_items = _filter_prompt_section_items(list(l2_candidates or []))
     l3_items = _filter_prompt_section_items(list(l3_candidates or []))
+    l1_items, l2_items, l3_items = dedupe_front_memory_layers(
+        l1_candidates=l1_items,
+        l2_candidates=l2_items,
+        l3_candidates=l3_items,
+    )
     return '\n'.join([
         _render_section('【临时记忆】', _dedupe_section_items(l1_items), current_user_id=current_user_id, current_group_id=current_group_id),
         _render_section('【稳定记忆】', _dedupe_section_items(l2_items), current_user_id=current_user_id, current_group_id=current_group_id),
@@ -556,6 +677,7 @@ def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_
     parts: list[str] = []
     display_name = _display_name(item)
     subject_id = str(item.get('subject_user_id') or item.get('user_id') or '').strip()
+    display_name_includes_subject_id = bool(display_name and subject_id)
     if display_name:
         if subject_id:
             parts.append(f'user_name={display_name}({subject_id[:32]})')
@@ -566,6 +688,8 @@ def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_
         if value in (None, ''):
             continue
         if key in {'subject_user_id', 'user_id'} and current_user_id and str(value) == current_user_id:
+            continue
+        if key in {'subject_user_id', 'user_id'} and display_name_includes_subject_id and str(value) == subject_id:
             continue
         if key == 'group_id' and current_group_id and str(value) == current_group_id:
             continue
@@ -579,12 +703,14 @@ def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_
 def _display_name(item: dict[str, Any]) -> str:
     metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
     candidates: list[Any] = [
-        item.get('user_name'),
         item.get('display_name'),
-        metadata.get('user_name'),
-        metadata.get('sender_card'),
+        item.get('nickname'),
+        item.get('user_name'),
+        item.get('sender_card'),
         metadata.get('display_name'),
         metadata.get('nickname'),
+        metadata.get('user_name'),
+        metadata.get('sender_card'),
     ]
     aliases = item.get('aliases') if isinstance(item.get('aliases'), list) else metadata.get('aliases')
     if isinstance(aliases, list):
@@ -686,13 +812,15 @@ def _selected_l1_context_texts(l1_packet: dict[str, Any] | None) -> list[str]:
 
 def _needs_subject_identity_rewrite(raw: str, *, raw_terms: list[str], intent_terms: list[str], context_terms: list[str]) -> bool:
     value = str(raw or '').lower()
-    term_set = set(raw_terms) | set(intent_terms) | set(context_terms)
-    if set(intent_terms) & _PROFILE_EXPANSION_TRIGGERS:
-        return True
-    if set(context_terms) & _PROFILE_EXPANSION_TRIGGERS:
-        return True
+    # Only the user's own words may request identity expansion. Intent/context
+    # terms are inferred and can otherwise turn ordinary preference recall into
+    # a whole-profile query.
+    term_set = set(raw_terms)
+    # Concept expansion is intentionally not an identity query: generic memory,
+    # preference, or relationship language must bind scope only and never append
+    # the subject's full profile (for example WOTB/group-management facts).
     identity_markers = {
-        '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', '绑定', '主人',
+        '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', '绑定',
         'system', 'master', 'wotb', '职业', '工作', '背景', '学历', '专业',
     }
     if term_set & identity_markers:
@@ -705,12 +833,16 @@ def _needs_subject_identity_rewrite(raw: str, *, raw_terms: list[str], intent_te
 
 def _needs_addressed_agent_identity_rewrite(raw: str, *, raw_terms: list[str], intent_terms: list[str], context_terms: list[str]) -> bool:
     value = str(raw or '').lower()
-    term_set = set(raw_terms) | set(intent_terms) | set(context_terms)
+    # Relationship language identifies the conversational role, not a request
+    # to retrieve the assistant's whole profile. Expand agent identity only for
+    # an explicit identity question.
+    term_set = set(raw_terms)
     if not _mentions_addressed_agent(value, terms=term_set):
         return False
-    if term_set & set(_ADDRESSED_AGENT_PROMOTION_TERMS):
+    identity_markers = {'身份', '名字', '昵称', '是谁', '什么人', '角色', 'bot', '助手'}
+    if term_set & identity_markers:
         return True
-    return any(marker in value for marker in _ADDRESSED_AGENT_PROMOTION_TERMS)
+    return any(phrase in value for phrase in ('你是谁', '你叫什么', '你的名字', '什么身份', '什么角色'))
 
 
 def _mentions_addressed_agent(value: str, *, terms: set[str]) -> bool:
@@ -971,6 +1103,17 @@ def _should_use_llm_query_rewrite(plan: dict[str, Any]) -> bool:
     context_terms = [str(term) for term in (plan.get('context_terms') or []) if str(term or '').strip()]
     if bool(plan.get('subject_identity_rewrite')) or bool(plan.get('addressed_agent_identity_rewrite')):
         return True
+    person_query_markers = ('谁', '哪个人', '哪位', '什么人')
+    person_trait_markers = (
+        '最', '性格', '脾气', '个性', '特点', '特征',
+        '傲娇', '嘴硬', '心软', '口是心非', '高冷', '温柔',
+        '毒舌', '热心', '关心', '照顾', '冷淡', '外冷内热',
+    )
+    if any(marker in raw for marker in person_query_markers) and any(marker in raw for marker in person_trait_markers):
+        return True
+    intimate_rewrite_markers = ('骚', '挑逗', '撩', '调情', '性欲', '情欲', '云雨', '亲热', '亲密互动')
+    if any(marker in raw for marker in intimate_rewrite_markers) and any(term in raw for term in (*_OWNER_REFERENCE_TERMS, *_ADDRESSED_AGENT_REFERENCE_TERMS)):
+        return True
     recall_markers = ('记得', '记忆', '还记得', '喜欢', '偏好', '关系', '身份', '规则', '边界', '做什么', '是谁')
     if any(marker in raw for marker in recall_markers):
         return True
@@ -1170,36 +1313,25 @@ def _call_llm_query_rewrite(prompt: str, *, timeout_seconds: int) -> str:
             prompt_path.unlink()
         except Exception:
             pass
+    # The embedded Codex harness can hit its terminal bookkeeping budget after
+    # the model has already emitted a complete result. Prefer a parseable agent
+    # payload over the process exit code; a non-zero exit remains an error only
+    # when there is no usable rewrite result.
+    try:
+        data = _parse_json_object(proc.stdout)
+        text = _extract_openclaw_agent_text(data)
+    except Exception:
+        text = ''
+    if text:
+        assert_memory_session_model(LLM_QUERY_REWRITE_SESSION_KEY, LLM_QUERY_REWRITE_MODEL)
+        return text
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or 'l2_query_rewrite_cli_failed')[:300])
-    data = _parse_json_object(proc.stdout)
-    text = _extract_openclaw_agent_text(data)
-    if not text:
-        raise RuntimeError('l2_query_rewrite_cli_missing_text')
-    return text
+    raise RuntimeError('l2_query_rewrite_cli_missing_text')
 
 
 def _pin_llm_query_rewrite_session_model() -> bool:
-    path = OPENCLAW_QQMA_SESSIONS_PATH
-    try:
-        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-    except Exception:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    entry = data.get(LLM_QUERY_REWRITE_SESSION_KEY)
-    if not isinstance(entry, dict):
-        entry = {'label': LLM_QUERY_REWRITE_SESSION_KEY}
-    entry['label'] = str(entry.get('label') or LLM_QUERY_REWRITE_SESSION_KEY)
-    entry['model'] = LLM_QUERY_REWRITE_MODEL
-    entry['modelProvider'] = LLM_QUERY_REWRITE_MODEL_PROVIDER
-    entry['modelOverride'] = LLM_QUERY_REWRITE_MODEL
-    entry['updatedAt'] = int(time.time() * 1000)
-    data[LLM_QUERY_REWRITE_SESSION_KEY] = entry
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
-    tmp.replace(path)
+    pin_memory_session_model(LLM_QUERY_REWRITE_SESSION_KEY, LLM_QUERY_REWRITE_MODEL)
     return True
 
 
@@ -1310,7 +1442,8 @@ def _alias_index_subject_user_ids(compact_text: str, *, group_id: str, profile_r
     group_maps: list[dict[str, Any]] = []
     if group_id and isinstance(aliases_by_group.get(group_id), dict):
         group_maps.append(aliases_by_group[group_id])
-    group_maps.extend(value for key, value in aliases_by_group.items() if key != group_id and isinstance(value, dict))
+    if _ALIAS_GLOBAL_GROUP != group_id and isinstance(aliases_by_group.get(_ALIAS_GLOBAL_GROUP), dict):
+        group_maps.append(aliases_by_group[_ALIAS_GLOBAL_GROUP])
     seen_aliases: set[str] = set()
     for alias_map in group_maps:
         for alias, entries in sorted(alias_map.items(), key=lambda item: len(str(item[0])), reverse=True):

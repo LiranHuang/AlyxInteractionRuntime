@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from typing import Any
+
+from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.skills import pocket_palou
+
+
+POCKET_PALOU_HANDLER_KEY = 'qq_agent_service.skills.pocket_palou.try_handle'
+
+
+def _looks_like_pocket_palou(text: str, context: dict[str, Any]) -> bool:
+    if not text:
+        return False
+    return bool(pocket_palou._parse_kind(text, context))  # noqa: SLF001
+
+
+class PocketPalouPlugin:
+    name = 'pocket_palou'
+    priority = 39
+
+    def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
+        self.config = config or {}
+        self.services = services or PluginServices()
+
+    def setup(self, services: PluginServices) -> None:
+        self.services = services
+
+    def on_message(self, context: PluginContext) -> PluginResult:
+        legacy_context = context.to_legacy()
+        text = str(context.content or '').strip()
+        if not _looks_like_pocket_palou(text, legacy_context):
+            return PluginResult.pass_(plugin=self.name, reason='not_pocket_palou')
+        self.services.audit(
+            'pocket_palou_plugin_claimed',
+            message_id=context.message_id,
+            group_id=context.group_id,
+            user_id=context.user_id,
+            command=text[:80],
+        )
+        result = pocket_palou.try_handle(text, legacy_context)
+        return PluginResult.from_legacy(result, plugin=self.name)
+
+    def on_command(self, context: PluginContext) -> PluginResult:
+        return self.on_message(context)
+
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        return PluginResult.pass_(plugin=self.name)
+
+    def on_tick(self) -> None:
+        return None
+
+    def shutdown(self) -> None:
+        return None
+
+    def admin_schema(self) -> dict[str, Any]:
+        scope = self.config.get('scope') or {}
+        economy = self.config.get('economy') or {}
+        balance = self.config.get('balance') or {}
+        return {
+            'name': self.name,
+            'title': 'Pocket Palou',
+            'description': 'Pocket Palou status, capture, duel, work, shop, gym, skill, currency, and legendary announcement controls.',
+            'settings': [
+                {
+                    'key': 'scope.enabled_groups',
+                    'type': 'group_list',
+                    'label': 'Enabled groups',
+                    'default': list(scope.get('enabled_groups') or []),
+                },
+                {
+                    'key': 'scope.disabled_groups',
+                    'type': 'group_list',
+                    'label': 'Disabled groups',
+                    'default': list(scope.get('disabled_groups') or []),
+                },
+                {
+                    'key': 'economy.price_mode',
+                    'type': 'select',
+                    'label': 'Economy price mode',
+                    'options': ['legacy', 'balanced', 'custom'],
+                    'default': str(economy.get('price_mode') or 'legacy'),
+                },
+                {
+                    'key': 'balance.capture_mode',
+                    'type': 'select',
+                    'label': 'Capture balance mode',
+                    'options': ['legacy', 'stable', 'experimental'],
+                    'default': str(balance.get('capture_mode') or 'legacy'),
+                },
+                {
+                    'key': 'balance.duel_mode',
+                    'type': 'select',
+                    'label': 'Duel balance mode',
+                    'options': ['legacy', 'stable', 'experimental'],
+                    'default': str(balance.get('duel_mode') or 'legacy'),
+                },
+            ],
+            'actions': [
+                {'key': 'inspect_palou_state', 'label': 'Inspect Palou state', 'danger': False},
+                {'key': 'recalculate_palou_rankings', 'label': 'Recalculate rankings', 'danger': False},
+                {'key': 'run_legendary_announcement_tick', 'label': 'Run legendary announcement tick', 'danger': False},
+                {'key': 'apply_palou_balance_profile', 'label': 'Apply balance profile', 'danger': True},
+            ],
+            'status': {
+                'handler': POCKET_PALOU_HANDLER_KEY,
+                'state_dir': str(self.services.state_dir or ''),
+                'price_mode': str(economy.get('price_mode') or 'legacy'),
+                'capture_mode': str(balance.get('capture_mode') or 'legacy'),
+                'duel_mode': str(balance.get('duel_mode') or 'legacy'),
+            },
+        }
+
+
+def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> PocketPalouPlugin:
+    return PocketPalouPlugin(config=config, services=services)

@@ -57,10 +57,10 @@ def _identity_fields(*, user_name: Any = '', nickname: Any = '', display_name: A
     display = _trim_identity(display_name)
     nick = _trim_identity(nickname)
     explicit_name = _trim_identity(user_name)
-    readable = card or display or nick or explicit_name
+    readable = explicit_name or display or nick or card
     aliases: list[str] = []
     seen: set[str] = set()
-    for value in (card, display, nick, explicit_name):
+    for value in (explicit_name, display, nick, card):
         key = value.lower()
         if not key or key in seen:
             continue
@@ -165,6 +165,9 @@ def record_user_recent_context(
     if role_value == 'user':
         item.update(_identity_fields(user_name=user_name, nickname=nickname, display_name=display_name, sender_card=sender_card))
     if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('user_id', 'scope', 'group_id', 'role', 'text')):
+        if mid and not _normalize_message_id(entries[-1].get('message_id')):
+            entries[-1]['message_id'] = mid
+            _write_entries(path, uid, entries)
         return
     entries.append(item)
     _write_entries(path, uid, entries)

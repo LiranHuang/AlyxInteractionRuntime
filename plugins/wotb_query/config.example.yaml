@@ -1,0 +1,4 @@
+# WOTB query plugin configuration.
+# The first migration stage reuses the current legacy WOTB handler while
+# isolating dispatch, config ownership, and rollback.
+legacy_handler: qq_agent_service.skills.wotb_stats.try_handle

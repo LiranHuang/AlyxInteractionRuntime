@@ -1,0 +1,13 @@
+legacy_handler: qq_agent_service.skills.pocket_palou.try_handle
+
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+economy:
+  price_mode: legacy
+
+balance:
+  capture_mode: legacy
+  duel_mode: legacy

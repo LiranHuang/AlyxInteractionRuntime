@@ -1,0 +1,18 @@
+name: deer
+module: plugins.deer.plugin
+factory: create_plugin
+priority: 36
+enabled: true
+permissions:
+  - deer.checkin
+  - deer.manage
+state_dir: qq_agent_service/state/plugins/deer
+config:
+  legacy_handler: plugins.deer.runtime.try_handle
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  calendar:
+    render_mode: legacy
+    allow_makeup: true

@@ -21,7 +21,8 @@ DEFAULT_L1_SEGMENT_3_LENGTH = 4
 DEFAULT_L1_INJECT_QUEUE_LENGTH = 20
 DEFAULT_L1_USER_PROMPT_LIMIT = 4
 DEFAULT_L1_GROUP_PROMPT_LIMIT = 10
-USER_RECENT_TTL_SECONDS = 24 * 60 * 60
+USER_RECENT_TTL_SECONDS = 15 * 60
+GROUP_RECENT_TTL_SECONDS = 15 * 60
 ASSISTANT_RECENT_TTL_SECONDS = 5 * 60
 MAX_ENTRY_TEXT_CHARS = 220
 RECENT_CONTEXT_IMAGE_REF_RE = re.compile(r'图片:\[media_ref=([^\]]+)\]')
@@ -187,8 +188,8 @@ def update_possible_scene(
             return {'updated': True, 'action': 'cleared', 'number': number, 'items': get_possible_scenes(user_id=uid, group_id=gid, now=current_time)}
 
         existing = next((row for row in rows if int(row[0]) == number), None)
-        created_at = str(existing[3]) if existing and str(existing[1]) == text else current_time.isoformat()
-        expires_at = str(existing[4]) if existing and str(existing[1]) == text else (current_time + timedelta(seconds=POSSIBLE_SCENE_TTL_SECONDS)).isoformat()
+        created_at = str(existing[3]) if existing else current_time.isoformat()
+        expires_at = str(existing[4]) if existing else (current_time + timedelta(seconds=POSSIBLE_SCENE_TTL_SECONDS)).isoformat()
         con.execute(
             '''
             INSERT INTO possible_scene(scope, number, text, confidence, created_at, updated_at, expires_at, source_message_id)
@@ -265,6 +266,9 @@ def _ensure_possible_scene_schema(con: sqlite3.Connection) -> None:
         )
         '''
     )
+    columns = {str(row[1]) for row in con.execute('PRAGMA table_info(possible_scene)').fetchall()}
+    if 'anchor_image' in columns:
+        con.execute('ALTER TABLE possible_scene DROP COLUMN anchor_image')
 
 
 def _expire_possible_scenes(con: sqlite3.Connection, now: datetime) -> None:
@@ -386,6 +390,8 @@ def select_l1_prompt_messages(
                 continue
             item = dict(entry)
             age_seconds = _age_seconds(entry.get('ts'), reference_time=reference_time)
+            if age_seconds > GROUP_RECENT_TTL_SECONDS:
+                continue
             item['age_seconds'] = int(age_seconds)
             item['age_minutes'] = round(age_seconds / 60.0, 1)
             item['l1_score'] = 0.55
@@ -427,7 +433,6 @@ def _score_user_recent_entry(
     source = str(entry.get('source') or '')
     role = str(entry.get('role') or '').lower()
     entry_user_id = str(entry.get('user_id') or '')
-    entry_group_id = str(entry.get('group_id') or '')
     same_user = bool(current_user_id and entry_user_id == current_user_id)
     overlap = current_terms & _query_terms(text)
     is_assistant = role == 'assistant'
@@ -437,8 +442,6 @@ def _score_user_recent_entry(
     item['l1_overlap_terms'] = sorted(overlap)[:8]
     if source != 'user_recent_context':
         return None
-    if entry_group_id and current_group_id and entry_group_id != current_group_id and len(overlap) < 2:
-        return None
     if is_assistant and not (followup and age_seconds <= ASSISTANT_RECENT_TTL_SECONDS and overlap):
         return None
     if age_seconds <= USER_RECENT_TTL_SECONDS:
@@ -446,17 +449,15 @@ def _score_user_recent_entry(
             item['l1_score'] = 0.70 + min(0.20, len(overlap) * 0.05) - min(0.20, age_seconds / USER_RECENT_TTL_SECONDS * 0.20)
             item['l1_bucket'] = 'turn_thread'
             return item
-    if overlap:
-        item['l1_score'] = 0.62 + min(0.25, len(overlap) * 0.08)
-        item['l1_bucket'] = 'turn_thread'
-        return item
     return None
 
 
 def _l1_entry_key(item: dict[str, Any]) -> tuple[str, str, str]:
     message_id = str(item.get('message_id') or '')
+    if message_id:
+        return str(item.get('user_id') or ''), message_id, ''
     text = _norm(str(item.get('text') or ''))
-    return str(item.get('user_id') or ''), message_id, text
+    return str(item.get('user_id') or ''), '', text
 
 
 def _normalize_entries(

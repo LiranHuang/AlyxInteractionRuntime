@@ -165,12 +165,14 @@ def render_l2_prompt(items: list[dict[str, Any]], *, current_user_id: str | None
 def _display_name(item: dict[str, Any]) -> str:
     metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
     candidates: list[Any] = [
-        item.get('user_name'),
         item.get('display_name'),
-        metadata.get('user_name'),
-        metadata.get('sender_card'),
+        item.get('nickname'),
+        item.get('user_name'),
+        item.get('sender_card'),
         metadata.get('display_name'),
         metadata.get('nickname'),
+        metadata.get('user_name'),
+        metadata.get('sender_card'),
     ]
     aliases = item.get('aliases') if isinstance(item.get('aliases'), list) else metadata.get('aliases')
     if isinstance(aliases, list):

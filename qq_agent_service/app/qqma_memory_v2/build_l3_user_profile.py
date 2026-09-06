@@ -13,20 +13,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import active_agent_session_key, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.knowledge_base import CHUNK_INDEX_PATH, rebuild_kb_index
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+    L3_GRAPH_CONSUMER,
+    L3_PROFILE_CONSUMER,
     OPENCLAW_QQMA_SESSIONS_PATH,
     SUMMARIZER_MODEL,
     SUMMARIZER_MODEL_PROVIDER,
     _extract_openclaw_agent_text,
-    _looks_agent_output_incident,
-    _looks_operational_runtime_instruction,
     _parse_json_object,
     connect_l2,
     l2_db_path,
+    mark_l3_consumer_jobs,
+    pending_l3_consumer_rows,
 )
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, openclaw_cli_env
+from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env, pin_memory_session_model
 
 SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 GROUP_SCHEMA_VERSION = 'qqma_memory_v2_group_profile_v1'
@@ -35,8 +37,8 @@ PROFILE_DIR_NAME = 'user_profile_v2'
 GROUP_PROFILE_DIR_NAME = 'group_profile_v2'
 L3_KG_DB_NAME = 'qqma_memory_v2_l3_kg.sqlite3'
 PROFILE_ITEM_DELETIONS_KEY = 'profile_item_deletions'
-L3_BUILDER_SESSION_KEY = 'agent:qqmanageragent:qqma-memory-v2-l3-user-profile-gpt-5-4-mini'
-L3_GRAPH_SESSION_KEY = 'agent:qqmanageragent:qqma-memory-v2-l3-graph-extractor-gpt-5-4-mini'
+L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profile-gpt-5-4-mini')
+L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-4-mini')
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
 L3_KG_DETERMINISTIC_EXTRACTION_VERSION = 'qqma_l3_direct_l2_kg_extraction_v2'
 L3_PROMOTION_BOUNDARY_VERSION = 'qqma_l3_promotion_boundary_v1'
@@ -390,13 +392,39 @@ def build_l3_user_profiles_batch(
         }
     if normalized_mode == EXTRACTION_MODE_LLM:
         _pin_l3_builder_session_model()
+    bootstrap_con = connect_l2(source_db)
+    try:
+        has_consumer_jobs = int(bootstrap_con.execute('SELECT COUNT(*) FROM l3_consumer_jobs').fetchone()[0]) > 0
+    finally:
+        bootstrap_con.close()
+    if not has_consumer_jobs:
+        backfill_l3_consumer_jobs_from_existing_projections(db_path=source_db, profile_root=target_root)
     con = connect_l2(source_db)
+    pending_ids_by_user: dict[str, list[str]] = {}
     try:
         items_by_user: dict[str, list[L2SourceItem]] = {}
         for uid in target_user_ids:
-            items = _load_l2_items(con, user_id=uid, limit=max_l2_items_per_user)
+            pending_rows = pending_l3_consumer_rows(
+                con,
+                consumer=L3_PROFILE_CONSUMER,
+                user_id=uid,
+                limit=max_l2_items_per_user,
+            )
+            pending_ids = [str(row['id']) for row in pending_rows]
+            pending_ids_by_user[uid] = pending_ids
+            items = [_row_to_l2_item(row) for row in pending_rows]
             items, skipped_not_promotable = _l3_promotable_items(items)
             stats.l2_items_skipped_not_promotable += skipped_not_promotable
+            skipped_ids = [fact_id for fact_id in pending_ids if fact_id not in {item.id for item in items}]
+            if skipped_ids:
+                mark_l3_consumer_jobs(
+                    con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=skipped_ids,
+                    status='processed',
+                    processed_at=datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
+                    output_refs=['not_promotable'],
+                )
             if len(items) < max(1, int(min_l2_items or DEFAULT_MIN_L2_ITEMS)):
                 stats.users_skipped += 1
                 continue
@@ -440,6 +468,18 @@ def build_l3_user_profiles_batch(
         except Exception as exc:
             stats.parse_failures = 1
             stats.users_skipped += len(items_by_user)
+            failure_con = connect_l2(source_db)
+            try:
+                for failed_uid, failed_items in items_by_user.items():
+                    mark_l3_consumer_jobs(
+                        failure_con,
+                        consumer=L3_PROFILE_CONSUMER,
+                        fact_ids=[item.id for item in failed_items],
+                        status='failed',
+                        last_error=f'{exc.__class__.__name__}: {str(exc)[:180]}',
+                    )
+            finally:
+                failure_con.close()
             return {
                 'ok': False,
                 'error': f'{exc.__class__.__name__}: {str(exc)[:180]}',
@@ -468,6 +508,8 @@ def build_l3_user_profiles_batch(
 
     written_paths: list[str] = []
     built_user_ids: list[str] = []
+    processed_profile_fact_ids: list[str] = []
+    profile_output_refs: list[str] = []
     for uid, items in items_by_user.items():
         extracted = extracted_by_user.get(uid) if isinstance(extracted_by_user.get(uid), dict) else {}
         existing = _read_profile(user_profile_path(uid, root=target_root), user_id=uid)
@@ -483,15 +525,30 @@ def build_l3_user_profiles_batch(
         stats.profile_items_returned += returned
         stats.profile_items_accepted += accepted
         stats.profile_items_rejected += rejected
+        processed_profile_fact_ids.extend(item.id for item in items)
         if accepted == 0:
             stats.users_skipped += 1
             continue
         path = user_profile_path(uid, root=target_root)
         _write_json_atomic(path, profile)
         written_paths.append(str(path))
+        profile_output_refs.append(str(path))
         built_user_ids.append(uid)
         stats.users_built += 1
-    kg_result = rebuild_l3_kg() if refresh_kg and output_root is None and db_path is None and stats.users_built > 0 else {}
+    if processed_profile_fact_ids:
+        result_con = connect_l2(source_db)
+        try:
+            mark_l3_consumer_jobs(
+                result_con,
+                consumer=L3_PROFILE_CONSUMER,
+                fact_ids=processed_profile_fact_ids,
+                status='processed',
+                processed_at=datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
+                output_refs=profile_output_refs or ['no_profile_change'],
+            )
+        finally:
+            result_con.close()
+    kg_result = {'skipped': True, 'reason': 'incremental_consumers_are_independent'}
     return {
         'ok': True,
         'schema_version': SCHEMA_VERSION,
@@ -608,6 +665,136 @@ def build_l3_group_profiles(
         'l2_items_skipped_not_promotable': stats.l2_items_skipped_not_promotable,
         'written_paths': written_paths,
         'l3_kg': kg_result,
+    }
+
+
+def backfill_l3_consumer_jobs_from_existing_projections(
+    *,
+    db_path: Path | None = None,
+    profile_root: Path | None = None,
+) -> dict[str, Any]:
+    source_db = db_path or l2_db_path()
+    profile_evidence: set[str] = set()
+    root = profile_root or user_profile_root()
+    if root.exists():
+        for path in sorted(root.glob('*.json')):
+            try:
+                profile = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if not isinstance(profile, dict):
+                continue
+            profile_evidence.update(_string_list((profile.get('evidence') or {}).get('l2_item_ids')))
+            for section in SECTIONS:
+                for item in profile.get(section) if isinstance(profile.get(section), list) else []:
+                    if isinstance(item, dict) and str(item.get('status') or 'active') == 'active':
+                        profile_evidence.update(_string_list(item.get('evidence_l2_ids')))
+    con = connect_l2(source_db)
+    now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+    inserted = {L3_PROFILE_CONSUMER: 0, L3_GRAPH_CONSUMER: 0}
+    try:
+        rows = con.execute(
+            "SELECT id, revision, l3_kg_status, created_at FROM l2_items WHERE status = 'active'"
+        ).fetchall()
+        for row in rows:
+            fact_id = str(row['id'])
+            revision = int(row['revision'] or 1)
+            created_at = str(row['created_at'] or now)
+            statuses = {
+                L3_PROFILE_CONSUMER: 'processed' if fact_id in profile_evidence else 'pending',
+                L3_GRAPH_CONSUMER: 'processed' if str(row['l3_kg_status'] or '') == 'processed' else 'pending',
+            }
+            for consumer, status in statuses.items():
+                before = con.total_changes
+                con.execute(
+                    '''
+                    INSERT OR IGNORE INTO l3_consumer_jobs (
+                        consumer, l2_fact_id, l2_revision, processor_version, status,
+                        created_at, processed_at, output_refs_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ''',
+                    (
+                        consumer,
+                        fact_id,
+                        revision,
+                        'qqma_l3_profile_incremental_v1' if consumer == L3_PROFILE_CONSUMER else 'qqma_l3_graph_incremental_v1',
+                        status,
+                        created_at,
+                        now if status == 'processed' else '',
+                        json.dumps(['historical_projection_backfill']) if status == 'processed' else '[]',
+                    ),
+                )
+                if con.total_changes > before:
+                    inserted[consumer] += 1
+        con.commit()
+    finally:
+        con.close()
+    return {
+        'ok': True,
+        'source_l2_db': str(source_db),
+        'active_rows': len(rows),
+        'profile_evidence_rows': len(profile_evidence),
+        'inserted': inserted,
+    }
+
+
+def retire_l3_profile_items_without_active_evidence(
+    *,
+    db_path: Path | None = None,
+    user_root: Path | None = None,
+    group_root: Path | None = None,
+) -> dict[str, Any]:
+    source_db = db_path or l2_db_path()
+    con = connect_l2(source_db)
+    try:
+        active_ids = {
+            str(row['id'])
+            for row in con.execute("SELECT id FROM l2_items WHERE status = 'active'").fetchall()
+        }
+    finally:
+        con.close()
+    profiles_seen = 0
+    profiles_updated = 0
+    items_retired = 0
+    specs = (
+        (user_root or user_profile_root(), SECTIONS),
+        (group_root or group_profile_root(), GROUP_SECTIONS),
+    )
+    now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+    for root, sections in specs:
+        if not root.exists():
+            continue
+        for path in sorted(root.glob('*.json')):
+            try:
+                profile = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if not isinstance(profile, dict):
+                continue
+            profiles_seen += 1
+            changed = False
+            for section in sections:
+                values = profile.get(section) if isinstance(profile.get(section), list) else []
+                for item in values:
+                    if not isinstance(item, dict) or str(item.get('status') or 'active') != 'active':
+                        continue
+                    evidence = set(_string_list(item.get('evidence_l2_ids')))
+                    if evidence and evidence & active_ids:
+                        continue
+                    item['status'] = 'retired'
+                    item['retired_at'] = now
+                    item['retirement_reason'] = 'no_active_l2_evidence'
+                    changed = True
+                    items_retired += 1
+            if changed:
+                profile['updated_at'] = now
+                _write_json_atomic(path, profile)
+                profiles_updated += 1
+    return {
+        'ok': True,
+        'profiles_seen': profiles_seen,
+        'profiles_updated': profiles_updated,
+        'items_retired': items_retired,
     }
 
 
@@ -1399,6 +1586,52 @@ def merge_l3_kg_nodes(*, keep_id: str, drop_id: str, kg_path: Path | None = None
     return {'ok': True, 'keep_id': keep_id, 'drop_id': drop_id}
 
 
+def retire_l3_kg_without_active_evidence(
+    *,
+    l2_con: sqlite3.Connection,
+    kg_con: sqlite3.Connection,
+) -> dict[str, int]:
+    active_ids = {
+        str(row['id'])
+        for row in l2_con.execute("SELECT id FROM l2_items WHERE status = 'active'").fetchall()
+    }
+    nodes_deleted = 0
+    nodes_updated = 0
+    edges_deleted = 0
+    edges_updated = 0
+    for row in kg_con.execute(
+        "SELECT id, node_type, evidence_l2_json FROM nodes WHERE evidence_l2_json != '[]'"
+    ).fetchall():
+        evidence = [value for value in _json_list(row['evidence_l2_json']) if value in active_ids]
+        if evidence:
+            if evidence != _json_list(row['evidence_l2_json']):
+                kg_con.execute('UPDATE nodes SET evidence_l2_json = ? WHERE id = ?', (json.dumps(evidence), row['id']))
+                nodes_updated += 1
+            continue
+        if str(row['node_type']) in {'knowledge_doc', 'knowledge_chunk'}:
+            continue
+        kg_con.execute('DELETE FROM edges WHERE source_id = ? OR target_id = ?', (row['id'], row['id']))
+        kg_con.execute('DELETE FROM nodes WHERE id = ?', (row['id'],))
+        nodes_deleted += 1
+    for row in kg_con.execute(
+        "SELECT id, evidence_l2_json FROM edges WHERE evidence_l2_json != '[]'"
+    ).fetchall():
+        evidence = [value for value in _json_list(row['evidence_l2_json']) if value in active_ids]
+        if evidence:
+            if evidence != _json_list(row['evidence_l2_json']):
+                kg_con.execute('UPDATE edges SET evidence_l2_json = ? WHERE id = ?', (json.dumps(evidence), row['id']))
+                edges_updated += 1
+            continue
+        kg_con.execute('DELETE FROM edges WHERE id = ?', (row['id'],))
+        edges_deleted += 1
+    return {
+        'nodes_deleted': nodes_deleted,
+        'nodes_updated': nodes_updated,
+        'edges_deleted': edges_deleted,
+        'edges_updated': edges_updated,
+    }
+
+
 def refresh_l3_kg_from_l2(
     *,
     kg_path: Path | None = None,
@@ -1428,22 +1661,28 @@ def refresh_l3_kg_from_l2(
     skipped_not_promotable = 0
     llm_calls_attempted = 0
     llm_calls_succeeded = 0
+    retirement = {'nodes_deleted': 0, 'nodes_updated': 0, 'edges_deleted': 0, 'edges_updated': 0}
     try:
-        where = "status = 'active'"
-        params: list[Any] = []
+        if own_kg_connection:
+            retirement = retire_l3_kg_without_active_evidence(l2_con=l2_con, kg_con=kg_con)
         if only_pending:
-            where += " AND COALESCE(l3_kg_status, 'pending') != 'processed'"
-        rows = l2_con.execute(
-            f'''
-            SELECT id, content, subject_user_id, group_id, scope, confidence, source_type,
-                   source_ids_json, created_at, last_seen_at, quality_flags_json, metadata_json
-            FROM l2_items
-            WHERE {where}
-            ORDER BY last_seen_at ASC, id ASC
-            LIMIT ?
-            ''',
-            (*params, max(1, int(max_items or DEFAULT_MAX_L2_KG_ITEMS))),
-        ).fetchall()
+            rows = pending_l3_consumer_rows(
+                l2_con,
+                consumer=L3_GRAPH_CONSUMER,
+                limit=max_items,
+            )
+        else:
+            rows = l2_con.execute(
+                '''
+                SELECT id, content, subject_user_id, group_id, scope, confidence, source_type,
+                       source_ids_json, created_at, last_seen_at, quality_flags_json, metadata_json
+                FROM l2_items
+                WHERE status = 'active'
+                ORDER BY last_seen_at ASC, id ASC
+                LIMIT ?
+                ''',
+                (max(1, int(max_items or DEFAULT_MAX_L2_KG_ITEMS)),),
+            ).fetchall()
         items = [_row_to_l2_item(row) for row in rows]
         promotable_items: list[L2SourceItem] = []
         for item in items:
@@ -1544,43 +1783,24 @@ def refresh_l3_kg_from_l2(
         'edges': edges,
         'llm_calls_attempted': llm_calls_attempted,
         'llm_calls_succeeded': llm_calls_succeeded,
+        'retirement': retirement,
     }
 
 
 def _insert_l2_item_kg(con: sqlite3.Connection, *, item: L2SourceItem) -> dict[str, int]:
-    delta = _insert_l2_item_anchor_kg(con, item=item)
-    text = _clean_profile_text(item.content)
-    if not item.id or not text:
-        return delta
-    subject_type = 'group' if item.scope == 'group' and item.group_id else 'user'
-    relation_type = _l2_relation_type(item)
-    terms = _entity_terms(text)
-    nodes = int(delta.get('nodes') or 0)
-    edges = int(delta.get('edges') or 0)
-    l2_node_id = _kg_l2_item_node_id(item.id)
-    for term in terms[:24]:
-        entity_node_id = _direct_l2_entity_node_id(subject_type=subject_type, user_id=item.subject_user_id, group_id=item.group_id, term=term)
-        nodes += _upsert_kg_node(
-            con,
-            node_id=entity_node_id,
-            node_type='entity',
-            name=term,
-            subject_type=subject_type,
-            user_id=item.subject_user_id if subject_type == 'user' else '',
-            group_id=item.group_id if subject_type == 'group' else '',
-            evidence_l2_ids=[item.id],
-            terms=[term],
-        )
-        edges += _insert_kg_edge(con, source_id=l2_node_id, target_id=entity_node_id, edge_type=f'l2_item_{relation_type}_entity', evidence_l2_ids=[item.id])
-        edges += _insert_kg_edge(con, source_id=entity_node_id, target_id=l2_node_id, edge_type='entity_mentions_l2_item', evidence_l2_ids=[item.id])
-    return {'nodes': nodes, 'edges': edges}
+    # Deterministic rebuilds preserve only L2/subject/group anchors. Semantic
+    # graph nodes are owned exclusively by the structured LLM graph extractor.
+    return _insert_l2_item_anchor_kg(con, item=item)
 
 
 def _insert_l2_item_anchor_kg(con: sqlite3.Connection, *, item: L2SourceItem) -> dict[str, int]:
     text = _clean_profile_text(item.content)
     if not item.id or not text:
         return {'nodes': 0, 'edges': 0}
-    subject_type = 'group' if item.scope == 'group' and item.group_id else 'user'
+    # A group scope is where a fact was observed, not who owns it. Any L2
+    # fact with an explicit speaker/subject remains user-owned; only a true
+    # group fact without a subject user can become group-owned.
+    subject_type = 'user' if item.subject_user_id else ('group' if item.group_id else 'user')
     relation_type = _l2_relation_type(item)
     terms = _entity_terms(text)
     nodes = 0
@@ -1679,9 +1899,13 @@ def _insert_l3_graph_kg(con: sqlite3.Connection, *, items: list[L2SourceItem], g
             node_id=node_id,
             node_type=label,
             name=name[:120],
-            subject_type='group' if primary.scope == 'group' and primary.group_id else 'user',
-            user_id=user_id if label == 'Person' or primary.scope != 'group' else primary.subject_user_id,
+            # Graph entity ownership follows the source fact's owner. A group
+            # scope only records the conversation context. The only group-owned
+            # graph entity is an explicit Group node / true group fact.
+            subject_type='group' if label == 'Group' and not primary.subject_user_id else 'user',
+            user_id=user_id if label == 'Person' or primary.subject_user_id else '',
             group_id=group_id,
+
             text=_clean_profile_text(node.get('content') or name),
             confidence=_safe_float(node.get('confidence')),
             updated_at=primary.last_seen_at or primary.created_at,
@@ -1718,19 +1942,21 @@ def _insert_l3_graph_kg(con: sqlite3.Connection, *, items: list[L2SourceItem], g
 
 def _l2_identity_properties(item: L2SourceItem) -> dict[str, Any]:
     metadata = item.metadata if isinstance(item.metadata, dict) else {}
+    sender_card = metadata.get('sender_card')
     aliases = _identity_aliases_from_values([
-        metadata.get('sender_card'),
         metadata.get('display_name'),
         metadata.get('nickname'),
         metadata.get('user_name'),
         *(metadata.get('aliases') if isinstance(metadata.get('aliases'), list) else []),
-    ])
+    ], excluded_values=[sender_card])
     out: dict[str, Any] = {
         'identity_version': 'qqma_identity_alias_v1',
         'user_id': _safe_id(item.subject_user_id),
     }
     for key in ('user_name', 'nickname', 'display_name', 'sender_card'):
         value = _clean_identity_text(metadata.get(key))
+        if key in {'user_name', 'nickname', 'display_name'} and _identity_alias_key(value) == _identity_alias_key(sender_card):
+            value = ''
         if value:
             out[key] = value
     if aliases:
@@ -1797,28 +2023,6 @@ def _insert_profile_kg(
                     evidence_l2_ids=[l2_id],
                 )
                 edges += _insert_kg_edge(con, source_id=item_node_id, target_id=evidence_node_id, edge_type='profile_item_evidence_l2', evidence_l2_ids=[l2_id])
-            for term in item_terms[:24]:
-                entity_name = _clean_entity_name(term)
-                if not entity_name:
-                    continue
-                entity_node_id = _kg_profile_entity_node_id(
-                    subject_type=subject_type,
-                    user_id=user_id,
-                    group_id=group_id,
-                    name=entity_name,
-                )
-                nodes += _upsert_kg_node(
-                    con,
-                    node_id=entity_node_id,
-                    node_type='entity',
-                    name=entity_name,
-                    subject_type=subject_type,
-                    user_id=user_id,
-                    group_id=group_id,
-                    evidence_l2_ids=evidence_l2_ids,
-                    terms=[entity_name],
-                )
-                edges += _insert_kg_edge(con, source_id=entity_node_id, target_id=item_node_id, edge_type='entity_mentions_profile_item', evidence_l2_ids=evidence_l2_ids)
     return {'nodes': nodes, 'edges': edges, 'profile_items': profile_items}
 
 
@@ -2015,7 +2219,7 @@ def _target_groups(con: sqlite3.Connection, *, group_id: str, max_groups: int, m
         '''
         SELECT group_id, COUNT(*) AS n, AVG(confidence) AS avg_confidence
         FROM l2_items
-        WHERE status = 'active' AND group_id != ''
+        WHERE status = 'active' AND group_id != '' AND subject_user_id = ''
         GROUP BY group_id
         HAVING n >= ?
         ORDER BY n DESC, avg_confidence DESC, group_id ASC
@@ -2047,7 +2251,7 @@ def _load_group_l2_items(con: sqlite3.Connection, *, group_id: str, limit: int) 
         SELECT id, content, subject_user_id, group_id, scope, confidence, source_type,
                source_ids_json, created_at, last_seen_at, quality_flags_json, metadata_json
         FROM l2_items
-        WHERE status = 'active' AND group_id = ?
+        WHERE status = 'active' AND group_id = ? AND subject_user_id = ''
         ORDER BY confidence DESC, last_seen_at DESC, id ASC
         LIMIT ?
         ''',
@@ -2255,28 +2459,9 @@ def _classify_l3_lifespan_text(text: str) -> tuple[str, str]:
     content = _clean_profile_text(text)
     if not content:
         return 'reject', 'empty_l2_content'
-    lowered = content.lower()
-    has_game_domain = any(term.lower() in lowered for term in _GAMEPLAY_DOMAIN_TERMS)
-    has_game_state = any(term.lower() in lowered for term in _GAMEPLAY_STATE_TERMS)
-    if has_game_domain and has_game_state:
-        return 'short_mid_term', 'short_mid_term_gameplay_state'
-    if _looks_agent_output_incident(content):
-        return 'short_term', 'agent_output_incident'
-    if _looks_operational_runtime_instruction(content):
-        return 'mid_term', 'operational_runtime_instruction'
-    has_project_state = any(term.lower() in lowered for term in _PROJECT_STATE_TERMS)
-    has_project_context = any(term.lower() in lowered for term in _PROJECT_CONTEXT_TERMS)
-    if has_project_state and has_project_context and not _looks_durable_policy_or_preference(content):
-        return 'mid_term', 'short_mid_term_project_runtime_state'
-    if any(term.lower() in lowered for term in _TRANSIENT_LIFESPAN_TERMS) and not _looks_strong_durable_statement(content):
-        return 'mid_term', 'short_mid_term_unstable_lifespan'
-    if _looks_durable_identity_fact(content):
-        return 'long_term', 'long_term_identity_or_fact'
-    if _looks_durable_policy_or_preference(content):
-        return 'long_term', 'long_term_policy_or_preference'
-    if _looks_durable_relationship(content):
-        return 'long_term', 'long_term_relationship'
-    return 'mid_term', 'missing_long_term_anchor'
+    # L2 active status is the canonical semantic quality/lifespan decision made by
+    # the 5.4 Mini abstractor. L3 must not apply a competing keyword classifier.
+    return 'long_term', 'active_l2_semantic_quality'
 
 
 def _looks_durable_identity_fact(content: str) -> bool:
@@ -2289,8 +2474,6 @@ def _looks_durable_policy_or_preference(content: str) -> bool:
     has_preference = any(term.lower() in lowered for term in _DURABLE_USER_TERMS)
     has_policy = any(term.lower() in lowered for term in _DURABLE_POLICY_TERMS)
     if not (has_preference or has_policy):
-        return False
-    if _looks_operational_runtime_instruction(content):
         return False
     return True
 
@@ -2337,6 +2520,16 @@ def _mark_l2_kg_processed(con: sqlite3.Connection, *, l2_id: str, processed_at: 
         ''',
         (processed_at, detail[:220], l2_id),
     )
+    con.execute(
+        '''
+        UPDATE l3_consumer_jobs
+        SET status = 'processed', attempts = attempts + 1, processed_at = ?,
+            last_error = ?, output_refs_json = ?
+        WHERE consumer = ? AND l2_fact_id = ?
+          AND l2_revision = (SELECT revision FROM l2_items WHERE id = ?)
+        ''',
+        (processed_at, detail[:220], json.dumps([f'kg:l2:{l2_id}']), L3_GRAPH_CONSUMER, l2_id, l2_id),
+    )
 
 
 def _mark_l2_kg_retry(con: sqlite3.Connection, *, l2_id: str, error: str) -> None:
@@ -2350,6 +2543,15 @@ def _mark_l2_kg_retry(con: sqlite3.Connection, *, l2_id: str, error: str) -> Non
         ''',
         (error[:220], l2_id),
     )
+    con.execute(
+        '''
+        UPDATE l3_consumer_jobs
+        SET status = 'pending', attempts = attempts + 1, last_error = ?
+        WHERE consumer = ? AND l2_fact_id = ?
+          AND l2_revision = (SELECT revision FROM l2_items WHERE id = ?)
+        ''',
+        (error[:220], L3_GRAPH_CONSUMER, l2_id, l2_id),
+    )
 
 
 def _mark_l2_kg_failed(con: sqlite3.Connection, *, l2_id: str, error: str) -> None:
@@ -2362,6 +2564,15 @@ def _mark_l2_kg_failed(con: sqlite3.Connection, *, l2_id: str, error: str) -> No
         WHERE id = ?
         ''',
         (error[:220], l2_id),
+    )
+    con.execute(
+        '''
+        UPDATE l3_consumer_jobs
+        SET status = 'failed', attempts = attempts + 1, last_error = ?
+        WHERE consumer = ? AND l2_fact_id = ?
+          AND l2_revision = (SELECT revision FROM l2_items WHERE id = ?)
+        ''',
+        (error[:220], L3_GRAPH_CONSUMER, l2_id, l2_id),
     )
 
 
@@ -2540,6 +2751,7 @@ def _call_l3_extractor(prompt: str, *, timeout_seconds: int) -> str:
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l3_user_profile_cli_missing_text')
+    assert_memory_session_model(L3_BUILDER_SESSION_KEY, SUMMARIZER_MODEL)
     return text
 
 
@@ -2579,6 +2791,7 @@ def _call_l3_graph_extractor(prompt: str, *, timeout_seconds: int) -> str:
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l3_graph_cli_missing_text')
+    assert_memory_session_model(L3_GRAPH_SESSION_KEY, SUMMARIZER_MODEL)
     return text
 
 
@@ -2736,8 +2949,14 @@ def _build_profile_document(
             if len(sections[section]) >= max(1, int(max_profile_items_per_section or DEFAULT_MAX_PROFILE_ITEMS_PER_SECTION)):
                 break
     conflicts = _normalize_conflicts(extracted.get('conflicts'), user_id=user_id, evidence_by_id=evidence_by_id, updated_at=now)
+    sections = _merge_existing_profile_sections(
+        sections=sections,
+        existing_profile=existing_profile or {},
+        source_db=source_db,
+        max_items=max_profile_items_per_section,
+    )
     evidence_l2_ids = sorted({l2_id for values in sections.values() for item in values for l2_id in item['evidence_l2_ids']})
-    source_ids = sorted({source_id for l2_id in evidence_l2_ids for source_id in evidence_by_id[l2_id].source_ids})
+    source_ids = sorted({source_id for l2_id in evidence_l2_ids for source_id in (evidence_by_id[l2_id].source_ids if l2_id in evidence_by_id else [])})
     confidences = [float(item['confidence']) for values in sections.values() for item in values]
     profile = {
         'schema_version': SCHEMA_VERSION,
@@ -2770,6 +2989,41 @@ def _build_profile_document(
     _preserve_runtime_profile(profile=profile, existing=existing_profile or {})
     _attach_entity_index(profile, sections=SECTIONS, subject_type='user')
     return profile, accepted, rejected, returned
+
+
+def _merge_existing_profile_sections(
+    *,
+    sections: dict[str, list[dict[str, Any]]],
+    existing_profile: dict[str, Any],
+    source_db: Path,
+    max_items: int,
+) -> dict[str, list[dict[str, Any]]]:
+    evidence_ids = {
+        l2_id
+        for section in SECTIONS
+        for item in (existing_profile.get(section) if isinstance(existing_profile.get(section), list) else [])
+        if isinstance(item, dict) and str(item.get('status') or 'active') == 'active'
+        for l2_id in _string_list(item.get('evidence_l2_ids'))
+    }
+    active_evidence = _active_l2_ids(db_path=source_db) & evidence_ids
+    merged: dict[str, list[dict[str, Any]]] = {}
+    for section in SECTIONS:
+        new_items = list(sections.get(section) or [])
+        seen = {_norm(str(item.get('text') or '')) for item in new_items}
+        for item in existing_profile.get(section) if isinstance(existing_profile.get(section), list) else []:
+            if not isinstance(item, dict) or str(item.get('status') or 'active') != 'active':
+                continue
+            evidence = set(_string_list(item.get('evidence_l2_ids')))
+            if not evidence or not (evidence & active_evidence):
+                continue
+            key = _norm(str(item.get('text') or ''))
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            new_items.append(item)
+        merged[section] = new_items[:max(1, int(max_items or DEFAULT_MAX_PROFILE_ITEMS_PER_SECTION))]
+    return merged
+
 
 
 def _build_group_profile_document(
@@ -3468,26 +3722,7 @@ def _pin_l3_graph_session_model() -> bool:
 
 
 def _pin_openclaw_session_model(session_key: str) -> bool:
-    path = OPENCLAW_QQMA_SESSIONS_PATH
-    try:
-        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-    except Exception:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    entry = data.get(session_key)
-    if not isinstance(entry, dict):
-        entry = {'label': session_key}
-    entry['label'] = str(entry.get('label') or session_key)
-    entry['model'] = SUMMARIZER_MODEL
-    entry['modelProvider'] = SUMMARIZER_MODEL_PROVIDER
-    entry['modelOverride'] = SUMMARIZER_MODEL
-    entry['updatedAt'] = int(time.time() * 1000)
-    data[session_key] = entry
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
-    tmp.replace(path)
+    pin_memory_session_model(session_key, SUMMARIZER_MODEL)
     return True
 
 
@@ -3524,13 +3759,19 @@ def _clean_identity_text(value: Any) -> str:
     return text[:80]
 
 
-def _identity_aliases_from_values(values: list[Any]) -> list[str]:
+def _identity_alias_key(value: Any) -> str:
+    return ''.join(_clean_identity_text(value).split()).lower()
+
+
+def _identity_aliases_from_values(values: list[Any], *, excluded_values: list[Any] | None = None) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
+    excluded = {_identity_alias_key(value) for value in (excluded_values or [])}
+    excluded.discard('')
     for value in values:
         text = _clean_identity_text(value)
-        key = text.lower()
-        if not key or key in seen:
+        key = _identity_alias_key(text)
+        if not key or key in seen or key in excluded:
             continue
         seen.add(key)
         out.append(text)

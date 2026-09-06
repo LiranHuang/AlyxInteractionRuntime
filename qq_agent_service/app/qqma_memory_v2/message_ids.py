@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any
 
 
@@ -10,6 +12,11 @@ def prompt_message_id(value: Any) -> str:
         return ''
     if raw.isdigit():
         return raw
+    if re.fullmatch(r'qqbot:[0-9a-f]{24}', raw):
+        return raw
+    if raw.startswith('ROBOT1.0_'):
+        digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+        return f'qqbot:{digest}'
     for prefix in ('qqa-in-', 'napcat-in-'):
         if raw.startswith(prefix):
             suffix = raw.removeprefix(prefix).strip()

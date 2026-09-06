@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -20,13 +21,18 @@ from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import (
     debug_recall_l2_memory,
 )
 
-HYBRID_INDEX_VERSION = 'qqma_l2_hybrid_index_v3'
-HYBRID_BACKEND = 'ollama_mxbai_embed_large_plus_sqlite_fts5_bm25'
-OLLAMA_MODEL = os.environ.get('QQMA_L2_HYBRID_OLLAMA_MODEL', 'mxbai-embed-large')
+HYBRID_INDEX_VERSION = 'qqma_l2_hybrid_index_v4'
+HYBRID_BACKEND = 'ollama_nomic_embed_text_plus_sqlite_fts5_bm25'
+NOMIC_MODEL = os.environ.get('QQMA_L2_HYBRID_NOMIC_MODEL', 'nomic-embed-text')
 OLLAMA_URL = os.environ.get('QQMA_L2_HYBRID_OLLAMA_URL', 'http://127.0.0.1:11434')
+NOMIC_DOCUMENT_PREFIX = 'search_document: '
+NOMIC_QUERY_PREFIX = 'search_query: '
 DEFAULT_INDEX_CANDIDATE_LIMIT = 48
 QUERY_EMBEDDING_CACHE_LIMIT = 256
 DUAL_DEBUG_OBSERVATION_LIMIT = 5000
+DUAL_DEBUG_REQUEST_LIMIT = 2000
+DUAL_DEBUG_CONSUMER_BATCH_SIZE = 1
+DUAL_DEBUG_MIN_SCORE = float(os.environ.get('QQMA_L2_SHADOW_MIN_SCORE', '0.48'))
 WEAK_ANCHOR_TERMS = {
     'alyx',
     '一个',
@@ -105,7 +111,7 @@ _QUERY_EMBEDDING_CACHE: dict[tuple[str, str], list[float]] = {}
 
 def l2_hybrid_index_path(db_path: Path | None = None) -> Path:
     path = db_path or l2_db_path()
-    return path.with_name(f'{path.stem}_hybrid_mxbai_fts.sqlite3')
+    return path.with_name(f'{path.stem}_hybrid_nomic_fts.sqlite3')
 
 
 def rebuild_l2_hybrid_index(*, db_path: Path | None = None, index_path: Path | None = None) -> dict[str, Any]:
@@ -147,7 +153,7 @@ def rebuild_l2_hybrid_index(*, db_path: Path | None = None, index_path: Path | N
         if (
             existing_meta.get('version') == HYBRID_INDEX_VERSION
             and existing_meta.get('backend') == HYBRID_BACKEND
-            and existing_meta.get('embedding_backend') == f'ollama:{OLLAMA_MODEL}'
+            and existing_meta.get('embedding_backend') == f'ollama:{NOMIC_MODEL}'
         ):
             for existing in con.execute('SELECT id, content, vector_json FROM l2_hybrid_items').fetchall():
                 vector = _json_float_list(existing['vector_json'])
@@ -164,7 +170,7 @@ def rebuild_l2_hybrid_index(*, db_path: Path | None = None, index_path: Path | N
                 vector = reusable[1]
                 reused_embeddings += 1
             else:
-                vector = embed_mxbai(content)
+                vector = embed_retrieval_text(content, task_type='document')
             if not vector:
                 skipped_bad_embedding += 1
                 continue
@@ -206,7 +212,7 @@ def rebuild_l2_hybrid_index(*, db_path: Path | None = None, index_path: Path | N
         meta = {
             'version': HYBRID_INDEX_VERSION,
             'backend': HYBRID_BACKEND,
-            'embedding_backend': f'ollama:{OLLAMA_MODEL}',
+            'embedding_backend': f'ollama:{NOMIC_MODEL}',
             'vector_dimensions': vector_dimensions,
             'source_db_path': str(source_path),
             'source_db_mtime_ns': source_path.stat().st_mtime_ns,
@@ -268,7 +274,7 @@ def l2_hybrid_index_status(*, db_path: Path | None = None, index_path: Path | No
     fresh = (
         meta.get('version') == HYBRID_INDEX_VERSION
         and meta.get('backend') == HYBRID_BACKEND
-        and meta.get('embedding_backend') == f'ollama:{OLLAMA_MODEL}'
+        and meta.get('embedding_backend') == f'ollama:{NOMIC_MODEL}'
         and int(meta.get('active_rows') or -1) == active_rows
         and str(meta.get('active_signature') or '') == active_signature
         and int(meta.get('indexed_rows') or -1) == indexed_rows
@@ -363,7 +369,7 @@ def debug_recall_l2_memory_hybrid(
             drop_reasons['below_min_score'] = drop_reasons.get('below_min_score', 0) + 1
             continue
         anchor_drop_reason = _hybrid_anchor_drop_reason(
-            str(context.get('raw_query') or context['query']),
+            str(context.get('query') or context['raw_query'] or ''),
             str(item.get('content') or ''),
             item=item,
             score_parts=score_parts,
@@ -375,8 +381,8 @@ def debug_recall_l2_memory_hybrid(
             continue
         item.update(score_parts)
         item['source'] = 'recall_l2_memory_hybrid'
-        item['embedding_backend'] = f'ollama:{OLLAMA_MODEL}'
-        item['candidate_source'] = 'mxbai_vector_plus_fts5_bm25'
+        item['embedding_backend'] = f'ollama:{NOMIC_MODEL}'
+        item['candidate_source'] = 'nomic_vector_plus_fts5_bm25'
         scored.append(item)
     scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('last_seen_at') or '')), reverse=True)
     items = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
@@ -465,6 +471,201 @@ def debug_compare_l2_recall(
     return result
 
 
+def enqueue_dual_debug_request(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    query: str,
+    query_plan: dict[str, Any] | None = None,
+    db_path: Path | None = None,
+    index_path: Path | None = None,
+) -> dict[str, Any]:
+    """Persist a bounded shadow-evaluation request without running recall inline."""
+    source_path = db_path or l2_db_path()
+    target_path = index_path or l2_hybrid_index_path(source_path)
+    if not target_path.exists():
+        return {'queued': False, 'reason': 'index_missing'}
+    payload = {
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'query': ' '.join(str(query or '').split())[:1000],
+        'query_plan': query_plan if isinstance(query_plan, dict) else {},
+    }
+    if not payload['query']:
+        return {'queued': False, 'reason': 'empty_query'}
+    request_key = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+    con: sqlite3.Connection | None = None
+    try:
+        con = sqlite3.connect(str(target_path), timeout=0.25)
+        con.execute('PRAGMA busy_timeout = 250')
+        _ensure_hybrid_schema(con)
+        now = datetime.now(timezone.utc).astimezone().isoformat(timespec='milliseconds')
+        cursor = con.execute(
+            '''
+            INSERT OR IGNORE INTO l2_dual_debug_requests (
+                request_key, requested_at, query_text, user_id, group_id, query_plan_json, status
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending')
+            ''',
+            (
+                request_key,
+                now,
+                payload['query'],
+                payload['user_id'],
+                payload['group_id'],
+                json.dumps(payload['query_plan'], ensure_ascii=False, separators=(',', ':')),
+            ),
+        )
+        con.execute(
+            '''
+            DELETE FROM l2_dual_debug_requests
+            WHERE id NOT IN (
+                SELECT id FROM l2_dual_debug_requests
+                ORDER BY id DESC
+                LIMIT ?
+            )
+            ''',
+            (DUAL_DEBUG_REQUEST_LIMIT,),
+        )
+        con.commit()
+        return {
+            'queued': True,
+            'created': bool(cursor.rowcount),
+            'request_key': request_key[:16],
+            'mode': 'shadow_only',
+        }
+    except sqlite3.Error as exc:
+        if con is not None:
+            con.rollback()
+        return {'queued': False, 'reason': 'sqlite_write_failed', 'error': str(exc)[:200]}
+    finally:
+        if con is not None:
+            con.close()
+
+
+def process_dual_debug_requests(
+    *,
+    max_requests: int = DUAL_DEBUG_CONSUMER_BATCH_SIZE,
+    db_path: Path | None = None,
+    index_path: Path | None = None,
+) -> dict[str, Any]:
+    """Consume bounded shadow work without ever injecting L2 into a prompt.
+
+    The legacy local encoder is no longer eligible for runtime comparison: it
+    exceeded the request budget in production. Each observation records that
+    baseline as unavailable while preserving the hybrid result for offline
+    precision/recall review.
+    """
+    source_path = db_path or l2_db_path()
+    target_path = index_path or l2_hybrid_index_path(source_path)
+    if not target_path.exists():
+        return {'ok': False, 'reason': 'index_missing', 'processed': 0, 'failed': 0}
+    limit = max(1, min(int(max_requests or DUAL_DEBUG_CONSUMER_BATCH_SIZE), DUAL_DEBUG_CONSUMER_BATCH_SIZE))
+    con = sqlite3.connect(str(target_path), timeout=0.25)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute('PRAGMA busy_timeout = 250')
+        _ensure_hybrid_schema(con)
+        requests = [dict(row) for row in con.execute(
+            '''
+            SELECT id, query_text, user_id, group_id, query_plan_json, attempts
+            FROM l2_dual_debug_requests
+            WHERE status = 'pending'
+            ORDER BY id ASC
+            LIMIT ?
+            ''',
+            (limit,),
+        ).fetchall()]
+    finally:
+        con.close()
+    processed = 0
+    failed = 0
+    observation_ids: list[int] = []
+    for request in requests:
+        request_id = int(request['id'])
+        try:
+            raw_plan = json.loads(str(request.get('query_plan_json') or '{}'))
+            query_plan = raw_plan if isinstance(raw_plan, dict) else {}
+            new_debug = debug_recall_l2_memory_hybrid(
+                user_id=str(request.get('user_id') or ''),
+                group_id=str(request.get('group_id') or ''),
+                query=str(request.get('query_text') or ''),
+                top_k=DEFAULT_TOP_K,
+                min_score=DUAL_DEBUG_MIN_SCORE,
+                prompt_budget_chars=DEFAULT_PROMPT_BUDGET_CHARS,
+                db_path=source_path,
+                index_path=target_path,
+                query_plan=query_plan,
+            )
+            compare = {
+                'ok': bool(new_debug.get('ok')),
+                'query': str(request.get('query_text') or ''),
+                'old_returned_count': 0,
+                'new_returned_count': int(new_debug.get('returned_count') or 0),
+                'overlap_ids': [],
+                'old_only_ids': [],
+                'new_only_ids': [str(item.get('id') or '') for item in new_debug.get('items', []) if isinstance(item, dict)],
+                'old_debug': {
+                    'backend': 'legacy_local_unavailable',
+                    'elapsed_ms': 0,
+                    'reason': 'legacy_local_embedding_exceeds_shadow_budget',
+                    'items': [],
+                },
+                'new_debug': new_debug,
+            }
+            observation = _persist_dual_debug_observation(
+                compare,
+                user_id=str(request.get('user_id') or ''),
+                group_id=str(request.get('group_id') or ''),
+                top_k=DEFAULT_TOP_K,
+                min_score=DUAL_DEBUG_MIN_SCORE,
+                db_path=source_path,
+                index_path=target_path,
+            )
+            if not observation.get('persisted'):
+                raise RuntimeError(str(observation.get('reason') or 'observation_persist_failed'))
+            con = sqlite3.connect(str(target_path), timeout=0.25)
+            try:
+                con.execute('PRAGMA busy_timeout = 250')
+                con.execute(
+                    '''
+                    UPDATE l2_dual_debug_requests
+                    SET status = 'processed', attempts = attempts + 1, last_error = '', processed_at = ?
+                    WHERE id = ? AND status = 'pending'
+                    ''',
+                    (datetime.now(timezone.utc).astimezone().isoformat(timespec='milliseconds'), request_id),
+                )
+                con.commit()
+            finally:
+                con.close()
+            processed += 1
+            observation_ids.append(int(observation.get('observation_id') or 0))
+        except Exception as exc:
+            con = sqlite3.connect(str(target_path), timeout=0.25)
+            try:
+                con.execute('PRAGMA busy_timeout = 250')
+                con.execute(
+                    '''
+                    UPDATE l2_dual_debug_requests
+                    SET status = 'failed', attempts = attempts + 1, last_error = ?, processed_at = ?
+                    WHERE id = ? AND status = 'pending'
+                    ''',
+                    (f'{exc.__class__.__name__}: {str(exc)[:180]}', datetime.now(timezone.utc).astimezone().isoformat(timespec='milliseconds'), request_id),
+                )
+                con.commit()
+            finally:
+                con.close()
+            failed += 1
+    return {
+        'ok': failed == 0,
+        'requested': len(requests),
+        'processed': processed,
+        'failed': failed,
+        'observation_ids': [item_id for item_id in observation_ids if item_id],
+        'legacy_baseline': 'unavailable_offline_only',
+        'min_score': DUAL_DEBUG_MIN_SCORE,
+    }
+
+
 def _persist_dual_debug_observation(
     compare: dict[str, Any],
     *,
@@ -542,20 +743,31 @@ def _persist_dual_debug_observation(
             con.close()
 
 
-def embed_mxbai(text: str) -> list[float]:
+def embed_retrieval_texts(texts: list[str], *, task_type: str) -> list[list[float]]:
+    values = [' '.join(str(text or '').split()) for text in texts]
+    if not values:
+        return []
+    if task_type == 'document':
+        prefix = NOMIC_DOCUMENT_PREFIX
+    elif task_type == 'query':
+        prefix = NOMIC_QUERY_PREFIX
+    else:
+        raise ValueError(f'unsupported Nomic embedding task type: {task_type}')
+    prefixed_values = [prefix + value for value in values]
+    raw = _ollama_json('/api/embed', {'model': NOMIC_MODEL, 'input': prefixed_values})
+    vectors = raw.get('embeddings') or raw.get('embedding') or []
+    if vectors and isinstance(vectors[0], (int, float)):
+        vectors = [vectors]
+    if not isinstance(vectors, list) or len(vectors) != len(values):
+        raise RuntimeError(f'Nomic embedding count mismatch: expected {len(values)}, got {len(vectors) if isinstance(vectors, list) else 0}')
+    return [[float(x) for x in vector] for vector in vectors]
+
+
+def embed_retrieval_text(text: str, *, task_type: str) -> list[float]:
     value = ' '.join(str(text or '').split())
     if not value:
         return []
-    raw = _ollama_json('/api/embed', {'model': OLLAMA_MODEL, 'input': value})
-    vector = raw.get('embedding') or raw.get('embeddings')
-    if isinstance(vector, list) and vector and isinstance(vector[0], list):
-        vector = vector[0]
-    if not vector:
-        raw = _ollama_json('/api/embeddings', {'model': OLLAMA_MODEL, 'prompt': value})
-        vector = raw.get('embedding') or raw.get('embeddings')
-        if isinstance(vector, list) and vector and isinstance(vector[0], list):
-            vector = vector[0]
-    return [float(x) for x in (vector or [])]
+    return embed_retrieval_texts([value], task_type=task_type)[0]
 
 
 def _ollama_json(path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -625,6 +837,24 @@ def _ensure_hybrid_schema(con: sqlite3.Connection) -> None:
         '''
     )
     con.execute('CREATE INDEX IF NOT EXISTS idx_l2_dual_debug_observed ON l2_dual_debug_observations(observed_at)')
+    con.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS l2_dual_debug_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_key TEXT NOT NULL UNIQUE,
+            requested_at TEXT NOT NULL,
+            query_text TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            query_plan_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending', 'processed', 'failed')),
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            processed_at TEXT NOT NULL DEFAULT ''
+        )
+        '''
+    )
+    con.execute('CREATE INDEX IF NOT EXISTS idx_l2_dual_debug_request_status ON l2_dual_debug_requests(status, id)')
     con.commit()
 
 
@@ -671,24 +901,22 @@ def _scoped_rows(con: sqlite3.Connection, *, context: dict[str, Any]) -> list[sq
 
 
 def _scope_filter(context: dict[str, Any]) -> tuple[str, tuple[str, ...], int]:
-    uid = str(context.get('uid') or '')
     gid = str(context.get('gid') or '')
     target_user_ids = tuple(str(value) for value in context.get('target_user_ids') or [] if str(value))
-    if uid and gid and target_user_ids:
-        placeholders = ','.join('?' for _ in target_user_ids)
-        return (
-            f"(group_id = ? OR (subject_user_id IN ({placeholders}) AND (scope = 'private' OR group_id = '' OR group_id = ?)))",
-            (gid, *target_user_ids, gid),
-            320,
-        )
-    if gid and not target_user_ids:
-        return 'group_id = ?', (gid,), 240
+    # Scope is an access boundary, not a rank feature. A group query may inspect
+    # that group only. A private query may inspect only facts owned by its
+    # resolved subject, including that subject's group-scoped personal facts;
+    # it must never fall back to other users or subject-less group facts.
+    if gid:
+        return 'group_id = ?', (gid,), 320
     if target_user_ids:
         placeholders = ','.join('?' for _ in target_user_ids)
-        return f'subject_user_id IN ({placeholders})', target_user_ids, 240
-    if gid:
-        return 'group_id = ?', (gid,), 240
-    return '1 = 1', (), 160
+        return (
+            f"subject_user_id IN ({placeholders})",
+            target_user_ids,
+            240,
+        )
+    return '1 = 0', (), 0
 
 
 def _fts_matches(con: sqlite3.Connection, *, query: str, context: dict[str, Any]) -> dict[str, float]:
@@ -716,7 +944,9 @@ def _fts_matches(con: sqlite3.Connection, *, query: str, context: dict[str, Any]
 
 def _score_hybrid_item(item: dict[str, Any], *, query: str, query_vec: list[float], text_rank: float, context: dict[str, Any]) -> dict[str, float]:
     vector_score = max(0.0, min(1.0, _cosine(query_vec, _json_float_list(item.get('vector_json')))))
-    scoring_query = str(context.get('raw_query') or query or '')
+    # Rank against the rewritten semantic query. The raw utterance remains in
+    # the plan for provenance, but cannot veto a valid synonym expansion.
+    scoring_query = str(context.get('query') or query or '')
     lexical_score = _lexical_overlap(scoring_query, str(item.get('content') or ''), exclude_terms=_subject_binding_anchor_terms(context))
     text_score = lexical_score
     scope_boost = _scope_boost(item, context=context)
@@ -791,8 +1021,12 @@ def build_l2_recall_gate(context: dict[str, Any]) -> dict[str, Any]:
     has_domain_entity_anchor = _has_domain_entity_anchor(entity_anchors)
     has_profile_statement_anchor = _has_any(query, PROFILE_STATEMENT_MARKERS)
     has_rich_question_probe = _has_rich_question_probe(query)
+    # A successful LLM rewrite is itself the semantic retrieval plan. Do not
+    # require the raw utterance to also match deterministic concept clusters.
+    has_llm_recall_terms = bool(plan.get('llm_recall_terms'))
     allowed = bool(
-        has_memory_intent
+        has_llm_recall_terms
+        or has_memory_intent
         or has_l1_followup_anchor
         or (has_profile_statement_anchor and not is_low_signal)
         or (has_question_intent and has_domain_entity_anchor and not is_low_signal)
@@ -800,7 +1034,9 @@ def build_l2_recall_gate(context: dict[str, Any]) -> dict[str, Any]:
     )
     reason = 'low_signal_no_anchor'
     if allowed:
-        if has_memory_intent:
+        if has_llm_recall_terms:
+            reason = 'llm_recall_terms'
+        elif has_memory_intent:
             reason = 'memory_intent'
         elif has_l1_followup_anchor:
             reason = 'l1_followup_anchor'
@@ -822,6 +1058,7 @@ def build_l2_recall_gate(context: dict[str, Any]) -> dict[str, Any]:
         'has_domain_entity_anchor': has_domain_entity_anchor,
         'has_profile_statement_anchor': has_profile_statement_anchor,
         'has_rich_question_probe': has_rich_question_probe,
+        'has_llm_recall_terms': has_llm_recall_terms,
         'has_l1_followup_anchor': has_l1_followup_anchor,
         'entity_anchors': entity_anchors[:16],
         'intent_terms': intent_terms[:32],
@@ -1133,11 +1370,11 @@ def _embed_query_text(text: str) -> list[float]:
     q = ' '.join(str(text or '').split())
     if not q:
         return []
-    cache_key = (OLLAMA_MODEL, q)
+    cache_key = (NOMIC_MODEL, q)
     cached = _QUERY_EMBEDDING_CACHE.get(cache_key)
     if cached is not None:
         return list(cached)
-    vector = embed_mxbai(q)
+    vector = embed_retrieval_text(q, task_type='query')
     if len(_QUERY_EMBEDDING_CACHE) >= QUERY_EMBEDDING_CACHE_LIMIT:
         _QUERY_EMBEDDING_CACHE.pop(next(iter(_QUERY_EMBEDDING_CACHE)))
     _QUERY_EMBEDDING_CACHE[cache_key] = list(vector)

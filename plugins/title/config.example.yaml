@@ -1,0 +1,12 @@
+legacy_handler: plugins.title.runtime.try_handle
+
+scope:
+  default: enabled
+  enabled_groups: []
+  disabled_groups: []
+
+title_rules:
+  max_chars: 6
+
+expiry:
+  check_interval_seconds: 300

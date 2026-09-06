@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import embed_text
+from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import embed_retrieval_texts
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     GROUP_SECTIONS,
     connect_l3_kg,
@@ -61,6 +61,8 @@ KNOWLEDGE_QUERY_STOP_TERMS = {
     '一下', '关于', 'wotb',
 }
 NOISY_CJK_BIGRAM_CHARS = set('的了是在有没无不为问吗呢吧啊呀哦喵我你他她它这那哪什么和与及就都把被给从到里中上下个')
+L3_DOCUMENT_EMBEDDING_CACHE_LIMIT = 2048
+_L3_DOCUMENT_EMBEDDING_CACHE: dict[str, list[float]] = {}
 
 
 def recall_l3_user_profile(
@@ -83,14 +85,15 @@ def recall_l3_user_profile(
     path = user_profile_path(uid, root=profile_root_path)
     profile = _read_profile(path, user_id=uid) if path.exists() else {}
     items = _flatten_profile_items(profile) if profile else []
-    query_vec = embed_text(q)
+    query_vec = embed_retrieval_texts([q], task_type='query')[0]
+    item_vectors = _document_vectors(items)
     expansion = _merged_expansion(
         _l2_seed_expansion(seed_l2_items),
         _kg_expansion(subject_type='user', subject_id=uid, query=q, seed_l2_items=seed_l2_items, kg_db_path=kg_path),
     )
     scored: list[dict[str, Any]] = []
-    for item in items:
-        score, recall_path = _score_item(item, query=q, query_vec=query_vec, expansion=expansion)
+    for item, item_vec in zip(items, item_vectors):
+        score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec, expansion=expansion)
         if score < float(min_score):
             continue
         if not _has_recall_anchor(q, str(item.get('text') or ''), score=score, item=item, expansion=expansion):
@@ -181,14 +184,15 @@ def recall_l3_group_profile(
     path = group_profile_path(gid, root=profile_root_path)
     profile = _read_group_profile(path, group_id=gid) if path.exists() else {}
     items = _flatten_group_profile_items(profile) if profile else []
-    query_vec = embed_text(q)
+    query_vec = embed_retrieval_texts([q], task_type='query')[0]
+    item_vectors = _document_vectors(items)
     expansion = _merged_expansion(
         _l2_seed_expansion(seed_l2_items),
         _kg_expansion(subject_type='group', subject_id=gid, query=q, seed_l2_items=seed_l2_items, kg_db_path=kg_path),
     )
     scored: list[dict[str, Any]] = []
-    for item in items:
-        score, recall_path = _score_item(item, query=q, query_vec=query_vec, expansion=expansion)
+    for item, item_vec in zip(items, item_vectors):
+        score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec, expansion=expansion)
         if score < float(min_score):
             continue
         if not _has_recall_anchor(q, str(item.get('text') or ''), score=score, item=item, expansion=expansion):
@@ -350,23 +354,39 @@ def _profile_counts(profile: dict[str, Any]) -> dict[str, int]:
     return {section: len(profile.get(section) or []) if isinstance(profile.get(section), list) else 0 for section in sections}
 
 
-def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], expansion: dict[str, Any] | None = None) -> tuple[float, str]:
+def _document_vectors(items: list[dict[str, Any]]) -> list[list[float]]:
+    texts = [str(item.get('text') or '') for item in items]
+    missing = [text for text in dict.fromkeys(texts) if text and text not in _L3_DOCUMENT_EMBEDDING_CACHE]
+    if missing:
+        vectors = embed_retrieval_texts(missing, task_type='document')
+        for text, vector in zip(missing, vectors):
+            if len(_L3_DOCUMENT_EMBEDDING_CACHE) >= L3_DOCUMENT_EMBEDDING_CACHE_LIMIT:
+                _L3_DOCUMENT_EMBEDDING_CACHE.pop(next(iter(_L3_DOCUMENT_EMBEDDING_CACHE)))
+            _L3_DOCUMENT_EMBEDDING_CACHE[text] = list(vector)
+    return [list(_L3_DOCUMENT_EMBEDDING_CACHE.get(text) or []) for text in texts]
+
+
+def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], document_vec: list[float], expansion: dict[str, Any] | None = None) -> tuple[float, str]:
     text = str(item.get('text') or '')
-    vector_score = _cosine(query_vec, embed_text(text))
+    vector_score = _cosine(query_vec, document_vec)
     lexical_score = _lexical_overlap(query, text)
-    score = (vector_score * 0.80) + (lexical_score * 0.20)
+    # Query relevance owns ranking. Evidence and graph links can explain a
+    # relevant match but must never lift an unrelated profile item above the
+    # recall threshold on their own.
+    score = (vector_score * 0.82) + (lexical_score * 0.18)
     recall_path = 'profile_direct'
+    direct_overlap = bool(_informative_anchor_terms(query) & _informative_anchor_terms(text))
     l2_overlap = set(_json_list(item.get('evidence_l2_ids'))) & set((expansion or {}).get('l2_ids') or [])
-    if l2_overlap:
-        score += 0.18
-        recall_path = 'l2_linked_profile'
     kg_item_overlap = str(item.get('id') or '') in set((expansion or {}).get('profile_item_ids') or [])
-    if kg_item_overlap:
-        score += 0.16
-        recall_path = 'sqlite_kg_profile_expansion' if recall_path == 'profile_direct' else recall_path
     entity_overlap = set(_json_list(item.get('entity_terms'))) & set((expansion or {}).get('terms') or [])
-    if entity_overlap:
-        score += 0.08
+    if direct_overlap and l2_overlap:
+        score += 0.04
+        recall_path = 'l2_linked_profile'
+    if direct_overlap and kg_item_overlap:
+        score += 0.03
+        recall_path = 'sqlite_kg_profile_expansion' if recall_path == 'profile_direct' else recall_path
+    if direct_overlap and entity_overlap:
+        score += 0.02
         recall_path = 'l2_entity_expansion' if recall_path == 'profile_direct' else recall_path
     return max(0.0, min(1.0, score)), recall_path
 
@@ -469,7 +489,10 @@ def _kg_expansion(
                 '''
                 SELECT id, name, terms_json
                 FROM nodes
-                WHERE node_type = 'entity'
+                WHERE node_type NOT IN (
+                    'profile_item', 'l2_item', 'l2_evidence', 'subject_user', 'subject_group',
+                    'knowledge_doc', 'knowledge_chunk'
+                )
                   AND status = 'active'
                   AND subject_type = ?
                   AND (? = '' OR user_id = ? OR group_id = ?)
@@ -515,7 +538,9 @@ def _kg_expansion(
                 ' '.join(_json_list(row.get('terms_json'))),
             ))))
             evidence_overlap = bool(set(_json_list(row.get('evidence_l2_json'))) & set(l2_ids))
-            if query_anchor_terms and not evidence_overlap and not (row_terms & query_anchor_terms) and path_score < 0.25:
+            # A shared L2 evidence id or BFS path proves provenance, not query
+            # relevance. Only query-overlapping graph rows may expand recall.
+            if query_anchor_terms and not (row_terms & query_anchor_terms):
                 continue
             terms.append(str(row.get('name') or ''))
             terms.append(str(row.get('text') or ''))
@@ -810,13 +835,14 @@ def _kg_graph_items(
         bfs_overlap = node_id in set(bfs_node_ids)
         bfs_path_score = max(0.0, min(1.0, _safe_float(bfs_node_scores.get(node_id))))
         strong_bfs_path = bool(bfs_overlap and bfs_path_score >= 0.25)
-        if not term_overlap and not l2_overlap and not strong_bfs_path:
+        # Topology is only a tie-breaker for textually/semantically relevant
+        # candidates. A subject-wide graph path must not manufacture recall.
+        if not direct_query_overlap and not term_overlap:
             continue
         score = (
-            0.30
-            + (0.24 if l2_overlap else 0.0)
-            + (0.16 if direct_query_overlap else (0.08 if term_overlap else 0.0))
-            + (min(0.18, bfs_path_score * 0.64) if strong_bfs_path else (0.05 if bfs_overlap and (l2_overlap or direct_query_overlap) else 0.0))
+            (0.58 if direct_query_overlap else 0.46)
+            + (0.05 if l2_overlap else 0.0)
+            + (0.03 if strong_bfs_path else 0.0)
         )
         if score < KG_GRAPH_MIN_SCORE:
             continue
@@ -969,10 +995,10 @@ def _display_name_from_kg_row(row: sqlite3.Row) -> str:
     aliases = _json_list(row['aliases_json'])
     properties = _json_dict(row['properties_json'])
     candidates: list[Any] = [
-        properties.get('user_name'),
-        properties.get('sender_card'),
         properties.get('display_name'),
         properties.get('nickname'),
+        properties.get('user_name'),
+        properties.get('sender_card'),
         *aliases,
     ]
     name = str(row['name'] or '')

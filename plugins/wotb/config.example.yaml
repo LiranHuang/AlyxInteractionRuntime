@@ -1,0 +1,9 @@
+query_provider: frontend_then_blitzstars
+player_cache_ttl_seconds: 21600
+identity_cache_ttl_seconds: 86400
+bound_account_fast_path: true
+sync_clan_check_for_bound_accounts: false
+identity_gate_policy: warn
+admin:
+  expose_status: true
+  expose_binding_actions: true

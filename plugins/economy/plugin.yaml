@@ -1,0 +1,24 @@
+name: economy
+module: plugins.economy.plugin
+factory: create_plugin
+priority: 34
+enabled: true
+permissions:
+  - economy.wallet
+  - economy.assets
+  - economy.purchase
+  - economy.item_usage
+  - economy.manage
+state_dir: qq_agent_service/state/plugins/economy
+config:
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  wallet:
+    ledger_mode: legacy
+  catalog:
+    purchase_mode: legacy
+  handlers:
+    merit: qq_agent_service.skills.merit_system.try_handle
+    item_usage: qq_agent_service.skills.item_usage.try_handle
