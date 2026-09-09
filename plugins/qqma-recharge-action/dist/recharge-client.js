@@ -80,7 +80,7 @@ export async function runRecordingProductTool(payload, config = {}, options = {}
     const data = jsonObject(await response.json().catch(() => ({})));
     const result = jsonObject(data?.result);
     if (!response.ok || !data || data.ok !== true || !result) {
-        const detail = data?.detail ?? data?.error ?? `recording_product_http_${response.status}`;
+        const detail = result?.message ?? result?.reason ?? data?.detail ?? data?.error ?? `recording_product_http_${response.status}`;
         throw new Error(sanitizeErrorMessage(detail));
     }
     return result;

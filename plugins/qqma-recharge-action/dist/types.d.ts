@@ -1,6 +1,6 @@
 export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "finalize_purchase_success", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
-export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "category_complete", "logout_account", "abort_scan"];
+export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "category_complete", "recording_product", "logout_account", "abort_scan"];
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 export type RechargeToolParams = {
     action: RechargeAction;
@@ -37,6 +37,11 @@ export type ArsenalCatalogToolParams = {
     product_title?: string;
     visible_product_title?: string;
     price_text?: string;
+    labels?: string[];
+    contents?: string[];
+    is_family_product?: boolean;
+    family_members?: string[];
+    remaining_delist_time?: string;
     boundary_status?: string;
     completed_categories?: string[];
     reason?: string;

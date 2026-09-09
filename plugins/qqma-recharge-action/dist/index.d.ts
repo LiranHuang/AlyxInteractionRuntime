@@ -2,7 +2,6 @@ import { Type } from "typebox";
 export declare const PLUGIN_ID = "qqma-recharge-action";
 export declare const TOOL_NAME = "qqma_recharge_action";
 export declare const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
-export declare const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export declare const TARGET_TYPE_VALUES: readonly ["shop_entry", "page_exit", "shop_category", "target_product", "buy_button", "authorize_button", "verified_steam_authorization_skip_logout"];
 export declare const configSchema: Type.TObject<{
     qqagentActionUrl: Type.TOptional<Type.TString>;
@@ -57,6 +56,11 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     product_title: Type.TOptional<Type.TString>;
     visible_product_title: Type.TOptional<Type.TString>;
     price_text: Type.TOptional<Type.TString>;
+    labels: Type.TOptional<Type.TArray<Type.TString>>;
+    contents: Type.TOptional<Type.TArray<Type.TString>>;
+    is_family_product: Type.TOptional<Type.TBoolean>;
+    family_members: Type.TOptional<Type.TArray<Type.TString>>;
+    remaining_delist_time: Type.TOptional<Type.TString>;
     boundary_status: Type.TOptional<Type.TString>;
     completed_categories: Type.TOptional<Type.TArray<Type.TString>>;
     reason: Type.TOptional<Type.TString>;

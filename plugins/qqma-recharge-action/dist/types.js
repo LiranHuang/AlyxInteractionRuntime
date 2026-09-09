@@ -13,6 +13,7 @@ export const ARSENAL_CATALOG_ACTIONS = [
     "scroll_store",
     "back_to_shop",
     "category_complete",
+    "recording_product",
     "logout_account",
     "abort_scan",
 ];

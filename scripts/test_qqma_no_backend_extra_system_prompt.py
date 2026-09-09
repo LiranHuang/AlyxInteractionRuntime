@@ -76,8 +76,11 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'Product-card handling has exactly three branches' in catalog_prompt
     assert 'coordinate_click' in catalog_prompt
     assert 'only for close_page' not in catalog_prompt
-    assert 'the next tool call must be recording_product' in catalog_prompt
-    assert 'Do not claim a USD detail was recorded in an arsenal_catalog_action reason' in catalog_prompt
+    assert 'Allowed tool: arsenal_catalog_action' in catalog_prompt
+    assert 'recording_product is an action inside that tool, never a top-level tool' in catalog_prompt
+    assert 'the next tool call must be arsenal_catalog_action(action=recording_product)' in catalog_prompt
+    assert 'Allowed tools: arsenal_catalog_action and recording_product' not in catalog_prompt
+    assert 'Do not claim a USD detail was recorded in a reason field' in catalog_prompt
     assert 'target_type=shop_category' in catalog_prompt
     assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' in catalog_prompt
     assert '不要复用旧 grid_json' in catalog_prompt
@@ -110,6 +113,29 @@ def test_recharge_main_control_worker_request_uses_real_internal_tool_allowlist(
     req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:recharge', False, 'test', {'timeout_seconds': 45})
     assert req['agent_id'] == backend.QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID
     assert 'tools_allow' not in req
+
+
+def test_arsenal_catalog_worker_request_restricts_runtime_tools() -> None:
+    payload = {
+        'task_type': 'arsenal_catalog_update_dispatch',
+        'recharge_prompt_mode': 'qqma_main_control_runner_vision_v1',
+        'current_user_message': '【QQMA arsenal catalog update task v2】',
+        'current_speaker': {'user_id': '534612161'},
+    }
+    req = backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:arsenal-catalog-update:test', False, 'test', {'timeout_seconds': 45},
+    )
+    assert req['agent_id'] == backend.QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID
+    assert req['tools_allow'] == ['arsenal_catalog_action']
+    assert 'recording_product' not in req['tools_allow']
+    worker_source = backend.WORKER_PATH.read_text(encoding='utf-8')
+    runner_source = (backend.WORKER_PATH.parents[1] / 'app/arsenal_catalog_update_runner.py').read_text(encoding='utf-8')
+    assert "'operator.admin'" in worker_source
+    assert "caller('sessions.create'" in worker_source
+    assert "caller('sessions.patch'" in worker_source
+    assert 'inheritedToolAllow: toolsAllow' in worker_source
+    assert 'agentParams.toolsAllow' not in worker_source
+    assert "active_agent_session_key('subagent:arsenal-catalog-update')" in runner_source
 
 
 def test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachment_on_first_submit() -> None:
@@ -173,6 +199,7 @@ if __name__ == '__main__':
     test_machine_tasks_keep_narrow_system_prompt()
     test_recharge_payload_bypasses_normal_context_wrapping()
     test_recharge_main_control_worker_request_uses_real_internal_tool_allowlist()
+    test_arsenal_catalog_worker_request_restricts_runtime_tools()
     test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachment_on_first_submit()
     test_recharge_direct_image_attachment_compresses_large_grid_for_inline_delivery()
     print('ok')

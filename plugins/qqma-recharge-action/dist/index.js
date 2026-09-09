@@ -7,7 +7,6 @@ import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool } from 
 export const PLUGIN_ID = "qqma-recharge-action";
 export const TOOL_NAME = "qqma_recharge_action";
 export const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
-export const RECORDING_PRODUCT_TOOL_NAME = "recording_product";
 export const TARGET_TYPE_VALUES = [
     "shop_entry",
     "page_exit",
@@ -84,7 +83,7 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
         description: "Arsenal catalog update run id from the dispatch.",
     }),
     product_title: Type.String({
-        description: "Exact product title from the product detail page.",
+        description: "Exact product title from the latest opened product detail page. Never reuse a previous product payload; it must match awaiting_product_recording.",
     }),
     labels: Type.Array(Type.String(), {
         description: "Visible labels/tags on the detail page.",
@@ -93,7 +92,7 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
         description: "Visible product contents/reward lines from the detail page only. Do not put discount labels, remaining-count labels, delist timers, or generic store-item descriptions here. Use an empty array only when no real content lines are visible.",
     }),
     price_text: Type.String({
-        description: "Visible USD price such as US$5.99 or $5.99. Gold/non-USD prices are rejected. After a product detail page shows USD, call this tool before any close/back/scroll/category action.",
+        description: "Visible USD price from the latest opened detail page, such as US$5.99 or $5.99. It must match awaiting_product_recording; gold/non-USD prices and stale product payloads are rejected. After a product detail page shows USD, call this tool before any close/back/scroll/category action.",
     }),
     is_family_product: Type.Boolean({
         description: "True only when the detail page clearly shows a family/series product.",
@@ -129,10 +128,11 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
             "scroll_store",
             "back_to_shop",
             "category_complete",
+            "recording_product",
             "logout_account",
             "abort_scan",
         ],
-        description: "Action for catalog scanning only: move through pages, inspect product cards/details, mark category boundary, record separately.",
+        description: "Action for catalog scanning only: move through pages, inspect product cards/details, mark category boundaries, or record the current product detail with recording_product.",
     }),
     run_id: Type.Optional(Type.String({
         description: "Catalog update run id. Omit only when the QQAgent server has one active catalog update run.",
@@ -162,8 +162,13 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
         description: "Alias for product_title when reading a visible product card.",
     })),
     price_text: Type.Optional(Type.String({
-        description: "Visible product card price when present. Leave empty for product_card when the card has no price marker, an occluded/partial price, or uncertain USD/gold/free status; those cards must be opened for detail-page USD confirmation. Skip only clear gold/free/non-cash card markers.",
+        description: "Visible product card price when present. For recording_product, the exact visible USD price from the latest opened detail page is required. Leave empty for product_card when the card has no price marker, an occluded/partial price, or uncertain USD/gold/free status; those cards must be opened for detail-page USD confirmation. Skip only clear gold/free/non-cash card markers.",
     })),
+    labels: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.labels),
+    contents: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.contents),
+    is_family_product: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.is_family_product),
+    family_members: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.family_members),
+    remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
     boundary_status: Type.Optional(Type.String({
         enum: ["bottom", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"],
         description: "Optional QQMA boundary evidence for action=category_complete after a scroll_store reaches bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
@@ -279,32 +284,16 @@ export default defineToolPlugin({
                     execute: async (_toolCallId, params, signal) => {
                         signal?.throwIfAborted();
                         const { action, ...payload } = params;
+                        if (action === "recording_product") {
+                            const result = await runRecordingProductTool(payload, config, { signal });
+                            return payloadTextResult(result);
+                        }
                         const result = await runArsenalCatalogTool(action, payload, config, { signal });
                         const toolResult = await buildRechargeToolResult(result);
                         return {
                             ...toolResult,
                             terminate: Boolean(result.terminal),
                         };
-                    },
-                };
-            },
-        }),
-        tool({
-            name: RECORDING_PRODUCT_TOOL_NAME,
-            label: "Record Arsenal Product",
-            description: "Record one visible WOTB arsenal product from the current product detail page. This tool only records facts; it never clicks or buys.",
-            parameters: RECORDING_PRODUCT_PARAMETERS,
-            optional: true,
-            factory: ({ config }) => {
-                return {
-                    name: RECORDING_PRODUCT_TOOL_NAME,
-                    label: "Record Arsenal Product",
-                    description: "Record one visible WOTB arsenal product from the current product detail page. This tool only records facts; it never clicks or buys.",
-                    parameters: RECORDING_PRODUCT_PARAMETERS,
-                    execute: async (_toolCallId, params, signal) => {
-                        signal?.throwIfAborted();
-                        const result = await runRecordingProductTool(params, config, { signal });
-                        return payloadTextResult(result);
                     },
                 };
             },

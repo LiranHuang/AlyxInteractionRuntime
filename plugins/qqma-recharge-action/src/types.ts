@@ -16,6 +16,7 @@ export const ARSENAL_CATALOG_ACTIONS = [
   "scroll_store",
   "back_to_shop",
   "category_complete",
+  "recording_product",
   "logout_account",
   "abort_scan",
 ] as const;
@@ -59,6 +60,11 @@ export type ArsenalCatalogToolParams = {
   product_title?: string;
   visible_product_title?: string;
   price_text?: string;
+  labels?: string[];
+  contents?: string[];
+  is_family_product?: boolean;
+  family_members?: string[];
+  remaining_delist_time?: string;
   boundary_status?: string;
   completed_categories?: string[];
   reason?: string;

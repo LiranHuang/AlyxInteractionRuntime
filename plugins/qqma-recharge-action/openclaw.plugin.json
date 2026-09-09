@@ -41,8 +41,7 @@
   "contracts": {
     "tools": [
       "qqma_recharge_action",
-      "arsenal_catalog_action",
-      "recording_product"
+      "arsenal_catalog_action"
     ]
   },
   "toolMetadata": {
@@ -50,9 +49,6 @@
       "optional": true
     },
     "arsenal_catalog_action": {
-      "optional": true
-    },
-    "recording_product": {
       "optional": true
     }
   }

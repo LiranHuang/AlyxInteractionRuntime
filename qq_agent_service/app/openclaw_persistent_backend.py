@@ -16,16 +16,16 @@ from typing import Any
 import yaml
 
 from qq_agent_service.app import cat_feeding
+from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, record_turn, session_key_for_route, upsert_route
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
     qqma_main_control_system_prompt,
 )
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
+from qqa_plugin_sdk.memory import MemoryService
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import mark_group_recent_context_prompt_injected
-from qq_agent_service.app.qqma_memory_v2.user_recent_context import mark_user_recent_context_prompt_injected
+from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_l1_prompt_injected_everywhere
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -33,21 +33,19 @@ WORKER_PATH = BASE / 'node_helpers/openclaw_gateway_worker.js'
 WORKER_SERVER_PATH = BASE / 'node_helpers/openclaw_gateway_worker_server.js'
 SESSION_MAP_PATH = BASE / 'state/openclaw_sessions.json'
 CONVERSATIONS_PATH = BASE / 'state/conversations.json'
-OPENCLAW_QQMA_SESSIONS_PATH = Path('/home/leon/.openclaw/agents/qqmanageragent/sessions/sessions.json')
-QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID = 'qqmanageragent'
+OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
+QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID = get_active_chat_agent_id()
 _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
 _DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
 _CONSECUTIVE_WORKER_FAILURES = 0
-CATGIRL_SPEECH_REMINDER_BLOCK = (
-    '【猫娘发言提醒】\n'
-    '作为可爱的猫娘，你必须用猫娘的方式思考和猫娘的语气回复，多使用不重复的emoji、kaomoji以及sticker让回复更加可爱，不要连续使用相同表情；回复前评估当前发言可信度；不得附和编造任何架空、影射性内容。'
-)
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
     '只处理与 Alyx、HHC、群友或群秩序直接相关的明确事件；无关或证据不足就正常聊天或静默。\n'
     '如果有上述言语攻击的行为则使用毒舌技能回击。\n'
+    '针对 LeonYellow（user_id=534612161）的明确人身攻击、侮辱、威胁或恶意骚扰，必须请求实际群管措施：最终 JSON 必须带非空 `moderation_actions`；证据明确时至少撤回或短禁言，严重或重复时可升级踢出。\n'
     '回复要短、直接、就事论事；不要圣母、道德训话、教育、审判、居高临下或自视清高。警告只说边界和后果，不讲大道理。\n'
-    '需要真实群管 API 动作时，最终 JSON 可带 `moderation_actions`；无需动作省略或写空数组。可用动作：recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence/poke。\n'
+    '需要真实群管 API 动作时，最终 JSON 可带 `moderation_actions`；无需动作省略或写空数组。可用动作：recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence/poke/niuniu_penalty。\n'
+    'niuniu_penalty 仅用于持续攻击 Alyx 且证据明确的群友：target_user_id 必填，lock_rounds 可选；执行层会把目标牛牛参数改为之前一半，并在 lock_rounds>0 时挂锁牛卡效果。\n'
     '只基于明确证据；不要把口头建议写成已执行；执行层会校验 group_id/target/message_id/权限/NapCat 返回。'
 )
 QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
@@ -63,7 +61,7 @@ QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
 )
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-injected-marked-no-recent-image-placeholder-v2'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
-    f'{QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT}\n{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}'.encode('utf-8')
+    f'{QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT}\n{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
 
 def _canonical_group_id(group_id: Any) -> str:
@@ -148,6 +146,23 @@ def _mentioned_user_context_lines(payload: dict[str, Any]) -> list[str]:
     ]
 
 
+_MEMORY_BUILD_ONLY_MARKERS = (
+    '记住', '记一下', '帮我记', '加入记忆', '写入记忆', '保存记忆', '保存为记忆',
+    '抽取记忆', '提炼记忆', '提炼成记忆', '提炼成长期记忆', '抽象成记忆', '整理成记忆',
+    '形成长期记忆', '更新记忆', '删除记忆', '忘记这条', '忘掉这条',
+)
+_MEMORY_RECALL_QUERY_MARKERS = ('还记得', '记得我', '你记得', '记忆召回', '查看记忆')
+
+
+def _is_memory_build_only_request(text: str) -> bool:
+    value = str(text or '').strip().lower()
+    if not value:
+        return False
+    if any(marker in value for marker in _MEMORY_RECALL_QUERY_MARKERS):
+        return False
+    return any(marker in value for marker in _MEMORY_BUILD_ONLY_MARKERS)
+
+
 def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str) -> list[str]:
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
@@ -157,8 +172,34 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
     gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or recent_ctx.get('group_id') or '').strip()
     if not uid:
         return []
+    if _is_memory_build_only_request(current_text):
+        payload['_qqma_memory_v2_query_plan'] = {
+            'schema_version': 'qqma_recall_query_plan_v1',
+            'route': 'memory_build_only',
+            'raw_text': str(current_text or '').strip(),
+            'current_user_id': uid,
+            'group_id': gid,
+            'recall_skipped': True,
+            'skip_reason': 'memory_build_only_request',
+        }
+        payload['_qqma_memory_v2_sections'] = {
+            'owner': 'memory_build_only',
+            'sections': {
+                'temporary_memory': {'title': '【临时记忆】', 'items': 0},
+                'stable_memory': {'title': '【稳定记忆】', 'items': 0},
+                'long_term_memory': {'title': '【长期记忆】', 'items': 0},
+            },
+            'front_title_counts': {'【临时记忆】': 0, '【稳定记忆】': 0, '【长期记忆】': 0},
+        }
+        _log('qqma_memory_v2_recall_skipped', {
+            'route': 'memory_build_only',
+            'user_id': uid[:64],
+            'group_id': gid[:64],
+            'text_preview': str(current_text or '')[:80],
+        })
+        return []
     try:
-        packet = assemble_front_prompt(
+        packet = MemoryService().assemble_front_prompt(
             user_id=uid,
             group_id=gid,
             current_text=current_text,
@@ -240,19 +281,20 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
 def _mark_qqma_l1_prompt_injected(*, user_id: str, group_id: str, injected_ids: dict[str, Any], source: str) -> None:
     if not isinstance(injected_ids, dict):
         return
-    user_ids = injected_ids.get('user_recent_context') if isinstance(injected_ids.get('user_recent_context'), list) else []
-    group_ids = injected_ids.get('group_recent_context') if isinstance(injected_ids.get('group_recent_context'), list) else []
-    if not user_ids and not group_ids:
+    if not any(isinstance(injected_ids.get(key), list) and injected_ids.get(key) for key in ('user_recent_context', 'group_recent_context')):
         return
     try:
-        user_result = mark_user_recent_context_prompt_injected(user_id, user_ids) if user_id and user_ids else {'marked': 0}
-        group_result = mark_group_recent_context_prompt_injected(group_id, group_ids) if group_id and group_ids else {'marked': 0}
+        marked = mark_l1_prompt_injected_everywhere(
+            user_id=user_id,
+            group_id=group_id,
+            injected_refs=injected_ids,
+        )
         _log('qqma_memory_v2_l1_prompt_injected_marked', {
             'source': str(source or '')[:40],
             'user_id': str(user_id or '')[:64],
             'group_id': str(group_id or '')[:64],
-            'user_recent_marked': int(user_result.get('marked') or 0) if isinstance(user_result, dict) else 0,
-            'group_recent_marked': int(group_result.get('marked') or 0) if isinstance(group_result, dict) else 0,
+            'user_recent_marked': int(marked.get('user') or 0),
+            'group_recent_marked': int(marked.get('group') or 0),
         })
     except Exception as exc:
         _log('qqma_memory_v2_l1_prompt_injected_mark_failed', {
@@ -331,7 +373,7 @@ def _cat_feeding_inventory_lines(payload: dict[str, Any]) -> list[str]:
     if not raw_lines:
         return []
     lines = [raw_lines[0]]
-    policy_line = next((line for line in raw_lines if str(line).startswith('猫猫士多店道具:')), '')
+    policy_line = next((line for line in raw_lines if line == cat_feeding.CAT_STORE_EVIDENCE_POLICY), '')
     if policy_line:
         lines.append(policy_line)
     return lines
@@ -481,6 +523,7 @@ def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
         'connection reset by peer',
         'remote end closed connection without response',
         'connection refused',
+        'worker_not_ready',
     ]
     for s in signals:
         if s in text:
@@ -532,6 +575,21 @@ def _probe_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str,
             'last_error': f"{exc.__class__.__name__}: {str(exc)[:240]}",
             'worker_url': url,
         }
+
+
+def _wait_for_worker_ready(worker_url: str, timeout_seconds: int = 30) -> dict[str, Any]:
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds or 0))
+    last_health: dict[str, Any] = {}
+    while True:
+        last_health = _probe_worker_health(worker_url, timeout_seconds=2)
+        if last_health.get('reachable') and last_health.get('gateway_client_ready'):
+            return last_health
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            status = str(last_health.get('status', '') or '')
+            error = str(last_health.get('last_error', '') or '')[:200]
+            raise RuntimeError(f'worker_not_ready: status={status} error={error}')
+        time.sleep(min(0.5, remaining))
 
 
 def _classify_persistent_error(exc: Exception) -> str:
@@ -599,28 +657,34 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     existing = data.get(conversation_id)
     if isinstance(existing, dict) and str(existing.get('session_key') or '').strip():
+        previous_session_key = str(existing.get('session_key') or '').strip()
         existing_generation = str(existing.get('qqma_session_contract_generation') or '').strip()
-        if existing_generation != QQMA_SESSION_CONTRACT_GENERATION:
-            previous_session_key = str(existing.get('session_key') or '').strip()
-            reset_generation = f'qqma-contract-{QQMA_SESSION_CONTRACT_GENERATION}'
+        owner_changed = not session_key_matches_active_agent(previous_session_key)
+        if owner_changed or existing_generation != QQMA_SESSION_CONTRACT_GENERATION:
+            active_agent_id = get_active_chat_agent_id()
+            reset_generation = f'active-agent-{active_agent_id}-contract-{QQMA_SESSION_CONTRACT_GENERATION}'
             session_key = session_key_for_route(conversation_id, reset_generation)
+            reset_reason = 'active_agent_changed' if owner_changed else 'qqma_session_contract_generation_changed'
             existing.update({
                 'session_key': session_key,
+                'active_agent_id': active_agent_id,
                 'updated_at': now,
                 'reset_at': now,
                 'reset_generation': reset_generation,
                 'previous_session_key': previous_session_key,
-                'reset_reason': 'qqma_session_contract_generation_changed',
+                'reset_reason': reset_reason,
                 'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
             })
             data[conversation_id] = existing
             _write_json(SESSION_MAP_PATH, data)
             upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key, lane=lane)
-            _log('openclaw_session_key_rotated_for_contract', {
+            _log('openclaw_session_key_rotated', {
                 'conversation_id': conversation_id,
                 'previous_session_key': previous_session_key,
                 'session_key': session_key,
                 'reset_generation': reset_generation,
+                'reset_reason': reset_reason,
+                'active_agent_id': active_agent_id,
                 'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
                 'lane': str(lane or ''),
             })
@@ -637,6 +701,7 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
     key = session_key_for_route(conversation_id, reset_generation)
     data[conversation_id] = {
         'session_key': key,
+        'active_agent_id': get_active_chat_agent_id(),
         'scope': 'group' if str(group_id or '').strip() else 'private',
         'group_id': str(group_id or ''),
         'user_id': '' if str(group_id or '').strip() else str(user_id or ''),
@@ -677,9 +742,10 @@ def _pin_configured_group_session_model(
     entry = sessions.get(key) if isinstance(sessions.get(key), dict) else {'label': key}
     entry = dict(entry)
     entry['label'] = str(entry.get('label') or key)
+    canonical = normalize_model_id(model, provider)
     entry['model'] = model
     entry['modelProvider'] = provider
-    entry['modelOverride'] = model
+    entry['modelOverride'] = canonical
     entry['providerOverride'] = provider
     entry['modelOverrideSource'] = 'user'
     entry['updatedAt'] = int(time.time() * 1000)
@@ -995,11 +1061,11 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         )
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
-            'Allowed tools: arsenal_catalog_action and recording_product. '
-            'Use arsenal_catalog_action only for coordinate_click, scroll_store, back_to_shop, category_complete, waiting, logout_account, and abort_scan; close or return from detail pages, shop pages, and popups with coordinate_click + target_type=page_exit on the visible upper-left X/back-arrow style control. '
-            'Product-card handling has exactly three branches: clear outer USD card -> click detail, then if detail page shows USD the next tool call must be recording_product with real detail-page contents/reward lines in contents only, never discount/remaining/timer labels as contents; the current detail screenshot is bound automatically as the product display image, do not provide an image path; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first with price_text empty. '
+            'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
+            'Use arsenal_catalog_action for coordinate_click, scroll_store, back_to_shop, category_complete, recording_product, waiting, logout_account, and abort_scan; close or return from detail pages, shop pages, and popups with coordinate_click + target_type=page_exit on the visible upper-left X/back-arrow style control. '
+            'Product-card handling has exactly three branches: clear outer USD card -> click detail, then if detail page shows USD the next tool call must be arsenal_catalog_action(action=recording_product) with real detail-page contents/reward lines in contents only, never discount/remaining/timer labels as contents; the current detail screenshot is bound automatically as the product display image, do not provide an image path; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first with price_text empty. '
             'For catalog-listed products with the same category/title/USD price, mark the product_card through arsenal_catalog_action and skip opening detail. '
-            'Do not claim a USD detail was recorded in an arsenal_catalog_action reason; recording is complete only after calling recording_product. '
+            'Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '
             f'{shop_category_contract} '
             'Scroll each category to the boundary or repeated screen and call category_complete before switching categories. '
             'After all four target categories are complete, return to garage/login first with coordinate_click target_type=page_exit when needed; click the visible upper-left X or back arrow, which may be at the outer corner or one ring inward; only call logout_account after lobby/login is visible. '
@@ -1030,20 +1096,32 @@ def _join_request_review_context_lines(payload: dict) -> list[str]:
 
 def _arsenal_qqa_tool_context_lines(payload: dict) -> list[str]:
     tool_ctx = payload.get('arsenal_qqa_tool') if isinstance(payload.get('arsenal_qqa_tool'), dict) else {}
-    if not bool(tool_ctx.get('enabled', False)):
+    mode = str(tool_ctx.get('mode') or '').strip()
+    if not tool_ctx:
+        return []
+    if mode == 'activation_guidance':
+        return [
+            '【铁血军火库路由上下文】',
+            'mode: activation_guidance',
+            '规则: 当前消息只有泛代充/充值/购买意图，没有明确匹配到在售商品名。只提示用户发送“军火库”激活 QQA 标准代充流程。',
+            '禁止: 不得调用 qqma_recharge_action，不得调用商品购买工具，不得让用户直接回复商品名，不得手写商品或价格。',
+            '边界: 群聊只引导私聊发送“军火库”；付款、登录邮箱、密码、下单细节不得在群里收集。',
+        ]
+    if mode != 'explicit_product_selection' or not bool(tool_ctx.get('enabled', False)):
         return []
     return [
         '【铁血军火库工具上下文】',
-        'tool_intent: clear_arsenal_recharge_or_purchase_intent',
+        'tool_intent: explicit_arsenal_product_selection',
         f"tool_script: {str(tool_ctx.get('tool_script') or '/home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_qqa_tool.py')}",
-        f"recommended_command: {str(tool_ctx.get('recommended_command') or '军火库商品')}",
+        f"recommended_command: {str(tool_ctx.get('recommended_command') or '')}",
+        f"matched_product_names: {json.dumps(tool_ctx.get('matched_product_names') or [], ensure_ascii=False)}",
         f"scene: {str(tool_ctx.get('scene') or '')}",
         f"user_id: {str(tool_ctx.get('user_id') or '')}",
         f"group_id: {str(tool_ctx.get('group_id') or '')}",
         f"message_id: {str(tool_ctx.get('message_id') or '')}",
-        '规则: 只有当前用户消息本身表现出明确铁血军火库交易意图（如代充、充值、氪金、查看商品、购买礼包/金币/坦克/战令/箱子、下单）时，QQMA 才调用上述本地 QQA 工具获取真实商品列表；不要只口头说“发军火库/查看商品”。裸 WOTB 提及、“WOTB事”、游戏讨论、截图、玩笑或承接旧上下文的模糊追问不算交易意图，先短问澄清或按非交易话题回答，不能直接展示商品。',
-        '调用方式: 用工具执行该脚本，stdin JSON 至少包含 content=recommended_command、scene、user_id、group_id、message_id；脚本 handled=true 且 reply 非空时，把脚本 reply 作为最终回复主体。',
-        '边界: 商品展示可在群里进行；付款、登录邮箱、密码、下单细节只引导私聊，不在群里收集。',
+        '规则: 当前私聊消息明确匹配到在售商品名。必须调用上述 QQA 本地工具，把当前商品原文交给军火库私聊购买状态机并拉起对应商品选择页。',
+        '调用方式: 用工具执行该脚本，stdin JSON 至少包含 content=recommended_command、scene=private、user_id、message_id；脚本 handled=true 且 reply 非空时，把脚本 reply 作为最终回复主体。',
+        '禁止: 不得调用 qqma_recharge_action；该 action 只属于已付款订单后的执行 runner。不得手写确认页、价格或口头宣称已经切换商品。',
     ]
 
 
@@ -1073,7 +1151,6 @@ def _message_text_for_payload(payload: dict) -> str:
         ctx_lines.extend(_qqma_tick_memory_v2_context_lines(payload, current_text=base))
         ctx_lines.extend(_memory_build_evidence_contract_lines(payload))
         ctx_lines.extend(_group_moderation_context_lines(payload))
-        ctx_lines.append(CATGIRL_SPEECH_REMINDER_BLOCK)
         base = '\n'.join(ctx_lines)
     elif isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
         bind = speaker.get('wotb_binding') if isinstance(speaker.get('wotb_binding'), dict) else {}
@@ -1119,7 +1196,6 @@ def _message_text_for_payload(payload: dict) -> str:
         ctx_lines.extend([
             '【当前用户消息】',
             base,
-            CATGIRL_SPEECH_REMINDER_BLOCK,
         ])
         base = '\n'.join(ctx_lines)
 
@@ -1184,6 +1260,23 @@ def _prompt_current_user_message(message_text: str) -> str:
     return _prompt_block_text(message_text, '当前用户消息')
 
 
+def _latency_category_for_payload(payload: dict[str, Any]) -> str:
+    explicit = str(payload.get('_latency_category') or '').strip().lower()
+    if explicit in {'casual', 'memory', 'group', 'tool'}:
+        return explicit
+    task_type = str(payload.get('task_type') or 'chat').strip()
+    current = str(payload.get('current_user_message') or payload.get('content') or '').strip()
+    if task_type not in {'chat', 'chat_long', 'observed_group_chat', 'newcomer_group_chat'} or payload.get('source_facts'):
+        return 'tool'
+    if re.search(r'(还记得|记不记得|之前|上次|以前|我说过|你说过|记忆|回忆)', current):
+        return 'memory'
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    if _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or ''):
+        return 'group'
+    return 'casual'
+
+
 def _direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
     out = dict(payload)
     out['model_direct_image_read'] = True
@@ -1234,7 +1327,14 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'skip_session_precheck_if_recent': bool(cfg.get('skip_session_precheck_if_recent', True)),
         'session_precheck_ttl_seconds': int(cfg.get('session_precheck_ttl_seconds', 60) or 60),
         'memory_prompt_audit': memory_prompt_audit,
+        'trace_id': str(prompt_payload.get('_trace_id') or payload.get('_trace_id') or ''),
+        'latency_category': _latency_category_for_payload(prompt_payload),
     }
+    if req['task_type'] == 'arsenal_catalog_update_dispatch':
+        req['tools_allow'] = ['arsenal_catalog_action']
+    requested_model = str(payload.get('model') or '').strip()
+    if requested_model:
+        req['model'] = requested_model
     if _uses_message_tool_interim_delivery(prompt_payload):
         req['source_reply_delivery_mode'] = 'message_tool_only'
     extra_system_prompt = _extra_system_prompt_for_payload(prompt_payload)
@@ -1287,8 +1387,23 @@ def _run_subprocess_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
 
 def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict[str, Any]:
     url = f"{worker_url.rstrip('/')}/generate"
+    request_id = str(request_payload.get('request_id', '') or '')
+    ready_timeout_seconds = int(request_payload.get('worker_ready_timeout_seconds', 30) or 30)
+    ready_started = time.time()
+    _log('worker_server_ready_wait_started', {'request_id': request_id, 'worker_url': worker_url, 'ready_timeout_seconds': ready_timeout_seconds})
+    health = _wait_for_worker_ready(worker_url, timeout_seconds=ready_timeout_seconds)
+    _log('worker_server_ready_wait_finished', {
+        'request_id': request_id,
+        'worker_url': worker_url,
+        'ready_wait_ms': int((time.time() - ready_started) * 1000),
+        'worker_health': health,
+    })
     body = json.dumps(request_payload, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    headers = {'Content-Type': 'application/json; charset=utf-8'}
+    trace_id = str(request_payload.get('trace_id') or '').strip()
+    if trace_id:
+        headers['X-QQAgent-Trace-Id'] = trace_id[:120]
+    req = urllib.request.Request(url, data=body, headers=headers, method='POST')
     request_timeout_seconds = int(request_payload.get('timeout_seconds', 0) or 0) + 10
     with urllib.request.urlopen(req, timeout=request_timeout_seconds) as resp:
         payload = json.loads(resp.read().decode('utf-8'))
@@ -1325,7 +1440,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     user_id = (payload.get('user') or {}).get('user_id')
     conversation_id = build_conversation_id(group_id, user_id, lane)
     cfg = _cfg()
-    session_key = str(cfg.get('default_session_key') or cfg.get('session_key') or 'agent:qqmanageragent:main')
+    session_key = active_agent_session_key('main')
     used_custom = False
     session_key_override = str(payload.get('persistent_session_key') or '').strip()
     if session_key_override:
@@ -1353,6 +1468,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
     req['submit_only'] = bool(payload.get('persistent_submit_only', True))
     req['inbound_message_id'] = inbound_message_id
+    req['worker_ready_timeout_seconds'] = int(cfg.get('worker_ready_timeout_seconds', 30) or 30)
     _log('persistent_request_context', {
         'request_id': str(req.get('request_id', '') or ''),
         'conversation_id': conversation_id,
@@ -1457,7 +1573,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 if (not no_retry_error) and used_custom and bool(cfg.get('fallback_to_default_session', False)):
                     _log('openclaw_custom_session_unsupported', {'request_id': str(req.get('request_id', '') or ''), 'conversation_id': conversation_id, 'session_key': session_key, 'error_type': exc.__class__.__name__, 'error_category': _classify_persistent_error(exc)})
                     fallback_req = dict(req)
-                    fallback_req['session_key'] = str(cfg.get('default_session_key') or 'agent:qqmanageragent:main')
+                    fallback_req['session_key'] = active_agent_session_key('main')
                     parsed, fell_back_to_subprocess = _run(fallback_req)
                     _CONSECUTIVE_WORKER_FAILURES = 0
                     session_key = fallback_req['session_key']
@@ -1472,19 +1588,33 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         if _requires_final_reply_only(payload):
             reply_delivery = dict(reply_delivery)
             reply_delivery['final_reply_only'] = True
-        record_turn(
-            run_id=run_id_for_turn,
-            session_id=session_key,
-            scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
-            group_id=(payload.get('group') or {}).get('group_id'),
-            user_id=(payload.get('user') or {}).get('user_id'),
-            inbound_message_id=str(payload.get('message_id') or payload.get('inbound_message_id') or ''),
-            task_type=str(payload.get('task_type') or ''),
-            lane=lane,
-            billing_note=str(payload.get('billing_note') or ''),
-            access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
-            reply_delivery=reply_delivery,
-        )
+        try:
+            record_turn(
+                run_id=run_id_for_turn,
+                session_id=session_key,
+                scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
+                group_id=(payload.get('group') or {}).get('group_id'),
+                user_id=(payload.get('user') or {}).get('user_id'),
+                inbound_message_id=str(payload.get('message_id') or payload.get('inbound_message_id') or ''),
+                trace_id=str(payload.get('_trace_id') or req.get('trace_id') or ''),
+                ingress_started_at=float(payload.get('_ingress_started_at') or 0.0),
+                task_type=str(payload.get('task_type') or ''),
+                lane=lane,
+                billing_note=str(payload.get('billing_note') or ''),
+                access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
+                reply_delivery=reply_delivery,
+            )
+        except Exception as exc:
+            if not bool(payload.get('disable_route_polling', False)):
+                raise
+            _log('qqma_turn_correlation_record_failed_nonfatal', {
+                'conversation_id': conversation_id,
+                'session_key': session_key,
+                'run_id': run_id_for_turn,
+                'task_type': str(payload.get('task_type') or ''),
+                'reason': exc.__class__.__name__,
+                'error': str(exc)[:300],
+            })
     if bool(parsed.get('reply_suppressed', False)):
         route_polling_disabled = bool(payload.get('disable_route_polling', False))
         if route_polling_disabled:
