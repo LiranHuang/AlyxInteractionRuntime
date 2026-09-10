@@ -1877,6 +1877,31 @@ def test_catalog_update_runner_uses_main_control_first_capture_before_submit() -
     ]
 
 
+def test_catalog_update_runner_stops_immediately_when_login_fails() -> None:
+    calls: list[str] = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, '_credentials_for_run', lambda _run_id, server='asia': ('test@example.com', 'dummy-password', server)),
+            patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=1, stdout='', stderr='login failed')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', lambda *_args: calls.append('capture') or {}),
+            patch.object(runner, 'submit_catalog_session', lambda *_args: calls.append('submit') or {'submitted': True}),
+        ):
+            dispatch = runner.build_dispatch(run_id='run-login-failed', email='', password='')
+            result = runner.run_login_and_submit(dispatch, wait_launch_seconds=1)
+            status = json.loads(runner.artifact_paths('run-login-failed')['status'].read_text(encoding='utf-8'))
+
+    assert result['login_returncode'] == 1
+    assert result['submitted'] is False
+    assert result['reason'] == 'login_failed'
+    assert status['reason'] == 'login_failed'
+    assert calls == []
+    assert not (root / 'active_run.json').exists()
+
+
 def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         _ = tmp

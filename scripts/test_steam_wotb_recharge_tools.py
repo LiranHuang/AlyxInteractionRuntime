@@ -926,7 +926,7 @@ def test_login_once_treats_post_login_popup_as_already_in_game() -> None:
         login.focus_window = lambda _title: 123
         login.capture_window_image = lambda _hwnd: image
         login.detect_login_controls = lambda _image: (_ for _ in ()).throw(RuntimeError("should not look for login controls"))
-        hwnd, captured, controls = login.wait_for_login_controls("Blitz", 0)
+        hwnd, captured, controls, server_detection = login.wait_for_login_controls("Blitz", 0)
     finally:
         login.focus_window = original_focus
         login.capture_window_image = original_capture
@@ -935,6 +935,7 @@ def test_login_once_treats_post_login_popup_as_already_in_game() -> None:
     assert hwnd == 123
     assert captured is image
     assert controls is None
+    assert server_detection is None
 
 
 def test_login_once_top_left_glyph_is_canonical_and_mutually_exclusive() -> None:
@@ -990,7 +991,7 @@ def test_login_once_prefers_login_controls_over_top_left_close_like_shape() -> N
     try:
         login.focus_window = lambda _title: 123
         login.capture_window_image = lambda _hwnd: image
-        hwnd, captured, controls = login.wait_for_login_controls("Blitz", 0)
+        hwnd, captured, controls, server_detection = login.wait_for_login_controls("Blitz", 0)
     finally:
         login.focus_window = original_focus
         login.capture_window_image = original_capture
@@ -999,6 +1000,7 @@ def test_login_once_prefers_login_controls_over_top_left_close_like_shape() -> N
     assert captured is image
     assert controls is not None
     assert controls.method == "dark_input_bars"
+    assert server_detection is None
 
 
 def test_login_once_waits_past_back_arrow_until_login_controls_appear() -> None:
@@ -1028,7 +1030,7 @@ def test_login_once_waits_past_back_arrow_until_login_controls_appear() -> None:
         login.focus_window = lambda _title: 123
         login.capture_window_image = lambda _hwnd: next(captures)
         login.time.sleep = lambda _seconds: None
-        hwnd, captured, controls = login.wait_for_login_controls("Blitz", 1)
+        hwnd, captured, controls, server_detection = login.wait_for_login_controls("Blitz", 1)
     finally:
         login.focus_window = original_focus
         login.capture_window_image = original_capture
@@ -1038,6 +1040,7 @@ def test_login_once_waits_past_back_arrow_until_login_controls_appear() -> None:
     assert captured is login_form
     assert controls is not None
     assert controls.method == "dark_input_bars"
+    assert server_detection is None
 
 
 def test_login_once_click_relative_keeps_postmessage_when_setcursorpos_fails() -> None:
@@ -1099,7 +1102,7 @@ def test_login_once_click_relative_keeps_postmessage_when_setcursorpos_fails() -
     ]
 
 
-def test_login_once_detects_current_server_from_bottom_login_anchor() -> None:
+def test_login_once_detects_current_server_only_from_server_status_line() -> None:
     login = load_script("steam_wotb_login_once.py")
     try:
         from PIL import Image
@@ -1107,53 +1110,67 @@ def test_login_once_detects_current_server_from_bottom_login_anchor() -> None:
         raise AssertionError(f"PIL is required for this test: {exc}") from exc
 
     image = Image.new("RGB", (1280, 1000), (35, 35, 35))
-    original_ocr_words = login.ocr_words
-    try:
-        login.ocr_words = lambda _image: [
-            {"text": "服务器:", "left": 580, "top": 913, "width": 65, "height": 26, "conf": 92},
-            {"text": "亚太", "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94},
-            {"text": "North", "left": 760, "top": 958, "width": 70, "height": 24, "conf": 90},
-            {"text": "America", "left": 840, "top": 958, "width": 90, "height": 24, "conf": 90},
-        ]
-        detected = login.detect_login_selected_server(image)
-    finally:
-        login.ocr_words = original_ocr_words
-
-    assert detected["server"] == "asia"
-    assert detected["server_click_point"] == [685, 926]
-    assert detected["method"] == "bottom_server_ocr"
-
-
-def test_login_once_detects_na_from_bottom_english_status() -> None:
-    login = load_script("steam_wotb_login_once.py")
-    try:
-        from PIL import Image
-    except Exception as exc:
-        raise AssertionError(f"PIL is required for this test: {exc}") from exc
-
-    image = Image.new("RGB", (1280, 1000), (35, 35, 35))
-    original_visual = login.detect_login_selected_server_visual
-    original_ocr_words = login.ocr_words
-    original_crop = login.bottom_server_label_crop
     original_ocr_text = login.ocr_text
     try:
-        login.detect_login_selected_server_visual = lambda _image: {
-            "server": "",
-            "server_click_point": [685, 925],
-            "method": "bottom_server_visual_unclassified",
-        }
-        login.ocr_words = lambda _image: []
-        login.bottom_server_label_crop = lambda _image: (None, [685, 925])
-        login.ocr_text = lambda _image, psm=6: "最后登录: Akee12138 - 05/07/2026 - North America"
+        login.ocr_text = lambda _image, *, psm=6: "服务器: 亚太\n最后登录: North America\n"
         detected = login.detect_login_selected_server(image)
     finally:
-        login.detect_login_selected_server_visual = original_visual
-        login.ocr_words = original_ocr_words
-        login.bottom_server_label_crop = original_crop
         login.ocr_text = original_ocr_text
 
-    assert detected["server"] == "na"
-    assert detected["method"] == "bottom_server_status_ocr_text"
+    assert detected["server"] == "asia"
+    assert detected["status"] == "ready"
+    assert detected["server_click_point"] == [685, 926]
+    assert detected["method"] == "login_server_status_line"
+    assert detected["server_line"] == "服务器: 亚太"
+
+
+def test_login_once_detects_server_from_status_text_without_pytesseract_words() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (2074, 1607), (35, 35, 35))
+    ocr_calls: list[tuple[tuple[int, int], int]] = []
+    original_ocr_text = login.ocr_text
+    original_ocr_words = login.ocr_words
+    try:
+        def fake_ocr_text(crop, *, psm=6):
+            ocr_calls.append((crop.size, psm))
+            return "服务器: 欧洲\n最后登录: LeonYellow - Europe\n"
+
+        login.ocr_text = fake_ocr_text
+        login.ocr_words = lambda _image: []
+        detected = login.detect_login_selected_server(image)
+    finally:
+        login.ocr_text = original_ocr_text
+        login.ocr_words = original_ocr_words
+
+    assert detected["server"] == "eu"
+    assert detected["status"] == "ready"
+    assert detected["server_line"] == "服务器: 欧洲"
+    assert ocr_calls == [((726, 97), 6)]
+
+
+def test_login_once_rejects_last_login_as_current_server() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    original_ocr_text = login.ocr_text
+    try:
+        login.ocr_text = lambda _image, *, psm=6: "最后登录: North America\n"
+        detected = login.detect_login_selected_server(image)
+    finally:
+        login.ocr_text = original_ocr_text
+
+    assert detected["server"] == ""
+    assert detected["status"] == "line_missing"
+    assert detected["method"] == "login_server_status_line"
 
 
 def test_login_once_does_not_click_when_login_server_anchor_is_missing() -> None:
@@ -1165,22 +1182,205 @@ def test_login_once_does_not_click_when_login_server_anchor_is_missing() -> None
 
     image = Image.new("RGB", (1280, 1000), (35, 35, 35))
     calls: list[tuple] = []
-    original_ocr_words = login.ocr_words
+    original_ocr_text = login.ocr_text
     original_click = login.click_relative
     original_single_click = login.click_single_relative
     try:
-        login.ocr_words = lambda _image: []
+        login.ocr_text = lambda _image, *, psm=6: ""
         login.click_relative = lambda _hwnd, x, y: calls.append(("click", [x, y]))
         login.click_single_relative = lambda _hwnd, x, y: calls.append(("single_click", [x, y]))
         report = login.maybe_match_login_server(123, image, "asia")
     finally:
-        login.ocr_words = original_ocr_words
+        login.ocr_text = original_ocr_text
         login.click_relative = original_click
         login.click_single_relative = original_single_click
 
     assert report["status"] == "server_detection_unavailable"
-    assert report["reason"] == "login_server_anchor_not_detected_no_fallback_click"
+    assert report["reason"] == "login_server_status_line_missing"
     assert calls == []
+
+
+def test_login_once_uses_first_detectable_server_frame_without_stability_wait() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    frames = []
+    for state in ("ready", "ready"):
+        image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+        image.info["server_state"] = state
+        frames.append(image)
+    controls = login.LoginControls(
+        email=login.Rect(100, 100, 400, 160),
+        password=login.Rect(100, 200, 400, 260),
+        login_button=login.Rect(100, 300, 400, 360),
+        method="test",
+    )
+    calls: list[str] = []
+    original_focus = login.focus_window
+    original_capture = login.capture_window_image
+    original_shop = login.has_top_right_green_shop_cart
+    original_controls = login.detect_login_controls
+    original_server = login.detect_login_selected_server
+    original_sleep = login.time.sleep
+    try:
+        login.focus_window = lambda _title: 123
+        login.capture_window_image = lambda _hwnd: frames.pop(0)
+        login.has_top_right_green_shop_cart = lambda _image: False
+        login.detect_login_controls = lambda _image: controls
+        login.detect_login_selected_server = lambda image: (
+            {"server": "", "status": "line_missing", "method": "login_server_status_line", "ocr_text": ""}
+            if image.info["server_state"] == "missing"
+            else {"server": "asia", "status": "ready", "method": "login_server_status_line", "ocr_text": "服务器: 亚太"}
+        )
+        login.time.sleep = lambda _seconds: calls.append("wait")
+        hwnd, captured, detected_controls, server_detection = login.wait_for_login_controls(
+            "Blitz", 1, target_server="asia"
+        )
+    finally:
+        login.focus_window = original_focus
+        login.capture_window_image = original_capture
+        login.has_top_right_green_shop_cart = original_shop
+        login.detect_login_controls = original_controls
+        login.detect_login_selected_server = original_server
+        login.time.sleep = original_sleep
+
+    assert hwnd == 123
+    assert captured.info["server_state"] == "ready"
+    assert detected_controls is controls
+    assert server_detection["server"] == "asia"
+    assert server_detection["attempt_count"] == 1
+    assert calls == []
+
+
+def test_login_once_server_status_timeout_is_fail_closed_with_evidence() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    controls = login.LoginControls(
+        email=login.Rect(100, 100, 400, 160),
+        password=login.Rect(100, 200, 400, 260),
+        login_button=login.Rect(100, 300, 400, 360),
+        method="test",
+    )
+    actions: list[str] = []
+    original_focus = login.focus_window
+    original_capture = login.capture_window_image
+    original_shop = login.has_top_right_green_shop_cart
+    original_controls = login.detect_login_controls
+    original_server = login.detect_login_selected_server
+    original_click = login.click_relative
+    original_single_click = login.click_single_relative
+    try:
+        login.focus_window = lambda _title: 123
+        login.capture_window_image = lambda _hwnd: image
+        login.has_top_right_green_shop_cart = lambda _image: False
+        login.detect_login_controls = lambda _image: controls
+        login.detect_login_selected_server = lambda _image: {
+            "server": "",
+            "status": "line_missing",
+            "method": "login_server_status_line",
+            "ocr_text": "最后登录: North America",
+        }
+        login.click_relative = lambda *_args: actions.append("click")
+        login.click_single_relative = lambda *_args: actions.append("single_click")
+        try:
+            login.wait_for_login_controls("Blitz", 0, target_server="asia")
+        except login.LoginServerReadyError as exc:
+            detection = exc.detection
+        else:
+            raise AssertionError("missing server status line must stop login readiness")
+    finally:
+        login.focus_window = original_focus
+        login.capture_window_image = original_capture
+        login.has_top_right_green_shop_cart = original_shop
+        login.detect_login_controls = original_controls
+        login.detect_login_selected_server = original_server
+        login.click_relative = original_click
+        login.click_single_relative = original_single_click
+
+    assert detection["status"] == "line_missing"
+    assert detection["ocr_text"] == "最后登录: North America"
+    assert detection["attempt_count"] == 1
+    assert actions == []
+
+
+
+def test_login_once_matching_server_does_not_open_server_menu() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    calls: list[tuple[int, int]] = []
+    original_click = login.click_single_relative
+    try:
+        login.click_single_relative = lambda _hwnd, x, y: calls.append((x, y))
+        report = login.maybe_match_login_server(
+            123,
+            image,
+            "asia",
+            initial_detection={
+                "server": "asia",
+                "status": "ready",
+                "method": "login_server_status_line",
+                "ocr_text": "服务器: 亚太",
+            },
+        )
+    finally:
+        login.click_single_relative = original_click
+
+    assert report["status"] == "server_already_matched"
+    assert calls == []
+
+
+def test_login_once_server_status_line_rejects_ambiguous_value() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    original_ocr_text = login.ocr_text
+    try:
+        login.ocr_text = lambda _image, *, psm=6: "服务器: 亚太 Europe\n"
+        detected = login.detect_login_selected_server(image)
+    finally:
+        login.ocr_text = original_ocr_text
+
+    assert detected["server"] == ""
+    assert detected["status"] == "ambiguous"
+
+
+def test_login_once_has_one_server_authority_and_blocks_credentials_before_submit() -> None:
+    source_text = (ROOT / "scripts" / "steam_wotb_login_once.py").read_text(encoding="utf-8")
+    main_source = source_text[source_text.index("def main() -> int:"):]
+
+    assert source_text.count("def detect_login_selected_server(") == 1
+    assert "服务器" in source_text and "服務器" in source_text
+    for obsolete in (
+        "detect_login_selected_server_visual",
+        "detect_login_selected_server_bottom_status",
+        "bottom_server_label_crop",
+        "bottom_server_ocr",
+        "bottom_server_label_ocr_text",
+    ):
+        assert obsolete not in source_text
+    assert "except LoginServerReadyError as exc:" in main_source
+    assert "write_timing_report(" in main_source
+    assert main_source.index("login blocked because target server was not verified") < main_source.index(
+        "email, password = read_credentials()"
+    )
+
 
 
 def _exercise_login_server_switch(
@@ -1218,12 +1418,20 @@ def _exercise_login_server_switch(
     capture_images.append(confirm_image)
     capture_images.append(post_confirm_login_image)
 
+    def fake_detect_login_selected_server(image):
+        server = target if image.info.get("screen") == "post_confirm_login" else current
+        label = target_label if server == target else current_label
+        return {
+            "server": server,
+            "status": "ready",
+            "server_click_point": [685, 926],
+            "method": "login_server_status_line",
+            "ocr_text": f"服务器: {label}",
+            "server_line": f"服务器: {label}",
+        }
+
     def fake_ocr_words(image):
         screen = image.info.get("screen")
-        if screen == "login":
-            return [{"text": current_label, "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
-        if screen == "post_confirm_login":
-            return [{"text": target_label, "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
         words = [{"text": "确认", "left": 992, "top": 868, "width": 46, "height": 26, "conf": 94}]
         if screen == "menu_after_drag" or (screen == "menu_before_drag" and not expect_drag):
             words.append({"text": target_label, "left": target_word[0] - 23, "top": target_word[1] - 13, "width": 46, "height": 26, "conf": 94})
@@ -1231,12 +1439,14 @@ def _exercise_login_server_switch(
 
     calls: list[tuple] = []
     original_ocr_words = login.ocr_words
+    original_detect_server = login.detect_login_selected_server
     original_click = login.click_single_relative
     original_drag = login.drag_relative
     original_capture = login.capture_window_image
     original_sleep = login.time.sleep
     try:
         login.ocr_words = fake_ocr_words
+        login.detect_login_selected_server = fake_detect_login_selected_server
         login.click_single_relative = lambda _hwnd, x, y: calls.append(("click", [x, y]))
         login.drag_relative = lambda _hwnd, start, end: calls.append(("drag", list(start), list(end)))
         login.capture_window_image = lambda _hwnd: capture_images.pop(0)
@@ -1244,6 +1454,7 @@ def _exercise_login_server_switch(
         report = login.maybe_match_login_server(123, login_image, target)
     finally:
         login.ocr_words = original_ocr_words
+        login.detect_login_selected_server = original_detect_server
         login.click_single_relative = original_click
         login.drag_relative = original_drag
         login.capture_window_image = original_capture
@@ -1253,7 +1464,7 @@ def _exercise_login_server_switch(
     assert report["current_server"] == current
     assert report["selected_server"] == target
     assert report["post_confirm_server"] == target
-    assert report["post_confirm_detect_method"] == "bottom_server_ocr"
+    assert report["post_confirm_detect_method"] == "login_server_status_line"
     assert report["target_detect_method"] == "server_menu_target_ocr_word"
     assert report["select_point"] == list(target_word)
     assert report["confirm_point"] == [1015, 880]
@@ -1286,21 +1497,29 @@ def test_login_once_stops_when_server_entry_does_not_open_menu() -> None:
 
     login = load_script("steam_wotb_login_once.py")
     login_image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    login_image.info["screen"] = "login"
     stuck_login_image = Image.new("RGB", (1280, 1000), (35, 35, 35))
     stuck_login_image.info["screen"] = "stuck_login"
 
     calls: list[tuple] = []
     original_ocr_words = login.ocr_words
+    original_detect_server = login.detect_login_selected_server
     original_click = login.click_single_relative
     original_drag = login.drag_relative
     original_capture = login.capture_window_image
     original_sleep = login.time.sleep
     try:
-        login.ocr_words = lambda image: (
-            [{"text": "欧洲", "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
-            if image is login_image
-            else [{"text": "验证地区", "left": 610, "top": 550, "width": 96, "height": 26, "conf": 94}]
-        )
+        login.ocr_words = lambda _image: [
+            {"text": "验证地区", "left": 610, "top": 550, "width": 96, "height": 26, "conf": 94}
+        ]
+        login.detect_login_selected_server = lambda _image: {
+            "server": "eu",
+            "status": "ready",
+            "server_click_point": [685, 926],
+            "method": "login_server_status_line",
+            "ocr_text": "服务器: 欧洲",
+            "server_line": "服务器: 欧洲",
+        }
         login.click_single_relative = lambda _hwnd, x, y: calls.append(("click", [x, y]))
         login.drag_relative = lambda _hwnd, start, end: calls.append(("drag", list(start), list(end)))
         login.capture_window_image = lambda _hwnd: stuck_login_image
@@ -1311,6 +1530,7 @@ def test_login_once_stops_when_server_entry_does_not_open_menu() -> None:
         report = login.maybe_match_login_server(123, login_image, "asia")
     finally:
         login.ocr_words = original_ocr_words
+        login.detect_login_selected_server = original_detect_server
         login.click_single_relative = original_click
         login.drag_relative = original_drag
         login.capture_window_image = original_capture
@@ -1333,6 +1553,7 @@ def test_login_once_waits_through_region_loading_before_menu() -> None:
 
     login = load_script("steam_wotb_login_once.py")
     login_image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    login_image.info["screen"] = "login"
     loading_image = Image.new("RGB", (1280, 1000), (35, 35, 35))
     loading_image.info["screen"] = "loading"
     menu_image = Image.new("RGB", (1280, 1000), (80, 80, 80))
@@ -1346,14 +1567,22 @@ def test_login_once_waits_through_region_loading_before_menu() -> None:
     post_confirm_login_image.info["screen"] = "post_confirm_login"
     capture_images = [loading_image, menu_image, confirm_image, post_confirm_login_image]
 
+    def fake_detect_login_selected_server(image):
+        server = "asia" if image.info.get("screen") == "post_confirm_login" else "eu"
+        label = "亚太" if server == "asia" else "欧洲"
+        return {
+            "server": server,
+            "status": "ready",
+            "server_click_point": [685, 926],
+            "method": "login_server_status_line",
+            "ocr_text": f"服务器: {label}",
+            "server_line": f"服务器: {label}",
+        }
+
     def fake_ocr_words(image):
         screen = image.info.get("screen")
-        if image is login_image:
-            return [{"text": "欧洲", "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
         if screen == "loading":
             return [{"text": "验证地区", "left": 610, "top": 550, "width": 96, "height": 26, "conf": 94}]
-        if screen == "post_confirm_login":
-            return [{"text": "亚太", "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
         words = [{"text": "确认", "left": 992, "top": 868, "width": 46, "height": 26, "conf": 94}]
         if screen == "menu":
             words.append({"text": "亚太", "left": 1017, "top": 543, "width": 46, "height": 26, "conf": 94})
@@ -1361,17 +1590,20 @@ def test_login_once_waits_through_region_loading_before_menu() -> None:
 
     calls: list[tuple] = []
     original_ocr_words = login.ocr_words
+    original_detect_server = login.detect_login_selected_server
     original_click = login.click_single_relative
     original_capture = login.capture_window_image
     original_sleep = login.time.sleep
     try:
         login.ocr_words = fake_ocr_words
+        login.detect_login_selected_server = fake_detect_login_selected_server
         login.click_single_relative = lambda _hwnd, x, y: calls.append(("click", [x, y]))
         login.capture_window_image = lambda _hwnd: capture_images.pop(0)
         login.time.sleep = lambda _seconds: None
         report = login.maybe_match_login_server(123, login_image, "asia")
     finally:
         login.ocr_words = original_ocr_words
+        login.detect_login_selected_server = original_detect_server
         login.click_single_relative = original_click
         login.capture_window_image = original_capture
         login.time.sleep = original_sleep
@@ -1391,6 +1623,7 @@ def test_login_once_uses_route_visual_anchor_when_menu_ocr_misses_target() -> No
 
     login = load_script("steam_wotb_login_once.py")
     login_image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    login_image.info["screen"] = "login"
     menu_image = Image.new("RGB", (1280, 1000), (80, 80, 80))
     menu_image.info["screen"] = "menu"
     confirm_image = Image.new("RGB", (1280, 1000), (80, 80, 80))
@@ -1402,24 +1635,34 @@ def test_login_once_uses_route_visual_anchor_when_menu_ocr_misses_target() -> No
     post_confirm_login_image.info["screen"] = "post_confirm_login"
     capture_images = [menu_image, confirm_image, post_confirm_login_image]
 
+    def fake_detect_login_selected_server(image):
+        server = "asia" if image.info.get("screen") == "post_confirm_login" else "eu"
+        label = "亚太" if server == "asia" else "欧洲"
+        return {
+            "server": server,
+            "status": "ready",
+            "server_click_point": [685, 926],
+            "method": "login_server_status_line",
+            "ocr_text": f"服务器: {label}",
+            "server_line": f"服务器: {label}",
+        }
+
     def fake_ocr_words(image):
         screen = image.info.get("screen")
-        if image is login_image:
-            return [{"text": "欧洲", "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
-        if screen == "post_confirm_login":
-            return [{"text": "亚太", "left": 662, "top": 913, "width": 46, "height": 26, "conf": 94}]
         if screen in {"menu", "confirm"}:
             return [{"text": "确认", "left": 992, "top": 868, "width": 46, "height": 26, "conf": 94}]
         return []
 
     calls: list[tuple] = []
     original_ocr_words = login.ocr_words
+    original_detect_server = login.detect_login_selected_server
     original_click = login.click_single_relative
     original_capture = login.capture_window_image
     original_sleep = login.time.sleep
     original_template = login.search_chinese_server_label_template
     try:
         login.ocr_words = fake_ocr_words
+        login.detect_login_selected_server = fake_detect_login_selected_server
         login.click_single_relative = lambda _hwnd, x, y: calls.append(("click", [x, y]))
         login.capture_window_image = lambda _hwnd: capture_images.pop(0)
         login.time.sleep = lambda _seconds: None
@@ -1431,6 +1674,7 @@ def test_login_once_uses_route_visual_anchor_when_menu_ocr_misses_target() -> No
         report = login.maybe_match_login_server(123, login_image, "asia")
     finally:
         login.ocr_words = original_ocr_words
+        login.detect_login_selected_server = original_detect_server
         login.click_single_relative = original_click
         login.capture_window_image = original_capture
         login.time.sleep = original_sleep
