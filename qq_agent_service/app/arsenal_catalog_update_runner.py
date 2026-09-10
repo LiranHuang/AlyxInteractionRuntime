@@ -755,6 +755,30 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
         agent_review_path=paths['login_agent_review'],
         launch_game=True,
     )
+    if login.returncode != 0:
+        status = {
+            'run_id': run_id,
+            'task_type': TASK_TYPE,
+            'login_returncode': int(login.returncode),
+            'login_stdout_tail': login.stdout[-1000:],
+            'login_stderr_tail': login.stderr[-1000:],
+            'first_capture_ready': False,
+            'submitted': False,
+            'reason': 'login_failed',
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        }
+        write_runner_status(paths['status'], status)
+        clear_active_run(run_id)
+        audit('arsenal_catalog_update_runner_login_failed', run_id=run_id, login_returncode=int(login.returncode))
+        return {
+            'started': True,
+            'run_id': run_id,
+            'task_id': run_id,
+            'login_returncode': int(login.returncode),
+            'submitted': False,
+            'reason': 'login_failed',
+        }
+
     post_login = _capture_main_control_first_post_login_frame(safe_dispatch, paths)
     capture = _post_login_observation_capture(post_login)
     if not capture:
@@ -1683,7 +1707,7 @@ def _main() -> int:
         raise SystemExit('dispatch must be a JSON object')
     result = run_login_and_submit(dispatch, wait_launch_seconds=args.wait_launch_seconds)
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-    return 0 if bool(result.get('started')) else 1
+    return 0 if bool(result.get('started')) and int(result.get('login_returncode') or 0) == 0 else 1
 
 
 if __name__ == '__main__':

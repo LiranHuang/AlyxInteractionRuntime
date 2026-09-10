@@ -33,7 +33,6 @@ DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS = 0.75
 DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS = 5.0
 DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS = 5.0
 LOGIN_FORM_EXIT_STABLE_MISSES = 3
-LOGIN_SERVER_STABLE_FRAMES = 2
 SERVER_SWITCH_SETTLE_SECONDS = 1.0
 SERVER_MENU_CONFIRM_SETTLE_SECONDS = 1.5
 SERVER_REGION_LOADING_WAIT_SECONDS = 5.0
@@ -497,55 +496,24 @@ def login_server_status_crop(image):
     width, height = image.size
     crop_box = (
         round(width * 0.40),
-        round(height * 0.87),
+        round(height * 0.89),
         round(width * 0.75),
-        round(height * 0.99),
+        round(height * 0.95),
     )
     return image.crop(crop_box), crop_box
 
 
-def _group_ocr_words_into_lines(words: list[dict[str, object]]) -> list[list[dict[str, object]]]:
-    keyed: dict[tuple[int, int, int], list[dict[str, object]]] = {}
-    unkeyed: list[dict[str, object]] = []
-    for word in words:
-        key = (
-            int(word.get("block_num") or 0),
-            int(word.get("par_num") or 0),
-            int(word.get("line_num") or 0),
-        )
-        if key != (0, 0, 0):
-            keyed.setdefault(key, []).append(word)
-        else:
-            unkeyed.append(word)
-    lines = list(keyed.values())
-    for word in sorted(unkeyed, key=lambda item: (int(item.get("top") or 0), int(item.get("left") or 0))):
-        center_y = int(word.get("top") or 0) + int(word.get("height") or 0) // 2
-        matching = next((line for line in lines if abs(
-            center_y - (int(line[0].get("top") or 0) + int(line[0].get("height") or 0) // 2)
-        ) <= max(8, int(word.get("height") or 0) // 2)), None)
-        if matching is None:
-            lines.append([word])
-        else:
-            matching.append(word)
-    return [sorted(line, key=lambda item: int(item.get("left") or 0)) for line in lines]
-
-
 def detect_login_selected_server(image) -> dict[str, object]:
-    crop, crop_box = login_server_status_crop(image)
-    scale = 3
-    resized = crop.resize((crop.width * scale, crop.height * scale))
-    lines = _group_ocr_words_into_lines(ocr_words(resized))
-    line_texts = [" ".join(str(word.get("text") or "") for word in line).strip() for line in lines]
-    raw_text = "\n".join(text for text in line_texts if text)
-    anchored: list[tuple[list[dict[str, object]], str, str]] = []
-    for line, text in zip(lines, line_texts):
+    crop, _crop_box = login_server_status_crop(image)
+    raw_text = ocr_text(crop, psm=6).strip()
+    anchored: list[tuple[str, str]] = []
+    for text in raw_text.splitlines():
         compact = "".join(text.split())
-        labels = [label for label in ("服务器", "服務器") if label in compact]
-        if not labels:
+        label = next((item for item in ("服务器", "服務器") if item in compact), "")
+        if not label:
             continue
-        label = labels[0]
         suffix = compact.split(label, 1)[1].lstrip(":：﹕;；")
-        anchored.append((line, text, suffix))
+        anchored.append((text.strip(), suffix))
     if not anchored:
         return {
             "server": "",
@@ -555,7 +523,7 @@ def detect_login_selected_server(image) -> dict[str, object]:
         }
 
     matches: set[str] = set()
-    for _line, _text, suffix in anchored:
+    for _text, suffix in anchored:
         for server, aliases in SERVER_ALIASES.items():
             if any(_alias_matches_text(alias, suffix) for alias in aliases):
                 matches.add(server)
@@ -565,25 +533,19 @@ def detect_login_selected_server(image) -> dict[str, object]:
             "status": "ambiguous" if len(matches) > 1 else "server_unknown",
             "method": "login_server_status_line",
             "ocr_text": raw_text,
-            "server_lines": [text for _line, text, _suffix in anchored],
+            "server_lines": [text for text, _suffix in anchored],
         }
 
     matched_server = next(iter(matches))
-    matched_line, matched_text, _suffix = next(
+    matched_text, _suffix = next(
         item for item in anchored
-        if any(_alias_matches_text(alias, item[2]) for alias in SERVER_ALIASES[matched_server])
+        if any(_alias_matches_text(alias, item[1]) for alias in SERVER_ALIASES[matched_server])
     )
-    left = min(int(word.get("left") or 0) for word in matched_line)
-    top = min(int(word.get("top") or 0) for word in matched_line)
-    right = max(int(word.get("left") or 0) + int(word.get("width") or 0) for word in matched_line)
-    bottom = max(int(word.get("top") or 0) + int(word.get("height") or 0) for word in matched_line)
+    width, height = image.size
     return {
         "server": matched_server,
         "status": "ready",
-        "server_click_point": [
-            crop_box[0] + (left + right) // (2 * scale),
-            crop_box[1] + (top + bottom) // (2 * scale),
-        ],
+        "server_click_point": [round(width * 0.535), round(height * 0.926)],
         "method": "login_server_status_line",
         "ocr_text": raw_text,
         "server_line": matched_text,
@@ -1679,8 +1641,6 @@ def wait_for_login_controls(
         raise RuntimeError(f"unsupported target server: {target_server}")
     last_error = "login controls not checked"
     attempts = 0
-    stable_server = ""
-    stable_frames = 0
     last_detection: dict[str, object] | None = None
     while True:
         try:
@@ -1704,17 +1664,11 @@ def wait_for_login_controls(
                 save_trace_image(trace_dir, "00_login_server_status_wait.png", crop)
                 current = str(detected.get("server") or "")
                 if detected.get("status") == "ready" and current:
-                    if current == stable_server:
-                        stable_frames += 1
-                    else:
-                        stable_server = current
-                        stable_frames = 1
-                    if stable_frames >= LOGIN_SERVER_STABLE_FRAMES:
-                        return hwnd, image, controls, detected
-                else:
-                    stable_server = ""
-                    stable_frames = 0
-                last_error = f"login server status not ready: {detected.get('status')}"
+                    return hwnd, image, controls, detected
+                last_error = f"login server status unavailable on first login frame: {detected.get('status')}"
+                raise LoginServerReadyError(last_error, detected)
+            except LoginServerReadyError:
+                raise
             except Exception as detect_exc:
                 last_error = str(detect_exc)
                 if top_left_glyph(image) == "close_x" and not looks_like_login_form_shell(image):
@@ -1735,6 +1689,8 @@ def wait_for_login_controls(
             time.sleep(0.5)
         except Exception as exc:
             last_error = str(exc)
+            if isinstance(exc, LoginServerReadyError):
+                raise
             try:
                 if "image" in locals() and has_top_right_green_shop_cart(image):
                     return hwnd, image, None, None
