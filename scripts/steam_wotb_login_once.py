@@ -33,6 +33,7 @@ DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS = 0.75
 DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS = 5.0
 DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS = 5.0
 LOGIN_FORM_EXIT_STABLE_MISSES = 3
+LOGIN_SERVER_STABLE_FRAMES = 2
 SERVER_SWITCH_SETTLE_SECONDS = 1.0
 SERVER_MENU_CONFIRM_SETTLE_SECONDS = 1.5
 SERVER_REGION_LOADING_WAIT_SECONDS = 5.0
@@ -376,6 +377,9 @@ def ocr_words(image) -> list[dict[str, object]]:
             "width": int(data.get("width", [0])[index]),
             "height": int(data.get("height", [0])[index]),
             "conf": conf,
+            "block_num": int(data.get("block_num", [0])[index]),
+            "par_num": int(data.get("par_num", [0])[index]),
+            "line_num": int(data.get("line_num", [0])[index]),
         })
     return words
 
@@ -489,98 +493,7 @@ def _render_text_mask(text: str, *, width: int, height: int):
     return best[1] if best else ImageOps.grayscale(Image.new("RGB", (max(1, width), max(1, height)), "black"))
 
 
-def classify_chinese_server_label(crop) -> tuple[str, float]:
-    def is_server_label_gold(rgb: tuple[int, int, int]) -> bool:
-        red, green, blue = rgb
-        return red >= 150 and green >= 95 and blue <= 120 and red > green + 35 and green > blue + 50
-
-    observed_pixels = {
-        index
-        for index, rgb in enumerate(crop.convert("RGB").getdata())
-        if is_server_label_gold(rgb)
-    }
-    if len(observed_pixels) < 8:
-        return "", 0.0
-    best_server = ""
-    best_score = 0.0
-    second_score = 0.0
-    labels = {"asia": "亚太", "eu": "欧洲", "na": "北美"}
-    for server, label in labels.items():
-        rendered = _render_text_mask(label, width=crop.size[0], height=crop.size[1])
-        rendered_pixels = {index for index, value in enumerate(rendered.getdata()) if value}
-        if not rendered_pixels:
-            continue
-        intersection = len(observed_pixels & rendered_pixels)
-        union = len(observed_pixels | rendered_pixels)
-        score = intersection / union if union else 0.0
-        if score > best_score:
-            second_score = best_score
-            best_server = server
-            best_score = score
-        elif score > second_score:
-            second_score = score
-    if best_score < 0.30 or best_score - second_score < 0.08:
-        return "", best_score
-    return best_server, best_score
-
-
-def bottom_server_label_crop(image):
-    width, height = image.size
-    crop_box = (
-        round(width * 0.46),
-        round(height * 0.885),
-        round(width * 0.60),
-        round(height * 0.955),
-    )
-    crop = image.crop(crop_box)
-    pixels = crop.load()
-    xs: list[int] = []
-    ys: list[int] = []
-    for y in range(crop.height):
-        for x in range(crop.width):
-            red, green, blue = pixels[x, y]
-            if red >= 160 and 95 <= green <= 190 and blue <= 90 and red > blue * 2:
-                xs.append(x)
-                ys.append(y)
-    if len(xs) < 12:
-        return None, [round(width * 0.535), round(height * 0.925)]
-    left = max(0, min(xs) - 4)
-    top = max(0, min(ys) - 4)
-    right = min(crop.width, max(xs) + 5)
-    bottom = min(crop.height, max(ys) + 5)
-    return crop.crop((left, top, right, bottom)), [
-        crop_box[0] + (left + right) // 2,
-        crop_box[1] + (top + bottom) // 2,
-    ]
-
-
-def detect_login_selected_server_visual(image) -> dict[str, object]:
-    width, height = image.size
-    label_crop, click_point = bottom_server_label_crop(image)
-    if label_crop is None:
-        return {
-            "server": "",
-            "server_click_point": click_point,
-            "method": "bottom_server_visual_not_detected",
-            "visual_score": 0.0,
-        }
-    server, score = classify_chinese_server_label(label_crop)
-    if server and score >= 0.08:
-        return {
-            "server": server,
-            "server_click_point": click_point,
-            "method": "bottom_server_visual",
-            "visual_score": round(score, 4),
-        }
-    return {
-        "server": "",
-        "server_click_point": [round(width * 0.535), round(height * 0.925)],
-        "method": "bottom_server_visual_unclassified",
-        "visual_score": round(score, 4),
-    }
-
-
-def detect_login_selected_server_bottom_status(image) -> dict[str, object]:
+def login_server_status_crop(image):
     width, height = image.size
     crop_box = (
         round(width * 0.40),
@@ -588,78 +501,92 @@ def detect_login_selected_server_bottom_status(image) -> dict[str, object]:
         round(width * 0.75),
         round(height * 0.99),
     )
-    crop = image.crop(crop_box)
-    text = ocr_text(crop.resize((crop.width * 3, crop.height * 3)), psm=6)
-    server_lines = [line for line in text.splitlines() if "服务器" in line or "服務器" in line]
-    server_text = "\n".join(server_lines)
-    for server, aliases in SERVER_ALIASES.items():
-        for alias in aliases:
-            if server_text and _alias_matches_text(alias, server_text):
-                return {
-                    "server": server,
-                    "server_click_point": [round(width * 0.535), round(height * 0.925)],
-                    "method": "bottom_server_status_ocr_text",
-                    "ocr_text": text.strip(),
-                }
-    return {
-        "server": "",
-        "server_click_point": [round(width * 0.535), round(height * 0.925)],
-        "method": "bottom_server_status_not_detected",
-        "ocr_text": text.strip(),
-    }
+    return image.crop(crop_box), crop_box
+
+
+def _group_ocr_words_into_lines(words: list[dict[str, object]]) -> list[list[dict[str, object]]]:
+    keyed: dict[tuple[int, int, int], list[dict[str, object]]] = {}
+    unkeyed: list[dict[str, object]] = []
+    for word in words:
+        key = (
+            int(word.get("block_num") or 0),
+            int(word.get("par_num") or 0),
+            int(word.get("line_num") or 0),
+        )
+        if key != (0, 0, 0):
+            keyed.setdefault(key, []).append(word)
+        else:
+            unkeyed.append(word)
+    lines = list(keyed.values())
+    for word in sorted(unkeyed, key=lambda item: (int(item.get("top") or 0), int(item.get("left") or 0))):
+        center_y = int(word.get("top") or 0) + int(word.get("height") or 0) // 2
+        matching = next((line for line in lines if abs(
+            center_y - (int(line[0].get("top") or 0) + int(line[0].get("height") or 0) // 2)
+        ) <= max(8, int(word.get("height") or 0) // 2)), None)
+        if matching is None:
+            lines.append([word])
+        else:
+            matching.append(word)
+    return [sorted(line, key=lambda item: int(item.get("left") or 0)) for line in lines]
 
 
 def detect_login_selected_server(image) -> dict[str, object]:
-    width, height = image.size
-    visual = detect_login_selected_server_visual(image)
-    if visual.get("server"):
-        return visual
-    bottom_words = [
-        word for word in ocr_words(image)
-        if height * 0.875 <= int(word.get("top") or 0) <= height * 0.945
-    ]
-    joined = " ".join(str(word.get("text") or "") for word in bottom_words)
-    for server, aliases in SERVER_ALIASES.items():
-        for alias in aliases:
-            if _alias_matches_text(alias, joined):
-                matching_words = [
-                    word for word in bottom_words
-                    if _alias_matches_text(alias, str(word.get("text") or ""))
-                ]
-                if matching_words:
-                    word = matching_words[0]
-                    point = [
-                        int(word.get("left") or 0) + int(word.get("width") or 0) // 2,
-                        int(word.get("top") or 0) + int(word.get("height") or 0) // 2,
-                    ]
-                else:
-                    point = [round(width * 0.535), round(height * 0.925)]
-                return {
-                    "server": server,
-                    "server_click_point": point,
-                    "method": "bottom_server_ocr",
-                    "ocr_text": joined,
-                }
-    label_crop, label_click_point = bottom_server_label_crop(image)
-    if label_crop is not None:
-        label_text = ocr_text(label_crop.resize((label_crop.width * 6, label_crop.height * 6)), psm=7)
+    crop, crop_box = login_server_status_crop(image)
+    scale = 3
+    resized = crop.resize((crop.width * scale, crop.height * scale))
+    lines = _group_ocr_words_into_lines(ocr_words(resized))
+    line_texts = [" ".join(str(word.get("text") or "") for word in line).strip() for line in lines]
+    raw_text = "\n".join(text for text in line_texts if text)
+    anchored: list[tuple[list[dict[str, object]], str, str]] = []
+    for line, text in zip(lines, line_texts):
+        compact = "".join(text.split())
+        labels = [label for label in ("服务器", "服務器") if label in compact]
+        if not labels:
+            continue
+        label = labels[0]
+        suffix = compact.split(label, 1)[1].lstrip(":：﹕;；")
+        anchored.append((line, text, suffix))
+    if not anchored:
+        return {
+            "server": "",
+            "status": "line_missing",
+            "method": "login_server_status_line",
+            "ocr_text": raw_text,
+        }
+
+    matches: set[str] = set()
+    for _line, _text, suffix in anchored:
         for server, aliases in SERVER_ALIASES.items():
-            for alias in aliases:
-                if _alias_matches_text(alias, label_text):
-                    return {
-                        "server": server,
-                        "server_click_point": label_click_point,
-                        "method": "bottom_server_label_ocr_text",
-                        "ocr_text": label_text.strip(),
-                    }
-    bottom_status = detect_login_selected_server_bottom_status(image)
-    if bottom_status.get("server"):
-        return bottom_status
+            if any(_alias_matches_text(alias, suffix) for alias in aliases):
+                matches.add(server)
+    if len(matches) != 1:
+        return {
+            "server": "",
+            "status": "ambiguous" if len(matches) > 1 else "server_unknown",
+            "method": "login_server_status_line",
+            "ocr_text": raw_text,
+            "server_lines": [text for _line, text, _suffix in anchored],
+        }
+
+    matched_server = next(iter(matches))
+    matched_line, matched_text, _suffix = next(
+        item for item in anchored
+        if any(_alias_matches_text(alias, item[2]) for alias in SERVER_ALIASES[matched_server])
+    )
+    left = min(int(word.get("left") or 0) for word in matched_line)
+    top = min(int(word.get("top") or 0) for word in matched_line)
+    right = max(int(word.get("left") or 0) + int(word.get("width") or 0) for word in matched_line)
+    bottom = max(int(word.get("top") or 0) + int(word.get("height") or 0) for word in matched_line)
     return {
-        "server": "",
-        "server_click_point": [round(width * 0.535), round(height * 0.925)],
-        "method": "not_detected",
-        "ocr_text": joined,
+        "server": matched_server,
+        "status": "ready",
+        "server_click_point": [
+            crop_box[0] + (left + right) // (2 * scale),
+            crop_box[1] + (top + bottom) // (2 * scale),
+        ],
+        "method": "login_server_status_line",
+        "ocr_text": raw_text,
+        "server_line": matched_text,
     }
 
 
@@ -912,12 +839,20 @@ def wait_for_server_menu_page(hwnd: int, *, trace_dir: str | None = None) -> tup
         last_image = capture_window_image(hwnd)
 
 
-def maybe_match_login_server(hwnd: int, image, target_server: str, *, trace_dir: str | None = None) -> dict[str, object]:
+def maybe_match_login_server(
+    hwnd: int,
+    image,
+    target_server: str,
+    *,
+    trace_dir: str | None = None,
+    initial_detection: dict[str, object] | None = None,
+) -> dict[str, object]:
     target = normalize_server(target_server)
     if not target:
         return {"checked": False, "reason": "target_server_not_set"}
-    save_trace_image(trace_dir, "00_initial_login.png", image)
-    detected = detect_login_selected_server(image)
+    initial_status_crop, _initial_status_box = login_server_status_crop(image)
+    save_trace_image(trace_dir, "00_initial_login_server_status.png", initial_status_crop)
+    detected = initial_detection or detect_login_selected_server(image)
     current = str(detected.get("server") or "")
     menu_image = None
     menu_already_open = False
@@ -926,11 +861,15 @@ def maybe_match_login_server(hwnd: int, image, target_server: str, *, trace_dir:
         "target_server": target,
         "current_server": current,
         "detect_method": detected.get("method"),
+        "detection_status": detected.get("status"),
+        "server_line": detected.get("server_line"),
         "ocr_text": detected.get("ocr_text"),
+        "attempt_count": detected.get("attempt_count"),
+        "elapsed_ms": detected.get("elapsed_ms"),
     }
     if not current:
         report["status"] = "server_detection_unavailable"
-        report["reason"] = "login_server_anchor_not_detected_no_fallback_click"
+        report["reason"] = f"login_server_status_{detected.get('status') or 'unavailable'}"
         return report
     if current == target:
         if menu_already_open:
@@ -1023,7 +962,8 @@ def maybe_match_login_server(hwnd: int, image, target_server: str, *, trace_dir:
     click_single_relative(hwnd, *confirm_button.center)
     time.sleep(SERVER_MENU_CONFIRM_SETTLE_SECONDS)
     post_confirm_image = capture_window_image(hwnd)
-    save_trace_image(trace_dir, "04_after_confirm_return.png", post_confirm_image)
+    post_confirm_status_crop, _post_confirm_status_box = login_server_status_crop(post_confirm_image)
+    save_trace_image(trace_dir, "04_after_confirm_server_status.png", post_confirm_status_crop)
     post_confirm_detected = detect_login_selected_server(post_confirm_image)
     post_confirm_server = str(post_confirm_detected.get("server") or "")
     verified = post_confirm_server == target
@@ -1719,36 +1659,105 @@ def wait_for_login_form_exit(hwnd: int, timeout_seconds: float) -> bool:
     return False
 
 
-def wait_for_login_controls(title_keyword: str, timeout_seconds: float) -> tuple[object, object, LoginControls | None]:
+class LoginServerReadyError(RuntimeError):
+    def __init__(self, message: str, detection: dict[str, object]) -> None:
+        super().__init__(message)
+        self.detection = detection
+
+
+def wait_for_login_controls(
+    title_keyword: str,
+    timeout_seconds: float,
+    *,
+    target_server: str | None = None,
+    trace_dir: str | None = None,
+) -> tuple[object, object, LoginControls | None, dict[str, object] | None]:
     deadline = time.perf_counter() + max(0.0, timeout_seconds)
+    started_at = time.perf_counter()
+    target = normalize_server(target_server)
+    if target_server and not target:
+        raise RuntimeError(f"unsupported target server: {target_server}")
     last_error = "login controls not checked"
+    attempts = 0
+    stable_server = ""
+    stable_frames = 0
+    last_detection: dict[str, object] | None = None
     while True:
         try:
             hwnd = focus_window(title_keyword)
             image = capture_window_image(hwnd)
             if has_top_right_green_shop_cart(image):
-                return hwnd, image, None
+                return hwnd, image, None, None
             try:
                 controls = detect_login_controls(image)
-                return hwnd, image, controls
+                if not target:
+                    return hwnd, image, controls, None
+                attempts += 1
+                detected = detect_login_selected_server(image)
+                detected = {
+                    **detected,
+                    "attempt_count": attempts,
+                    "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 1),
+                }
+                last_detection = detected
+                crop, _crop_box = login_server_status_crop(image)
+                save_trace_image(trace_dir, "00_login_server_status_wait.png", crop)
+                current = str(detected.get("server") or "")
+                if detected.get("status") == "ready" and current:
+                    if current == stable_server:
+                        stable_frames += 1
+                    else:
+                        stable_server = current
+                        stable_frames = 1
+                    if stable_frames >= LOGIN_SERVER_STABLE_FRAMES:
+                        return hwnd, image, controls, detected
+                else:
+                    stable_server = ""
+                    stable_frames = 0
+                last_error = f"login server status not ready: {detected.get('status')}"
             except Exception as detect_exc:
                 last_error = str(detect_exc)
                 if top_left_glyph(image) == "close_x" and not looks_like_login_form_shell(image):
-                    return hwnd, image, None
+                    return hwnd, image, None, None
             if time.perf_counter() >= deadline:
-                raise RuntimeError(f"login controls not ready within {timeout_seconds:.1f}s: {last_error}")
+                detail = dict(last_detection or {})
+                detail.update({
+                    "attempt_count": attempts,
+                    "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 1),
+                })
+                message = (
+                    f"login controls/server status not ready within {timeout_seconds:.1f}s: "
+                    f"{last_error}; detection={json.dumps(detail, ensure_ascii=False)}"
+                )
+                if target:
+                    raise LoginServerReadyError(message, detail)
+                raise RuntimeError(message)
             time.sleep(0.5)
         except Exception as exc:
             last_error = str(exc)
             try:
                 if "image" in locals() and has_top_right_green_shop_cart(image):
-                    return hwnd, image, None
+                    return hwnd, image, None, None
                 if "image" in locals() and top_left_glyph(image) == "close_x" and not looks_like_login_form_shell(image):
-                    return hwnd, image, None
+                    return hwnd, image, None, None
             except Exception:
                 pass
             if time.perf_counter() >= deadline:
-                raise RuntimeError(f"login controls not ready within {timeout_seconds:.1f}s: {last_error}") from exc
+                if isinstance(exc, LoginServerReadyError):
+                    raise
+                detail = dict(last_detection or {})
+                detail.update({
+                    "attempt_count": attempts,
+                    "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 1),
+                })
+                if target:
+                    raise LoginServerReadyError(
+                        f"login controls/server status not ready within {timeout_seconds:.1f}s: {last_error}",
+                        detail,
+                    ) from exc
+                raise RuntimeError(
+                    f"login controls/server status not ready within {timeout_seconds:.1f}s: {last_error}"
+                ) from exc
             time.sleep(0.5)
 
 
@@ -1758,6 +1767,7 @@ def main() -> int:
     args = parse_args()
     timing = LoginTiming.start()
 
+    initial_server_detection: dict[str, object] | None = None
     if args.wait_login_ready_timeout > 0:
         step = time.perf_counter()
         manual_controls_requested = any((args.email_point, args.password_point, args.login_button_point))
@@ -1766,7 +1776,34 @@ def main() -> int:
             image = capture_window_image(hwnd)
             controls = manual_login_controls_from_args(args, image.size)
         else:
-            hwnd, image, controls = wait_for_login_controls(args.window_title_keyword, args.wait_login_ready_timeout)
+            try:
+                hwnd, image, controls, initial_server_detection = wait_for_login_controls(
+                    args.window_title_keyword,
+                    args.wait_login_ready_timeout,
+                    target_server=args.target_server,
+                    trace_dir=args.trace_dir,
+                )
+            except LoginServerReadyError as exc:
+                timing.mark("wait_login_ready", step)
+                detected = exc.detection
+                server_match = {
+                    "checked": True,
+                    "target_server": normalize_server(args.target_server),
+                    "current_server": str(detected.get("server") or ""),
+                    "detect_method": detected.get("method"),
+                    "detection_status": detected.get("status"),
+                    "server_line": detected.get("server_line"),
+                    "ocr_text": detected.get("ocr_text"),
+                    "attempt_count": detected.get("attempt_count"),
+                    "elapsed_ms": detected.get("elapsed_ms"),
+                    "status": "server_detection_unavailable",
+                    "reason": f"login_server_status_{detected.get('status') or 'unavailable'}",
+                }
+                write_timing_report(
+                    args.timing_output,
+                    timing.as_report(controls=None, input_mode=None, submitted=False, server_match=server_match),
+                )
+                raise
         timing.mark("wait_login_ready", step)
     else:
         step = time.perf_counter()
@@ -1820,12 +1857,27 @@ def main() -> int:
                 "status": "dry_run_no_switch",
             }
         else:
-            server_match = maybe_match_login_server(hwnd, image, args.target_server, trace_dir=args.trace_dir)
+            server_match = maybe_match_login_server(
+                hwnd,
+                image,
+                args.target_server,
+                trace_dir=args.trace_dir,
+                initial_detection=initial_server_detection,
+            )
             if server_match.get("status") == "server_switched" and not args.switch_server_only:
                 image = capture_window_image(hwnd)
                 manual_controls = manual_login_controls_from_args(args, image.size)
                 controls = manual_controls or detect_login_controls(image)
         timing.mark("match_login_server", step)
+        allowed_server_statuses = {"server_already_matched", "server_switched"}
+        if not args.dry_run and server_match.get("status") not in allowed_server_statuses:
+            write_timing_report(
+                args.timing_output,
+                timing.as_report(controls=controls, input_mode=None, submitted=False, server_match=server_match),
+            )
+            raise RuntimeError(
+                f"login blocked because target server was not verified: {server_match.get('status')}"
+            )
     if args.dry_run:
         report = {
             "ok": True,
