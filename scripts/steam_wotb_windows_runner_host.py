@@ -10,10 +10,11 @@ PowerShell + Python process each time.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
 import json
 import os
-import subprocess
+import platform
 import sys
 import time
 from dataclasses import asdict
@@ -29,11 +30,43 @@ CAPTURE_SAMPLE_PATH = ROOT / "scripts" / "steam_wotb_capture_sample.py"
 DEFAULT_POLL_INTERVAL_SECONDS = 0.10
 DEFAULT_IDLE_TIMEOUT_SECONDS = 900.0
 HEARTBEAT_INTERVAL_SECONDS = 1.0
-CAPTURE_SUBPROCESS_TIMEOUT_SECONDS = 25.0
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+DPI_AWARENESS_PER_MONITOR = 2
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def enable_per_monitor_v2_dpi_awareness(user32: Any | None = None) -> dict[str, Any]:
+    """Enter and verify the physical-pixel coordinate mode used by captures."""
+    if platform.system().lower() != "windows" and user32 is None:
+        return {"mode": "not_windows", "awareness": None, "set_succeeded": False}
+
+    api = user32 if user32 is not None else ctypes.windll.user32
+    set_context = api.SetProcessDpiAwarenessContext
+    get_thread_context = api.GetThreadDpiAwarenessContext
+    get_awareness = api.GetAwarenessFromDpiAwarenessContext
+    if hasattr(set_context, "argtypes"):
+        set_context.argtypes = [ctypes.c_void_p]
+        set_context.restype = ctypes.c_bool
+        get_thread_context.restype = ctypes.c_void_p
+        get_awareness.argtypes = [ctypes.c_void_p]
+        get_awareness.restype = ctypes.c_int
+
+    set_succeeded = bool(set_context(ctypes.c_void_p(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)))
+    thread_context = get_thread_context()
+    awareness = int(get_awareness(thread_context))
+    if awareness != DPI_AWARENESS_PER_MONITOR:
+        raise RuntimeError(
+            "Windows runner host requires per-monitor DPI awareness before using physical screenshot coordinates "
+            f"(set_succeeded={set_succeeded}, awareness={awareness})"
+        )
+    return {
+        "mode": "per_monitor_v2",
+        "awareness": awareness,
+        "set_succeeded": set_succeeded,
+    }
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -116,40 +149,27 @@ def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str,
     )
 
 
-def _handle_capture_current_page(_capture_sample: Any, payload: dict[str, Any]) -> dict[str, Any]:
+def _handle_capture_current_page(capture_sample: Any, capture_session: Any, payload: dict[str, Any]) -> dict[str, Any]:
     output_dir = Path(str(payload.get("output_dir") or ""))
     if not str(output_dir):
         raise ValueError("output_dir is required for capture_current_page")
     output_dir.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(CAPTURE_SAMPLE_PATH),
-            "--page-type",
-            "unknown",
-            "--window-title-keyword",
-            "Blitz",
-            "--note",
-            "qqma_runner_post_action_observation",
-            "--output-dir",
-            str(output_dir),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=CAPTURE_SUBPROCESS_TIMEOUT_SECONDS,
+    metadata = capture_sample.capture_page_sample(
+        page_type="unknown",
+        output_dir=output_dir,
+        window_title_keyword="Blitz",
+        note="qqma_runner_post_action_observation",
+        capture_session=capture_session,
     )
     return _completed_payload(
         op="capture_current_page",
-        returncode=int(completed.returncode),
-        stdout=str(completed.stdout or ""),
-        stderr=str(completed.stderr or ""),
+        returncode=0 if bool(metadata.get("ok")) else 2,
+        stdout=json.dumps(metadata, ensure_ascii=False),
+        stderr="",
     )
 
 
-def _dispatch_request(runner: Any, capture_sample: Any, request: dict[str, Any]) -> dict[str, Any]:
+def _dispatch_request(runner: Any, capture_sample: Any, capture_session: Any, request: dict[str, Any]) -> dict[str, Any]:
     op = str(request.get("op") or "").strip()
     payload = request.get("payload") if isinstance(request.get("payload"), dict) else {}
     started = time.perf_counter()
@@ -157,7 +177,7 @@ def _dispatch_request(runner: Any, capture_sample: Any, request: dict[str, Any])
         if op == "store_page_action":
             result = _handle_store_page_action(runner, payload)
         elif op == "capture_current_page":
-            result = _handle_capture_current_page(capture_sample, payload)
+            result = _handle_capture_current_page(capture_sample, capture_session, payload)
         else:
             raise RuntimeError(f"unsupported host op: {op}")
     except Exception as exc:
@@ -187,8 +207,20 @@ def main() -> int:
     response_path = session_root / "response.json"
     status_path = session_root / "status.json"
     pid = os.getpid()
+    try:
+        dpi_awareness = enable_per_monitor_v2_dpi_awareness()
+    except Exception as exc:
+        write_json(status_path, {
+            "state": "failed_dpi_awareness",
+            "pid": pid,
+            "session_root": str(session_root),
+            "error": f"{exc.__class__.__name__}: {exc}",
+            "failed_at": utc_now(),
+        })
+        return 3
     runner = _load_store_page_runner()
     capture_sample = _load_capture_sample()
+    capture_session = capture_sample.DxgiCaptureSession()
     last_request_id = ""
     last_activity = time.monotonic()
     last_heartbeat = 0.0
@@ -203,6 +235,7 @@ def main() -> int:
                 "last_request_id": last_request_id,
                 "heartbeat_at": utc_now(),
                 "idle_timeout_seconds": float(args.idle_timeout_seconds),
+                "dpi_awareness": dpi_awareness,
             })
             last_heartbeat = now
         if args.idle_timeout_seconds > 0 and now - last_activity >= args.idle_timeout_seconds:
@@ -212,7 +245,9 @@ def main() -> int:
                 "session_root": str(session_root),
                 "last_request_id": last_request_id,
                 "stopped_at": utc_now(),
+                "dpi_awareness": dpi_awareness,
             })
+            capture_session.close()
             return 0
         if not request_path.exists():
             time.sleep(max(0.01, float(args.poll_interval_seconds)))
@@ -226,7 +261,7 @@ def main() -> int:
         if not request_id or request_id == last_request_id:
             time.sleep(max(0.01, float(args.poll_interval_seconds)))
             continue
-        result = _dispatch_request(runner, capture_sample, request)
+        result = _dispatch_request(runner, capture_sample, capture_session, request)
         result["request_id"] = request_id
         result["host_pid"] = pid
         result["session_root"] = str(session_root)

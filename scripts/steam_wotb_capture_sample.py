@@ -38,6 +38,9 @@ PAGE_TYPES = (
     "unknown",
 )
 
+DXGI_CAPTURE_ATTEMPTS = 3
+DXGI_CAPTURE_RETRY_DELAY_SECONDS = 0.10
+
 
 def artifact_prefix(page_type: str) -> str:
     normalized = str(page_type or "").strip() or "unknown"
@@ -196,28 +199,66 @@ def _image_from_rgb_frame(frame):
     return Image.fromarray(frame, "RGB")
 
 
-def capture_image(window_rect: list[int] | None):
-    if platform.system().lower() == "windows":
-        try:
-            import dxcam
-        except Exception as exc:
-            raise RuntimeError(f"DXGI desktop duplication unavailable: {exc}") from exc
+class DxgiCaptureSession:
+    """Own one DXGI camera for a runner lifetime and recover transient empty frames."""
 
-        camera = dxcam.create(output_color="RGB")
-        if camera is None:
-            raise RuntimeError("DXGI desktop duplication did not provide a capture device")
-        try:
-            frame = camera.grab(region=_dxgi_region(window_rect))
-        except Exception as exc:
-            raise RuntimeError(f"DXGI desktop duplication capture failed: {exc}") from exc
-        finally:
+    def __init__(self, *, retry_delay_seconds: float = DXGI_CAPTURE_RETRY_DELAY_SECONDS) -> None:
+        self._camera = None
+        self._retry_delay_seconds = float(retry_delay_seconds)
+
+    def close(self) -> None:
+        camera, self._camera = self._camera, None
+        if camera is not None:
             try:
                 camera.stop()
             except Exception:
                 pass
-        if frame is None:
-            raise RuntimeError("DXGI desktop duplication returned no current frame")
-        return _image_from_rgb_frame(frame)
+
+    def _camera_or_create(self):
+        if self._camera is not None:
+            return self._camera
+        try:
+            import dxcam
+        except Exception as exc:
+            raise RuntimeError(f"DXGI desktop duplication unavailable: {exc}") from exc
+        self._camera = dxcam.create(output_color="RGB")
+        if self._camera is None:
+            raise RuntimeError("DXGI desktop duplication did not provide a capture device")
+        return self._camera
+
+    def capture_image(self, window_rect: list[int] | None):
+        if platform.system().lower() != "windows":
+            raise RuntimeError("DXGI capture session is only available on Windows")
+        region = _dxgi_region(window_rect)
+        last_error: Exception | None = None
+        for attempt in range(1, DXGI_CAPTURE_ATTEMPTS + 1):
+            try:
+                frame = self._camera_or_create().grab(region=region)
+            except Exception as exc:
+                last_error = exc
+                self.close()
+            else:
+                if frame is not None:
+                    return _image_from_rgb_frame(frame)
+            if attempt < DXGI_CAPTURE_ATTEMPTS:
+                time.sleep(self._retry_delay_seconds)
+        self.close()
+        if last_error is not None:
+            raise RuntimeError(
+                f"DXGI desktop duplication capture failed after {DXGI_CAPTURE_ATTEMPTS} attempts: {last_error}"
+            ) from last_error
+        raise RuntimeError(f"DXGI desktop duplication returned no current frame after {DXGI_CAPTURE_ATTEMPTS} attempts")
+
+
+def capture_image(window_rect: list[int] | None, *, capture_session: DxgiCaptureSession | None = None):
+    if platform.system().lower() == "windows":
+        owns_session = capture_session is None
+        session = capture_session or DxgiCaptureSession()
+        try:
+            return session.capture_image(window_rect)
+        finally:
+            if owns_session:
+                session.close()
 
     try:
         from PIL import ImageGrab
@@ -335,6 +376,7 @@ def capture_page_sample(
     output_dir: Path,
     window_title_keyword: str | None = None,
     note: str = "",
+    capture_session: DxgiCaptureSession | None = None,
 ) -> dict[str, object]:
     total_started = time.perf_counter()
     enable_dpi_awareness()
@@ -374,7 +416,7 @@ def capture_page_sample(
     stale_frame_reason = None
     try:
         image_grab_started = time.perf_counter()
-        image = capture_image(window_rect)
+        image = capture_image(window_rect) if capture_session is None else capture_image(window_rect, capture_session=capture_session)
         image_grab_elapsed_ms = round((time.perf_counter() - image_grab_started) * 1000.0, 1)
         image_save_started = time.perf_counter()
         image.save(image_path)
