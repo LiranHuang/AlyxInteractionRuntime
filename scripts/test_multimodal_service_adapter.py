@@ -105,7 +105,7 @@ def main() -> None:
             built = build_multimodal_service(config_path)
             assert isinstance(built, ProductionMultimodalService)
             plugin = MultimodalCompanionPlugin(services=PluginServices(multimodal=built))
-            assert plugin.admin_schema()['status']['activation_ready'] is False
+            assert plugin.admin_schema()['status']['activation_ready'] is True
             assert plugin.admin_action('probe_services')['activation_ready'] is True
     finally:
         server.shutdown()
