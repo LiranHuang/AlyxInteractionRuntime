@@ -225,7 +225,7 @@ plugins:
   module: plugins.multimodal_companion.plugin
   factory: create_plugin
   priority: 46
-  enabled: false
+  enabled: true
   permissions:
   - multimodal.text
   - multimodal.image
@@ -238,7 +238,33 @@ plugins:
       default: disabled
       enabled_groups: []
       disabled_groups: []
-      private_enabled: false
+      private_enabled: true
+    providers:
+      enabled: true
+      output_dir: qq_agent_service/state/plugins/multimodal_companion/generated
+      text:
+        provider: qqa_persistent
+        timeout_seconds: 120
+      image:
+        provider: comfyui
+        base_url: http://127.0.0.1:8188
+        workflow_path: qq_agent_service/config/comfyui/multimodal_companion_api.json
+        prompt_token: '{{prompt}}'
+        seed_token: '{{seed}}'
+        output_node_ids:
+        - '7'
+        probe_timeout_seconds: 3
+        request_timeout_seconds: 15
+        download_timeout_seconds: 60
+        timeout_seconds: 240
+        poll_interval_seconds: 1
+      voice:
+        provider: windows_speech
+        voice: Microsoft Huihui Desktop
+        rate: 0
+        volume: 100
+        max_chars: 1200
+        timeout_seconds: 60
     memory:
       enabled: true
       max_chars: 1200

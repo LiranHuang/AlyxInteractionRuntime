@@ -1,0 +1,16 @@
+[Unit]
+Description=QQAgent ComfyUI Image Generation Runtime
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/d/ComfyUI
+ExecStart=/usr/bin/python3 main.py --listen 127.0.0.1 --port 8188 --highvram
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=control-group
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

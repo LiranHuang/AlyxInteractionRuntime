@@ -335,18 +335,22 @@ Scope:
 
 Acceptance:
 
-- Text-only, image, voice, and combined multimodal reply tests pass with mocked ComfyUI/TTS services.
+- Text-only, image, voice, and combined multimodal reply tests pass through the injected provider contract.
+- The production ComfyUI workflow completes a real prompt/history/view round trip, and production TTS produces a valid Chinese WAV.
+- Provider health is probed before activation and unavailable providers fail closed.
 - No credentials, real chat history, or private paths are included in fixtures.
 - Runtime can disable the plugin and still process normal QQ messages.
 
 Current local status (2026-09-12):
 
-- Completed: plugin package, manifest/config example, SDK service protocol, optional L2/L3 recall, text/image/voice/combined orchestration, shared MEDIA/AUDIO outbound directives, mock-service regression, and disabled-scope isolation.
-- Production registration is present but disabled by default because no production TTS service is currently installed/configured. Existing 26-plugin runtime behavior is unchanged until an operator supplies the generation adapter and enables scope.
+- Completed: plugin package, SDK protocol, optional L2/L3 recall, text/image/voice/combined orchestration, shared MEDIA/AUDIO outbound directives, provider probes, and disabled-scope isolation.
+- Production text uses the persistent QQA backend, production images use the standard local ComfyUI API with a repository-owned SFW workflow, and production voice uses Windows System.Speech with the Chinese Huihui voice.
+- ComfyUI is managed by `qqagent-comfyui.service`; a real 768x768 generation and a real Chinese WAV were verified.
+- The plugin is enabled for private chat only. Group scope remains disabled until explicitly configured.
 
 Rollback:
 
-- Disable the plugin; QQA Core and other plugins continue to work.
+- Disable the plugin and stop `qqagent-comfyui.service`; QQA Core and other plugins continue to work.
 
 ## Stage 8 - QQAgent Frontend UI Management
 

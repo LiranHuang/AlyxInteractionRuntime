@@ -49,6 +49,7 @@ from qqa_core import PluginRuntime
 from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter
+from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
 from plugins.all_members_counter import runtime as all_members_counter
 from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.team_match import runtime as team_match
@@ -66,6 +67,7 @@ _PLUGIN_RUNTIME = PluginRuntime(services=PluginServices(
     logger=_audit_plugin_event,
     economy=EconomyServiceAdapter(),
     memory=MemoryServiceAdapter(),
+    multimodal=build_multimodal_service(),
 ))
 
 

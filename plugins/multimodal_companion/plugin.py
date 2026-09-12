@@ -28,7 +28,7 @@ def _scope_enabled(config: dict[str, Any], context: PluginContext) -> bool:
     default = str(scope.get('default') or 'disabled').strip().lower()
     if group_id:
         return group_id in enabled or default == 'enabled'
-    return default == 'enabled'
+    return bool(scope.get('private_enabled', default == 'enabled'))
 
 
 class MultimodalCompanionPlugin:
@@ -168,9 +168,14 @@ class MultimodalCompanionPlugin:
     def admin_action(self, action: str) -> dict[str, Any]:
         if action != 'probe_services':
             raise ValueError('unknown_action')
+        if self.services.multimodal is None:
+            return {'configured': False, 'activation_ready': False, 'memory_available': self.services.memory is not None}
+        provider = getattr(self.services.multimodal, 'probe', None)
+        result = provider() if callable(provider) else {'activation_ready': True}
         return {
-            'configured': self.services.multimodal is not None,
+            'configured': True,
             'memory_available': self.services.memory is not None,
+            **(result if isinstance(result, dict) else {}),
         }
 
     def shutdown(self) -> None:
@@ -179,6 +184,15 @@ class MultimodalCompanionPlugin:
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
         memory = self.config.get('memory') if isinstance(self.config.get('memory'), dict) else {}
+        provider_status: dict[str, Any] = {'activation_ready': False}
+        if self.services.multimodal is not None:
+            status_provider = getattr(self.services.multimodal, 'status', None)
+            if callable(status_provider):
+                value = status_provider()
+                if isinstance(value, dict):
+                    provider_status = value
+            else:
+                provider_status = {'activation_ready': True}
         return {
             'name': self.name,
             'title': 'Multimodal Companion',
@@ -187,6 +201,7 @@ class MultimodalCompanionPlugin:
                 {'key': 'scope.default', 'type': 'select', 'label': 'Default scope', 'options': ['disabled', 'enabled'], 'default': str(scope.get('default') or 'disabled')},
                 {'key': 'scope.enabled_groups', 'type': 'group_list', 'label': 'Enabled groups', 'default': list(scope.get('enabled_groups') or [])},
                 {'key': 'scope.disabled_groups', 'type': 'group_list', 'label': 'Disabled groups', 'default': list(scope.get('disabled_groups') or [])},
+                {'key': 'scope.private_enabled', 'type': 'boolean', 'label': 'Enable private chat', 'default': bool(scope.get('private_enabled', False))},
                 {'key': 'memory.enabled', 'type': 'boolean', 'label': 'Use memory recall', 'default': bool(memory.get('enabled', True))},
                 {'key': 'memory.l2_top_k', 'type': 'number', 'label': 'L2 recall top K', 'min': 0, 'default': int(memory.get('l2_top_k') or 4)},
                 {'key': 'memory.l3_top_k', 'type': 'number', 'label': 'L3 recall top K', 'min': 0, 'default': int(memory.get('l3_top_k') or 3)},
@@ -194,9 +209,10 @@ class MultimodalCompanionPlugin:
             'actions': [{'key': 'probe_services', 'label': 'Probe generation services', 'danger': False}],
             'status': {
                 'configured': self.services.multimodal is not None,
-                'activation_ready': self.services.multimodal is not None,
+                'activation_ready': bool(provider_status.get('activation_ready', False)),
                 'modes': ['text', 'image', 'voice', 'combined'],
                 'state_dir': str(self.services.state_dir or ''),
+                'providers': provider_status,
             },
         }
 

@@ -48,9 +48,9 @@ def test_runtime_config_has_no_legacy_bridge() -> None:
     manifests = load_plugin_manifests()
     names = [manifest.name for manifest in manifests]
     enabled_names = [manifest.name for manifest in manifests if manifest.enabled]
-    assert len(enabled_names) == 26
+    assert len(enabled_names) == 27
     assert 'multimodal_companion' in names
-    assert 'multimodal_companion' not in enabled_names
+    assert 'multimodal_companion' in enabled_names
     assert 'legacy_skills' not in names
     assert len(names) == len(set(names))
 
