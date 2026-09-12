@@ -52,14 +52,6 @@ SERIES_TITLE_OVERRIDES = {
 PRODUCT_ROUTING_OVERRIDES: tuple[dict[str, Any], ...] = (
     {
         'match': {
-            'series_key': 'gold_party_container',
-        },
-        'category': 'discount',
-        'ingame_shop_category_hint': 'discount',
-        'shop_category_candidates': ['discount'],
-    },
-    {
-        'match': {
             'sku': 'wotb_ingame_discount_violent_attack_bundle_usd_20260710',
         },
         'category': 'tank',

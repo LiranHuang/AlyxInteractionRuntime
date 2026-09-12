@@ -90,13 +90,8 @@ PUSH_DETAIL_NEXT_BEFORE_RETURN_ATTEMPTS = 3
 AUTONOMOUS_CATEGORY_KEYS = {
     'hot',
     'discount',
-    'single_discount',
-    'resource',
     'tank',
-    'gold',
-    'premium',
     'container',
-    'paint',
 }
 GARAGE_PUSH_PANEL_POINT_FRACTION = (0.875, 0.385)
 LUCKY_VARIANT_TARGETS = ('幸运V级', '幸运VI级', '幸运VII级', '幸运VIII级')
