@@ -445,9 +445,9 @@ Completed:
 - Core gates cover configured order, failure isolation, lifecycle shutdown/reset, backend fallback policy, canonical envelope normalization, and direct production ownership.
 - Focused WOTB, peer game, memory, media, QQBot, QQMA Gateway, and Stage 9.13 completion tests pass.
 
-Public repository note:
+Public repository release:
 
-- No source checkout of `QQAgent-Runtime` is present in this workspace, and the remote could not be read during this stage. Local public contracts and transport-neutral dependency boundaries are therefore verified; publishing/synchronizing them to the external repository requires a reachable source checkout and remains a separate release operation.
+- Synchronized `qqa_core` and `qqa_plugin_sdk` to the independent `LiranHuang/QQAgent-Runtime` repository on 2026-09-12. Runtime `0.2.0` now uses the public SDK/host contract, preserves backend fallback when no plugin handles a message, passes 17 tests and wheel smoke validation, and is published at commit `4ead666` with tag `v0.2.0`.
 
 Rollback:
 
