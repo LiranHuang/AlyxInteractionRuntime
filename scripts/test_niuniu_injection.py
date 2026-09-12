@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 from app import main as app_main
-from qq_agent_service.skills import niuniu_duel as n
-from qq_agent_service.skills.non_at_group_commands import route as non_at_group_route
+from plugins.niuniu import runtime as n
+from plugins.non_at_business.runtime import route as non_at_group_route
 
 
 def run() -> dict:

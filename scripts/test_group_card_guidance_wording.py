@@ -1,5 +1,6 @@
 from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.skills import join_welcome, wotb_stats
+from plugins.join_workflows import welcome as join_welcome
+from plugins.wotb import runtime as wotb_stats
 
 NEW_GUIDE = 'x团+【个性名】+游戏昵称'
 OLD_GUIDES = [

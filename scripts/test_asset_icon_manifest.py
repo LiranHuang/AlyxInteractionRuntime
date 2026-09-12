@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import merit_system
+from plugins.economy import runtime_merit as merit_system
 
 
 def main() -> None:

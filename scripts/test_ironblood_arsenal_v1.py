@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 
 from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, router
-from qq_agent_service.skills import ironblood_arsenal
+from plugins.arsenal import runtime as ironblood_arsenal
 
 
 class Patch:
@@ -4948,7 +4948,7 @@ def test_private_default_menu_returns_without_proactive_qqma_greeting():
 
 def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
     from qq_agent_service.app import router
-    from qq_agent_service.skills import ironblood_arsenal
+    from plugins.arsenal import runtime as ironblood_arsenal
 
     payloads = []
     sent = []

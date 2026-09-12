@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.skills import farm_render
+from plugins.farm import render as farm_render
 
 
 def _assert_name(path: Path, expected: str) -> None:

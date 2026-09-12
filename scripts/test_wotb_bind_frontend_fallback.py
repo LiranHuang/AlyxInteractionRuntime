@@ -4,7 +4,7 @@ from __future__ import annotations
 from qq_agent_service.app import wotb_frontend_realtime
 from qq_agent_service.app import wotb_binding
 from qq_agent_service.app.wotb_blitzstars_client import BlitzStarsClient, BlitzStarsUnavailable
-from qq_agent_service.skills import wotb_stats
+from plugins.wotb import runtime as wotb_stats
 
 
 def test_search_player_by_nickname_uses_wg_account_list_when_blitzstars_search_empty() -> None:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qq_agent_service.skills import wotb_stats
+from plugins.wotb import runtime as wotb_stats
 
 
 def test_api_plus_browser_rendered_clan_source_is_not_dropped():

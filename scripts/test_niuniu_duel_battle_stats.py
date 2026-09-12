@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app import asset_market
-from qq_agent_service.skills import niuniu_duel as n
+from plugins.niuniu import runtime as n
 
 
 def run() -> dict:

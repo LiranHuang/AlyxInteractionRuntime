@@ -758,7 +758,7 @@ def _team_match_observe_patches(team_match, logs: list[tuple[str, dict]]):
 
 
 def test_team_match_not_team_request_does_not_consume_observed_path():
-    from qq_agent_service.skills import team_match
+    from plugins.team_match import runtime as team_match
 
     logs: list[tuple[str, dict]] = []
     patches = _team_match_observe_patches(team_match, logs)
@@ -772,7 +772,7 @@ def test_team_match_not_team_request_does_not_consume_observed_path():
 
 
 def test_team_match_negative_join_guard_does_not_consume_observed_path():
-    from qq_agent_service.skills import team_match
+    from plugins.team_match import runtime as team_match
 
     logs: list[tuple[str, dict]] = []
     patches = _team_match_observe_patches(team_match, logs)

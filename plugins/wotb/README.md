@@ -4,7 +4,7 @@ Unified WOTB capability plugin for QQA.
 
 This plugin owns the WOTB boundary: player queries, clan queries, self statistics, binding, delegated binding, unbinding, pending candidate selection, identity gate helpers, and admin-facing WOTB settings.
 
-The canonical WOTB implementation now lives in `plugins.wotb.runtime` and routes through the plugin contract. The old `qq_agent_service.skills.wotb_stats` path is a temporary compatibility alias for scripts and imports that have not moved yet.
+The canonical WOTB implementation now lives in `plugins.wotb.runtime` and routes through the plugin contract. The former skill import path was removed after caller migration.
 
 ## Admin Surface
 

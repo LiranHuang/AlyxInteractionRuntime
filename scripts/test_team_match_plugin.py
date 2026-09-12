@@ -11,7 +11,8 @@ from plugins.team_match.plugin import TEAM_MATCH_HANDLER_KEY, TeamMatchPlugin  #
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from plugins.team_match import runtime as team_match  # noqa: E402
-from qq_agent_service.skills import non_at_group_commands, router  # noqa: E402
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '组队') -> dict:
@@ -56,7 +57,7 @@ def test_team_match_plugin_claims_only_team_commands() -> None:
         team_match.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_team_match_before_legacy() -> None:
+def test_plugin_host_routes_team_match_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = team_match.try_handle
     try:
@@ -71,7 +72,6 @@ def test_plugin_host_routes_team_match_before_legacy() -> None:
         assert result.plugin == 'team_match'
         assert calls == ['组队']
     finally:
-        router.reset_plugin_host_for_tests()
         team_match.try_handle = original_try_handle
 
 
@@ -109,7 +109,7 @@ def test_team_match_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_team_match_plugin_claims_only_team_commands()
-    test_plugin_host_routes_team_match_before_legacy()
+    test_plugin_host_routes_team_match_through_canonical_chain()
     test_non_at_team_match_uses_top_level_plugin_boundary()
     test_team_match_admin_schema()
     print('OK: team match plugin verified')

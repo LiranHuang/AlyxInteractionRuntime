@@ -10,7 +10,9 @@ sys.path.insert(0, str(ROOT))
 from plugins.pocket_palou.plugin import POCKET_PALOU_HANDLER_KEY, PocketPalouPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import non_at_group_commands, pocket_palou, router  # noqa: E402
+from plugins.non_at_business import runtime as non_at_group_commands
+from plugins.pocket_palou import runtime as pocket_palou
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '口袋帕佬') -> dict:
@@ -52,7 +54,7 @@ def test_pocket_palou_plugin_claims_only_palou_commands() -> None:
         pocket_palou.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_pocket_palou_before_legacy() -> None:
+def test_plugin_host_routes_pocket_palou_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = pocket_palou.try_handle
     try:
@@ -67,7 +69,6 @@ def test_plugin_host_routes_pocket_palou_before_legacy() -> None:
         assert result.plugin == 'pocket_palou'
         assert calls == ['帕佬帮助']
     finally:
-        router.reset_plugin_host_for_tests()
         pocket_palou.try_handle = original_try_handle
 
 
@@ -106,7 +107,7 @@ def test_pocket_palou_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_pocket_palou_plugin_claims_only_palou_commands()
-    test_plugin_host_routes_pocket_palou_before_legacy()
+    test_plugin_host_routes_pocket_palou_through_canonical_chain()
     test_non_at_pocket_palou_uses_top_level_plugin_boundary()
     test_pocket_palou_admin_schema()
     print('OK: pocket palou plugin verified')

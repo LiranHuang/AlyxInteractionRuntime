@@ -1,9 +1,0 @@
-name: legacy_skills
-module: plugins.legacy_skills.plugin
-factory: create_plugin
-priority: 90
-enabled: true
-permissions:
-  - legacy.skills.route
-state_dir: data/plugins/legacy_skills
-config: {}

@@ -14,7 +14,7 @@ from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recordi
 from qq_agent_service.app import arsenal_catalog_update_flow
 from qq_agent_service.app import arsenal_catalog_update_runner as runner
 from qq_agent_service.app import qqma_recharge_login_worker
-from qq_agent_service.skills import ironblood_arsenal
+from plugins.arsenal import runtime as ironblood_arsenal
 
 
 def _prime_current_grid(paths: dict[str, Path], *, stamp: str = '20260908T120000Z') -> Path:

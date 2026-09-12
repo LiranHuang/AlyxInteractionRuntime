@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import ironblood_farm as farm
+from plugins.farm import runtime as farm
 
 
 def test_every_normal_fish_has_habitat_spot() -> None:
@@ -30,7 +30,7 @@ def test_spots_have_distinct_habitat_focus() -> None:
 
 
 def test_fishing_spot_scenes_still_use_existing_backgrounds() -> None:
-    from qq_agent_service.skills.farm_render import fishing_scene_background_paths
+    from plugins.farm.render import fishing_scene_background_paths
 
     for spot in farm.FISHING_SPOTS.values():
         paths = fishing_scene_background_paths(str(spot['scene']))

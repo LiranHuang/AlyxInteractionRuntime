@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from qq_agent_service.app.napcat_client import NapCatClientService
-from qq_agent_service.skills import weekly_legion_report as weekly
+from plugins.weekly_legion_report import runtime as weekly
 
 
 def _mentioned_ctx(group_id: str, user_id: str = '534612161') -> dict:

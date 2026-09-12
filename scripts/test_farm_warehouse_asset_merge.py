@@ -5,7 +5,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from qq_agent_service.skills import ironblood_farm, merit_system
+from plugins.farm import runtime as ironblood_farm
+from plugins.economy import runtime_merit as merit_system
 
 
 def test_farm_coin_merges_into_farm_warehouse_block():

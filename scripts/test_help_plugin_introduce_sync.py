@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from qq_agent_service.app.manager_core import get_help_reply
-from qq_agent_service.skills import pocket_palou
+from plugins.pocket_palou import runtime as pocket_palou
 
 
 def _reply(command: str) -> str:

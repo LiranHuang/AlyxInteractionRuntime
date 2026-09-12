@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
-from qq_agent_service.app import qqma_proactive_scheduler as scheduler
+from plugins.proactive import runtime as scheduler
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id

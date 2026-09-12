@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginServices  # noqa: E402
-from qq_agent_service.skills import non_at_group_commands  # noqa: E402
+from plugins.non_at_business import runtime as non_at_group_commands  # noqa: E402
 
 
 EXPECTED_ORDER = [
@@ -24,6 +24,7 @@ EXPECTED_ORDER = [
     'team_match',
     'title',
     'weekly_legion_report',
+    'multimodal_companion',
     'meme_learning',
     'memory',
     'image_source_test',

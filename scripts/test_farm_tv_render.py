@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from qq_agent_service.skills import farm_render
+from plugins.farm import render as farm_render
 
 
 def test_farm_tv_background_asset_fills_canvas() -> None:

@@ -11,7 +11,8 @@ from plugins.deer import runtime as deer_checkin  # noqa: E402
 from plugins.deer.plugin import DEER_HANDLER_KEY, DeerPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import non_at_group_commands, router  # noqa: E402
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '鹿') -> dict:
@@ -53,7 +54,7 @@ def test_deer_plugin_claims_only_deer_commands() -> None:
         deer_checkin.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_deer_before_legacy() -> None:
+def test_plugin_host_routes_deer_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = deer_checkin.try_handle
     try:
@@ -68,7 +69,6 @@ def test_plugin_host_routes_deer_before_legacy() -> None:
         assert result.plugin == 'deer'
         assert calls == ['签到']
     finally:
-        router.reset_plugin_host_for_tests()
         deer_checkin.try_handle = original_try_handle
 
 
@@ -106,7 +106,7 @@ def test_deer_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_deer_plugin_claims_only_deer_commands()
-    test_plugin_host_routes_deer_before_legacy()
+    test_plugin_host_routes_deer_through_canonical_chain()
     test_non_at_deer_uses_top_level_plugin_boundary()
     test_deer_admin_schema()
     print('OK: deer plugin verified')

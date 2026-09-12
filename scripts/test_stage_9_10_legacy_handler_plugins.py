@@ -31,11 +31,11 @@ def test_configured_plugins_replace_legacy_handlers() -> None:
     assert 'legacy_skills' not in names
 
 
-def test_old_skill_imports_are_runtime_aliases() -> None:
+def test_old_skill_aliases_are_removed() -> None:
+    skills_root = ROOT / 'qq_agent_service' / 'skills'
+    assert not skills_root.exists()
     for name, _ in SPECS:
-        old = importlib.import_module(f'qq_agent_service.skills.{name}')
-        runtime = importlib.import_module(f'plugins.{name}.runtime')
-        assert old is runtime
+        assert not (skills_root / f'{name}.py').exists()
 
 
 def test_each_plugin_claims_its_runtime_result() -> None:
@@ -66,7 +66,7 @@ def test_state_paths_stay_under_original_service_tree() -> None:
 
 if __name__ == '__main__':
     test_configured_plugins_replace_legacy_handlers()
-    test_old_skill_imports_are_runtime_aliases()
+    test_old_skill_aliases_are_removed()
     test_each_plugin_claims_its_runtime_result()
     test_state_paths_stay_under_original_service_tree()
     print('OK: Stage 9.10 legacy handlers migrated to canonical plugins')

@@ -3,7 +3,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qq_agent_service.skills.group_card_audit import parse_group_card
+from plugins.group_card_audit.runtime import parse_group_card
 
 
 def test_game_id_before_chinese_suffix_note_with_binding():

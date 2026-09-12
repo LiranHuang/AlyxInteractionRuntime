@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 
-from qq_agent_service.skills import deer_checkin
-from qq_agent_service.skills import niuniu_duel
+from plugins.deer import runtime as deer_checkin
+from plugins.niuniu import runtime as niuniu_duel
 
 
 def test_signin_alias_parses_as_self_sign():

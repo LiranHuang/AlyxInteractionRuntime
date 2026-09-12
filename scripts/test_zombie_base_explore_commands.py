@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.skills import zombie_base
+from plugins.zombie import runtime as zombie_base
 
 
 def main() -> None:

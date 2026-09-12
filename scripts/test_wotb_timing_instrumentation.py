@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 
-from qq_agent_service.skills import non_at_group_commands as non_at
+from plugins.non_at_business import runtime as non_at
 from qq_agent_service.app import outbound_service as outbound
 
 

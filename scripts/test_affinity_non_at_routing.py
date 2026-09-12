@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from qq_agent_service.app import user_profile_service as ups
-from qq_agent_service.skills import non_at_group_commands
+from plugins.non_at_business import runtime as non_at_group_commands
 
 
 def _ctx(user_id: str = 'u-affinity') -> dict:

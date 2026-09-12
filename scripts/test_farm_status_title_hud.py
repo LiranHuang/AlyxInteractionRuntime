@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import ironblood_farm
-from qq_agent_service.skills import farm_render
+from plugins.farm import runtime as ironblood_farm
+from plugins.farm import render as farm_render
 
 
 def test_farm_status_passes_latest_title_to_hud() -> None:

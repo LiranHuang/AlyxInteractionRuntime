@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import wotb_stats
+from plugins.wotb import runtime as wotb_stats
 
 
 def test_strict_query_gate_rejects_natural_language_tail() -> None:

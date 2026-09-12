@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.skills import wotb_stats  # noqa: E402
+from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
 
 def _mention_segments(target_user_id: str, target_display: str) -> list[dict]:

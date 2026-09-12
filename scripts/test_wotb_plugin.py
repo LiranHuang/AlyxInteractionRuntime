@@ -11,7 +11,7 @@ from plugins.wotb.plugin import WOTB_HANDLER_KEY, WotbPlugin  # noqa: E402
 from plugins.wotb import runtime as wotb_runtime  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import router  # noqa: E402
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 def _ctx() -> dict:
@@ -58,7 +58,7 @@ def test_wotb_plugin_claims_query_and_binding_commands() -> None:
         wotb_runtime.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_wotb_before_legacy() -> None:
+def test_plugin_host_routes_wotb_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = wotb_runtime.try_handle
     try:
@@ -76,13 +76,11 @@ def test_plugin_host_routes_wotb_before_legacy() -> None:
         assert bind.plugin == 'wotb'
         assert calls == ['查战绩 SteveN_SHIJ', '绑定账号 LeonYellow']
     finally:
-        router.reset_plugin_host_for_tests()
         wotb_runtime.try_handle = original_try_handle
 
 
 def test_non_wotb_ping_plugin_still_routes() -> None:
-    router.reset_plugin_host_for_tests()
-    result = router.route('ping', {'scene': 'private'})
+    result = router._route_plugins('ping', {'scene': 'private'})
     assert result == {'handled': True, 'reply': 'pong', 'plugin': 'ping'}
 
 
@@ -98,7 +96,7 @@ def test_wotb_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_wotb_plugin_claims_query_and_binding_commands()
-    test_plugin_host_routes_wotb_before_legacy()
+    test_plugin_host_routes_wotb_through_canonical_chain()
     test_non_wotb_ping_plugin_still_routes()
     test_wotb_admin_schema()
     print('OK: unified WOTB plugin verified')

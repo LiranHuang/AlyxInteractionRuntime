@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from qq_agent_service.skills import ironblood_farm as farm
+from plugins.farm import runtime as farm
 
 
 def test_growth_disaster_makes_growth_and_care_matter_more() -> None:

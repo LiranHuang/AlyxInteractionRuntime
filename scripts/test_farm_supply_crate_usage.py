@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from qq_agent_service.app import user_warehouse
-from qq_agent_service.skills import ironblood_farm, item_usage, non_at_group_commands
+from plugins.farm import runtime as ironblood_farm
+from plugins.economy import runtime_item_usage as item_usage
+from plugins.non_at_business import runtime as non_at_group_commands
 
 
 class Patch:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import spam_guard
+from plugins.moderation import spam_guard
 
 
 class Patch:

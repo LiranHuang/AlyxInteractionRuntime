@@ -2,7 +2,7 @@
 
 Top-level QQA plugin boundary for Ironblood Farm commands.
 
-This plugin owns farm command routing, state, economy, rendering, command execution, and admin metadata through `plugins.farm.runtime`. The old skill path is a temporary compatibility alias only.
+This plugin owns farm command routing, state, economy, rendering, command execution, and admin metadata through `plugins.farm.runtime`. The former skill import path was removed after caller migration.
 
 Owned command areas:
 

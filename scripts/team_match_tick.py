@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, '/home/leon/OpenClawWorkspaces/QQAgent')
 
-from qq_agent_service.skills import team_match  # noqa: E402
+from plugins.team_match import runtime as team_match  # noqa: E402
 
 
 def _acquire_lock(lock_path: Path):

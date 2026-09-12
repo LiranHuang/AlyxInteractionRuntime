@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from PIL import Image
 
-from qq_agent_service.skills import ironblood_farm
+from plugins.farm import runtime as ironblood_farm
 
 NEW_FISH_ICONS = {
     '泥鳅': 'fish_loach.png',

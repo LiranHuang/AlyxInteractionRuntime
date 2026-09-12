@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import ironblood_farm
+from plugins.farm import runtime as ironblood_farm
 
 
 def _sample_user() -> dict:

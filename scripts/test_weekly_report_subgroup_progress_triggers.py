@@ -4,8 +4,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.skills import non_at_group_commands
-from qq_agent_service.skills import weekly_legion_report as weekly
+from plugins.non_at_business import runtime as non_at_group_commands
+from plugins.weekly_legion_report import runtime as weekly
 
 
 def _ctx(text: str, *, image: bool = False, mention: bool = False) -> dict:

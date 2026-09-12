@@ -13,7 +13,7 @@ Top-level QQA plugin for group title customization.
 
 Purchasing and merit deduction stay in `plugins/economy`. This plugin owns the post-purchase title confirmation and group title lifecycle.
 
-The implementation has completed the first deep-migration pass: title runtime code lives in `plugins/title/runtime.py`. The old `qq_agent_service/skills/title_customization.py` path is only a compatibility shim for older imports.
+The implementation has completed the first deep-migration pass: title runtime code lives in `plugins/title/runtime.py`. The former skill import path was removed after caller migration.
 
 ## Admin Surface
 

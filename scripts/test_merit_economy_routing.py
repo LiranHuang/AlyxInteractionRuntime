@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from qq_agent_service.app import manager_core
-from qq_agent_service.skills import non_at_group_commands, router
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router
 
 merit_system = router.merit_system
 

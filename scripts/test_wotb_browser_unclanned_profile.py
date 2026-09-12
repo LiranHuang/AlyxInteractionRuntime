@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from qq_agent_service.app import wotb_resolver
-from qq_agent_service.skills import wotb_stats
+from plugins.wotb import runtime as wotb_stats
 
 
 def main() -> None:

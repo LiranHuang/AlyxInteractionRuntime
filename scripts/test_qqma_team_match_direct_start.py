@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
-from qq_agent_service.skills import team_match
+from plugins.team_match import runtime as team_match
 import scripts.qqma_team_match_tool as tool
 
 

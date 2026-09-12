@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.skills import wotb_stats
+from plugins.wotb import runtime as wotb_stats
 from qq_agent_service.app import asset_service, merit_economy
 
 

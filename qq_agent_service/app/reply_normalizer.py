@@ -6,7 +6,7 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
 from qq_agent_service.app.cat_feeding import canonicalize_cat_store_terms, normalize_item_changes
-from qq_agent_service.app.qqma_moderation_actions import normalize_moderation_actions
+from plugins.moderation.actions import normalize_moderation_actions
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}

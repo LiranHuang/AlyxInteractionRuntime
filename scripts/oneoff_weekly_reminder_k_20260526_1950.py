@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, '/home/leon/OpenClawWorkspaces/QQAgent')
 
 from qq_agent_service.app.outbound_service import send_group_segments
-from qq_agent_service.skills import weekly_legion_report as weekly
+from plugins.weekly_legion_report import runtime as weekly
 
 GROUP_ID = '469117293'
 TARGET_QQ = '2445152448'

@@ -10,7 +10,9 @@ sys.path.insert(0, str(ROOT))
 from plugins.farm.plugin import FARM_HANDLER_KEY, FarmPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import ironblood_farm, non_at_group_commands, router  # noqa: E402
+from plugins.farm import runtime as ironblood_farm
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '我的农场') -> dict:
@@ -55,7 +57,7 @@ def test_farm_plugin_claims_only_farm_commands() -> None:
         ironblood_farm.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_farm_before_legacy() -> None:
+def test_plugin_host_routes_farm_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = ironblood_farm.try_handle
     try:
@@ -70,7 +72,6 @@ def test_plugin_host_routes_farm_before_legacy() -> None:
         assert result.plugin == 'farm'
         assert calls == ['农场帮助']
     finally:
-        router.reset_plugin_host_for_tests()
         ironblood_farm.try_handle = original_try_handle
 
 
@@ -109,7 +110,7 @@ def test_farm_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_farm_plugin_claims_only_farm_commands()
-    test_plugin_host_routes_farm_before_legacy()
+    test_plugin_host_routes_farm_through_canonical_chain()
     test_non_at_farm_uses_top_level_plugin_boundary()
     test_farm_admin_schema()
     print('OK: farm plugin verified')

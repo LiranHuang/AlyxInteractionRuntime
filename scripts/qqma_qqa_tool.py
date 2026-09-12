@@ -12,8 +12,8 @@ for path in (ROOT, ROOT / 'qq_agent_service'):
         sys.path.insert(0, str(path))
 
 from qq_agent_service.app import arsenal_catalog, arsenal_orders  # noqa: E402
-from skills import router  # noqa: E402
-from skills import ironblood_arsenal  # noqa: E402
+from qq_agent_service.app import router as router  # noqa: E402
+from plugins.arsenal import runtime as ironblood_arsenal  # noqa: E402
 
 
 def _read_payload() -> dict[str, Any]:

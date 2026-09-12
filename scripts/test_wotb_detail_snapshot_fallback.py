@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qq_agent_service.skills import wotb_stats
+from plugins.wotb import runtime as wotb_stats
 
 
 def _sample_bundle() -> dict:

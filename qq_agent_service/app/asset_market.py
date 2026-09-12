@@ -192,7 +192,7 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
     price = int(product['price']) * qty
     reason = f"商店购买：{product['store']} {product['name']}×{qty}"
     if str(product.get('kind') or '') == 'palou':
-        from qq_agent_service.skills import pocket_palou
+        from plugins.pocket_palou import runtime as pocket_palou
         try:
             wallet, tx = pocket_palou.spend_palou_coins_for_purchase(user_id, price, reason)
         except Exception as exc:

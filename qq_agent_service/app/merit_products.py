@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.merit_ledger import STATE_DIR
-from qq_agent_service.skills.title_customization import TITLE_CARD_PRODUCTS
+from plugins.title.runtime import TITLE_CARD_PRODUCTS
 
 PRODUCTS_PATH = STATE_DIR / 'products.json'
 

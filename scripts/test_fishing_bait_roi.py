@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from qq_agent_service.skills import ironblood_farm as farm
+from plugins.farm import runtime as farm
 
 
 def _quality_weights(level: int = 0, bonus: int = 0) -> dict[str, float]:

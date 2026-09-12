@@ -2,7 +2,7 @@
 
 Top-level QQA plugin for Pocket Palou commands.
 
-This plugin owns the Pocket Palou command boundary and canonical implementation in `plugins.pocket_palou.runtime`. The old skill path is a temporary compatibility alias only.
+This plugin owns the Pocket Palou command boundary and canonical implementation in `plugins.pocket_palou.runtime`. The former skill import path was removed after caller migration.
 
 Handled capability areas:
 

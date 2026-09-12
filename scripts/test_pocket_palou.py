@@ -6,7 +6,9 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app import asset_market
-from qq_agent_service.skills import item_usage, niuniu_duel, pocket_palou as p
+from plugins.economy import runtime_item_usage as item_usage
+from plugins.niuniu import runtime as niuniu_duel
+from plugins.pocket_palou import runtime as p
 
 
 class LowRng:

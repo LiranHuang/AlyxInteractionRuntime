@@ -13,7 +13,7 @@ SERVICE_ROOT = ROOT / 'qq_agent_service'
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
-from qq_agent_service.skills import team_match  # noqa: E402
+from plugins.team_match import runtime as team_match  # noqa: E402
 
 
 def _read_payload() -> dict[str, Any]:

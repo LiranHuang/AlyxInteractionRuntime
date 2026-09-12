@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import ironblood_farm as farm
+from plugins.farm import runtime as farm
 
 
 def test_month_start_festival_text_does_not_advertise_double_coin_rewards() -> None:

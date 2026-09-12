@@ -12,8 +12,7 @@ from plugins.meme_learning.plugin import MemeLearningPlugin  # noqa: E402
 from plugins.meme_learning import runtime as meme_learning  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.app import meme_learning as legacy_meme_learning  # noqa: E402
-from qq_agent_service.skills import router  # noqa: E402
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
@@ -59,8 +58,7 @@ def test_meme_learning_action_runtime_writes_plugin_state() -> None:
         assert '这个梗很豹笑' in persona_path.read_text(encoding='utf-8')
 
 
-def test_legacy_app_import_is_runtime_alias() -> None:
-    assert legacy_meme_learning is meme_learning
+def test_meme_learning_uses_canonical_state_path() -> None:
     expected = ROOT / 'qq_agent_service' / 'state' / 'plugins' / 'meme_learning'
     assert meme_learning.DEFAULT_STATE_DIR.resolve() == expected.resolve()
 
@@ -109,19 +107,18 @@ def test_meme_learning_plugin_status_and_pass_behavior() -> None:
         assert denied.type.value == 'BLOCK'
 
 
-def test_plugin_host_routes_meme_learning_before_legacy() -> None:
-    result = router.route('梗学习状态', _ctx('梗学习状态'))
+def test_plugin_host_routes_meme_learning_through_canonical_chain() -> None:
+    result = router._route_plugins('梗学习状态', _ctx('梗学习状态'))
     assert isinstance(result, dict)
     assert result.get('plugin') == 'meme_learning'
     assert result.get('meme_learning_action') == 'status'
-    router.reset_plugin_host_for_tests()
 
 
 if __name__ == '__main__':
     test_configured_plugin_order()
     test_meme_learning_action_runtime_writes_plugin_state()
-    test_legacy_app_import_is_runtime_alias()
+    test_meme_learning_uses_canonical_state_path()
     test_meme_learning_records_pending_evidence_and_feedback()
     test_meme_learning_plugin_status_and_pass_behavior()
-    test_plugin_host_routes_meme_learning_before_legacy()
+    test_plugin_host_routes_meme_learning_through_canonical_chain()
     print('OK: meme learning plugin verified')

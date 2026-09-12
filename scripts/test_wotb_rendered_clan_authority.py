@@ -28,7 +28,7 @@ def test_rendered_clan_authority_preserves_existing_clan_when_rendered_empty():
 
 
 def test_wotb_stats_fills_clan_name_from_rendered_tag(monkeypatch):
-    from qq_agent_service.skills import wotb_stats
+    from plugins.wotb import runtime as wotb_stats
     bundle = {"clan_info": {"clan_tag": "HHC-B", "clan_name": ""}, "_field_sources": {}}
     monkeypatch.setattr(wotb_stats, "search_clan_by_tag_or_name", lambda tag, server: [{"server": server, "clan_id": 77307, "tag": tag, "name": "铁血_起源机动队"}])
     monkeypatch.setattr(wotb_stats, "fetch_clan_profile", lambda server, cid: {"tag": "HHC-B", "name": "铁血_起源机动队", "motto": "欢迎加入HHC"})

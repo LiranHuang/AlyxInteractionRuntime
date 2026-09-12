@@ -8,7 +8,13 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-from qq_agent_service.skills import deer_checkin, ironblood_arsenal, ironblood_farm, niuniu_duel, non_at_group_commands, router, zombie_base
+from plugins.deer import runtime as deer_checkin
+from plugins.arsenal import runtime as ironblood_arsenal
+from plugins.farm import runtime as ironblood_farm
+from plugins.niuniu import runtime as niuniu_duel
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router
+from plugins.zombie import runtime as zombie_base
 
 
 class Patch:

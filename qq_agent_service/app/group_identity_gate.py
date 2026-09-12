@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import get_wotb_bindings_path
-from qq_agent_service.skills.group_card_audit import _list_group_members, parse_group_card
+from plugins.group_card_audit.runtime import _list_group_members, parse_group_card
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state' / 'group_identity_index'

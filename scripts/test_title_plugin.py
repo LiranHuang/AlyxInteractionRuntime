@@ -11,7 +11,8 @@ from plugins.title import runtime as title_customization  # noqa: E402
 from plugins.title.plugin import TITLE_HANDLER_KEY, TitlePlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import non_at_group_commands, router  # noqa: E402
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
@@ -59,7 +60,7 @@ def test_title_plugin_claims_title_confirmation() -> None:
         title_customization.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_title_before_legacy() -> None:
+def test_plugin_host_routes_title_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = title_customization.try_handle
     try:
@@ -74,7 +75,6 @@ def test_plugin_host_routes_title_before_legacy() -> None:
         assert result.plugin == 'title'
         assert calls == ['本群南梁 确认']
     finally:
-        router.reset_plugin_host_for_tests()
         title_customization.try_handle = original_try_handle
 
 
@@ -112,7 +112,7 @@ def test_title_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_title_plugin_claims_title_confirmation()
-    test_plugin_host_routes_title_before_legacy()
+    test_plugin_host_routes_title_through_canonical_chain()
     test_non_at_title_uses_top_level_plugin_boundary()
     test_title_admin_schema()
     print('OK: title plugin verified')

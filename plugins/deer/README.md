@@ -4,7 +4,7 @@ Top-level QQA plugin for deer check-in commands.
 
 This plugin owns deer sign-in, help sign-in, calendar rendering, rankings, makeup, cancel, and help-lock commands. It is a peer plugin under `plugins/deer`, not a child of `plugins/group_games`.
 
-The deep migration stage moved the mature implementation into `plugins.deer.runtime`. The legacy `qq_agent_service.skills.deer_checkin` module is now a compatibility shim for older imports.
+The mature implementation is owned by `plugins.deer.runtime`; the former skill import path was removed after caller migration.
 
 ## Scope
 

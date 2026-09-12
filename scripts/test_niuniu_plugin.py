@@ -10,7 +10,9 @@ sys.path.insert(0, str(ROOT))
 from plugins.niuniu.plugin import NIUNIU_HANDLER_KEY, NiuniuPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import niuniu_duel, non_at_group_commands, router  # noqa: E402
+from plugins.niuniu import runtime as niuniu_duel
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '我的牛牛') -> dict:
@@ -52,7 +54,7 @@ def test_niuniu_plugin_claims_only_niuniu_commands() -> None:
         niuniu_duel.try_handle = original_try_handle
 
 
-def test_plugin_host_routes_niuniu_before_legacy() -> None:
+def test_plugin_host_routes_niuniu_through_canonical_chain() -> None:
     calls: list[str] = []
     original_try_handle = niuniu_duel.try_handle
     try:
@@ -67,7 +69,6 @@ def test_plugin_host_routes_niuniu_before_legacy() -> None:
         assert result.plugin == 'niuniu'
         assert calls == ['牛牛帮助']
     finally:
-        router.reset_plugin_host_for_tests()
         niuniu_duel.try_handle = original_try_handle
 
 
@@ -106,7 +107,7 @@ def test_niuniu_admin_schema() -> None:
 if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_niuniu_plugin_claims_only_niuniu_commands()
-    test_plugin_host_routes_niuniu_before_legacy()
+    test_plugin_host_routes_niuniu_through_canonical_chain()
     test_non_at_niuniu_uses_top_level_plugin_boundary()
     test_niuniu_admin_schema()
     print('OK: niuniu plugin verified')

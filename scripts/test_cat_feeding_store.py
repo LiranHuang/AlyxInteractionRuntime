@@ -6,7 +6,7 @@ from pathlib import Path
 
 from qq_agent_service.app import asset_service, cat_feeding, merit_economy
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.skills import merit_system
+from plugins.economy import runtime_merit as merit_system
 
 
 def _patch_state(root: Path):

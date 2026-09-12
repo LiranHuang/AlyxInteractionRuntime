@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.skills import ironblood_farm as farm  # noqa: E402
-from qq_agent_service.skills.farm_render import render_farm_inventory_template  # noqa: E402
+from plugins.farm import runtime as farm  # noqa: E402
+from plugins.farm.render import render_farm_inventory_template  # noqa: E402
 
 
 def main() -> None:

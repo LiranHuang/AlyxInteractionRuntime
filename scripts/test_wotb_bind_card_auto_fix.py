@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app import wotb_binding  # noqa: E402
-from qq_agent_service.skills.group_card_audit import parse_group_card  # noqa: E402
+from plugins.group_card_audit.runtime import parse_group_card  # noqa: E402
 
 
 class FakeNapCat:

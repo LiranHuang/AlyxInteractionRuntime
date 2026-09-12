@@ -10,7 +10,10 @@ sys.path.insert(0, str(ROOT))
 from plugins.economy.plugin import ECONOMY_HANDLER_KEYS, EconomyPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import item_usage, merit_system, non_at_group_commands, router  # noqa: E402
+from plugins.economy import runtime_item_usage as item_usage
+from plugins.economy import runtime_merit as merit_system
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
@@ -59,7 +62,6 @@ def test_economy_plugin_claims_item_usage_before_games() -> None:
         assert result.reply == 'item used: 使用道具 护裆'
     finally:
         item_usage.try_handle = original_try_handle
-        router.reset_plugin_host_for_tests()
 
 
 def test_non_at_economy_uses_top_level_plugin_boundary() -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.skills import ironblood_farm
+from plugins.farm import runtime as ironblood_farm
 
 _ORIGINAL_FISHING_SCENE_HUD_REPLY = ironblood_farm._fishing_scene_hud_reply
 
@@ -597,7 +597,7 @@ def test_fishing_scene_hud_forwards_cold_wave_to_global_render() -> None:
 
 
 def test_fishing_spots_have_scene_design_and_reused_background_paths() -> None:
-    from qq_agent_service.skills.farm_render import fishing_scene_background_path, fishing_scene_background_paths
+    from plugins.farm.render import fishing_scene_background_path, fishing_scene_background_paths
     for name, spec in ironblood_farm.FISHING_SPOTS.items():
         scene = str(spec.get('scene') or '')
         assert scene in ironblood_farm.FISHING_SCENES, name

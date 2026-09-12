@@ -390,14 +390,14 @@ Rollback:
 
 ## Stage 9 - Plugin Deep Migration
 
-Status: completed locally through Stage 9.13. All configured feature handlers and event workflows have canonical plugin owners, the compatibility bridge owns zero business handlers, memory prompt/tick/L1 consumption is behind `MemoryService`, and the Stage 10 entry gate has passed.
+Status: completed locally through Stage 9.13. All configured feature handlers and event workflows have canonical plugin owners, and the compatibility bridge has been removed, memory prompt/tick/L1 consumption is behind `MemoryService`, and the Stage 10 entry gate has passed.
 
 Scope:
 
 - Convert wrapper plugins into self-contained plugin packages after their routing boundaries are stable.
 - Move implementation code, state helpers, admin schemas, and plugin-specific tests from `qq_agent_service/skills/*` or shared one-off modules into `plugins/<name>/`.
-- Keep a temporary compatibility shim in the old `qq_agent_service/skills/*` path only when existing callers or tests still import it.
-- Move high-risk runtime paths such as QQMA memory prompt injection only after the lower-risk deep migrations; current code verification shows this memory prompt path is still pending behind `MemoryService`.
+- Compatibility aliases were permitted only during staged migration; all tracked callers have now moved and the alias tree has been deleted.
+- The high-risk QQMA memory prompt path now runs behind `MemoryService`; direct implementation imports have been removed.
 - Migrate one plugin at a time, starting with low-risk, well-tested capabilities.
 
 Deep migration order:
@@ -416,13 +416,15 @@ Deep migration order:
 12. Completed locally: front prompt, tick prompt, and L1 prompt-consumption ownership now runs through `MemoryService`; runtime callers no longer import the tick assembler or consumption implementation directly.
 13. Completed locally: `legacy_skills` owns zero handlers, configured plugin load/priority and canonical-owner scans pass, focused plugin/join/non-at/ACL/memory regressions pass, and the runtime restart/real-chain verification passed. Stage 10 is now unblocked.
 
+Compatibility cleanup completed on 2026-09-12: all tracked callers now import canonical plugin runtimes or public service boundaries; `qq_agent_service/skills`, `plugins/legacy_skills`, `plugins/wotb_query`, and the temporary meme/moderation/proactive app aliases have been removed. Compatibility wording in items 1-11 above describes the historical migration sequence, not the current filesystem.
+
 Acceptance:
 
 - The plugin directory owns the implementation code, not only a wrapper around `qq_agent_service/skills/*`.
-- The old skill module, if kept, is a compatibility shim with no independent business logic.
+- Old skill and app compatibility aliases are absent; callers import canonical plugin runtimes or public service protocols.
 - Existing command behavior and focused tests pass.
 - The plugin still exposes manifest, config, group scope, admin schema, and rollback path.
-- The empty `legacy_skills` compatibility bridge and non-at routes remain consistent with the migrated plugins.
+- The removed `legacy_skills` bridge stays absent, and non-at routes remain consistent with the migrated plugins.
 
 Rollback:
 
@@ -436,12 +438,12 @@ Status: completed locally on 2026-09-11.
 Completed:
 
 - Production `qq_agent_service/app/router.py` owns one lazy `qqa_core.PluginRuntime` and no longer imports `qq_agent_service/skills/router.py`.
-- `qq_agent_service/skills/router.py` is a thin external-import compatibility shim with no independent host or business routing.
-- The configured chain contains 26 canonical plugins and no `legacy_skills` entry; missing, malformed, empty, or duplicate plugin configuration fails closed.
+- The former `qq_agent_service/skills/router.py` external-import shim has been removed after tracked caller migration.
+- The configured chain contains 27 canonical plugins and no `legacy_skills` entry; missing, malformed, empty, or duplicate plugin configuration fails closed.
 - `qqa_core` exports the runtime/host boundary and `qqa_plugin_sdk` exports the stable plugin contracts. A static gate prevents these public packages from importing app, service, or plugin implementations.
 - Backend fallback policy remains explicit and disabled (`fallback_to_cli`, subprocess worker fallback, and default-session fallback are false).
 - Core gates cover configured order, failure isolation, lifecycle shutdown/reset, backend fallback policy, canonical envelope normalization, and direct production ownership.
-- Focused WOTB, peer game, memory, media, QQBot, QQMA Gateway, and Stage 9.13 compatibility tests pass.
+- Focused WOTB, peer game, memory, media, QQBot, QQMA Gateway, and Stage 9.13 completion tests pass.
 
 Public repository note:
 

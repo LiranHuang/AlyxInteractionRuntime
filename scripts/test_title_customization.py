@@ -5,7 +5,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from qq_agent_service.app.merit_wallet import grant_merit, get_wallet
-from qq_agent_service.skills import merit_system, title_customization
+from plugins.economy import runtime_merit as merit_system
+from plugins.title import runtime as title_customization
 
 
 class FakeClient:

@@ -12,7 +12,9 @@ from plugins.arsenal.plugin import ARSENAL_HANDLER_KEY, ArsenalPlugin  # noqa: E
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from qq_agent_service.app import arsenal_orders  # noqa: E402
-from qq_agent_service.skills import ironblood_arsenal, non_at_group_commands, router  # noqa: E402
+from plugins.arsenal import runtime as ironblood_arsenal
+from plugins.non_at_business import runtime as non_at_group_commands
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
@@ -54,14 +56,13 @@ def test_economy_does_not_claim_arsenal_commands() -> None:
     original_try_handle = ironblood_arsenal.try_handle
     try:
         ironblood_arsenal.try_handle = lambda content, context=None: {'handled': True, 'reply': f'arsenal handled: {content}'}
-        result = router.route('铁血军火库', _ctx())
+        result = router._route_plugins('铁血军火库', _ctx())
         assert isinstance(result, dict)
         assert result.get('handled') is True
         assert result.get('reply') == 'arsenal handled: 铁血军火库'
         assert result.get('plugin') == 'arsenal' or result.get('arsenal_handler') == 'ironblood_arsenal'
     finally:
         ironblood_arsenal.try_handle = original_try_handle
-        router.reset_plugin_host_for_tests()
 
 
 def test_non_at_arsenal_uses_top_level_plugin_boundary() -> None:

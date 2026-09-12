@@ -43,6 +43,16 @@ def test_pluginization_completion_gate() -> None:
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'assemble_qqma_tick_memory_prompt' not in backend_source
     assert 'mark_l1_prompt_injected_everywhere' not in backend_source
+    assert not (ROOT / 'qq_agent_service' / 'skills').exists()
+    assert not (ROOT / 'plugins' / 'legacy_skills').exists()
+    for alias in (
+        ROOT / 'qq_agent_service' / 'app' / 'meme_learning.py',
+        ROOT / 'qq_agent_service' / 'app' / 'qqma_moderation_actions.py',
+        ROOT / 'qq_agent_service' / 'app' / 'qqma_proactive_scheduler.py',
+        ROOT / 'qq_agent_service' / 'app' / 'spam_guard.py',
+    ):
+        assert not alias.exists(), alias
+
     assert 'MemoryService().assemble_tick_prompt' in backend_source
     assert 'MemoryService().mark_l1_prompt_injected' in backend_source
 

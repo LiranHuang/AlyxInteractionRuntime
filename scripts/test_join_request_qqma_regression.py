@@ -19,7 +19,7 @@ if 'httpx' not in sys.modules:
     sys.modules['httpx'] = fake
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
-from qq_agent_service.skills import join_request_review as m
+from plugins.join_workflows import review as m
 
 
 def run() -> dict:

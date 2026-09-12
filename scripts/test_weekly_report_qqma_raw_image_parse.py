@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw
 
-import qq_agent_service.skills.weekly_legion_report as weekly
+from plugins.weekly_legion_report import runtime as weekly
 
 
 def test_parse_qqma_parenthesized_object_literal_with_multiline_report_text():

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import farm_render
+from plugins.farm import render as farm_render
 
 
 def test_locked_field_signs_are_smaller_and_drawn_before_weather_filter() -> None:

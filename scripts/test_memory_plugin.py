@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 from plugins.memory.plugin import MemoryPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.skills import router  # noqa: E402
+from qq_agent_service.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = [
@@ -82,12 +82,11 @@ def test_memory_plugin_recall_inspect_and_audit() -> None:
     assert audited.payload['memory_action'] == 'daily_audit'
 
 
-def test_plugin_host_routes_memory_before_legacy() -> None:
-    result = router.route('记忆状态', _ctx('记忆状态'))
+def test_plugin_host_routes_memory_through_canonical_chain() -> None:
+    result = router._route_plugins('记忆状态', _ctx('记忆状态'))
     assert isinstance(result, dict)
     assert result.get('plugin') == 'memory'
     assert result.get('memory_action') in {'status', 'status_failed'}
-    router.reset_plugin_host_for_tests()
 
 
 def test_memory_admin_schema() -> None:
@@ -102,6 +101,6 @@ if __name__ == '__main__':
     test_configured_plugin_order()
     test_memory_plugin_status_and_pass_behavior()
     test_memory_plugin_recall_inspect_and_audit()
-    test_plugin_host_routes_memory_before_legacy()
+    test_plugin_host_routes_memory_through_canonical_chain()
     test_memory_admin_schema()
     print('OK: memory plugin verified')

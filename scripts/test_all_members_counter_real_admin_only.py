@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.envelope import normalize_napcat_event
-from qq_agent_service.skills import all_members_counter as counter
+from plugins.all_members_counter import runtime as counter
 
 
 def _reset_state(tmp: Path) -> None:

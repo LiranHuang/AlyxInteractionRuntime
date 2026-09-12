@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from qq_agent_service.app.manager_core import classify_task_type, get_help_reply
-from qq_agent_service.skills.non_at_group_commands import route as non_at_route
-from skills.router import route as skill_route
+from plugins.non_at_business.runtime import route as non_at_route
+from qq_agent_service.app.router import route as skill_route
 
 
 def test_memory_commands_are_not_qqa_skills() -> None:

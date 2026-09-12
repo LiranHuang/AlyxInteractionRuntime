@@ -536,7 +536,7 @@ TOPIC_HELP_ALIASES = {
 
 def _topic_help_reply(topic: str, expanded: bool) -> str:
     if topic == 'palou':
-        from qq_agent_service.skills import pocket_palou
+        from plugins.pocket_palou import runtime as pocket_palou
 
         return pocket_palou.help_text()
 

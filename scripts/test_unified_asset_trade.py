@@ -5,7 +5,9 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app import asset_service, merit_economy
-from qq_agent_service.skills import merit_system, non_at_group_commands, pocket_palou
+from plugins.economy import runtime_merit as merit_system
+from plugins.non_at_business import runtime as non_at_group_commands
+from plugins.pocket_palou import runtime as pocket_palou
 
 
 def _patch_state(root: Path):

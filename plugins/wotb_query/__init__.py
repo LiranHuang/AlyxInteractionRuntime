@@ -1,1 +1,0 @@
-"""WOTB query plugin."""

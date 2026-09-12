@@ -8,7 +8,7 @@ from pathlib import Path
 from qq_agent_service.app import newcomer_followup as nf
 from qq_agent_service.app import router
 from qq_agent_service.app.openclaw_persistent_backend import _conversation_lane_for_payload, build_conversation_id
-from qq_agent_service.skills import join_welcome
+from plugins.join_workflows import welcome as join_welcome
 
 
 def run() -> dict:

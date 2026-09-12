@@ -2,7 +2,7 @@
 
 Top-level QQA plugin runtime for team matching commands.
 
-This plugin owns the team-matching command route, runtime implementation, tick behavior, and admin metadata. The canonical implementation now lives in `plugins.team_match.runtime`; `qq_agent_service.skills.team_match` remains as a compatibility import for older scripts and app call sites.
+This plugin owns the team-matching command route, runtime implementation, tick behavior, and admin metadata. The canonical implementation now lives in `plugins.team_match.runtime`; the former skill import path was removed after caller migration.
 
 Owned command areas:
 

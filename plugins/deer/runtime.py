@@ -520,7 +520,7 @@ def _require_wotb_binding(group_id: str, user_id: str, *, context: dict[str, Any
     audit('deer_wotb_binding_gate_denied', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id))
     if target_label == '对方':
         return {'handled': True, 'reply': '这个用户还没有绑定 WOTB 账号喵，请让 TA 发送 @Alyx 绑定WOTB账号 游戏昵称。'}
-    from qq_agent_service.skills import wotb_stats
+    from plugins.wotb import runtime as wotb_stats
     reply = wotb_stats.suggest_auto_bind_for_unbound(dict(context or {}), content)
     return {'handled': True, 'reply': str(reply or '')}
 
@@ -888,7 +888,7 @@ def _build_duplicate_deer_niuniu_text(
     if str(group_id or '').strip() != GLOBAL_PRIVATE_SCOPE_ID and not is_feature_enabled(group_id, 'niuniu_duel'):
         return ''
     try:
-        from qq_agent_service.skills.niuniu_duel import build_deer_checkin_niuniu_text
+        from plugins.niuniu.runtime import build_deer_checkin_niuniu_text
         text = build_deer_checkin_niuniu_text(
             group_id,
             target_id,

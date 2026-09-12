@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.skills import farm_render, ironblood_farm
+from plugins.farm import render as farm_render
+from plugins.farm import runtime as ironblood_farm
 
 _ORIGINAL_NPC_EVENT_HUD_REPLY = ironblood_farm._npc_event_hud_reply
 

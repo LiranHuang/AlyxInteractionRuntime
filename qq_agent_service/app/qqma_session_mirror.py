@@ -18,7 +18,7 @@ from qq_agent_service.app.outbound_service import send_group_reply, send_private
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
-from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_actions
+from plugins.moderation.actions import apply_qqma_moderation_actions
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
@@ -238,7 +238,7 @@ def _enqueue_memory_build_from_output(
     if not source:
         return
     try:
-        from qq_agent_service.app import qqma_proactive_scheduler
+        from plugins.proactive import runtime as qqma_proactive_scheduler
         ret = qqma_proactive_scheduler.evaluate_memory_build_trigger({
             'source_kind': 'model_final',
             'subtype': source,

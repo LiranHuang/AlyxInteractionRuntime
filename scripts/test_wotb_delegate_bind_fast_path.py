@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.skills import wotb_stats  # noqa: E402
+from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
 
 def main() -> None:

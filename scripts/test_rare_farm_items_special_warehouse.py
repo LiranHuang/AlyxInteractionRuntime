@@ -20,7 +20,7 @@ def test_normal_fish_stay_in_farm_category():
 
 
 def test_warehouse_catalog_covers_all_farm_fish_species():
-    from qq_agent_service.skills import ironblood_farm
+    from plugins.farm import runtime as ironblood_farm
 
     farm_fish_names = {str(item['name']) for item in ironblood_farm.FISH} | set(ironblood_farm.FISH_KING_NAMES)
     assert farm_fish_names <= set(user_warehouse.FARM_FISH_NAMES)
@@ -52,7 +52,7 @@ def test_summary_orders_special_warehouse_after_farm_items():
 
 
 def test_farm_warehouse_items_includes_special_farm_items_only():
-    from qq_agent_service.skills import ironblood_farm
+    from plugins.farm import runtime as ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
     try:
@@ -73,7 +73,7 @@ def test_farm_warehouse_items_includes_special_farm_items_only():
 
 
 def test_bare_sell_only_removes_regular_farm_warehouse_items():
-    from qq_agent_service.skills import ironblood_farm
+    from plugins.farm import runtime as ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
     original_apply_changes = ironblood_farm.warehouse_apply_changes
@@ -101,7 +101,7 @@ def test_bare_sell_only_removes_regular_farm_warehouse_items():
 
 
 def test_named_sell_can_remove_special_warehouse_farm_fish():
-    from qq_agent_service.skills import ironblood_farm
+    from plugins.farm import runtime as ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
     original_apply_changes = ironblood_farm.warehouse_apply_changes
@@ -127,7 +127,7 @@ def test_named_sell_can_remove_special_warehouse_farm_fish():
 
 
 def test_named_quality_sell_can_remove_special_warehouse_farm_fish():
-    from qq_agent_service.skills import ironblood_farm
+    from plugins.farm import runtime as ironblood_farm
 
     original_get = ironblood_farm.warehouse_get
     original_apply_changes = ironblood_farm.warehouse_apply_changes
