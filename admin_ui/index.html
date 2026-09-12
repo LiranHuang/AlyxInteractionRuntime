@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="cyan" data-density="comfortable">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>QQAgent 管理台</title>
+  <link rel="stylesheet" href="/admin/assets/styles.css">
+</head>
+<body>
+<div class="backdrop" aria-hidden="true"></div>
+<section id="loginPanel" class="login-shell">
+  <div class="login-copy">
+    <p class="kicker">QQAGENT / OPERATOR SURFACE</p>
+    <h1>掌控运行链路，<br>管理每一个插件。</h1>
+    <p>统一查看 QQA、Worker、QQMA 与 QQ 网关状态。管理口令只保存在当前浏览器会话。</p>
+  </div>
+  <form id="loginForm" class="login-card">
+    <div class="brand-mark">Q</div>
+    <div>
+      <p class="kicker">LOCAL ACCESS</p>
+      <h2>登录管理台</h2>
+    </div>
+    <label><span>管理口令</span><input id="tokenInput" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">连接运行时</button>
+    <p id="loginError" class="error" role="alert"></p>
+  </form>
+</section>
+
+<div id="appShell" class="app-shell" hidden>
+  <aside class="rail">
+    <a class="brand" href="/admin" aria-label="QQAgent 管理台"><span>Q</span><strong>QQAgent</strong></a>
+    <nav id="mainNav" class="main-nav" aria-label="主导航">
+      <button class="nav-item active" data-view="overview"><span>◫</span>总览</button>
+      <button class="nav-item" data-view="plugins"><span>⬡</span>插件</button>
+      <div class="nav-label">专属工作台</div>
+      <div id="featuredNav"></div>
+      <button class="nav-item" data-view="pipeline"><span>⌁</span>链路</button>
+      <button class="nav-item" data-view="settings"><span>⚙</span>设置</button>
+    </nav>
+    <div class="rail-foot">
+      <span id="railHealth" class="health-dot"></span>
+      <div><strong>Runtime</strong><small id="railStatus">连接中</small></div>
+    </div>
+  </aside>
+
+  <main class="content">
+    <header class="topbar">
+      <div><p id="viewKicker" class="kicker">CONTROL PLANE</p><h1 id="viewTitle">运行总览</h1></div>
+      <div class="top-actions">
+        <span id="updatedAt" class="updated-at">—</span>
+        <button id="refreshButton" class="icon-button" type="button" title="刷新">↻</button>
+        <button id="logoutButton" class="ghost" type="button">退出</button>
+      </div>
+    </header>
+
+    <section id="view-overview" class="view active">
+      <div class="hero-grid">
+        <article class="hero-card panel">
+          <div><p class="kicker">SYSTEM PULSE</p><h2>消息链路运行中</h2><p class="muted">从 QQ ingress 到 plugin dispatch，再到 QQMA 与 outbound。</p></div>
+          <div id="overallRing" class="status-ring"><strong>—</strong><span>healthy</span></div>
+        </article>
+        <article class="summary-card panel"><span>已启用插件</span><strong id="enabledCount">—</strong><small id="schemaCount">—</small></article>
+      </div>
+      <div id="statusGrid" class="status-grid"></div>
+      <div class="overview-grid">
+        <article class="panel section-card">
+          <div class="section-head"><div><p class="kicker">LATENCY</p><h2>节点延迟</h2></div><span>近 4000 条审计事件</span></div>
+          <div id="latencyChart" class="latency-chart"></div>
+        </article>
+        <article class="panel section-card">
+          <div class="section-head"><div><p class="kicker">RECENT</p><h2>最近调度</h2></div><button class="link-button" data-jump="pipeline">查看全部</button></div>
+          <div id="recentDispatches" class="event-list"></div>
+        </article>
+      </div>
+    </section>
+
+    <section id="view-plugins" class="view">
+      <div class="toolbar panel">
+        <label class="search-field"><span>⌕</span><input id="pluginSearch" type="search" placeholder="搜索名称、模块或功能"></label>
+        <div id="pluginFilters" class="segmented">
+          <button class="active" data-filter="all">全部</button><button data-filter="enabled">已启用</button><button data-filter="schema">可管理</button>
+        </div>
+      </div>
+      <div class="plugin-workspace">
+        <div id="pluginCards" class="plugin-cards"></div>
+        <aside id="pluginInspector" class="panel inspector">
+          <div id="pluginEmpty" class="empty-state"><span>⬡</span><strong>选择一个插件</strong><p>查看状态、设置与可审计动作。</p></div>
+          <div id="pluginDetail" hidden>
+            <div class="inspector-head"><div><p id="pluginModule" class="kicker"></p><h2 id="pluginTitle"></h2></div><span id="pluginBadge" class="badge"></span></div>
+            <p id="pluginDescription" class="muted"></p>
+            <div id="pluginStatus" class="fact-grid"></div>
+            <form id="pluginForm">
+              <section class="form-section"><h3>运行设置</h3><div class="form-grid core-grid">
+                <label><span>启用状态</span><select id="pluginEnabled"><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+                <label><span>优先级</span><input id="pluginPriority" type="number" min="0" max="10000"></label>
+              </div></section>
+              <div id="settingsSections"></div>
+              <div class="form-actions"><button class="primary" type="submit">保存并重载</button><span id="saveStatus" class="muted"></span></div>
+            </form>
+            <section id="actionsSection" class="form-section"><h3>管理动作</h3><div id="actionsPanel" class="actions"></div></section>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="view-feature" class="view">
+      <div id="featureHero" class="feature-hero panel"></div>
+      <div class="feature-layout">
+        <article class="panel section-card"><div class="section-head"><div><p class="kicker">SCHEMA CONTROLS</p><h2>业务配置</h2></div></div><div id="featureSettings"></div></article>
+        <aside><article class="panel section-card"><p class="kicker">LIVE STATUS</p><div id="featureStatus" class="fact-grid"></div></article><article class="panel section-card feature-actions"><p class="kicker">ACTIONS</p><div id="featureActions" class="actions"></div></article></aside>
+      </div>
+    </section>
+
+    <section id="view-pipeline" class="view">
+      <article class="panel section-card">
+        <div class="section-head"><div><p class="kicker">OBSERVABILITY</p><h2>最近消息链路</h2></div><span>不显示消息正文与凭据</span></div>
+        <div id="pipelineList" class="pipeline-list"></div>
+      </article>
+    </section>
+
+    <section id="view-settings" class="view">
+      <div class="settings-layout">
+        <article class="panel section-card">
+          <p class="kicker">APPEARANCE</p><h2>外观与显示</h2>
+          <form id="preferencesForm" class="preferences-form">
+            <fieldset><legend>主题模式</legend><div class="choice-grid">
+              <label><input type="radio" name="theme" value="light"><span>浅色</span></label>
+              <label><input type="radio" name="theme" value="dark"><span>深色</span></label>
+              <label><input type="radio" name="theme" value="system"><span>跟随系统</span></label>
+            </div></fieldset>
+            <fieldset><legend>主题色</legend><div id="accentChoices" class="accent-choices"></div></fieldset>
+            <fieldset><legend>界面密度</legend><div class="choice-grid">
+              <label><input type="radio" name="density" value="comfortable"><span>舒适</span></label>
+              <label><input type="radio" name="density" value="compact"><span>紧凑</span></label>
+            </div></fieldset>
+            <fieldset><legend>总览面板</legend><div class="switch-list">
+              <label><input id="showLatency" type="checkbox"><span>显示节点延迟</span></label>
+              <label><input id="showRecent" type="checkbox"><span>显示最近调度</span></label>
+            </div></fieldset>
+            <button class="primary" type="submit">保存显示偏好</button><span id="preferenceStatus" class="muted"></span>
+          </form>
+        </article>
+        <aside class="panel section-card"><p class="kicker">SECURITY</p><h2>管理面边界</h2><ul class="security-list"><li>所有写操作经过 schema 校验</li><li>未知字段与动作 fail-closed</li><li>配置原子写入并重载 runtime</li><li>不展示消息正文或凭据</li><li>所有修改与动作写入审计</li></ul></aside>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toastRegion" class="toast-region" aria-live="polite"></div>
+<script src="/admin/assets/app.js" defer></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-legacy_handler: qq_agent_service.skills.pocket_palou.try_handle
+legacy_handler: plugins.pocket_palou.runtime.try_handle
 
 scope:
   default: enabled

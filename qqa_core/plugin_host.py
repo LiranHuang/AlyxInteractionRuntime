@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
+
+
+@dataclass(slots=True)
+class LoadedPlugin:
+    manifest: PluginManifest
+    instance: Any
+
+    @property
+    def name(self) -> str:
+        return str(getattr(self.instance, 'name', self.manifest.name) or self.manifest.name)
+
+    @property
+    def priority(self) -> int:
+        return int(getattr(self.instance, 'priority', self.manifest.priority) or self.manifest.priority)
+
+
+@dataclass
+class PluginHost:
+    manifests: list[PluginManifest]
+    services: PluginServices = field(default_factory=PluginServices)
+    plugins: list[LoadedPlugin] = field(default_factory=list)
+
+    def load(self) -> None:
+        loaded: list[LoadedPlugin] = []
+        for manifest in self.manifests:
+            if not manifest.enabled:
+                continue
+            module = importlib.import_module(manifest.module)
+            factory = getattr(module, manifest.factory)
+            plugin_services = PluginServices(
+                config=manifest.config,
+                state_dir=Path(manifest.state_dir) if manifest.state_dir else self.services.state_dir,
+                logger=self.services.logger,
+                transport=self.services.transport,
+                backend=self.services.backend,
+                storage=self.services.storage,
+                scheduler=self.services.scheduler,
+                media=self.services.media,
+                economy=self.services.economy,
+                memory=self.services.memory,
+                multimodal=self.services.multimodal,
+            )
+            plugin = factory(manifest.config, plugin_services)
+            setup = getattr(plugin, 'setup', None)
+            if callable(setup):
+                setup(plugin_services)
+            loaded.append(LoadedPlugin(manifest=manifest, instance=plugin))
+        loaded.sort(key=lambda item: item.priority)
+        self.plugins = loaded
+
+    def dispatch_message(self, context: PluginContext) -> PluginResult:
+        if not self.plugins:
+            self.load()
+        for loaded in self.plugins:
+            handler = getattr(loaded.instance, 'on_message', None)
+            if not callable(handler):
+                continue
+            try:
+                result = handler(context)
+            except Exception as exc:
+                self.services.audit('plugin_dispatch_error', plugin=loaded.name, error_type=exc.__class__.__name__, error=str(exc)[:300])
+                continue
+            if result is None:
+                continue
+            if not isinstance(result, PluginResult):
+                result = PluginResult.from_legacy(result, plugin=loaded.name)
+            if not result.plugin:
+                result.plugin = loaded.name
+            if result.type != PluginResultType.PASS:
+                self.services.audit(
+                    'plugin_dispatch_handled',
+                    plugin=loaded.name,
+                    result_type=result.type.value,
+                    message_id=context.message_id,
+                    group_id=context.group_id,
+                    user_id=context.user_id,
+                    reason=result.reason,
+                )
+                return result
+        self.services.audit(
+            'plugin_dispatch_passed',
+            message_id=context.message_id,
+            group_id=context.group_id,
+            user_id=context.user_id,
+            reason='no_plugin_handled',
+        )
+        return PluginResult.pass_(reason='no_plugin_handled')
+
+
+@dataclass
+class PluginRuntime:
+    """Lazy process-local owner for the configured plugin host."""
+
+    config_path: str | Path | None = None
+    services: PluginServices = field(default_factory=PluginServices)
+    _host: PluginHost | None = field(default=None, init=False, repr=False)
+
+    def host(self) -> PluginHost:
+        if self._host is None:
+            self._host = build_default_plugin_host(self.config_path, services=self.services)
+        return self._host
+
+    def dispatch_message(self, context: PluginContext) -> PluginResult:
+        return self.host().dispatch_message(context)
+
+    def dispatch_legacy(self, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+        result = self.dispatch_message(PluginContext.from_legacy(content, context))
+        return result.to_legacy()
+
+    def reset(self) -> None:
+        if self._host is not None:
+            for loaded in reversed(self._host.plugins):
+                shutdown = getattr(loaded.instance, 'shutdown', None)
+                if callable(shutdown):
+                    shutdown()
+        self._host = None
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def load_plugin_manifests(config_path: str | Path | None = None) -> list[PluginManifest]:
+    path = Path(config_path) if config_path else _repo_root() / 'qq_agent_service' / 'config' / 'plugins.yaml'
+    if not path.exists():
+        raise FileNotFoundError(f'plugin config not found: {path}')
+    raw = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f'plugin config must be a mapping: {path}')
+    entries = raw.get('plugins') or []
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f'plugin config contains no plugins: {path}')
+    manifests: list[PluginManifest] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f'invalid plugin entry in {path}: expected mapping')
+        manifest = PluginManifest.from_dict(entry)
+        if not manifest.name or not manifest.module:
+            raise ValueError(f'invalid plugin entry in {path}: name and module are required')
+        manifests.append(manifest)
+    names = [manifest.name for manifest in manifests]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f'duplicate plugin names in {path}: {duplicates}')
+    return manifests
+
+
+def build_default_plugin_host(config_path: str | Path | None = None, services: PluginServices | None = None) -> PluginHost:
+    return PluginHost(manifests=load_plugin_manifests(config_path), services=services or PluginServices())

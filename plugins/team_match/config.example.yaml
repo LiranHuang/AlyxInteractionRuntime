@@ -1,4 +1,4 @@
-legacy_handler: qq_agent_service.skills.team_match.try_handle
+legacy_handler: plugins.team_match.runtime.try_handle
 
 scope:
   default: enabled

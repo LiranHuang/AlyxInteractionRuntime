@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import zombie_base
+from plugins.zombie import runtime as zombie_base
 
 
-ZOMBIE_HANDLER_KEY = 'qq_agent_service.skills.zombie_base.try_handle'
+ZOMBIE_HANDLER_KEY = 'plugins.zombie.runtime.try_handle'
 
 
 def _looks_like_zombie(text: str) -> bool:

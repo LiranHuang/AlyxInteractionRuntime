@@ -34,6 +34,7 @@ _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
+AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
 WINDOWS_DRIVE_PATH_RE = re.compile(r'^(?P<drive>[A-Za-z]):[\\/](?P<rest>.*)$')
 AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*(?:\d+|不可见)\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*(?:\d+|不可见))\s*[）)](?:\s*今日\s*[+-]?\d+)?\s*$'
@@ -82,25 +83,30 @@ def _hash_text(text: str) -> str:
     return hashlib.sha256(_normalize_text(text).encode('utf-8')).hexdigest()[:16]
 
 
-def _split_media_directives(text: str) -> tuple[str, list[str]]:
+def _split_media_directives(text: str) -> tuple[str, list[str], list[str]]:
     kept_lines: list[str] = []
     media_paths: list[str] = []
+    audio_paths: list[str] = []
     for line in str(text or '').splitlines():
-        m = MEDIA_DIRECTIVE_RE.match(line)
-        if m:
-            value = str(m.group(1) or '').strip().strip('\"\'')
+        media_match = MEDIA_DIRECTIVE_RE.match(line)
+        audio_match = AUDIO_DIRECTIVE_RE.match(line)
+        if media_match or audio_match:
+            match = media_match or audio_match
+            value = str(match.group(1) or '').strip().strip('\"\'')
             if value:
-                media_paths.append(value)
+                (media_paths if media_match else audio_paths).append(value)
             continue
         kept_lines.append(line)
     cleaned = '\n'.join(kept_lines).strip()
-    return cleaned, media_paths
+    return cleaned, media_paths, audio_paths
 
 
-def _text_with_media_dedupe_value(text: str, media_paths: list[str]) -> str:
-    if not media_paths:
+def _text_with_media_dedupe_value(text: str, media_paths: list[str], audio_paths: list[str] | None = None) -> str:
+    directives = [f'MEDIA:{path}' for path in media_paths]
+    directives.extend(f'AUDIO:{path}' for path in list(audio_paths or []))
+    if not directives:
         return str(text or '')
-    return str(text or '') + '\n' + '\n'.join(f'MEDIA:{p}' for p in media_paths)
+    return str(text or '') + '\n' + '\n'.join(directives)
 
 
 def _local_media_candidate_path(raw_path: str) -> Path:
@@ -344,7 +350,7 @@ def _private_send_requires_friend(result: dict[str, Any] | None) -> bool:
         )
         if str(value or '').strip()
     )
-    return '请先添加对方为好友' in detail or 'result=16' in detail
+    return '请先添加对方为好友' in detail or 'result=16' in detail or 'verify identify fail' in detail.lower()
 
 
 def _temporary_private_group_candidates(client: Any, user_id: str, context: dict[str, Any] | None) -> list[str]:
@@ -416,17 +422,26 @@ def _send_temporary_private_message(client: Any, user_id: str, message: Any, con
         return {'ok': False, 'status_code': 0, 'body': {'error': 'temporary_private_unsupported'}, 'error': 'temporary_private_unsupported', 'duration_ms': 0}
     message_payload = message if isinstance(message, list) else str(message or '')
     message_preview = _segments_text(message_payload) if isinstance(message_payload, list) else str(message_payload)
+    send_timeout = 60 if isinstance(message_payload, list) else 20
     for group_id in _temporary_private_group_candidates(client, user_id, context):
         if not _user_is_viable_temporary_group_member(client, group_id, user_id, context):
             continue
         audit('temporary_private_send_attempt', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), message_preview=preview_text(message_preview, 120))
         payload = {'user_id': int(user_id), 'group_id': int(group_id), 'message': message_payload}
         try:
-            response = client.call_api('send_private_msg', payload, timeout=12, expected_generation=_napcat_expected_generation(context))
+            response = client.call_api('send_private_msg', payload, timeout=send_timeout, expected_generation=_napcat_expected_generation(context))
         except TypeError:
-            response = client.call_api('send_private_msg', payload, timeout=12)
+            response = client.call_api('send_private_msg', payload, timeout=send_timeout)
         if bool(response.get('ok')):
             audit('temporary_private_send_result', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), ok=True)
+            return response
+        if _napcat_delivery_status_unknown(response):
+            audit(
+                'temporary_private_send_delivery_unknown',
+                user_id=safe_user_id(user_id),
+                group_id=safe_group_id(group_id),
+                error=preview_text(str(response.get('error') or ''), 120),
+            )
             return response
         body = response.get('body') if isinstance(response, dict) and isinstance(response.get('body'), dict) else {}
         audit(
@@ -497,6 +512,17 @@ def _affinity_display_for_reply(*, target_id: str = '', is_group: bool = False, 
     ctx = context or {}
     if not bool(ctx.get('qqma_reply')) or bool(ctx.get('suppress_affinity_display')):
         return ''
+    change = ctx.get('affinity_change') if isinstance(ctx.get('affinity_change'), dict) else {}
+    if not bool(change.get('updated')):
+        return ''
+    try:
+        affinity_delta = int(change.get('delta', 0) or 0)
+        trust_delta = int(change.get('trust_delta', 0) or 0)
+        progress_delta = int(change.get('chapter_progress_delta', 0) or 0)
+    except (TypeError, ValueError):
+        return ''
+    if not any((affinity_delta, trust_delta, progress_delta)):
+        return ''
     uid = _reply_user_id(target_id, is_group, ctx)
     if not uid:
         return ''
@@ -504,7 +530,17 @@ def _affinity_display_for_reply(*, target_id: str = '', is_group: bool = False, 
         profile = load_user_profile(uid)
         aff = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
         status = aff.get('status') if isinstance(aff.get('status'), dict) else {}
-        return str(status.get('visible_status') or '').strip()
+        lines: list[str] = []
+        if affinity_delta:
+            score = str(status.get('score_display') or status.get('score') or '').strip()
+            stage = str(status.get('stage') or '').strip()
+            if score and stage:
+                lines.append(f'(好感度: {score} {affinity_delta:+d} | {stage})')
+        if trust_delta:
+            lines.append(f"(信任度: {int(status.get('trust_score', 0) or 0)} {trust_delta:+d})")
+        if progress_delta:
+            lines.append(f"(剧情进度: {int(status.get('chapter_progress', 0) or 0)}% {progress_delta:+d}%)")
+        return '\n'.join(lines)
     except Exception as exc:
         audit('outbound_affinity_display_load_failed', source=str(ctx.get('source') or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
         return ''
@@ -874,9 +910,9 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
-    text_body, media_paths = _split_media_directives(prepared)
+    text_body, media_paths, audio_paths = _split_media_directives(prepared)
     text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
-    if media_paths:
+    if media_paths or audio_paths:
         ctx = context or {}
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
         current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
@@ -890,12 +926,13 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             stripped = True
         if stripped:
             audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
-        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
+        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths, audio_paths)
         claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if not claimed:
-            audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
+            audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths), audio_count=len(audio_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
         media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(group_id or ''), is_group=True)
+        audio_paths = _filter_deliverable_media_paths(audio_paths, source=source, target_id=str(group_id or ''), is_group=True)
         segments = []
         if text_body:
             segments.extend(
@@ -910,10 +947,11 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
                 )
             )
         segments.extend({'type': 'image', 'data': {'file': path}} for path in media_paths)
+        segments.extend({'type': 'record', 'data': {'file': path}} for path in audio_paths)
         if not segments:
             _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
-        audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
+        audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), audio_count=len(audio_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
         if (mention_user_ids or mention_sender) and not text_body:
             prefix_segments = build_reply_segments(
                 '',
@@ -959,28 +997,28 @@ def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str 
             continue
         st = str(seg.get('type') or '').strip().lower()
         data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-        if st == 'image':
-            image_input = str(data.get('file') or '')
-            if image_input.startswith(('http://', 'https://', 'base64://')):
-                img_seg = {'type': 'image', 'data': {'file': image_input}}
+        if st in {'image', 'record'}:
+            media_input = str(data.get('file') or '')
+            if media_input.startswith(('http://', 'https://', 'base64://', 'file://')):
+                media_seg = {'type': st, 'data': {'file': media_input}}
             else:
-                candidate = _local_media_candidate_path(image_input)
+                candidate = _local_media_candidate_path(media_input)
                 if candidate.exists() and candidate.is_file():
-                    file_size = int(candidate.stat().st_size)
                     file_value, file_size = _napcat_local_media_for_outbound(candidate, source=source or 'outbound_segments')
-                    img_seg = {'type': 'image', 'data': {'file': file_value}}
+                    media_seg = {'type': st, 'data': {'file': file_value}}
                     audit(
-                        'outbound_image_segment_normalized',
+                        'outbound_media_segment_normalized',
                         source=str(source or 'outbound_segments'),
-                        image_path=preview_text(image_input, 200),
-                        image_exists=True,
+                        media_type=st,
+                        media_path=preview_text(media_input, 200),
+                        media_exists=True,
                         file_size=file_size,
-                        image_payload_type='file_uri',
-                        image_payload_preview=preview_text(file_value, 80),
+                        media_payload_type='file_uri',
+                        media_payload_preview=preview_text(file_value, 80),
                     )
                 else:
-                    img_seg = {'type': 'image', 'data': {'file': image_input}}
-            normalized.append(img_seg)
+                    media_seg = {'type': st, 'data': {'file': media_input}}
+            normalized.append(media_seg)
         elif not (drop_at_segments and st == 'at'):
             normalized.append(seg)
     return normalized
@@ -1094,16 +1132,17 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
 
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
-    text_body, media_paths = _split_media_directives(prepared)
+    text_body, media_paths, audio_paths = _split_media_directives(prepared)
     text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
-    if media_paths:
-        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths)
+    if media_paths or audio_paths:
+        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths, audio_paths)
         claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if not claimed:
-            audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths))
+            audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths), audio_count=len(audio_paths))
             return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
         media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(user_id or ''), is_group=False)
-        if not media_paths and text_body:
+        audio_paths = _filter_deliverable_media_paths(audio_paths, source=source, target_id=str(user_id or ''), is_group=False)
+        if not media_paths and not audio_paths and text_body:
             result = send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
             if bool(result.get('success')):
                 _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
@@ -1113,10 +1152,12 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
         segments = build_reply_segments(text_body, source=source or 'private_media_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False) if text_body else []
         for path in media_paths:
             segments.append({'type': 'image', 'data': {'file': path}})
+        for path in audio_paths:
+            segments.append({'type': 'record', 'data': {'file': path}})
         if not segments:
             _dedupe_release_claim(str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
-        audit('outbound_private_media_directive_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), media_count=len(media_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
+        audit('outbound_private_media_directive_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), media_count=len(media_paths), audio_count=len(audio_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
         result = send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
         if bool(result.get('success')):
             _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
@@ -1289,6 +1330,16 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
+    if transport_name != 'qqbot' and _napcat_delivery_status_unknown(res, is_group=True):
+        payload['delivery_status'] = 'unknown'
+        payload['delivery_status_unknown'] = True
+        audit(
+            'outbound_group_segments_delivery_unknown',
+            source=str(source or ''),
+            group_id=safe_group_id(group_id),
+            status_code=int(res.get('status_code') or 0),
+            error=preview_text(str(res.get('error') or ''), 120),
+        )
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:

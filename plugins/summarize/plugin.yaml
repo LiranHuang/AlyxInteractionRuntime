@@ -1,0 +1,6 @@
+name: summarize
+module: plugins.summarize.plugin
+factory: create_plugin
+priority: 55
+enabled: true
+config: {}

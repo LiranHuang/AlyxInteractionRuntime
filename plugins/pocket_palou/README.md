@@ -2,7 +2,7 @@
 
 Top-level QQA plugin for Pocket Palou commands.
 
-This plugin owns the Pocket Palou command boundary while reusing the mature legacy implementation in `qq_agent_service.skills.pocket_palou` during Stage 4b.
+This plugin owns the Pocket Palou command boundary and canonical implementation in `plugins.pocket_palou.runtime`. The old skill path is a temporary compatibility alias only.
 
 Handled capability areas:
 

@@ -21,43 +21,66 @@ import httpx
 import yaml
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-BASE = Path('/home/leon/OpenClawWorkspaces/QQAgent').resolve()
+BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 QQMA_BASE = BASE.parent / 'QQManagerAgent'
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
-from qq_agent_service.app.router import handle_message, _has_qq_image, _prepare_image_tool_sources  # type: ignore
+from qq_agent_service.app.router import handle_message, plugin_runtime, _has_qq_image, _prepare_image_tool_sources  # type: ignore
+from qq_agent_service.app.admin_console import (
+    CONSOLE_ROOT,
+    load_preferences as load_admin_preferences,
+    plugin_catalog as admin_plugin_catalog,
+    recent_dispatches as admin_recent_dispatches,
+    run_plugin_action as admin_run_plugin_action,
+    runtime_status as admin_runtime_status,
+    save_preferences as save_admin_preferences,
+    update_plugin as admin_update_plugin,
+)
+from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_preserving_non_bot_mentions  # type: ignore
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
-from qq_agent_service.app.audit_logger import audit as unified_audit  # type: ignore
+from qq_agent_service.app.napcat_account_runtime import validate_napcat_inbound_account, is_bot_user_id
+from qq_agent_service.app.acl import is_system_master
+from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
+from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
+from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
-from qq_agent_service.skills.wotb_stats import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
-from qq_agent_service.skills import team_match  # type: ignore
-from qq_agent_service.skills import niuniu_duel  # type: ignore
-from qq_agent_service.skills import wotb_stats  # type: ignore
-from qq_agent_service.skills.non_at_group_commands import route as non_at_group_route  # type: ignore
-from qq_agent_service.skills import join_request_review, join_card_rename, join_welcome  # type: ignore
-from qq_agent_service.skills.router import route as skill_route  # type: ignore
-from qq_agent_service.skills import weekly_legion_report  # type: ignore
-from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
+from plugins.wotb.runtime import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
+from plugins.team_match import runtime as team_match  # type: ignore
+from plugins.meme_learning import runtime as meme_learning  # type: ignore
+from plugins.niuniu import runtime as niuniu_duel  # type: ignore
+from plugins.wotb import runtime as wotb_stats  # type: ignore
+from plugins.non_at_business.runtime import route as non_at_group_route  # type: ignore
+from plugins.join_workflows import review as join_request_review, card_rename as join_card_rename, welcome as join_welcome  # type: ignore
+from plugins.weekly_legion_report import runtime as weekly_legion_report  # type: ignore
+from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
-from qq_agent_service.app import qqma_proactive_scheduler  # type: ignore
+from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
-from qq_agent_service.app.spam_guard import check_and_apply_group_spam_guard  # type: ignore
-from qq_agent_service.app.wotb_news_watcher import check_once as check_wotb_news_once  # type: ignore
+from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
+from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
 from qq_agent_service.app.telegram_recharge_bot import handle_telegram_update  # type: ignore
+from app.adapters.qqbot_adapter import (
+    QQBotUserIdentityUnresolved,
+    is_qqbot_self,
+    load_qqbot_adapter_config,
+    qqbot_onebot_overlap_suppression,
+    qqbot_payload_to_napcat,
+)
+from qq_agent_service.app.qqbot_transport import message_transport
 
 from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_napcat_event
@@ -78,19 +101,46 @@ QQMA_EXECUTED_MESSAGE_TTL_SECONDS = 30 * 60
 QQMA_EXECUTED_MESSAGE_MAX = 2000
 QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
 QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
-WOTB_NEWS_THREAD: threading.Thread | None = None
-WOTB_NEWS_STOP = threading.Event()
+QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
+NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 MAIN_GROUP_IMAGE_RECALL_USER_ID = '2742375406'
 TARGET_GROUP_MESSAGE_RECALL_USER_ID = '1736651719'
-GROUP_MESSAGE_RECALL_DEFAULT_USER_IDS = {TARGET_GROUP_MESSAGE_RECALL_USER_ID}
+GROUP_MESSAGE_RECALL_DEFAULT_USER_IDS: set[str] = set()
 GROUP_MESSAGE_RECALL_STATE_PATH = QQ_SERVICE_BASE / 'state' / 'group_message_recall_restrictions.json'
 GROUP_MESSAGE_RECALL_UNLOCK_TERMS = ('忏悔', '不该', '乱编')
 GROUP_MESSAGE_RECALL_UNLOCK_SUBJECT_TERMS = ('hhc', '铁血')
 GROUP_MESSAGE_RECALL_UNLOCK_STORY_TERMS = ('野史', '故事')
 RECALL_DELETE_ATTEMPTS = 3
 RECALL_DELETE_RETRY_DELAY_SECONDS = 0.35
+
+
+def _napcat_event_time_seconds(body: dict[str, Any]) -> float | None:
+    value = body.get('time')
+    if value is None or value == '':
+        return None
+    try:
+        event_ts = float(value)
+    except (TypeError, ValueError):
+        return None
+    if event_ts <= 0:
+        return None
+    return event_ts
+
+
+def _napcat_stale_replay_age_seconds(body: dict[str, Any], *, now: float | None = None) -> float | None:
+    if str(body.get('post_type') or '') != 'message':
+        return None
+    event_ts = _napcat_event_time_seconds(body)
+    if event_ts is None:
+        return None
+    return float(now if now is not None else time.time()) - event_ts
+
+
+def _is_napcat_stale_replay_message(body: dict[str, Any], *, now: float | None = None, max_age_seconds: int = NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS) -> bool:
+    age = _napcat_stale_replay_age_seconds(body, now=now)
+    return age is not None and age > max_age_seconds
 
 
 @app.post('/internal/qqma-recharge-action')
@@ -126,6 +176,71 @@ async def internal_qqma_recharge_action(request: Request):
         )
         raise HTTPException(status_code=500, detail=str(exc)[:300])
     return {'ok': True, 'result': result}
+
+
+@app.post('/internal/leon-meme-action')
+async def internal_leon_meme_action(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    action = str(body.get('action') or '').strip()
+    if not action:
+        raise HTTPException(status_code=400, detail='missing_action')
+    try:
+        result = meme_learning.run_action(body)
+    except PermissionError as exc:
+        unified_audit('internal_leon_meme_action_denied', action=action, error=str(exc)[:120])
+        raise HTTPException(status_code=403, detail=str(exc)[:120])
+    except ValueError as exc:
+        unified_audit('internal_leon_meme_action_bad_request', action=action, error=str(exc)[:200])
+        raise HTTPException(status_code=400, detail=str(exc)[:200])
+    except Exception as exc:
+        unified_audit(
+            'internal_leon_meme_action_failed',
+            action=action,
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail='meme_learning_action_failed')
+    unified_audit('internal_leon_meme_action_finished', action=action, ok=bool(result.get('ok')))
+    return {'ok': bool(result.get('ok')), **result}
+
+
+@app.post('/internal/qqma-source-reply-event')
+async def internal_qqma_source_reply_event(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
+    worker_url = str(persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916')
+    try:
+        result = forward_source_reply_event(body, worker_url)
+        notify_qqma_route_polling_activated()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        unified_audit(
+            'internal_qqma_source_reply_relay_failed',
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+            run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
+            tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
+        )
+        raise HTTPException(status_code=502, detail='worker_source_reply_relay_failed')
+    unified_audit(
+        'internal_qqma_source_reply_relayed',
+        duplicate=bool(result.get('duplicate')),
+        run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
+        tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
+        text_chars=len(str(body.get('text') or body.get('message') or '')),
+    )
+    return result
 
 
 @app.post('/internal/recording-product')
@@ -186,6 +301,55 @@ async def internal_arsenal_catalog_action(request: Request):
     return {'ok': bool(result.get('ok')), 'result': result}
 
 
+@app.post('/internal/arsenal-catalog-start')
+async def internal_arsenal_catalog_start(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        result = arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
+            nonce=str(body.get('nonce') or ''),
+            run_id=str(body.get('run_id') or ''),
+            wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    unified_audit(
+        'internal_arsenal_catalog_start_finished',
+        started=bool(result.get('started')),
+        run_id=str(result.get('run_id') or ''),
+        reason=str(result.get('reason') or ''),
+    )
+    return {'ok': bool(result.get('started')), 'result': result}
+
+
+@app.post('/internal/arsenal-catalog-resume')
+async def internal_arsenal_catalog_resume(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        result = arsenal_catalog_update_runner.resume_catalog_session(
+            str(body.get('run_id') or ''),
+            timeout_seconds=int(body.get('timeout_seconds') or 12),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    unified_audit(
+        'internal_arsenal_catalog_resume_finished',
+        submitted=bool(result.get('submitted')),
+        run_id=str(result.get('run_id') or ''),
+        reason=str(result.get('reason') or ''),
+    )
+    return {'ok': bool(result.get('submitted')), 'result': result}
+
+
 @app.post('/api/v1/webhooks/telegram/recharge')
 async def telegram_recharge_webhook(request: Request):
     try:
@@ -208,33 +372,6 @@ async def telegram_recharge_webhook(request: Request):
 def _wotb_news_cfg() -> dict[str, Any]:
     cfg = CFG.get('wotb_news', {}) if isinstance(CFG, dict) else {}
     return cfg if isinstance(cfg, dict) else {}
-
-
-def _wotb_news_loop() -> None:
-    cfg = _wotb_news_cfg()
-    if not bool(cfg.get('enabled', False)):
-        audit('wotb_news_watch_disabled', {'enabled': False})
-        return
-    initial_delay = max(0, int(cfg.get('initial_delay_seconds') or 30))
-    interval = max(60, int(cfg.get('poll_interval_seconds') or 300))
-    audit('wotb_news_watch_started', {'enabled': True, 'initial_delay_seconds': initial_delay, 'poll_interval_seconds': interval})
-    if WOTB_NEWS_STOP.wait(initial_delay):
-        audit('wotb_news_watch_stopped', {'reason': 'shutdown_before_first_run'})
-        return
-    while not WOTB_NEWS_STOP.is_set():
-        try:
-            result = check_wotb_news_once()
-            audit('wotb_news_watch_checked', {
-                'ok': bool(result.get('ok')),
-                'new_items': int(result.get('new_items') or 0),
-                'sent': int(result.get('sent') or 0),
-                'processed_count': len(result.get('processed') or []),
-            })
-        except Exception as exc:
-            audit('wotb_news_watch_failed', {'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
-        if WOTB_NEWS_STOP.wait(interval):
-            break
-    audit('wotb_news_watch_stopped', {'reason': 'shutdown'})
 
 
 def _prune_qqma_executed_message_ids(now: float | None = None) -> None:
@@ -340,7 +477,16 @@ def _delete_msg_for_recall(message_id: str, *, group_id: str, user_id: str, reas
         return {'ok': True, 'dry_run': True, 'attempts': 1}
     last_result: dict[str, Any] = {}
     for attempt in range(1, RECALL_DELETE_ATTEMPTS + 1):
-        result = get_napcat_client().delete_msg(mid)
+        transport_name, transport_client = message_transport(
+            group_id or user_id,
+            is_group=bool(str(group_id or '').strip()),
+            napcat_client=get_napcat_client(),
+        )
+        result = (
+            transport_client.delete_msg(mid, group_id=group_id, user_id=user_id)
+            if transport_name == 'qqbot'
+            else transport_client.delete_msg(mid)
+        )
         if isinstance(result, dict):
             last_result = dict(result)
         else:
@@ -531,20 +677,13 @@ def _merge_mentioned_image_with_text(text_envelope: dict[str, Any], text_body: d
 
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
-    global WEEKLY_AUTO_THREAD, WOTB_NEWS_THREAD
     try:
-        repair_result = weekly_legion_report.repair_interrupted_generation_statuses_on_startup()
-        audit('weekly_report_generation_startup_repair_result', repair_result)
+        weekly_result = weekly_legion_report.start_background_workflows()
+        audit('weekly_report_plugin_background_started', weekly_result)
     except Exception as exc:
-        audit('weekly_report_generation_startup_repair_error', {
+        audit('weekly_report_plugin_background_start_failed', {
             'error': f'{exc.__class__.__name__}: {str(exc)[:240]}',
         })
-    if WEEKLY_AUTO_THREAD and WEEKLY_AUTO_THREAD.is_alive():
-        return
-    WEEKLY_AUTO_STOP.clear()
-    WEEKLY_AUTO_THREAD = threading.Thread(target=_weekly_auto_finalize_loop, name='weekly-auto-finalize', daemon=True)
-    WEEKLY_AUTO_THREAD.start()
-    audit('weekly_auto_finalize_started', {'enabled': True})
     wake_cfg = _startup_notice_cfg()
     mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
     persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
@@ -556,12 +695,19 @@ async def _startup_weekly_auto_finalize() -> None:
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         )
     qqma_proactive_scheduler.start()
-    _start_join_request_system_poll_thread()
-    _start_friend_request_system_poll_thread()
-    if bool(_wotb_news_cfg().get('enabled', False)) and not (WOTB_NEWS_THREAD and WOTB_NEWS_THREAD.is_alive()):
-        WOTB_NEWS_STOP.clear()
-        WOTB_NEWS_THREAD = threading.Thread(target=_wotb_news_loop, name='wotb-news-watch', daemon=True)
-        WOTB_NEWS_THREAD.start()
+    _start_system_request_poll_thread()
+    history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
+    if bool(history_cfg.get('enabled', True)):
+        napcat_auth = NAPCAT_CFG.get('napcat', {}).get('auth', {}) if isinstance(NAPCAT_CFG.get('napcat'), dict) else {}
+        acl_cfg = (CFG.get('acl') or {}) if isinstance(CFG, dict) else {}
+        start_private_history_reconciler(
+            client=get_napcat_client(),
+            config=history_cfg,
+            priority_user_ids=list(acl_cfg.get('private_allowed_users') or []),
+            auth_header=str(napcat_auth.get('header_name') or 'Authorization'),
+            auth_token=str(napcat_auth.get('token') or ''),
+        )
+    wotb_stats.start_news_watcher(_wotb_news_cfg())
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -569,10 +715,10 @@ async def _startup_weekly_auto_finalize() -> None:
 
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
-    WEEKLY_AUTO_STOP.set()
-    JOIN_REQ_SYSTEM_POLL_STOP.set()
-    FRIEND_REQ_SYSTEM_POLL_STOP.set()
-    WOTB_NEWS_STOP.set()
+    weekly_legion_report.stop_background_workflows()
+    SYSTEM_REQUEST_POLL_STOP.set()
+    stop_private_history_reconciler()
+    wotb_stats.stop_news_watcher()
     stop_qqma_mirror_listener()
     qqma_proactive_scheduler.stop()
     audit('weekly_auto_finalize_stopped', {})
@@ -581,18 +727,11 @@ AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
 OUTBOUND_DEDUPE_PATH = BASE / 'qq_agent_service/state/outbound_dedupe.json'
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
-WEEKLY_AUTO_THREAD: threading.Thread | None = None
-WEEKLY_AUTO_STOP = threading.Event()
-WEEKLY_AUTO_LAST_RUN: dict[str, float] = {}
-JOIN_REQ_SYSTEM_POLL_THREAD: threading.Thread | None = None
-JOIN_REQ_SYSTEM_POLL_STOP = threading.Event()
-JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS = 15
-JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS = 60
+SYSTEM_REQUEST_POLL_THREAD: threading.Thread | None = None
+SYSTEM_REQUEST_POLL_STOP = threading.Event()
+SYSTEM_REQUEST_POLL_INTERVAL_SECONDS = 30
+SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS = 60
 JOIN_REQ_SYSTEM_POLL_MAX_AGE_SECONDS = 72 * 60 * 60
-FRIEND_REQ_SYSTEM_POLL_THREAD: threading.Thread | None = None
-FRIEND_REQ_SYSTEM_POLL_STOP = threading.Event()
-FRIEND_REQ_SYSTEM_POLL_INTERVAL_SECONDS = 15
-FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS = 60
 JOIN_REQ_STATE_DIR = (BASE / 'qq_agent_service/state/join_request').resolve()
 JOIN_REQ_PROCESSED_PATH = JOIN_REQ_STATE_DIR / 'processed_requests.json'
 JOIN_REQ_PENDING_CARD_PATH = JOIN_REQ_STATE_DIR / 'pending_card_updates.json'
@@ -741,30 +880,6 @@ def _startup_notice_thread_entry(delay_seconds: int) -> None:
         audit('startup_wake_notice_failed', {'error': str(exc)[:200]})
 
 
-def _weekly_auto_finalize_loop() -> None:
-    while not WEEKLY_AUTO_STOP.is_set():
-        try:
-            if weekly_legion_report._weekly_auto_finalize_enabled() and weekly_legion_report._deadline_reached():
-                now_ts = time.time()
-                deadline = weekly_legion_report._current_week_deadline()
-                deadline_ts = deadline.timestamp()
-                if now_ts >= deadline_ts and now_ts - deadline_ts <= 900:
-                    week_id = weekly_legion_report.current_week_id()
-                    group_ids = get_groups_for_feature('weekly_report')
-                    for group_id in [str(x).strip() for x in group_ids if str(x).strip()]:
-                        run_key = f'{group_id}:{week_id}'
-                        last_ts = float(WEEKLY_AUTO_LAST_RUN.get(run_key, 0) or 0)
-                        if last_ts and now_ts - last_ts < 3600:
-                            continue
-                        result = weekly_legion_report.run_weekly_report_job(group_id=group_id, dry_run=False, trigger_reason='deadline_auto', trigger_user_id='system')
-                        audit('weekly_auto_finalize_attempt', {'group_id': group_id, 'week_id': week_id, 'already_finalized': bool(result.get('already_finalized', False)), 'collage_generated': bool(result.get('collage_generated', False)), 'image_sent': bool(result.get('image_sent', False)), 'summary_sent': bool(result.get('summary_sent', False))})
-                        if bool(result.get('already_finalized', False)) or bool(result.get('summary_sent', False)):
-                            WEEKLY_AUTO_LAST_RUN[run_key] = now_ts
-        except Exception as exc:
-            audit('weekly_auto_finalize_error', {'error': str(exc)[:200]})
-        WEEKLY_AUTO_STOP.wait(60)
-
-
 def _napcat_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     data = body.get('data') if isinstance(body, dict) else {}
     if not isinstance(data, dict):
@@ -904,30 +1019,9 @@ def poll_napcat_doubt_friend_requests_once() -> dict[str, Any]:
     return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
 
 
-def _friend_request_system_poll_loop() -> None:
-    while not FRIEND_REQ_SYSTEM_POLL_STOP.is_set():
-        wait_seconds = FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS
-        try:
-            result = poll_napcat_doubt_friend_requests_once()
-            wait_seconds = _system_poll_wait_seconds(result, active_seconds=FRIEND_REQ_SYSTEM_POLL_INTERVAL_SECONDS, idle_seconds=FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS)
-        except Exception as exc:
-            audit('friend_request_system_poll_error', {'error': str(exc)[:200]})
-        FRIEND_REQ_SYSTEM_POLL_STOP.wait(wait_seconds)
-
-
-def _start_friend_request_system_poll_thread() -> None:
-    global FRIEND_REQ_SYSTEM_POLL_THREAD
-    if FRIEND_REQ_SYSTEM_POLL_THREAD and FRIEND_REQ_SYSTEM_POLL_THREAD.is_alive():
-        return
-    FRIEND_REQ_SYSTEM_POLL_STOP.clear()
-    FRIEND_REQ_SYSTEM_POLL_THREAD = threading.Thread(target=_friend_request_system_poll_loop, name='friend-request-system-poll', daemon=True)
-    FRIEND_REQ_SYSTEM_POLL_THREAD.start()
-    audit('friend_request_system_poll_started', {'interval_seconds': FRIEND_REQ_SYSTEM_POLL_INTERVAL_SECONDS, 'idle_interval_seconds': FRIEND_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS})
-
-
 def poll_napcat_system_join_requests_once() -> dict[str, Any]:
     client = get_napcat_client()
-    res = client.call_api('get_group_system_msg', {}, timeout=12)
+    res = client.call_background_api('get_group_system_msg', {}, timeout=12)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     if not bool(res.get('ok', False)):
         audit('join_request_system_poll_failed', {'status_code': int(res.get('status_code') or 0), 'message': str(body.get('message') or body.get('wording') or '')[:160]})
@@ -972,34 +1066,40 @@ def poll_napcat_system_join_requests_once() -> dict[str, Any]:
     return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
 
 
-def _join_request_system_poll_loop() -> None:
-    while not JOIN_REQ_SYSTEM_POLL_STOP.is_set():
-        wait_seconds = JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS
+def _system_request_poll_loop() -> None:
+    poll_join_next = False
+    while not SYSTEM_REQUEST_POLL_STOP.is_set():
+        result: dict[str, Any] = {'ok': False}
+        kind = 'join' if poll_join_next else 'friend'
         try:
-            result = poll_napcat_system_join_requests_once()
-            wait_seconds = _system_poll_wait_seconds(result, active_seconds=JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS, idle_seconds=JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS)
+            if kind == 'join':
+                cfg = (CFG.get('join_request_review') or {}) if isinstance(CFG, dict) else {}
+                result = poll_napcat_system_join_requests_once() if bool(cfg.get('enabled', False)) else {'ok': True, 'polled': 0, 'handled': 0}
+            else:
+                result = poll_napcat_doubt_friend_requests_once()
         except Exception as exc:
-            audit('join_request_system_poll_error', {'error': str(exc)[:200]})
-        JOIN_REQ_SYSTEM_POLL_STOP.wait(wait_seconds)
+            audit('system_request_poll_error', {'kind': kind, 'error': str(exc)[:200]})
+        poll_join_next = not poll_join_next
+        wait_seconds = SYSTEM_REQUEST_POLL_INTERVAL_SECONDS if bool(result.get('ok')) else SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS
+        SYSTEM_REQUEST_POLL_STOP.wait(wait_seconds)
 
 
-def _start_join_request_system_poll_thread() -> None:
-    global JOIN_REQ_SYSTEM_POLL_THREAD
-    cfg = (CFG.get('join_request_review') or {}) if isinstance(CFG, dict) else {}
-    if not bool(cfg.get('enabled', False)):
+def _start_system_request_poll_thread() -> None:
+    global SYSTEM_REQUEST_POLL_THREAD
+    if SYSTEM_REQUEST_POLL_THREAD and SYSTEM_REQUEST_POLL_THREAD.is_alive():
         return
-    if JOIN_REQ_SYSTEM_POLL_THREAD and JOIN_REQ_SYSTEM_POLL_THREAD.is_alive():
-        return
-    JOIN_REQ_SYSTEM_POLL_STOP.clear()
-    JOIN_REQ_SYSTEM_POLL_THREAD = threading.Thread(target=_join_request_system_poll_loop, name='join-request-system-poll', daemon=True)
-    JOIN_REQ_SYSTEM_POLL_THREAD.start()
-    audit('join_request_system_poll_started', {'interval_seconds': JOIN_REQ_SYSTEM_POLL_INTERVAL_SECONDS, 'idle_interval_seconds': JOIN_REQ_SYSTEM_POLL_IDLE_INTERVAL_SECONDS})
+    SYSTEM_REQUEST_POLL_STOP.clear()
+    SYSTEM_REQUEST_POLL_THREAD = threading.Thread(target=_system_request_poll_loop, name='system-request-poll', daemon=True)
+    SYSTEM_REQUEST_POLL_THREAD.start()
+    audit('system_request_poll_started', {
+        'interval_seconds': SYSTEM_REQUEST_POLL_INTERVAL_SECONDS,
+        'failure_interval_seconds': SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS,
+        'mode': 'serialized_alternating',
+    })
 
 
 def audit(event_type: str, payload: dict[str, Any]) -> None:
-    AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with AUDIT_PATH.open('a', encoding='utf-8') as f:
-        f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+    unified_audit(event_type, **payload)
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -1183,26 +1283,44 @@ def _message_has_bot_mention(raw_text: str, clean_content: str, message_segments
     return False
 
 
-def _strip_all_mentions_for_memory(text: str, message_segments: list[dict] | None, self_id: str) -> str:
-    result = str(text or '')
+def _extract_reply_segment_id(message_segments: list[dict] | None) -> str:
     for seg in message_segments or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'at':
+        if not isinstance(seg, dict) or str(seg.get('type') or '') != 'reply':
             continue
         data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        qq = str(data.get('qq') or '').strip()
-        name = str(data.get('name') or data.get('display') or '').strip()
-        if qq:
-            result = result.replace(f'@{qq}', ' ')
-        if name:
-            result = result.replace(f'@{name}', ' ')
-    result = re.sub(r'@\s*alyx\b', ' ', result, flags=re.I)
-    if self_id:
-        result = result.replace(f'@{self_id}', ' ')
-    return re.sub(r'\s+', ' ', result).strip()
+        reply_id = str(data.get('id') or data.get('message_id') or '').strip()
+        if reply_id:
+            return reply_id
+    return ''
 
 
-def _strip_bot_mentions_for_group_context(text: str, message_segments: list[dict] | None, self_id: str) -> str:
-    return render_text_preserving_non_bot_mentions(text, message_segments, self_id)
+
+
+def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -> tuple[bool, dict[str, Any]]:
+    reply_id = _extract_reply_segment_id(message_segments)
+    if not reply_id or not re.fullmatch(r'-?\d+', reply_id):
+        return False, {}
+    info: dict[str, Any] = {'quote_message_id': reply_id}
+    try:
+        result = get_napcat_client().get_msg(reply_id)
+    except Exception as exc:
+        info.update({'ok': False, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
+        return False, info
+    body = result.get('body') if isinstance(result, dict) else {}
+    data = body.get('data') if isinstance(body, dict) else {}
+    if not isinstance(data, dict):
+        info.update({'ok': False, 'error': 'quoted_message_missing'})
+        return False, info
+    sender = data.get('sender') if isinstance(data.get('sender'), dict) else {}
+    quoted_user_id = str(data.get('user_id') or sender.get('user_id') or '').strip()
+    info.update({
+        'ok': True,
+        'quoted_user_id': quoted_user_id,
+        'quoted_nickname': str(sender.get('nickname') or '')[:80],
+        'quoted_sender_card': str(sender.get('card') or '')[:80],
+    })
+    sid = str(self_id or '').strip()
+    return bool(quoted_user_id and (quoted_user_id == sid or is_bot_user_id(quoted_user_id))), info
 
 
 QQ_STICKER_SEGMENT_TYPES = {'face', 'mface', 'marketface', 'market_face'}
@@ -1231,7 +1349,7 @@ def _group_image_reference_text(image_sources: list[dict] | None, *, message_id:
 
 
 def _group_context_text_for_message(text: str, message_segments: list[dict] | None, self_id: str, *, image_sources: list[dict] | None = None, include_stickers: bool = False, message_id: str = '') -> str:
-    clean = _strip_bot_mentions_for_group_context(text, message_segments, self_id)
+    clean = render_text_preserving_context_mentions(text, message_segments, self_id)
     if clean in QQ_IMAGE_PLACEHOLDER_TEXTS:
         clean = ''
     if include_stickers and _has_sticker_segment(message_segments):
@@ -1536,6 +1654,13 @@ def _local_group_reply_context(
         '_ingress_started_at': float(ingress_started_at or 0.0),
         '_handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0) if isinstance(local, dict) else 0,
     }
+    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
+    transport = str(metadata.get('transport') or 'napcat').strip().lower()
+    if transport not in {'napcat', 'qqbot'}:
+        transport = 'napcat'
+    if metadata.get('napcat_account_generation') is not None:
+        context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+    context['transport'] = transport
     return context
 
 
@@ -1551,7 +1676,7 @@ def _observed_quote_reply_context(
 ) -> dict[str, Any]:
     inbound_message_id = str(envelope.get('message_id', '') or '')
     quote_message_id = _napcat_raw_message_id(envelope)
-    return {
+    context = {
         'inbound_message_id': inbound_message_id,
         'quote_message_id': quote_message_id,
         'sender_user_id': str(user_id or ''),
@@ -1562,6 +1687,14 @@ def _observed_quote_reply_context(
         'source': str(source or ''),
         '_ingress_started_at': float(ingress_started_at or 0.0),
     }
+    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
+    transport = str(metadata.get('transport') or 'napcat').strip().lower()
+    if transport not in {'napcat', 'qqbot'}:
+        transport = 'napcat'
+    if metadata.get('napcat_account_generation') is not None:
+        context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+    context['transport'] = transport
+    return context
 
 
 def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
@@ -1678,7 +1811,7 @@ def _tail_runtime_from_log() -> dict[str, Any]:
     return runtime
 
 
-def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False) -> None:
+def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, reply_to_bot_mention: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
     audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
@@ -1708,6 +1841,9 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         observed_non_at=observed_non_at,
         raw_message_id=str(metadata.get('raw_message_id') or ''),
         ingress_started_at=ingress_started_at,
+        trusted_identity=bool(metadata.get('identity_trusted', False)),
+        transport=str(metadata.get('transport') or 'napcat'),
+        reply_to_bot_mention=reply_to_bot_mention,
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:
@@ -1721,7 +1857,10 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     if not raw_reply:
         audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
         return
-    final_reply = _format_group_reply(raw_reply, user_id, scene, display_name).strip() or '这个我现在不太确定喵。'
+    inbound_transport = str(metadata.get('transport') or 'napcat').strip().lower()
+    if inbound_transport not in {'napcat', 'qqbot'}:
+        inbound_transport = 'napcat'
+    final_reply = _format_group_reply(raw_reply, user_id, scene, display_name, group_id=group_id, transport=inbound_transport).strip() or '这个我现在不太确定喵。'
     outbound_target_id = str(group_id or user_id)
     runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
@@ -1762,7 +1901,9 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             sent.append({'dry_run': True, 'would_send_payload': would_send_payload})
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
-            reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}
+            reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or ''), 'transport': inbound_transport}
+            if metadata.get('napcat_account_generation') is not None:
+                reply_context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
             mention_user_ids = None
             mention_sender = False
             if qqma_direct_reply:
@@ -1794,9 +1935,13 @@ def _process_napcat_message_guarded(*args: Any, **kwargs: Any) -> None:
         })
 
 
-def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '') -> str:
+def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '', *, group_id: str = '', transport: str = 'napcat') -> str:
     text = str(reply or '').strip()
     if scene != 'group':
+        return text
+    if str(transport or '').strip().lower() == 'qqbot':
+        # QQBot replies use the provider message id as the native reply target;
+        # a legacy numeric @ prefix would be rendered as plain text.
         return text
     if re.match(r'^\s*MEDIA\s*:', text, flags=re.IGNORECASE):
         return text
@@ -1873,9 +2018,7 @@ def _should_send_outbound_once(scene: str, target_id: str, inbound_message_id: s
 
 
 def safe_log_excerpt(path: Path, limit: int = 100) -> list[str]:
-    if not path.exists():
-        return []
-    lines = path.read_text(encoding='utf-8', errors='ignore').splitlines()[-limit:]
+    lines = read_log_tail_lines(path, max_lines=max(1, int(limit)), max_bytes=2 * 1024 * 1024)
     redacted = []
     for line in lines:
         s = line.replace('/home/leon/OpenClawWorkspaces', '[workspace]')
@@ -2049,6 +2192,20 @@ def _group_message_reception_gate(group_id: str | int | None) -> tuple[bool, str
     return True, ''
 
 
+def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return True, ''
+    cfg = load_runtime_config()
+    acl = cfg.get('acl') if isinstance(cfg.get('acl'), dict) else {}
+    blocked_users: set[str] = set()
+    for key in ('blocked_users', 'blocked_user_ids', 'global_blocked_users'):
+        blocked_users.update(str(item).strip() for item in (acl.get(key) or []) if str(item).strip())
+    if uid in blocked_users:
+        return False, 'user_blacklisted'
+    return True, ''
+
+
 def _group_increase_operator_id(body: dict[str, Any]) -> str:
     for key in ('operator_id', 'inviter_id', 'invitor_uin'):
         candidate = str(body.get(key) or '').strip()
@@ -2126,6 +2283,123 @@ async def send_message(request: Request):
     return {'accepted': True, 'adapter_response': result}
 
 
+def _json_request(body: dict[str, Any], *, path: str, headers: dict[str, str]) -> Request:
+    encoded = json.dumps(body, ensure_ascii=False).encode('utf-8')
+    delivered = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal delivered
+        if delivered:
+            return {'type': 'http.request', 'body': b'', 'more_body': False}
+        delivered = True
+        return {'type': 'http.request', 'body': encoded, 'more_body': False}
+
+    scope = {
+        'type': 'http',
+        'asgi': {'version': '3.0'},
+        'http_version': '1.1',
+        'method': 'POST',
+        'scheme': 'http',
+        'path': path,
+        'raw_path': path.encode('utf-8'),
+        'query_string': b'',
+        'headers': [(str(key).lower().encode('latin-1'), str(value).encode('latin-1')) for key, value in headers.items()],
+        'client': ('127.0.0.1', 0),
+        'server': ('127.0.0.1', 18910),
+    }
+    return Request(scope, receive)
+
+
+def _qqbot_ingress_done(task: asyncio.Task[Any]) -> None:
+    QQBOT_INGRESS_TASKS.discard(task)
+    try:
+        response = task.result()
+        status_code = int(getattr(response, 'status_code', 200) or 200)
+        if status_code >= 400:
+            audit('qqbot_ingress_processing_failed', {'status_code': status_code})
+    except Exception as exc:
+        audit('qqbot_ingress_processing_failed', {
+            'exception_type': exc.__class__.__name__,
+            'error_preview': str(exc)[:500],
+        })
+
+
+@app.post('/api/v1/webhooks/qqbot')
+async def qqbot_webhook(request: Request):
+    cfg = load_qqbot_adapter_config()
+    if not bool(cfg.get('enabled', False)):
+        raise HTTPException(status_code=503, detail='qqbot_adapter_disabled')
+    inbound_cfg = cfg.get('inbound') if isinstance(cfg.get('inbound'), dict) else {}
+    expected_token = str(inbound_cfg.get('token') or '').strip()
+    if not expected_token or request.headers.get('x-qqagent-token', '') != expected_token:
+        raise HTTPException(status_code=401, detail='bad_qqbot_token')
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail='invalid_payload')
+    native_user_id = str(payload.get('sender_openid') or '').strip()
+    if is_qqbot_self(native_user_id):
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'})
+    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, napcat_cfg=NAPCAT_CFG)
+    if bool(overlap.get('suppressed')):
+        audit('qqbot_ingress_suppressed_onebot_active', {
+            'message_id': str(payload.get('message_id') or ''),
+            'group_id': str(overlap.get('group_id') or ''),
+            'native_group_id': str(overlap.get('native_group_id') or ''),
+            'native_user_id': native_user_id,
+            'account_id': str(payload.get('account_id') or ''),
+            'reason': str(overlap.get('reason') or ''),
+        })
+        return JSONResponse({
+            'accepted': True,
+            'ignored': True,
+            'suppressed': True,
+            'reason': str(overlap.get('reason') or 'onebot_runtime_active'),
+            'group_id': str(overlap.get('group_id') or ''),
+            'message_id': str(payload.get('message_id') or ''),
+        }, status_code=202)
+    try:
+        body = qqbot_payload_to_napcat(payload)
+    except QQBotUserIdentityUnresolved as exc:
+        audit('qqbot_user_identity_unresolved', {
+            'native_user_id': exc.native_user_id,
+            'sender_name': exc.sender_name,
+            'group_id': exc.group_id,
+            'message_id': str(payload.get('message_id') or ''),
+        })
+        return JSONResponse({
+            'accepted': True,
+            'ignored': True,
+            'reason': 'qqbot_user_identity_unresolved',
+            'message_id': str(payload.get('message_id') or ''),
+        })
+    napcat_auth = NAPCAT_CFG.get('napcat', {}).get('auth', {}) if isinstance(NAPCAT_CFG.get('napcat'), dict) else {}
+    header_name = str(napcat_auth.get('header_name') or 'Authorization')
+    synthetic_request = _json_request(
+        body,
+        path='/api/v1/webhooks/napcat',
+        headers={
+            header_name: str(napcat_auth.get('token') or ''),
+            'x-qqagent-transport': 'qqbot',
+        },
+    )
+    task = asyncio.create_task(napcat_webhook(synthetic_request), name=f"qqbot-ingress-{str(body.get('message_id') or '')[:40]}")
+    QQBOT_INGRESS_TASKS.add(task)
+    task.add_done_callback(_qqbot_ingress_done)
+    audit('qqbot_ingress_adapted', {
+        'message_id': str(body.get('message_id') or ''),
+        'message_type': str(body.get('message_type') or ''),
+        'group_id': str(body.get('group_id') or ''),
+        'user_id': str(body.get('user_id') or ''),
+        'account_id': str(payload.get('account_id') or ''),
+        'mentioned': bool(payload.get('mentioned')),
+        'media_count': len(payload.get('media_urls') or payload.get('media_paths') or []),
+    })
+    return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(body.get('message_id') or '')}, status_code=202)
+
+
 @app.post('/api/v1/webhooks/napcat')
 async def napcat_webhook(request: Request):
     ingress_started_at = time.time()
@@ -2135,9 +2409,48 @@ async def napcat_webhook(request: Request):
     expected_token = NAPCAT_CFG['napcat']['auth']['token']
     if NAPCAT_CFG['napcat']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
         raise HTTPException(status_code=401, detail='bad_napcat_token')
+    ingress_transport = str(request.headers.get('x-qqagent-transport') or 'napcat').strip().lower()
+    if ingress_transport not in {'napcat', 'napcat_history', 'qqbot'}:
+        audit('inbound_transport_rejected', {
+            'transport': ingress_transport,
+            'post_type': str(body.get('post_type') or ''),
+            'message_id': str(body.get('message_id') or ''),
+        })
+        raise HTTPException(status_code=400, detail='invalid_transport')
+
+    if ingress_transport in {'napcat', 'napcat_history'}:
+        account_ok, account_error, account_state = validate_napcat_inbound_account(body.get('self_id'))
+        if not account_ok:
+            audit('inbound_napcat_account_ignored', {
+                'reason': account_error,
+                'observed_self_id': str(body.get('self_id') or ''),
+                'active_self_id': str(account_state.get('active_self_id') or ''),
+                'generation': int(account_state.get('generation') or 0),
+                'message_id': str(body.get('message_id') or ''),
+            })
+            return JSONResponse({
+                'accepted': True,
+                'ignored': True,
+                'reason': account_error,
+                'transport': ingress_transport,
+            })
+        body['_qqagent_napcat_generation'] = int(account_state.get('generation') or 0)
 
     _cleanup_join_state()
     post_type = str(body.get('post_type', '') or '')
+    if ingress_transport == 'napcat' and _is_napcat_stale_replay_message(body):
+        age = _napcat_stale_replay_age_seconds(body)
+        audit('inbound_napcat_stale_replay_ignored', {
+            'age_seconds': int(age or 0),
+            'max_age_seconds': NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS,
+            'post_type': post_type,
+            'message_type': str(body.get('message_type', '') or ''),
+            'group_id': str(body.get('group_id', '') or ''),
+            'user_id': str(body.get('user_id', '') or ''),
+            'message_id': str(body.get('message_id', '') or ''),
+            'event_time': str(body.get('time') or ''),
+        })
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'napcat_stale_replay'})
     if post_type == 'request':
         request_type = str(body.get('request_type', '') or '')
         sub_type = str(body.get('sub_type', '') or '')
@@ -2208,14 +2521,50 @@ async def napcat_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
 
+    if post_type == 'message':
+        allowed, deny_reason = _message_user_reception_gate(body.get('user_id'))
+        if not allowed:
+            audit('inbound_message_user_reception_denied', {
+                'reason': deny_reason,
+                'message_type': str(body.get('message_type', '') or ''),
+                'group_id': str(body.get('group_id', '') or ''),
+                'user_id': str(body.get('user_id', '') or ''),
+                'message_id': str(body.get('message_id', '') or ''),
+            })
+            return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
+
+    if post_type == 'message':
+        scene_for_dedupe = 'group' if str(body.get('message_type') or '') == 'group' else 'private'
+        dedupe_content = str(body.get('raw_message') or napcat_message_to_text(body.get('message')) or '')
+        if should_suppress_duplicate_inbound(
+            scene=scene_for_dedupe,
+            user_id=str(body.get('user_id') or ''),
+            group_id=str(body.get('group_id') or ''),
+            message_id=str(body.get('message_id') or ''),
+            content=dedupe_content,
+        ):
+            audit('inbound_message_duplicate_ignored', {
+                'transport': ingress_transport,
+                'scene': scene_for_dedupe,
+                'group_id': str(body.get('group_id') or ''),
+                'user_id': str(body.get('user_id') or ''),
+                'message_id': str(body.get('message_id') or ''),
+            })
+            return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
+
     route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
     envelope = normalize_napcat_event(body, route_key)
+    envelope_metadata = envelope.setdefault('metadata', {})
+    if ingress_transport in {'napcat', 'napcat_history'} and isinstance(envelope_metadata, dict):
+        envelope_metadata['napcat_account_generation'] = int(body.get('_qqagent_napcat_generation') or 0)
+        envelope_metadata['napcat_ingress_transport'] = ingress_transport
     audit('inbound_napcat_raw', {
         'post_type': str(body.get('post_type', '') or ''),
         'message_type': str(body.get('message_type', '') or ''),
         'group_id': str(body.get('group_id', '') or ''),
         'user_id': str(body.get('user_id', '') or ''),
         'message_id': str(body.get('message_id', '') or ''),
+        'event_time': str(body.get('time', '') or ''),
         'message_format': str(body.get('message_format', '') or ''),
         'raw_message': body.get('raw_message', ''),
         'message': body.get('message', []),
@@ -2234,13 +2583,15 @@ async def napcat_webhook(request: Request):
     raw_text = envelope.get('content', {}).get('text', '')
     message_segments = envelope.get('message_segments', [])
     media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
-    self_id = str(envelope.get('account_ref', {}).get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', ''))
+    self_id = str(envelope.get('account_ref', {}).get('self_id') or '')
     qq_at_segment_hit = bool(scene == 'private')
     textual_bot_mention_hit = False
     mention_source = 'none'
     matched_prefix = ''
     mentioned = scene == 'private'
     clean_content = raw_text.strip()
+    reply_to_bot_mention = False
+    reply_to_bot_info: dict[str, Any] = {}
     if scene == 'group':
         qq_at_segment_hit = any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')) == self_id for seg in message_segments)
         if qq_at_segment_hit:
@@ -2272,7 +2623,24 @@ async def napcat_webhook(request: Request):
                         'mention_source': 'none',
                         'matched_prefix': '',
                     })
-    mentioned = bool(scene == 'private' or qq_at_segment_hit or textual_bot_mention_hit)
+            if not qq_at_segment_hit and not textual_bot_mention_hit:
+                reply_to_bot_mention, reply_to_bot_info = _message_replies_to_bot(message_segments, self_id)
+                if reply_to_bot_info:
+                    audit('reply_to_bot_mention_checked', {
+                        'message_id': str(envelope.get('message_id', '') or ''),
+                        'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
+                        'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
+                        'reply_to_bot': bool(reply_to_bot_mention),
+                        'quote_message_id': str(reply_to_bot_info.get('quote_message_id') or ''),
+                        'quoted_user_id': str(reply_to_bot_info.get('quoted_user_id') or ''),
+                        'quoted_nickname': str(reply_to_bot_info.get('quoted_nickname') or '')[:80],
+                        'quoted_sender_card': str(reply_to_bot_info.get('quoted_sender_card') or '')[:80],
+                        'ok': bool(reply_to_bot_info.get('ok', False)),
+                        'error': str(reply_to_bot_info.get('error') or '')[:160],
+                    })
+                if reply_to_bot_mention:
+                    mention_source = 'reply_to_bot'
+    mentioned = bool(scene == 'private' or qq_at_segment_hit or textual_bot_mention_hit or reply_to_bot_mention)
     if scene == 'private':
         mention_source = 'qq_at_segment'
 
@@ -2283,7 +2651,7 @@ async def napcat_webhook(request: Request):
         'raw_content': str(raw_text or '')[:500],
         'content': str(((envelope.get('content') or {}) if isinstance(envelope.get('content'), dict) else {}).get('text', '') or '')[:500],
         'clean_content': str(clean_content or '')[:500],
-        'message_text_after_at_removed': str(clean_content or '')[:500],
+        'message_text_preserved': str(clean_content or '')[:500],
         'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
         'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
         'message_id': str(envelope.get('message_id', '') or ''),
@@ -2291,6 +2659,7 @@ async def napcat_webhook(request: Request):
         'qq_at_segment_hit': bool(qq_at_segment_hit),
         'textual_bot_mention_hit': bool(textual_bot_mention_hit),
         'has_bot_mention': bool(mentioned),
+        'reply_to_bot_mention': bool(reply_to_bot_mention),
         'mention_source': mention_source,
         'will_enter_main_route': bool(mentioned),
     })
@@ -2390,8 +2759,31 @@ async def napcat_webhook(request: Request):
             'content': clean_content,
             'dry_run': staging_outbound_dry_run(),
             '_ingress_started_at': float(ingress_started_at or 0.0),
+            'transport': ingress_transport,
         }
+        if metadata.get('napcat_account_generation') is not None:
+            tm_ctx['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
     if not mentioned:
+        slash_handled, slash_reply = maybe_handle_slash_command(
+            scene=scene,
+            user_id=user_id,
+            group_id=group_id,
+            content=str(clean_content or '').strip(),
+            message_id=_napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+        )
+        if slash_handled:
+            slash_context = {
+                'inbound_message_id': _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+                'sender_user_id': str(user_id or ''),
+                'transport': ingress_transport,
+            }
+            if metadata.get('napcat_account_generation') is not None:
+                slash_context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+            if scene == 'group':
+                send_group_text(str(group_id or ''), slash_reply, source='qqma_slash_command_non_at', context=slash_context, mention_sender=False)
+            else:
+                send_private_text(str(user_id or ''), slash_reply, source='qqma_slash_command_non_at', context=slash_context)
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_slash_command'})
         if scene == 'group':
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
@@ -2534,20 +2926,35 @@ async def napcat_webhook(request: Request):
                     'chars': len(re.sub(r'\s+', ' ', str(clean_content or '')).strip()),
                 })
 
-    process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at)
-    _process_napcat_message_guarded(*process_args)
-    return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
+    process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, False, bool(reply_to_bot_mention))
+    # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
+    # test/debug calls synchronous, but decouple real adapter ingress from the
+    # slower route/model/outbound chain.
+    if local_request and ingress_transport != 'napcat_history':
+        await asyncio.to_thread(_process_napcat_message_guarded, *process_args)
+        return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
+    threading.Thread(
+        target=_process_napcat_message_guarded,
+        args=process_args,
+        daemon=True,
+    ).start()
+    audit('mentioned_message_queued', {
+        'transport': ingress_transport,
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(envelope.get('message_id', '') or ''),
+    })
+    return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
 
 
 def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
     if scene != 'group':
         return False
-    self_id = str(envelope.get('account_ref', {}).get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', ''))
+    self_id = str(envelope.get('account_ref', {}).get('self_id') or '')
     if _message_has_bot_mention(raw_text, clean_content, message_segments, self_id):
         audit('observed_non_at_queue_skipped_bot_mention', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or '')})
         return False
-    text_with_mentions = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
-    text = _strip_all_mentions_for_memory(text_with_mentions, message_segments, '')
+    text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
     if text in {'[图片]', '[CQ:image]', '【图片】', '图片'}:
         text = ''
     if not text:
@@ -2573,6 +2980,38 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
     effective_group_memory_recorded = bool(group_memory_recorded)
     if not (newcomer_active or team_match_keyword_hit or has_forward_card):
+        scheduler_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+        if effective_group_memory_recorded:
+            try:
+                qqma_proactive_scheduler.record_inbound_activity(
+                    route_scene='group',
+                    group_id=str(group_id or ''),
+                    user_id=str(user_id or ''),
+                    message_id=scheduler_message_id,
+                    text=text,
+                )
+                audit('qqma_proactive_activity_recorded', {
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                    'message_id': scheduler_message_id,
+                    'source': 'ordinary_non_at_after_l1',
+                })
+            except Exception as exc:
+                audit('qqma_proactive_activity_record_failed', {
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                    'message_id': scheduler_message_id,
+                    'source': 'ordinary_non_at_after_l1',
+                    'error_type': exc.__class__.__name__,
+                    'error': str(exc)[:300],
+                })
+        else:
+            audit('qqma_proactive_activity_skipped_memory_missing', {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': scheduler_message_id,
+                'source': 'ordinary_non_at_after_l1',
+            })
         audit('non_at_group_observed_queue_skipped_tick_owned', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -2610,144 +3049,6 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     return True
 
 
-ADMIN_FEATURES: tuple[dict[str, Any], ...] = (
-    {'id': 'runtime', 'name': '运行时 / 群功能开关', 'summary': 'QQA 主配置、群功能开关、ACL、限流和模型后端。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['runtime_config'], 'log_keywords': ['admin_', 'inbound_', 'outbound_', 'runtime']},
-    {'id': 'arsenal', 'name': '铁血军火库 / 我的资产', 'summary': '商品前台、付款码、订单与功勋充值。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['arsenal_shop_front', 'arsenal_payment_qr'], 'log_keywords': ['arsenal', 'merit', 'order']},
-    {'id': 'niuniu', 'name': '牛牛决斗', 'summary': '牛牛长度、爆缸、道具商店、通缉与战报。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['niuniu_state', 'warehouse_catalog'], 'log_keywords': ['niuniu']},
-    {'id': 'deer', 'name': '鹿管签到', 'summary': '签到、鹿榜、牛牛锻炼联动与每日功勋入口。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['merit_state'], 'log_keywords': ['deer', 'sign', 'merit']},
-    {'id': 'farm', 'name': '铁血农场', 'summary': '农场状态、商店、图鉴、偷菜与资产联动。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['farm_state'], 'log_keywords': ['farm']},
-    {'id': 'zombie', 'name': '最后据点 / 末日基地', 'summary': '末日基地玩法状态、背包、任务与排行。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['zombie_state'], 'log_keywords': ['zombie', 'base']},
-    {'id': 'team', 'name': '组队匹配', 'summary': '组队意图、主动/被动候选、匹配历史与 tick 状态。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['team_active', 'team_passive', 'team_pending'], 'log_keywords': ['team_match']},
-    {'id': 'weekly', 'name': '军团周报', 'summary': '周报截图、生成状态、分团配置、结算与转发。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['weekly_subgroups', 'weekly_pending_uploads'], 'log_keywords': ['weekly_report', 'weekly_']},
-    {'id': 'join', 'name': '入群审核 / 名片', 'summary': '入群请求、自动审批、名片预览和整改提醒。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['join_history'], 'log_keywords': ['join_request', 'join_notice', 'card']},
-    {'id': 'knowledge', 'name': '知识库 / 军团档案', 'summary': '知识库索引、军团信条、编年史与私聊文档。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['knowledge_manifest'], 'log_keywords': ['knowledge', 'group_memory']},
-    {'id': 'wotb', 'name': 'WOTB 账号 / 战绩', 'summary': '账号绑定、战绩查询、成员识别和新闻监听。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['runtime_config'], 'log_keywords': ['wotb']},
-    {'id': 'profile', 'name': '用户画像 / 好感度', 'summary': '画像注入、群记忆、近期上下文和好感度状态。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['group_recent_context'], 'log_keywords': ['profile', 'affinity', 'group_memory']},
-    {'id': 'qqma', 'name': 'QQMA 持久后端', 'summary': 'QQMA prompt 注入、会话镜像、主动调度和输出契约。', 'status': 'online', 'parameters': ['runtime_config'], 'lists': ['qqma_daily_access', 'qqma_proactive'], 'log_keywords': ['qqma', 'persistent_backend']},
-)
-
-ADMIN_RESOURCE_DEFS: dict[str, dict[str, Any]] = {
-    'runtime_config': {'label': '运行配置', 'path': BASE / 'config/config.yaml', 'format': 'yaml', 'write': True},
-    'arsenal_shop_front': {'label': '军火库商品前台', 'path': arsenal_catalog.SHOP_FRONT_PATH, 'format': 'json', 'write': True},
-    'arsenal_payment_qr': {'label': '军火库付款码', 'path': arsenal_catalog.PAYMENT_QR_PATH, 'format': 'json', 'write': True},
-    'niuniu_state': {'label': '牛牛状态', 'path': BASE / 'qq_agent_service/state/niuniu_duel.json', 'format': 'json', 'write': True},
-    'warehouse_catalog': {'label': '资产道具目录', 'path': BASE / 'qq_agent_service/app/user_warehouse.py', 'format': 'text', 'write': False},
-    'merit_state': {'label': '功勋账本状态', 'path': BASE / 'qq_agent_service/state/merit', 'format': 'directory', 'write': False},
-    'farm_state': {'label': '农场状态', 'path': BASE / 'qq_agent_service/state/farm', 'format': 'directory', 'write': False},
-    'zombie_state': {'label': '末日基地状态', 'path': BASE / 'qq_agent_service/state/zombie', 'format': 'directory', 'write': False},
-    'team_active': {'label': '组队主动请求', 'path': BASE / 'qq_agent_service/state/team_match/active_requests.json', 'format': 'json', 'write': True},
-    'team_passive': {'label': '组队被动候选', 'path': BASE / 'qq_agent_service/state/team_match/passive_candidates.json', 'format': 'json', 'write': True},
-    'team_pending': {'label': '组队待确认', 'path': BASE / 'qq_agent_service/state/team_match/pending_confirm.json', 'format': 'json', 'write': True},
-    'weekly_subgroups': {'label': '周报分团配置', 'path': QQMA_BASE / 'knowledge_base/军团战略/subgroups.json', 'format': 'json', 'write': True},
-    'weekly_pending_uploads': {'label': '周报待上传意图', 'path': BASE / 'qq_agent_service/state/weekly_reports/pending_upload_intents.json', 'format': 'json', 'write': True},
-    'join_history': {'label': '入群处理历史', 'path': BASE / 'qq_agent_service/state/join_requests/history.jsonl', 'format': 'jsonl', 'write': False},
-    'knowledge_manifest': {'label': '知识库清单', 'path': QQMA_BASE / 'knowledge_base/manifest.json', 'format': 'json', 'write': False},
-    'group_recent_context': {'label': '群近期上下文', 'path': BASE / 'qq_agent_service/state/group_recent_context', 'format': 'directory', 'write': False},
-    'qqma_daily_access': {'label': 'QQMA 每日额度', 'path': BASE / 'qq_agent_service/state/merit/qqma_daily_access.json', 'format': 'json', 'write': True},
-    'qqma_proactive': {'label': 'QQMA 主动调度', 'path': BASE / 'qq_agent_service/state/qqma_proactive', 'format': 'directory', 'write': False},
-}
-
-
-def _admin_relative_path(path: Path) -> str:
-    try:
-        return str(path.resolve().relative_to(BASE))
-    except Exception:
-        return str(path)
-
-
-def _admin_feature_by_id(feature_id: str) -> dict[str, Any]:
-    key = str(feature_id or '').strip()
-    for feature in ADMIN_FEATURES:
-        if feature['id'] == key:
-            return dict(feature)
-    raise HTTPException(status_code=404, detail='unknown_feature')
-
-
-def _admin_resource_def(resource_id: str) -> dict[str, Any]:
-    key = str(resource_id or '').strip()
-    if key.startswith('feature_list_'):
-        feature_id = key.removeprefix('feature_list_')
-        feature = _admin_feature_by_id(feature_id)
-        return {
-            'id': key,
-            'label': f"{feature['name']} 维护列表",
-            'path': BASE / 'qq_agent_service/state/admin_feature_lists' / f'{feature_id}.json',
-            'format': 'json',
-            'write': True,
-        }
-    item = ADMIN_RESOURCE_DEFS.get(key)
-    if not item:
-        raise HTTPException(status_code=404, detail='unknown_resource')
-    row = dict(item)
-    row['id'] = key
-    row['path'] = Path(row['path'])
-    return row
-
-
-def _admin_feature_payload(feature: dict[str, Any]) -> dict[str, Any]:
-    row = dict(feature)
-    resource_ids = list(dict.fromkeys(list(row.get('parameters') or []) + list(row.get('lists') or [])))
-    resource_ids.append(f"feature_list_{row['id']}")
-    resources = []
-    for resource_id in resource_ids:
-        try:
-            resource = _admin_resource_def(resource_id)
-        except HTTPException:
-            continue
-        path = Path(resource['path'])
-        resources.append({
-            'id': resource['id'],
-            'label': resource['label'],
-            'format': resource['format'],
-            'write': bool(resource.get('write', False)),
-            'path': _admin_relative_path(path),
-            'exists': path.exists(),
-        })
-    row['resources'] = resources
-    return row
-
-
-def _admin_read_text(path: Path, limit_bytes: int = 768_000) -> str:
-    if path.is_dir():
-        listing = []
-        for item in sorted(path.glob('*'))[:200]:
-            listing.append({'name': item.name, 'type': 'dir' if item.is_dir() else 'file'})
-        return json.dumps({'path': _admin_relative_path(path), 'entries': listing}, ensure_ascii=False, indent=2)
-    if not path.exists():
-        return ''
-    return path.read_bytes()[:limit_bytes].decode('utf-8', errors='replace')
-
-
-def _admin_write_resource(resource: dict[str, Any], content: str) -> None:
-    if not bool(resource.get('write', False)):
-        raise HTTPException(status_code=403, detail='resource_read_only')
-    path = Path(resource['path'])
-    fmt = str(resource.get('format') or '')
-    if fmt == 'json':
-        parsed = json.loads(content or '{}')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.tmp')
-        tmp.write_text(json.dumps(parsed, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        tmp.replace(path)
-        return
-    if fmt == 'yaml':
-        yaml.safe_load(content or '{}')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.tmp')
-        tmp.write_text(content, encoding='utf-8')
-        tmp.replace(path)
-        return
-    raise HTTPException(status_code=400, detail='unsupported_resource_format')
-
-
-def _feature_log_lines(feature: dict[str, Any], limit: int = 120) -> list[str]:
-    keywords = [str(x).lower() for x in list(feature.get('log_keywords') or []) if str(x or '').strip()]
-    lines = safe_log_excerpt(AUDIT_PATH, limit=800) + safe_log_excerpt(QQ_LOG_PATH, limit=800)
-    if keywords:
-        lines = [line for line in lines if any(keyword in line.lower() for keyword in keywords)]
-    return lines[-limit:]
-
-
 def _admin_load_arsenal_catalog() -> dict[str, Any]:
     data = arsenal_catalog.shop_front_config()
     return data if isinstance(data, dict) else {'version': 1, 'products': [], 'entries': []}
@@ -2773,9 +3074,16 @@ def _normalize_admin_product(raw: dict[str, Any]) -> dict[str, Any]:
             product['base_price_cny'] = float(product.get('base_price_cny'))
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail='base_price_cny_invalid')
+    raw_aliases = product.get('aliases')
+    if isinstance(raw_aliases, str):
+        product['aliases'] = [item.strip() for item in raw_aliases.replace('\n', ',').split(',') if item.strip()]
+    elif isinstance(raw_aliases, list):
+        product['aliases'] = [str(item or '').strip() for item in raw_aliases if str(item or '').strip()]
+    else:
+        product['aliases'] = []
     raw_paths = product.get('image_paths')
     if isinstance(raw_paths, str):
-        product['image_paths'] = [line.strip() for line in raw_paths.splitlines() if line.strip()]
+        product['image_paths'] = [item.strip() for item in raw_paths.replace('\n', ',').split(',') if item.strip()]
     elif isinstance(raw_paths, list):
         product['image_paths'] = [str(item or '').strip() for item in raw_paths if str(item or '').strip()]
     else:
@@ -2804,541 +3112,104 @@ def _admin_remove_sku_from_shop_front(sku: str) -> None:
     arsenal_catalog._write_shop_front_payload(config)
 
 
-@app.get('/admin', response_class=HTMLResponse)
+@app.get('/admin')
 async def admin_home():
     if not admin_enabled():
         raise HTTPException(status_code=404, detail='admin_disabled')
     if not admin_token():
         return HTMLResponse('admin token not configured', status_code=503)
-    return HTMLResponse('''<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Alyx Control</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #101217;
-      --panel: #171a22;
-      --panel-2: #20242f;
-      --line: #323746;
-      --text: #eceff6;
-      --muted: #9aa4b5;
-      --accent: #df6f9f;
-      --accent-2: #67d7c7;
-      --warn: #f4b86a;
-      --danger: #ff6b7a;
-      --ok: #74df95;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
-    button, input, textarea, select { font: inherit; }
-    button { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); padding: 8px 11px; border-radius: 8px; cursor: pointer; }
-    button.primary { border-color: color-mix(in srgb, var(--accent) 65%, var(--line)); background: color-mix(in srgb, var(--accent) 24%, var(--panel-2)); }
-    button.danger { border-color: color-mix(in srgb, var(--danger) 65%, var(--line)); color: #ffd7dc; }
-    input, textarea, select { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #0d0f14; color: var(--text); padding: 9px 10px; min-width: 0; }
-    textarea { min-height: 220px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.45; }
-    h1, h2, h3 { margin: 0; letter-spacing: 0; }
-    h1 { font-size: 20px; }
-    h2 { font-size: 18px; }
-    h3 { font-size: 15px; color: var(--muted); font-weight: 600; }
-    .hidden { display: none !important; }
-    .login { max-width: 420px; margin: 12vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 22px; }
-    .login h1 { margin-bottom: 8px; }
-    .login form { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 18px; }
-    .shell { min-height: 100vh; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
-    .side { border-right: 1px solid var(--line); background: #0d0f14; padding: 16px; position: sticky; top: 0; height: 100vh; overflow: auto; }
-    .brand { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-    .brand-mark { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: grid; place-items: center; color: #0d0f14; font-weight: 800; }
-    .nav { display: grid; gap: 6px; }
-    .nav button { text-align: left; display: grid; gap: 3px; padding: 10px; background: transparent; }
-    .nav button.active { background: var(--panel); border-color: color-mix(in srgb, var(--accent) 58%, var(--line)); }
-    .nav-name { font-weight: 650; }
-    .nav-meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .main { min-width: 0; padding: 18px; }
-    .topbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .hidden { display: none; }
-    .status-ok { color: var(--ok); }
-    .status-error { color: var(--danger); }
-    .muted { color: var(--muted); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
-    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
-    .metric { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-    .metric .label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    .metric .value { font-size: 16px; font-weight: 600; word-break: break-word; }
-    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin: 14px 0; overflow-x: auto; }
-    .tabs button { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; white-space: nowrap; }
-    .tabs button.active { background: color-mix(in srgb, var(--accent) 18%, var(--panel-2)); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-    .split { display: grid; grid-template-columns: minmax(240px, 360px) minmax(0, 1fr); gap: 12px; }
-    .resource-list { display: grid; gap: 8px; }
-    .resource-list button { text-align: left; }
-    .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-    table { width: 100%; border-collapse: collapse; min-width: 820px; }
-    th, td { border-bottom: 1px solid var(--line); padding: 9px; text-align: left; vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; background: #12151c; }
-    .thumb { width: 72px; height: 54px; border: 1px dashed var(--line); border-radius: 8px; display: grid; place-items: center; color: var(--muted); font-size: 12px; background: #0d0f14; }
-    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
-    .form-grid label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
-    .form-wide { grid-column: 1 / -1; }
-    .memory-toolbar { display: grid; grid-template-columns: 150px 120px minmax(180px, 1fr) minmax(180px, 1fr); gap: 10px; align-items: end; margin-bottom: 12px; }
-    .memory-toolbar label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
-    .memory-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-    .memory-list { display: grid; gap: 10px; }
-    .memory-item { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
-    .memory-head { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-bottom: 8px; }
-    .pill { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--muted); font-size: 12px; background: #12151c; }
-    .memory-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.48; }
-    .memory-source { color: var(--muted); font-size: 12px; margin-top: 8px; overflow-wrap: anywhere; }
-    pre { white-space: pre-wrap; word-break: break-word; background: #090b10; color: #dce4f2; padding: 12px; border-radius: 8px; min-height: 80px; max-height: 520px; overflow: auto; }
-    @media (max-width: 840px) {
-      .shell { grid-template-columns: 1fr; }
-      .side { position: static; height: auto; }
-      .split, .form-grid, .memory-toolbar { grid-template-columns: 1fr; }
-      .login { margin: 18px; }
-      .login form { grid-template-columns: 1fr; }
-    }
-  </style>
-</head>
-<body>
-  <section id="loginPanel" class="login">
-    <h1>Alyx Control</h1>
-    <div class="muted">QQAgent 功能维护台</div>
-    <form id="loginForm">
-      <input id="adminToken" type="password" placeholder="Admin Token" autocomplete="off" />
-      <button class="primary" id="loginButton" type="submit">登录</button>
-    </form>
-    <p id="loginMessage" class="muted"></p>
-  </section>
+    return FileResponse(CONSOLE_ROOT / 'index.html')
 
-  <section id="dashboardPanel" class="shell hidden">
-    <aside class="side">
-      <div class="brand">
-        <div class="row"><div class="brand-mark">A</div><div><h1>Alyx</h1><div class="muted">QQAgent Admin</div></div></div>
-      </div>
-      <div id="featureNav" class="nav"></div>
-    </aside>
 
-    <main class="main">
-      <div class="topbar">
-        <div>
-          <h2 id="featureTitle">控制台</h2>
-          <div id="featureSummary" class="muted">已登录</div>
-        </div>
-        <div class="row">
-          <button type="button" id="reloadStatusButton">刷新</button>
-          <button type="button" id="logoutButton">退出</button>
-        </div>
-      </div>
+@app.get('/admin/console')
+async def admin_console_compat():
+    return RedirectResponse('/admin', status_code=308)
 
-      <section id="overviewPanel" class="panel">
-        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-          <h3>运行状态</h3>
-          <span id="sessionState" class="status-ok">已登录</span>
-        </div>
-        <div id="statusGrid" class="grid">
-          <div class="metric"><div class="label">服务</div><div class="value" id="serviceValue">-</div></div>
-          <div class="metric"><div class="label">后端模式</div><div class="value" id="backendModeValue">-</div></div>
-          <div class="metric"><div class="label">会话模式</div><div class="value" id="conversationModeValue">-</div></div>
-          <div class="metric"><div class="label">异步回复</div><div class="value" id="asyncEnabledValue">-</div></div>
-          <div class="metric"><div class="label">持久后端</div><div class="value" id="persistentBackendValue">-</div></div>
-          <div class="metric"><div class="label">NapCat</div><div class="value" id="napcatHealthValue">-</div></div>
-        </div>
-      </section>
 
-      <div class="tabs">
-        <button type="button" id="tabResources" class="active">参数 / 列表</button>
-        <button type="button" id="tabArsenal">军火库商品</button>
-        <button type="button" id="tabLogs">日志</button>
-      </div>
+@app.get('/admin/assets/{asset_name}')
+@app.get('/admin/console/assets/{asset_name}')
+async def admin_console_asset(asset_name: str):
+    if not admin_enabled():
+        raise HTTPException(status_code=404, detail='admin_disabled')
+    allowed = {'app.js', 'styles.css'}
+    if asset_name not in allowed:
+        raise HTTPException(status_code=404, detail='asset_not_found')
+    return FileResponse(CONSOLE_ROOT / asset_name)
 
-      <section id="resourcesPanel" class="split">
-        <div class="panel">
-          <h3>维护资源</h3>
-          <div id="resourceList" class="resource-list" style="margin-top: 10px;"></div>
-        </div>
-        <div class="panel">
-          <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-            <h3 id="resourceTitle">请选择资源</h3>
-            <div class="row">
-              <button type="button" id="reloadResourceButton">重载</button>
-              <button type="button" class="primary" id="saveResourceButton">保存</button>
-            </div>
-          </div>
-          <textarea id="resourceEditor" spellcheck="false"></textarea>
-          <div id="resourceMeta" class="muted" style="margin-top: 8px;"></div>
-        </div>
-      </section>
 
-      <section id="arsenalPanel" class="hidden">
-        <div class="panel">
-          <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
-            <h3>商品维护</h3>
-            <button type="button" class="primary" id="newProductButton">新商品</button>
-          </div>
-          <div class="form-grid">
-            <label>SKU<input id="productSku" /></label>
-            <label>名称<input id="productName" /></label>
-            <label>分类<select id="productCategory"></select></label>
-            <label>人民币价格<input id="productPrice" inputmode="decimal" /></label>
-            <label>状态<select id="productStatus"><option value="available">available</option><option value="expired">expired</option><option value="hidden">hidden</option></select></label>
-            <label>自助下单<select id="productOrderEnabled"><option value="">默认</option><option value="true">true</option><option value="false">false</option></select></label>
-            <label class="form-wide">图片路径，每行一个<textarea id="productImages" style="min-height: 82px;"></textarea></label>
-            <label class="form-wide">商品 JSON<textarea id="productJson" style="min-height: 120px;"></textarea></label>
-          </div>
-          <div class="row" style="margin-bottom: 12px;">
-            <button type="button" class="primary" id="saveProductButton">保存商品</button>
-            <button type="button" class="danger" id="deleteProductButton">删除商品</button>
-          </div>
-          <div class="table-wrap"><table><thead><tr><th>图</th><th>SKU</th><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>图片路径</th><th>操作</th></tr></thead><tbody id="productRows"></tbody></table></div>
-        </div>
-      </section>
+@app.get('/admin/api/plugins')
+async def admin_plugins(request: Request):
+    ensure_admin_request(request)
+    return admin_plugin_catalog(plugin_runtime())
 
-      <section id="logsPanel" class="hidden panel">
-        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-          <h3>功能日志</h3>
-          <button type="button" id="reloadLogsButton">刷新日志</button>
-        </div>
-        <pre id="logOutput">等待加载。</pre>
-      </section>
 
-      <section class="panel" style="margin-top: 12px;">
-        <h3>原始响应</h3>
-        <pre id="apiOutput">等待操作。</pre>
-      </section>
-    </main>
-  </section>
+@app.patch('/admin/api/plugins/{plugin_name}')
+async def admin_plugin_update(plugin_name: str, request: Request):
+    ensure_admin_request(request)
+    try:
+        payload = await request.json()
+        return admin_update_plugin(
+            plugin_runtime(),
+            plugin_name,
+            payload,
+            actor=getattr(request.client, 'host', '') or 'admin',
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail='plugin_not_found')
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-  <script>
-    const TOKEN_KEY = 'qqagent_admin_token';
-    let features = [];
-    let currentFeatureId = 'runtime';
-    let currentResourceId = '';
-    let currentTab = 'resources';
-    let arsenalProducts = [];
-    let editingSku = '';
 
-    function el(id) { return document.getElementById(id); }
-    function setText(id, value) { const node = el(id); if (node) node.textContent = value; }
-    function escapeHtml(value) {
-      return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-    }
-    function getStoredToken() { return sessionStorage.getItem(TOKEN_KEY) || ''; }
-    function setStoredToken(token) { sessionStorage.setItem(TOKEN_KEY, token); }
-    function clearStoredToken() { sessionStorage.removeItem(TOKEN_KEY); }
-    function request(path, options = {}) {
-      const headers = Object.assign({ 'X-QQAgent-Admin-Token': getStoredToken() }, options.headers || {});
-      return fetch(path, Object.assign({}, options, { headers }));
-    }
-    async function readText(res) { try { return await res.text(); } catch (e) { return String(e); } }
-    function output(status, text) { setText('apiOutput', '状态: ' + status + '\\n\\n' + text); }
-    function formatValue(value) {
-      if (value === true) return '是';
-      if (value === false) return '否';
-      if (value === 'ok') return '正常';
-      if (value === 'unavailable' || value === 'down') return '不可用';
-      if (value === 'degraded') return '异常';
-      return String(value ?? '-');
-    }
-    function showLogin(message, isError) {
-      el('loginPanel').classList.remove('hidden');
-      el('dashboardPanel').classList.add('hidden');
-      const node = el('loginMessage');
-      node.textContent = message || '请输入管理口令。';
-      node.className = isError ? 'status-error' : 'muted';
-    }
-    function showDashboard(message) {
-      el('loginPanel').classList.add('hidden');
-      el('dashboardPanel').classList.remove('hidden');
-      setText('sessionState', message || '已登录');
-    }
-    function renderStatus(data) {
-      setText('serviceValue', formatValue(data.service));
-      setText('backendModeValue', formatValue(data.backend_mode));
-      setText('conversationModeValue', formatValue(data.conversation_mode));
-      setText('asyncEnabledValue', formatValue(data.async_enabled));
-      setText('persistentBackendValue', formatValue(data.persistent_backend_enabled));
-      setText('napcatHealthValue', formatValue(data.napcat_api_health));
-    }
-    function renderFeatures() {
-      const nav = el('featureNav');
-      nav.innerHTML = '';
-      for (const feature of features) {
-        const btn = document.createElement('button');
-        btn.className = feature.id === currentFeatureId ? 'active' : '';
-        btn.innerHTML = '<span class="nav-name"></span><span class="nav-meta"></span>';
-        btn.querySelector('.nav-name').textContent = feature.name;
-        btn.querySelector('.nav-meta').textContent = feature.summary;
-        btn.addEventListener('click', () => selectFeature(feature.id));
-        nav.appendChild(btn);
-      }
-    }
-    function activeFeature() {
-      return features.find(item => item.id === currentFeatureId) || features[0] || {};
-    }
-    function renderFeatureDetail() {
-      const feature = activeFeature();
-      setText('featureTitle', feature.name || '控制台');
-      setText('featureSummary', feature.summary || '');
-      el('tabArsenal').classList.toggle('hidden', currentFeatureId !== 'arsenal');
-      if (currentFeatureId !== 'arsenal' && currentTab === 'arsenal') currentTab = 'resources';
-      showTab(currentTab);
-      const list = el('resourceList');
-      list.innerHTML = '';
-      for (const resource of feature.resources || []) {
-        const btn = document.createElement('button');
-        btn.textContent = resource.label + ' · ' + resource.format + (resource.write ? ' · 可写' : ' · 只读');
-        btn.addEventListener('click', () => loadResource(resource.id));
-        list.appendChild(btn);
-      }
-      if ((feature.resources || []).length) {
-        loadResource(feature.resources[0].id);
-      } else {
-        setText('resourceTitle', '无维护资源');
-        el('resourceEditor').value = '';
-      }
-      loadLogs();
-      if (currentFeatureId === 'arsenal') loadArsenal();
-    }
-    function selectFeature(id) {
-      currentFeatureId = id;
-      renderFeatures();
-      renderFeatureDetail();
-    }
-    function showTab(tab) {
-      currentTab = tab;
-      el('resourcesPanel').classList.toggle('hidden', tab !== 'resources');
-      el('arsenalPanel').classList.toggle('hidden', tab !== 'arsenal');
-      el('logsPanel').classList.toggle('hidden', tab !== 'logs');
-      el('tabResources').classList.toggle('active', tab === 'resources');
-      el('tabArsenal').classList.toggle('active', tab === 'arsenal');
-      el('tabLogs').classList.toggle('active', tab === 'logs');
-    }
-    async function loadFeatures() {
-      const res = await request('/admin/api/features');
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) throw new Error(text);
-      const data = JSON.parse(text);
-      features = data.features || [];
-      renderFeatures();
-      renderFeatureDetail();
-    }
-    async function loadResource(resourceId) {
-      currentResourceId = resourceId || currentResourceId;
-      if (!currentResourceId) return;
-      const res = await request('/admin/api/resources/' + encodeURIComponent(currentResourceId));
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) return;
-      const data = JSON.parse(text);
-      setText('resourceTitle', data.label || data.id);
-      setText('resourceMeta', (data.path || '') + ' · ' + (data.format || '') + (data.write ? ' · 可写' : ' · 只读'));
-      el('resourceEditor').value = data.content || '';
-      el('saveResourceButton').disabled = !data.write;
-    }
-    async function saveResource() {
-      if (!currentResourceId) return;
-      const res = await request('/admin/api/resources/' + encodeURIComponent(currentResourceId), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: el('resourceEditor').value })
-      });
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-    }
-    async function loadLogs() {
-      const res = await request('/admin/api/features/' + encodeURIComponent(currentFeatureId) + '/logs');
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) return;
-      const data = JSON.parse(text);
-      setText('logOutput', (data.lines || []).join('\\n') || '暂无日志。');
-    }
-    function renderProductOptions(categories) {
-      el('productCategory').innerHTML = '';
-      for (const row of categories || []) {
-        const opt = document.createElement('option');
-        opt.value = row.id;
-        opt.textContent = row.label + ' (' + row.id + ')';
-        el('productCategory').appendChild(opt);
-      }
-    }
-    function renderProducts() {
-      const body = el('productRows');
-      body.innerHTML = '';
-      for (const product of arsenalProducts) {
-        const tr = document.createElement('tr');
-        const images = Array.isArray(product.image_paths) ? product.image_paths.filter(Boolean) : [];
-        const cells = [
-          '<div class="thumb">' + (images.length ? '已配置' : '图片位') + '</div>',
-          product.sku || '',
-          product.name || '',
-          product.category || '',
-          product.base_price_cny ?? '',
-          product.status || '',
-          images.join('\\n'),
-          ''
-        ];
-        cells.forEach((value, idx) => {
-          const td = document.createElement('td');
-          if (idx === 0) td.innerHTML = value; else td.textContent = String(value);
-          tr.appendChild(td);
-        });
-        const edit = document.createElement('button');
-        edit.textContent = '编辑';
-        edit.addEventListener('click', () => editProduct(product));
-        tr.lastChild.appendChild(edit);
-        body.appendChild(tr);
-      }
-    }
-    function editProduct(product) {
-      editingSku = product.sku || '';
-      el('productSku').value = product.sku || '';
-      el('productName').value = product.name || '';
-      el('productCategory').value = product.category || 'tank';
-      el('productPrice').value = product.base_price_cny ?? '';
-      el('productStatus').value = product.status || 'available';
-      el('productOrderEnabled').value = product.order_enabled === true ? 'true' : product.order_enabled === false ? 'false' : '';
-      el('productImages').value = Array.isArray(product.image_paths) ? product.image_paths.join('\\n') : '';
-      el('productJson').value = JSON.stringify(product, null, 2);
-    }
-    function newProduct() {
-      editingSku = '';
-      const product = { sku: '', name: '', category: 'tank', base_price_cny: '', status: 'available', order_enabled: false, image_paths: [] };
-      editProduct(product);
-    }
-    async function loadArsenal() {
-      const res = await request('/admin/api/arsenal/catalog');
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status !== 200) return;
-      const data = JSON.parse(text);
-      renderProductOptions(data.categories || []);
-      arsenalProducts = data.products || [];
-      renderProducts();
-      if (!editingSku && arsenalProducts[0]) editProduct(arsenalProducts[0]);
-    }
-    function productFromForm() {
-      let product = {};
-      try { product = JSON.parse(el('productJson').value || '{}'); } catch (e) { product = {}; }
-      product.sku = el('productSku').value.trim();
-      product.name = el('productName').value.trim();
-      product.category = el('productCategory').value;
-      product.status = el('productStatus').value;
-      product.image_paths = el('productImages').value.split('\\n').map(x => x.trim()).filter(Boolean);
-      if (el('productPrice').value.trim()) product.base_price_cny = Number(el('productPrice').value.trim());
-      const enabled = el('productOrderEnabled').value;
-      if (enabled === 'true') product.order_enabled = true;
-      if (enabled === 'false') product.order_enabled = false;
-      return product;
-    }
-    async function saveProduct() {
-      const product = productFromForm();
-      const res = await request('/admin/api/arsenal/products', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(product)
-      });
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status === 200) { editingSku = product.sku; await loadArsenal(); }
-    }
-    async function deleteProduct() {
-      const sku = el('productSku').value.trim();
-      if (!sku || !confirm('删除商品 ' + sku + '？')) return;
-      const res = await request('/admin/api/arsenal/products/' + encodeURIComponent(sku), { method: 'DELETE' });
-      const text = await readText(res);
-      output(res.status + ' ' + res.statusText, text);
-      if (res.status === 200) { editingSku = ''; newProduct(); await loadArsenal(); }
-    }
-    async function login(event) {
-      if (event) event.preventDefault();
-      const token = (el('adminToken').value || '').trim();
-      if (!token) { showLogin('管理口令无效', true); return; }
-      try {
-        const res = await fetch('/admin/api/status', { headers: { 'X-QQAgent-Admin-Token': token } });
-        const text = await readText(res);
-        output(res.status + ' ' + res.statusText, text);
-        if (res.status === 200) {
-          setStoredToken(token);
-          showDashboard('已登录');
-          renderStatus(JSON.parse(text));
-          el('adminToken').value = '';
-          await loadFeatures();
-          return;
-        }
-        clearStoredToken();
-        showLogin('管理口令无效', true);
-      } catch (e) {
-        clearStoredToken();
-        showLogin('登录请求失败', true);
-      }
-    }
-    async function reloadStatus() {
-      if (!getStoredToken()) { showLogin('请输入管理口令。', false); return; }
-      try {
-        const res = await request('/admin/api/status');
-        const text = await readText(res);
-        output(res.status + ' ' + res.statusText, text);
-        if (res.status === 200) {
-          showDashboard('已登录');
-          renderStatus(JSON.parse(text));
-          return;
-        }
-        if (res.status === 401 || res.status === 403) {
-          clearStoredToken();
-          showLogin('管理口令无效', true);
-          return;
-        }
-        setText('sessionState', '已登录，但刷新状态失败');
-      } catch (e) {
-        setText('sessionState', '已登录，但请求失败');
-      }
-    }
-    function logout() {
-      clearStoredToken();
-      el('adminToken').value = '';
-      showLogin('已退出登录。', false);
-    }
-    window.addEventListener('error', function (e) {
-      setText('apiOutput', '脚本错误: ' + (e && e.message ? e.message : String(e)));
-    });
-    el('loginForm').addEventListener('submit', login);
-    el('reloadStatusButton').addEventListener('click', async () => { await reloadStatus(); await loadFeatures(); });
-    el('logoutButton').addEventListener('click', logout);
-    el('tabResources').addEventListener('click', () => showTab('resources'));
-    el('tabArsenal').addEventListener('click', () => { showTab('arsenal'); loadArsenal(); });
-    el('tabLogs').addEventListener('click', () => { showTab('logs'); loadLogs(); });
-    el('reloadResourceButton').addEventListener('click', () => loadResource(currentResourceId));
-    el('saveResourceButton').addEventListener('click', saveResource);
-    el('reloadLogsButton').addEventListener('click', loadLogs);
-    el('newProductButton').addEventListener('click', newProduct);
-    el('saveProductButton').addEventListener('click', saveProduct);
-    el('deleteProductButton').addEventListener('click', deleteProduct);
-    window.addEventListener('load', function () {
-      if (getStoredToken()) {
-        showDashboard('已登录');
-        reloadStatus().then(loadFeatures).catch(() => showLogin('会话恢复失败', true));
-      } else {
-        showLogin('请输入管理口令。', false);
-      }
-    });
-  </script>
-</body>
-</html>''')
+@app.post('/admin/api/plugins/{plugin_name}/actions/{action_name}')
+async def admin_plugin_action(plugin_name: str, action_name: str, request: Request):
+    ensure_admin_request(request)
+    try:
+        return admin_run_plugin_action(
+            plugin_runtime(),
+            plugin_name,
+            action_name,
+            actor=getattr(request.client, 'host', '') or 'admin',
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail='plugin_not_found')
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get('/admin/api/runtime-status')
+async def admin_console_runtime_status(request: Request):
+    ensure_admin_request(request)
+    return admin_runtime_status(plugin_runtime())
+
+
+@app.get('/admin/api/dispatches')
+async def admin_console_dispatches(request: Request, limit: int = 80):
+    ensure_admin_request(request)
+    return await asyncio.to_thread(admin_recent_dispatches, limit)
+
+
+@app.get('/admin/api/preferences')
+async def admin_console_preferences(request: Request):
+    ensure_admin_request(request)
+    return load_admin_preferences()
+
+
+@app.put('/admin/api/preferences')
+async def admin_console_preferences_update(request: Request):
+    ensure_admin_request(request)
+    try:
+        payload = await request.json()
+        return save_admin_preferences(payload, actor=getattr(request.client, 'host', '') or 'admin')
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
 
 @app.get('/admin/api/status')
 async def admin_status(request: Request):
     ensure_admin_request(request)
-    napcat_health = 'unknown'
-    try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            r = await client.get(NAPCAT_CFG['napcat']['api_base'])
-            napcat_health = 'ok' if r.status_code < 500 else 'degraded'
-    except Exception:
-        napcat_health = 'down'
+    from qq_agent_service.app.napcat_account_runtime import read_napcat_account_state
+    napcat_state = read_napcat_account_state()
+    napcat_health = 'ok' if bool(napcat_state.get('api_ready')) else 'down'
     return {
         'service': 'qqagent-unified',
         'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
@@ -3370,46 +3241,6 @@ async def admin_logs(request: Request):
         'audit': safe_log_excerpt(AUDIT_PATH),
         'qqagent': safe_log_excerpt(QQ_LOG_PATH),
     }
-
-
-@app.get('/admin/api/features')
-async def admin_features(request: Request):
-    ensure_admin_request(request)
-    return {'features': [_admin_feature_payload(feature) for feature in ADMIN_FEATURES]}
-
-
-@app.get('/admin/api/features/{feature_id}/logs')
-async def admin_feature_logs(feature_id: str, request: Request):
-    ensure_admin_request(request)
-    feature = _admin_feature_by_id(feature_id)
-    return {'feature': feature['id'], 'lines': _feature_log_lines(feature)}
-
-
-@app.get('/admin/api/resources/{resource_id}')
-async def admin_resource_get(resource_id: str, request: Request):
-    ensure_admin_request(request)
-    resource = _admin_resource_def(resource_id)
-    path = Path(resource['path'])
-    return {
-        'id': resource['id'],
-        'label': resource['label'],
-        'format': resource['format'],
-        'write': bool(resource.get('write', False)),
-        'path': _admin_relative_path(path),
-        'exists': path.exists(),
-        'content': _admin_read_text(path),
-    }
-
-
-@app.put('/admin/api/resources/{resource_id}')
-async def admin_resource_put(resource_id: str, request: Request):
-    ensure_admin_request(request)
-    resource = _admin_resource_def(resource_id)
-    body = await request.json()
-    content = str(body.get('content') if isinstance(body, dict) else '')
-    _admin_write_resource(resource, content)
-    audit('admin_resource_updated', {'resource_id': resource['id'], 'path': _admin_relative_path(Path(resource['path']))})
-    return {'ok': True, 'resource_id': resource['id']}
 
 
 @app.get('/admin/api/arsenal/catalog')

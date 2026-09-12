@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass(slots=True)
+class PluginManifest:
+    name: str
+    module: str
+    factory: str = 'create_plugin'
+    priority: int = 100
+    enabled: bool = True
+    config: dict[str, Any] = field(default_factory=dict)
+    permissions: list[str] = field(default_factory=list)
+    state_dir: str = ''
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
+        return cls(
+            name=str(data.get('name') or '').strip(),
+            module=str(data.get('module') or '').strip(),
+            factory=str(data.get('factory') or 'create_plugin').strip(),
+            priority=int(data.get('priority') or 100),
+            enabled=bool(data.get('enabled', True)),
+            config=dict(data.get('config') or {}),
+            permissions=[str(item) for item in (data.get('permissions') or [])],
+            state_dir=str(data.get('state_dir') or '').strip(),
+        )
+
+    @classmethod
+    def from_yaml_file(cls, path: str | Path) -> 'PluginManifest':
+        raw = yaml.safe_load(Path(path).read_text(encoding='utf-8')) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f'invalid plugin manifest: {path}')
+        return cls.from_dict(raw)

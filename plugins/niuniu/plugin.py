@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import niuniu_duel
+from plugins.niuniu import runtime as niuniu_duel
 
 
-NIUNIU_HANDLER_KEY = 'qq_agent_service.skills.niuniu_duel.try_handle'
+NIUNIU_HANDLER_KEY = 'plugins.niuniu.runtime.try_handle'
+_DEFAULT_ITEM_PRICES = dict(niuniu_duel.SHOP_ITEM_PRICES)
+_DEFAULT_BALANCE = {
+    'user_cooldown_seconds': int(niuniu_duel.NIUNIU_USER_COOLDOWN_SECONDS),
+    'base_win_rate': float(niuniu_duel.DUEL_BASE_WIN_RATE),
+    'advantage_rate_per_length': float(niuniu_duel.DUEL_ADVANTAGE_RATE_PER_LENGTH),
+    'advantage_cap': float(niuniu_duel.DUEL_ADVANTAGE_CAP),
+}
 
 
 def _looks_like_niuniu(text: str, context: dict[str, Any]) -> bool:
@@ -22,9 +30,52 @@ class NiuniuPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self._apply_runtime_config()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        self._apply_runtime_config()
+
+    def _apply_runtime_config(self) -> None:
+        economy = self.config.get('economy') if isinstance(self.config.get('economy'), dict) else {}
+        prices = economy.get('item_prices') if isinstance(economy.get('item_prices'), dict) else {}
+        niuniu_duel.SHOP_ITEM_PRICES.clear()
+        for key, default in _DEFAULT_ITEM_PRICES.items():
+            try:
+                value = int(prices.get(key, default))
+            except (TypeError, ValueError):
+                value = default
+            niuniu_duel.SHOP_ITEM_PRICES[key] = max(0, value)
+        balance = self.config.get('balance') if isinstance(self.config.get('balance'), dict) else {}
+        for config_key, runtime_key in (
+            ('user_cooldown_seconds', 'NIUNIU_USER_COOLDOWN_SECONDS'),
+            ('base_win_rate', 'DUEL_BASE_WIN_RATE'),
+            ('advantage_rate_per_length', 'DUEL_ADVANTAGE_RATE_PER_LENGTH'),
+            ('advantage_cap', 'DUEL_ADVANTAGE_CAP'),
+        ):
+            default = _DEFAULT_BALANCE[config_key]
+            try:
+                value = float(balance.get(config_key, default))
+            except (TypeError, ValueError):
+                value = default
+            bounds = {
+                'user_cooldown_seconds': (0.0, 60.0),
+                'base_win_rate': (1.0, 99.0),
+                'advantage_rate_per_length': (0.0, 5.0),
+                'advantage_cap': (0.0, 49.0),
+            }[config_key]
+            value = max(bounds[0], min(bounds[1], value))
+            setattr(niuniu_duel, runtime_key, int(value) if config_key == 'user_cooldown_seconds' else value)
+
+    @staticmethod
+    def _state_health() -> dict[str, Any]:
+        try:
+            data = json.loads(niuniu_duel.STATE_PATH.read_text(encoding='utf-8')) if niuniu_duel.STATE_PATH.exists() else {}
+            groups = data.get('groups') if isinstance(data, dict) and isinstance(data.get('groups'), dict) else {}
+            users = sum(len(group.get('users') or {}) for group in groups.values() if isinstance(group, dict) and isinstance(group.get('users'), dict))
+            return {'state_health': 'ok', 'groups': len(groups), 'players': users}
+        except Exception as exc:
+            return {'state_health': exc.__class__.__name__, 'groups': 0, 'players': 0}
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()
@@ -55,11 +106,17 @@ class NiuniuPlugin:
 
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}
-        economy = self.config.get('economy') or {}
         return {
             'name': self.name,
             'title': 'Niuniu Duel',
             'description': 'Niuniu duel commands, profile, rankings, items, bounties, reset flow, and game-balance controls.',
+            'page': {
+                'featured': True,
+                'order': 20,
+                'icon': '◇',
+                'nav_label': '牛牛决斗',
+                'eyebrow': 'NIUNIU BALANCE LAB',
+            },
             'settings': [
                 {
                     'key': 'scope.enabled_groups',
@@ -73,40 +130,32 @@ class NiuniuPlugin:
                     'label': 'Disabled groups',
                     'default': list(scope.get('disabled_groups') or []),
                 },
-                {
-                    'key': 'economy.item_price_mode',
-                    'type': 'select',
-                    'label': 'Item price mode',
-                    'options': ['legacy', 'balanced', 'custom'],
-                    'default': str(economy.get('item_price_mode') or 'legacy'),
-                },
-                {
-                    'key': 'economy.win_judgement_mode',
-                    'type': 'select',
-                    'label': 'Win judgement mode',
-                    'options': ['legacy', 'probability_v2', 'custom'],
-                    'default': str(economy.get('win_judgement_mode') or 'legacy'),
-                },
-                {
-                    'key': 'economy.balance_profile',
-                    'type': 'select',
-                    'label': 'Balance profile',
-                    'options': ['legacy', 'stable', 'experimental'],
-                    'default': str(economy.get('balance_profile') or 'legacy'),
-                },
+                {'key': 'economy.item_prices.viagra', 'type': 'number', 'label': '伟哥价格', 'section': '道具价格', 'min': 0, 'default': int(niuniu_duel.SHOP_ITEM_PRICES['viagra'])},
+                {'key': 'economy.item_prices.guard', 'type': 'number', 'label': '守护价格', 'section': '道具价格', 'min': 0, 'default': int(niuniu_duel.SHOP_ITEM_PRICES['guard'])},
+                {'key': 'economy.item_prices.steal', 'type': 'number', 'label': '偷取价格', 'section': '道具价格', 'min': 0, 'default': int(niuniu_duel.SHOP_ITEM_PRICES['steal'])},
+                {'key': 'economy.item_prices.lock', 'type': 'number', 'label': '锁牛价格', 'section': '道具价格', 'min': 0, 'default': int(niuniu_duel.SHOP_ITEM_PRICES['lock'])},
+                {'key': 'economy.item_prices.reflect', 'type': 'number', 'label': '反射价格', 'section': '道具价格', 'min': 0, 'default': int(niuniu_duel.SHOP_ITEM_PRICES['reflect'])},
+                {'key': 'balance.user_cooldown_seconds', 'type': 'number', 'label': '用户冷却秒数', 'section': '胜负与节奏', 'min': 0, 'max': 60, 'default': int(niuniu_duel.NIUNIU_USER_COOLDOWN_SECONDS)},
+                {'key': 'balance.base_win_rate', 'type': 'number', 'label': '基础胜率', 'section': '胜负与节奏', 'min': 1, 'max': 99, 'default': float(niuniu_duel.DUEL_BASE_WIN_RATE)},
+                {'key': 'balance.advantage_rate_per_length', 'type': 'number', 'label': '每长度优势率', 'section': '胜负与节奏', 'min': 0, 'max': 5, 'default': float(niuniu_duel.DUEL_ADVANTAGE_RATE_PER_LENGTH)},
+                {'key': 'balance.advantage_cap', 'type': 'number', 'label': '优势率上限', 'section': '胜负与节奏', 'min': 0, 'max': 49, 'default': float(niuniu_duel.DUEL_ADVANTAGE_CAP)},
             ],
             'actions': [
-                {'key': 'inspect_niuniu_state', 'label': 'Inspect Niuniu state', 'danger': False},
-                {'key': 'recalculate_rankings', 'label': 'Recalculate rankings', 'danger': False},
-                {'key': 'apply_balance_profile', 'label': 'Apply balance profile', 'danger': True},
+                {'key': 'inspect_niuniu_state', 'label': '检查牛牛状态', 'danger': False},
             ],
             'status': {
                 'handler': NIUNIU_HANDLER_KEY,
                 'state_dir': str(self.services.state_dir or ''),
-                'item_price_mode': str(economy.get('item_price_mode') or 'legacy'),
-                'win_judgement_mode': str(economy.get('win_judgement_mode') or 'legacy'),
+                'cooldown_seconds': int(niuniu_duel.NIUNIU_USER_COOLDOWN_SECONDS),
+                'base_win_rate': float(niuniu_duel.DUEL_BASE_WIN_RATE),
+                **self._state_health(),
             },
         }
+
+    def admin_action(self, action: str) -> dict[str, Any]:
+        if action != 'inspect_niuniu_state':
+            raise ValueError('unknown_action')
+        return self._state_health()
 
 
 def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> NiuniuPlugin:

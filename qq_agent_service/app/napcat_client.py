@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 import yaml
-
+from qq_agent_service.app.napcat_account_runtime import napcat_webui_session, read_napcat_account_state
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
 DEFAULT_TIMEOUT_SECONDS = 12
-MEDIA_SEGMENT_TIMEOUT_SECONDS = 60
+MEDIA_SEGMENT_TIMEOUT_SECONDS = 120
 MEDIA_SEGMENT_TYPES = {'image', 'record', 'file', 'video'}
 
 
@@ -31,14 +32,57 @@ class NapCatClientService:
     def __init__(self) -> None:
         cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
         nap = cfg.get('napcat', {}) if isinstance(cfg, dict) else {}
-        self.api_base = str(nap.get('api_base', 'http://127.0.0.1:3001')).rstrip('/')
-        self.auth = nap.get('auth', {}) if isinstance(nap.get('auth'), dict) else {}
+        self.runtime = str(nap.get('runtime') or 'napcat').strip().lower()
+        self.webui_base = str(nap.get('webui_base', 'http://127.0.0.1:6099/api')).rstrip('/')
+        snowluma = nap.get('snowluma') if isinstance(nap.get('snowluma'), dict) else {}
+        self.snowluma_webui_base = str(snowluma.get('webui_base') or self.webui_base).rstrip('/')
+        self.snowluma_onebot_base = str(snowluma.get('onebot_base') or 'http://127.0.0.1:3001').rstrip('/')
+        self.snowluma_account_id = str(snowluma.get('account_id') or '').strip()
+        self.snowluma_access_token = str(snowluma.get('access_token') or '').strip()
+        self._background_poll_lock = threading.Lock()
 
-    def _headers(self) -> dict[str, str]:
+    @staticmethod
+    def _webui_headers(credential: str) -> dict[str, str]:
+        return {'Content-Type': 'application/json', 'Authorization': f'Bearer {credential}'}
+
+    @staticmethod
+    def _unwrap_webui(body: Any) -> dict[str, Any]:
+        if not isinstance(body, dict):
+            return {}
+        nested = body.get('data')
+        if 'code' in body and int(body.get('code') or 0) == 0 and isinstance(nested, dict):
+            return nested
+        return body
+
+    def _snowluma_call(self, action: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
         headers = {'Content-Type': 'application/json'}
-        if self.auth.get('enabled') and self.auth.get('token'):
-            headers[str(self.auth.get('header_name', 'Authorization'))] = str(self.auth.get('token'))
-        return headers
+        if self.snowluma_access_token:
+            headers['Authorization'] = f'Bearer {self.snowluma_access_token}'
+        response = httpx.post(
+            f'{self.snowluma_onebot_base}/{str(action).lstrip("/")}',
+            json=dict(payload or {}),
+            headers=headers,
+            timeout=timeout,
+            trust_env=False,
+        )
+        raw = response.json() if response.text else {}
+        return response.status_code, raw if isinstance(raw, dict) else {}
+
+    def _debug_call(self, action: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
+        if self.runtime == 'snowluma':
+            return self._snowluma_call(action, payload, timeout)
+        state_base, credential = napcat_webui_session()
+        base = state_base or self.webui_base
+        if not credential:
+            raise RuntimeError('napcat_webui_session_not_ready')
+        response = httpx.post(
+            f'{base}/Debug/call',
+            json={'action': str(action).lstrip('/'), 'params': dict(payload or {})},
+            headers=self._webui_headers(credential),
+            timeout=timeout,
+        )
+        raw = response.json() if response.text else {}
+        return response.status_code, self._unwrap_webui(raw)
 
     def is_success(self, response_json: dict[str, Any] | None, http_status: int) -> bool:
         body = response_json if isinstance(response_json, dict) else {}
@@ -62,38 +106,80 @@ class NapCatClientService:
             return False
         return True
 
-    def call_api(self, action: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
+    def _generation_gate(self, expected_generation: int | None = None) -> tuple[bool, str, dict[str, Any]]:
+        """Guard only explicitly generation-bound outbound requests.
+
+        OneBot actions are already bound to the configured NapCat/Snowluma
+        endpoint. ``get_login_info`` is diagnostic metadata, not an action
+        prerequisite; a failed probe must never suppress a moderation request.
+        """
+        state = read_napcat_account_state()
+        if expected_generation is None:
+            return True, '', state
+        if int(state.get('generation') or 0) != int(expected_generation):
+            return False, 'napcat_account_generation_mismatch', state
+        return True, '', state
+
+    def call_api(
+        self,
+        action: str,
+        payload: dict[str, Any],
+        timeout: int = DEFAULT_TIMEOUT_SECONDS,
+        *,
+        expected_generation: int | None = None,
+    ) -> dict[str, Any]:
         path = f"/{str(action).lstrip('/')}"
-        url = f'{self.api_base}{path}'
+        generation_ok, generation_error, account_state = self._generation_gate(expected_generation)
+        if not generation_ok:
+            audit(
+                'napcat_api_call_skipped_generation_mismatch',
+                action=path,
+                error=generation_error,
+                active_self_id=str(account_state.get('active_self_id') or ''),
+                generation=int(account_state.get('generation') or 0),
+                expected_generation=expected_generation,
+                duration_ms=0,
+            )
+            return {
+                'ok': False,
+                'status_code': 0,
+                'body': {'error': generation_error},
+                'error': generation_error,
+                'duration_ms': 0,
+            }
         started_at = time.time()
         try:
-            r = httpx.post(url, json=payload, headers=self._headers(), timeout=timeout)
+            status_code, body = self._debug_call(path, payload, timeout)
             duration_ms = int((time.time() - started_at) * 1000)
-            body = r.json() if r.text else {}
             if not isinstance(body, dict):
-                body = {'raw': preview_text(r.text, 300)}
-            ok = self.is_success(body, r.status_code)
-            res = {'ok': ok, 'status_code': r.status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed', 'duration_ms': duration_ms}
-            audit('napcat_api_call', action=path, ok=ok, status_code=r.status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
+                body = {}
+            ok = self.is_success(body, status_code)
+            res = {'ok': ok, 'status_code': status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed', 'duration_ms': duration_ms}
+            audit('napcat_api_call', action=path, ok=ok, status_code=status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
             return res
         except Exception as exc:
             duration_ms = int((time.time() - started_at) * 1000)
             audit('napcat_api_call_failed', action=path, error=preview_text(str(exc), 300), duration_ms=duration_ms)
             return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception', 'duration_ms': duration_ms}
 
-    def send_group_msg(self, group_id: str | int, message: str) -> dict[str, Any]:
-        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': str(message or '')})
+    def call_background_api(self, action: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
+        """Serialize non-urgent polling so Bridge/OIDB requests never overlap."""
+        with self._background_poll_lock:
+            return self.call_api(action, payload, timeout=timeout)
 
-    def send_private_msg(self, user_id: str | int, message: str) -> dict[str, Any]:
-        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': str(message or '')})
+    def send_group_msg(self, group_id: str | int, message: str, *, expected_generation: int | None = None) -> dict[str, Any]:
+        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': str(message or '')}, expected_generation=expected_generation)
 
-    def send_group_segments(self, group_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
+    def send_private_msg(self, user_id: str | int, message: str, *, expected_generation: int | None = None) -> dict[str, Any]:
+        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': str(message or '')}, expected_generation=expected_generation)
+
+    def send_group_segments(self, group_id: str | int, segments: list[dict[str, Any]], *, expected_generation: int | None = None) -> dict[str, Any]:
         items = list(segments or [])
-        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': items}, timeout=_segments_timeout(items))
+        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': items}, timeout=_segments_timeout(items), expected_generation=expected_generation)
 
-    def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]]) -> dict[str, Any]:
+    def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]], *, expected_generation: int | None = None) -> dict[str, Any]:
         items = list(segments or [])
-        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': items}, timeout=_segments_timeout(items))
+        return self.call_api('send_private_msg', {'user_id': int(user_id), 'message': items}, timeout=_segments_timeout(items), expected_generation=expected_generation)
 
     def send_private_forward_msg(self, user_id: str | int, messages: list[dict[str, Any]]) -> dict[str, Any]:
         return self.call_api('send_private_forward_msg', {'user_id': int(user_id), 'messages': list(messages or [])}, timeout=30)
@@ -107,7 +193,15 @@ class NapCatClientService:
             try:
                 candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
                 if candidate.exists() and candidate.is_file():
-                    file_value = f"base64://{base64.b64encode(candidate.read_bytes()).decode('ascii')}"
+                    if self.runtime == 'snowluma':
+                        file_value = str(candidate)
+                        audit(
+                            'napcat_album_upload_local_file_path_prepared',
+                            group_id=safe_group_id(group_id),
+                            file_size=int(candidate.stat().st_size),
+                        )
+                    else:
+                        file_value = f"base64://{base64.b64encode(candidate.read_bytes()).decode('ascii')}"
             except Exception as exc:
                 audit('napcat_album_upload_local_file_encode_failed', group_id=safe_group_id(group_id), error=preview_text(str(exc), 200))
         return self.call_api(
@@ -118,7 +212,7 @@ class NapCatClientService:
                 'album_name': str(album_name or ''),
                 'file': file_value,
             },
-            timeout=60,
+            timeout=MEDIA_SEGMENT_TIMEOUT_SECONDS,
         )
 
     def set_input_status(self, user_id: str | int, event_type: int = 1) -> dict[str, Any]:
@@ -201,6 +295,52 @@ class NapCatClientService:
     def get_group_member_list(self, group_id: str | int) -> dict[str, Any]:
         return self.call_api('get_group_member_list', {'group_id': int(group_id)})
 
+    def get_group_member_identities(self, group_id: str | int) -> dict[str, Any]:
+        """Read one group roster and normalize it into a user-id identity map."""
+        response = self.get_group_member_list(group_id)
+        body = response.get('body') if isinstance(response, dict) else {}
+        data = body.get('data') if isinstance(body, dict) else None
+        rows = data if isinstance(data, list) else []
+        members: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            user_id = str(row.get('user_id') or '').strip()
+            if not user_id:
+                continue
+            title = self._clean_member_field(row.get('title') or row.get('special_title') or row.get('group_title') or row.get('honor_title'), 80)
+            members[user_id] = {
+                'user_id': user_id,
+                'card': self._clean_member_field(row.get('card') or row.get('card_name'), 80),
+                'nickname': self._clean_member_field(row.get('nickname') or row.get('nick') or row.get('user_name'), 80),
+                'title': title,
+                'special_title': title,
+                'role': self._clean_member_field(row.get('role'), 40),
+            }
+        return {
+            'ok': bool(response.get('ok')) and isinstance(data, list),
+            'group_id': str(group_id or ''),
+            'members': members,
+            'source': 'napcat.get_group_member_list',
+            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed'),
+        }
+
+    def get_stranger_info(self, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
+        """Read the current QQ nickname for users who are not in the source group."""
+        return self.call_api('get_stranger_info', {'user_id': int(user_id), 'no_cache': bool(no_cache)})
+
+    def get_stranger_identity(self, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
+        response = self.get_stranger_info(user_id, no_cache=no_cache)
+        data = self._member_info_data(response)
+        nickname = self._clean_member_field(data.get('nickname') or data.get('nick') or data.get('user_name'), 80)
+        return {
+            'ok': bool(response.get('ok')) and bool(data),
+            'user_id': str(user_id or ''),
+            'nickname': nickname,
+            'source': 'napcat.get_stranger_info',
+            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed'),
+        }
+
     def set_group_add_request(self, flag: str, sub_type: str = 'add', approve: bool = True, reason: str = '') -> dict[str, Any]:
         return self.call_api('set_group_add_request', {'flag': str(flag or ''), 'sub_type': str(sub_type or 'add'), 'approve': bool(approve), 'reason': str(reason or '')})
 
@@ -208,7 +348,20 @@ class NapCatClientService:
         return self.call_api('set_friend_add_request', {'flag': str(flag or ''), 'approve': bool(approve), 'remark': str(remark or '')})
 
     def get_doubt_friends_add_request(self, count: int = 20) -> dict[str, Any]:
-        return self.call_api('get_doubt_friends_add_request', {'count': int(count or 20)})
+        return self.call_background_api('get_doubt_friends_add_request', {'count': int(count or 20)})
+
+    def get_friend_list(self) -> dict[str, Any]:
+        return self.call_background_api('get_friend_list', {})
+
+    def get_friend_msg_history(self, user_id: str | int, count: int = 50) -> dict[str, Any]:
+        return self.call_background_api(
+            'get_friend_msg_history',
+            {
+                'user_id': int(user_id),
+                'count': max(1, min(100, int(count or 50))),
+                'reverse_order': False,
+            },
+        )
 
     def set_doubt_friends_add_request(self, flag: str, approve: bool = True) -> dict[str, Any]:
         return self.call_api('set_doubt_friends_add_request', {'flag': str(flag or ''), 'approve': bool(approve)})

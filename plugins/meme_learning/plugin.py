@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app import meme_learning
+from plugins.meme_learning import runtime as meme_learning
 
 
 OWNER_USER_ID = meme_learning.OWNER_USER_ID

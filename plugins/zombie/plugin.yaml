@@ -8,7 +8,7 @@ permissions:
   - zombie.manage
 state_dir: qq_agent_service/state/plugins/zombie
 config:
-  legacy_handler: qq_agent_service.skills.zombie_base.try_handle
+  legacy_handler: plugins.zombie.runtime.try_handle
   scope:
     default: enabled
     enabled_groups: []

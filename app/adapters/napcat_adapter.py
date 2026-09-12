@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
+import asyncio
 import os
 import re
-import httpx
-from httpx import TimeoutException
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 
-ALLOWED_OUTBOUND_IMAGE_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/state/weekly_reports').resolve()
+_DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+ALLOWED_OUTBOUND_IMAGE_ROOT = Path(
+    os.environ.get('QQAGENT_WEEKLY_REPORTS_ROOT')
+    or Path(os.environ.get('QQAGENT_REPO_ROOT') or _DEFAULT_REPO_ROOT) / 'qq_agent_service/state/weekly_reports'
+).resolve()
 OUTBOUND_IMAGE_BASE_URL = os.environ.get('QQAGENT_OUTBOUND_IMAGE_BASE_URL', 'http://host.docker.internal:18910/static/weekly_reports')
 
 
@@ -87,12 +90,7 @@ def napcat_message_to_text(message: Any) -> str:
 class NapCatAdapter:
     def __init__(self, config: dict[str, Any]):
         self.cfg = config['napcat']
-        self.api_base = self.cfg['api_base'].rstrip('/')
-        self.send_path = self.cfg['send_message_path']
         self.timeout_seconds = self.cfg.get('timeout_seconds', 10)
-        self.auth_enabled = self.cfg.get('auth', {}).get('enabled', False)
-        self.auth_header_name = self.cfg.get('auth', {}).get('header_name', 'X-NapCat-Token')
-        self.auth_token = self.cfg.get('auth', {}).get('token', '')
 
     def _group_text_segments(self, envelope: dict[str, Any], text: str, quoted_message_id: str = '') -> str | list[dict[str, Any]]:
         content = str(text or '')
@@ -189,41 +187,23 @@ class NapCatAdapter:
                 'status_code': 400,
                 'body': {'status': 'error', 'raw': str(exc)},
                 'request_payload': None,
-                'request_url': f"{self.api_base}{self.send_path}",
+                'request_url': 'napcat-account-aware:send_msg',
                 'outbound_image_payload_format': payload_format,
                 'error': 'invalid_outbound_payload',
             }
 
-        headers = {'Content-Type': 'application/json'}
-        if self.auth_enabled and self.auth_token:
-            headers[self.auth_header_name] = self.auth_token
-
-        url = f"{self.api_base}{self.send_path}"
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-            try:
-                resp = await client.post(url, json=payload, headers=headers)
-                return {
-                    'status_code': resp.status_code,
-                    'body': resp.json() if resp.headers.get('content-type', '').startswith('application/json') else resp.text,
-                    'request_payload': payload,
-                    'request_url': url,
-                    'outbound_image_payload_format': payload_format,
-                }
-            except TimeoutException as exc:
-                return {
-                    'status_code': 408,
-                    'body': {'status': 'error', 'raw': f'timeout: {exc}'},
-                    'request_payload': payload,
-                    'request_url': url,
-                    'outbound_image_payload_format': payload_format,
-                    'error': 'timeout',
-                }
-            except Exception as exc:
-                return {
-                    'status_code': 502,
-                    'body': {'status': 'error', 'raw': str(exc)},
-                    'request_payload': payload,
-                    'request_url': url,
-                    'outbound_image_payload_format': payload_format,
-                    'error': 'send_failed',
-                }
+        from qq_agent_service.app.napcat_client import get_napcat_client
+        result = await asyncio.to_thread(
+            get_napcat_client().call_api,
+            'send_msg',
+            payload,
+            int(self.timeout_seconds),
+        )
+        return {
+            'status_code': int(result.get('status_code') or 0),
+            'body': result.get('body') or {},
+            'request_payload': payload,
+            'request_url': 'napcat-account-aware:send_msg',
+            'outbound_image_payload_format': payload_format,
+            'error': result.get('error') or '',
+        }

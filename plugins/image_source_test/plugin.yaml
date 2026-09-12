@@ -1,0 +1,6 @@
+name: image_source_test
+module: plugins.image_source_test.plugin
+factory: create_plugin
+priority: 48
+enabled: true
+config: {}

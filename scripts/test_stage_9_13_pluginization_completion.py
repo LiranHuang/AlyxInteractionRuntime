@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import ast
+import importlib
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from qqa_core import build_default_plugin_host
+from qqa_plugin_sdk import PluginContext
+
+EXPECTED_TAIL = ['help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
+
+
+def _imports(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    values: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            values.append(str(node.module or ''))
+        elif isinstance(node, ast.Import):
+            values.extend(alias.name for alias in node.names)
+    return values
+
+
+def test_pluginization_completion_gate() -> None:
+    host = build_default_plugin_host()
+    host.load()
+    names = [loaded.name for loaded in host.plugins]
+    assert names[-len(EXPECTED_TAIL):] == EXPECTED_TAIL
+    assert 'legacy_skills' not in names
+
+    main_imports = _imports(ROOT / 'app/main.py')
+    assert not any(name.startswith('qq_agent_service.skills') for name in main_imports)
+
+    for path in (ROOT / 'plugins').glob('*/*.py'):
+        assert not any(name.startswith('qq_agent_service.skills') for name in _imports(path)), path
+
+    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'assemble_qqma_tick_memory_prompt' not in backend_source
+    assert 'mark_l1_prompt_injected_everywhere' not in backend_source
+    assert 'MemoryService().assemble_tick_prompt' in backend_source
+    assert 'MemoryService().mark_l1_prompt_injected' in backend_source
+
+    assert callable(importlib.import_module('plugins.weekly_legion_report.runtime').start_background_workflows)
+    assert callable(importlib.import_module('plugins.wotb.runtime').start_news_watcher)
+
+    result = host.dispatch_message(PluginContext.from_legacy('help', {
+        'scene': 'group',
+        'group_id': '469117293',
+        'user_id': '534612161',
+        'message_id': 'stage-9-13-help-probe',
+    }))
+    assert result.plugin == 'help'
+    assert result.type.value == 'REPLY'
+
+
+if __name__ == '__main__':
+    test_pluginization_completion_gate()
+    print('OK: Stage 9.13 pluginization completion gate passed')

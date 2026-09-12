@@ -1,0 +1,6 @@
+name: group_card_audit
+module: plugins.group_card_audit.plugin
+factory: create_plugin
+priority: 51
+enabled: true
+config: {}

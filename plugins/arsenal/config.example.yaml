@@ -9,4 +9,4 @@ catalog:
 orders:
   review_mode: legacy
 
-legacy_handler: qq_agent_service.skills.ironblood_arsenal.try_handle
+legacy_handler: plugins.arsenal.runtime.try_handle

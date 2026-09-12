@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import ironblood_farm
+from plugins.farm import runtime as ironblood_farm
 
 
-FARM_HANDLER_KEY = 'qq_agent_service.skills.ironblood_farm.try_handle'
+FARM_HANDLER_KEY = 'plugins.farm.runtime.try_handle'
 
 
 class FarmPlugin:

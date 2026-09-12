@@ -15,6 +15,11 @@ from typing import Any
 
 from qq_agent_service.app.config_service import active_agent_session_key, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.knowledge_base import CHUNK_INDEX_PATH, rebuild_kb_index
+from qq_agent_service.app.user_profile_storage import (
+    UserProfileDocumentLock,
+    atomic_write_json_object,
+    read_json_object,
+)
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     L3_GRAPH_CONSUMER,
     L3_PROFILE_CONSUMER,
@@ -37,8 +42,8 @@ PROFILE_DIR_NAME = 'user_profile_v2'
 GROUP_PROFILE_DIR_NAME = 'group_profile_v2'
 L3_KG_DB_NAME = 'qqma_memory_v2_l3_kg.sqlite3'
 PROFILE_ITEM_DELETIONS_KEY = 'profile_item_deletions'
-L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profile-gpt-5-4-mini')
-L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-4-mini')
+L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profile-gpt-5-6-luna')
+L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-6-luna')
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
 L3_KG_DETERMINISTIC_EXTRACTION_VERSION = 'qqma_l3_direct_l2_kg_extraction_v2'
 L3_PROMOTION_BOUNDARY_VERSION = 'qqma_l3_promotion_boundary_v1'
@@ -311,7 +316,7 @@ def build_l3_user_profiles(
                 stats.users_skipped += 1
                 continue
             path = user_profile_path(uid, root=target_root)
-            _write_json_atomic(path, profile)
+            _write_user_profile_atomic(path, profile)
             written_paths.append(str(path))
             stats.users_built += 1
     finally:
@@ -530,7 +535,7 @@ def build_l3_user_profiles_batch(
             stats.users_skipped += 1
             continue
         path = user_profile_path(uid, root=target_root)
-        _write_json_atomic(path, profile)
+        _write_user_profile_atomic(path, profile)
         written_paths.append(str(path))
         profile_output_refs.append(str(path))
         built_user_ids.append(uid)
@@ -757,20 +762,15 @@ def retire_l3_profile_items_without_active_evidence(
     profiles_updated = 0
     items_retired = 0
     specs = (
-        (user_root or user_profile_root(), SECTIONS),
-        (group_root or group_profile_root(), GROUP_SECTIONS),
+        (user_root or user_profile_root(), SECTIONS, True),
+        (group_root or group_profile_root(), GROUP_SECTIONS, False),
     )
     now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
-    for root, sections in specs:
+    for root, sections, is_user_profile in specs:
         if not root.exists():
             continue
         for path in sorted(root.glob('*.json')):
-            try:
-                profile = json.loads(path.read_text(encoding='utf-8'))
-            except Exception:
-                continue
-            if not isinstance(profile, dict):
-                continue
+            profile = read_json_object(path)
             profiles_seen += 1
             changed = False
             for section in sections:
@@ -788,7 +788,10 @@ def retire_l3_profile_items_without_active_evidence(
                     items_retired += 1
             if changed:
                 profile['updated_at'] = now
-                _write_json_atomic(path, profile)
+                if is_user_profile:
+                    _write_user_profile_atomic(path, profile)
+                else:
+                    _write_json_atomic(path, profile)
                 profiles_updated += 1
     return {
         'ok': True,
@@ -826,17 +829,16 @@ def rebuild_l3_entity_indexes(
     skipped = 0
     written_paths: list[str] = []
     for path in paths:
-        try:
-            profile = json.loads(path.read_text(encoding='utf-8'))
-        except Exception:
-            skipped += 1
-            continue
-        if not isinstance(profile, dict) or profile.get('schema_version') != schema:
+        profile = read_json_object(path)
+        if profile.get('schema_version') != schema:
             skipped += 1
             continue
         _attach_entity_index(profile, sections=sections, subject_type=subject_type)
         profile['updated_at'] = str(profile.get('updated_at') or datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'))
-        _write_json_atomic(path, profile)
+        if subject_type == 'user':
+            _write_user_profile_atomic(path, profile)
+        else:
+            _write_json_atomic(path, profile)
         updated += 1
         written_paths.append(str(path))
     return {
@@ -3235,7 +3237,7 @@ def delete_l3_profile_item(
     profile['confidence'] = _profile_confidence(profile)
     profile['updated_at'] = now
     _attach_entity_index(profile, sections=SECTIONS, subject_type='user')
-    _write_json_atomic(path, profile)
+    _write_user_profile_atomic(path, profile)
     kg_result = delete_l3_kg_node(
         node_id=_kg_profile_item_node_id(target_item_id),
         kg_path=kg_path,
@@ -3375,11 +3377,9 @@ def _preserve_runtime_profile(*, profile: dict[str, Any], existing: dict[str, An
 
 
 def _read_profile(path: Path, *, user_id: str) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
+    if not path.exists():
         return _base_profile(existing={}, user_id=user_id, updated_at=datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'))
-    return data if isinstance(data, dict) else {}
+    return read_json_object(path)
 
 
 def _profile_confidence(profile: dict[str, Any]) -> float:
@@ -3727,10 +3727,14 @@ def _pin_openclaw_session_model(session_key: str) -> bool:
 
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    tmp.replace(path)
+    atomic_write_json_object(path, data)
+
+
+def _write_user_profile_atomic(path: Path, profile: dict[str, Any]) -> None:
+    with UserProfileDocumentLock(path):
+        latest = read_json_object(path, missing_ok=True)
+        _preserve_runtime_profile(profile=profile, existing=latest)
+        atomic_write_json_object(path, profile)
 
 
 def _profile_item_id(*, user_id: str, section: str, text: str, evidence_l2_ids: list[str]) -> str:

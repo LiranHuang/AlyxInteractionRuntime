@@ -1,0 +1,6 @@
+name: join_request_admin
+module: plugins.join_request_admin.plugin
+factory: create_plugin
+priority: 50
+enabled: true
+config: {}

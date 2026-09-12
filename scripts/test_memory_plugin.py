@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from plugins.memory.plugin import MemoryPlugin  # noqa: E402
+from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
+from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from qq_agent_service.skills import router  # noqa: E402
+
+
+EXPECTED_ORDER = [
+    'wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou',
+    'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'meme_learning', 'memory',
+    'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
+    'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation',
+]
+
+
+class FakeMemoryService:
+    def status(self) -> dict:
+        return {
+            'ok': True,
+            'l2_active': {'row_count': 12},
+            'l2_vector_index': {'fresh': True},
+            'profiles': {'user_profile_v2_files': 3, 'group_profile_v2_files': 2},
+        }
+
+    def recall_l2(self, *, user_id: str, group_id: str = '', query: str, top_k: int = 8, min_score: float = 0.0) -> dict:
+        return {'items': [{'text': f'{query} recalled', 'score': 0.9}], 'top_k': top_k, 'min_score': min_score}
+
+    def inspect_l2(self, *, user_id: str = '', group_id: str = '', status: str = 'active', limit: int = 20) -> dict:
+        return {'items': [{'text': 'stable memory'}], 'limit': limit, 'status': status}
+
+    def daily_audit(self, *, now: float) -> dict:
+        return {'warnings': [], 'report_path': '/tmp/memory-audit.json'}
+
+
+def _ctx(content: str = '记忆状态', user_id: str = '534612161') -> dict:
+    return {
+        'scene': 'group',
+        'group_id': '1072756612',
+        'user_id': user_id,
+        'self_id': '2267236706',
+        'message_id': 'memory-plugin-test-1',
+        'content': content,
+    }
+
+
+def test_configured_plugin_order() -> None:
+    host = build_default_plugin_host(services=PluginServices())
+    host.load()
+    assert [loaded.name for loaded in host.plugins][: len(EXPECTED_ORDER)] == EXPECTED_ORDER
+
+
+def test_memory_plugin_status_and_pass_behavior() -> None:
+    plugin = MemoryPlugin(config={'owner_user_ids': ['534612161']}, services=PluginServices(memory=FakeMemoryService()))
+    status = plugin.on_message(PluginContext.from_legacy('记忆状态', _ctx('记忆状态')))
+    assert status.type.value == 'REPLY'
+    assert status.plugin == 'memory'
+    assert status.payload['memory_action'] == 'status'
+    assert 'L2 active=12' in status.reply
+    normal = plugin.on_message(PluginContext.from_legacy('普通聊天消息', _ctx('普通聊天消息')))
+    assert normal.type.value == 'PASS'
+    denied = plugin.on_message(PluginContext.from_legacy('记忆状态', _ctx('记忆状态', user_id='123')))
+    assert denied.type.value == 'BLOCK'
+
+
+def test_memory_plugin_recall_inspect_and_audit() -> None:
+    plugin = MemoryPlugin(config={'owner_user_ids': ['534612161'], 'debug_top_k': 5, 'inspect_limit': 3}, services=PluginServices(memory=FakeMemoryService()))
+    recall = plugin.on_message(PluginContext.from_legacy('记忆召回 Bosch 项目', _ctx('记忆召回 Bosch 项目')))
+    assert recall.type.value == 'REPLY'
+    assert recall.payload['memory_action'] == 'recall_l2'
+    assert 'Bosch 项目 recalled' in recall.reply
+    inspected = plugin.on_message(PluginContext.from_legacy('查看稳定记忆', _ctx('查看稳定记忆')))
+    assert inspected.payload['memory_action'] == 'inspect_l2'
+    audited = plugin.on_message(PluginContext.from_legacy('记忆审计', _ctx('记忆审计')))
+    assert audited.payload['memory_action'] == 'daily_audit'
+
+
+def test_plugin_host_routes_memory_before_legacy() -> None:
+    result = router.route('记忆状态', _ctx('记忆状态'))
+    assert isinstance(result, dict)
+    assert result.get('plugin') == 'memory'
+    assert result.get('memory_action') in {'status', 'status_failed'}
+    router.reset_plugin_host_for_tests()
+
+
+def test_memory_admin_schema() -> None:
+    plugin = MemoryPlugin(config={'owner_user_ids': ['534612161']}, services=PluginServices(memory=FakeMemoryService()))
+    schema = plugin.admin_schema()
+    assert schema['name'] == 'memory'
+    assert any(action['key'] == 'debug_l2_recall' for action in schema['actions'])
+    assert schema['status']['service'] == 'qqa_plugin_sdk.MemoryService'
+
+
+if __name__ == '__main__':
+    test_configured_plugin_order()
+    test_memory_plugin_status_and_pass_behavior()
+    test_memory_plugin_recall_inspect_and_audit()
+    test_plugin_host_routes_memory_before_legacy()
+    test_memory_admin_schema()
+    print('OK: memory plugin verified')

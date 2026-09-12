@@ -10,7 +10,7 @@ permissions:
   - arsenal.manage
 state_dir: qq_agent_service/state/plugins/arsenal
 config:
-  legacy_handler: qq_agent_service.skills.ironblood_arsenal.try_handle
+  legacy_handler: plugins.arsenal.runtime.try_handle
   scope:
     default: enabled
     enabled_groups: []

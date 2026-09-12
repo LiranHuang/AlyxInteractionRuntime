@@ -1,0 +1,1 @@
+"""Multimodal companion plugin package."""

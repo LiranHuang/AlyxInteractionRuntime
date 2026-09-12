@@ -10,6 +10,12 @@ from typing import Any
 
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_memory_root
+from qq_agent_service.app.user_profile_storage import (
+    UserProfileDocumentLock,
+    UserProfileStorageError,
+    atomic_write_json_object,
+    read_json_object,
+)
 
 MEMORY_ROOT = get_qqmanager_memory_root()
 PROFILE_ROOT = MEMORY_ROOT / 'user_profile_v2'
@@ -27,7 +33,6 @@ AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE = {
     2: 0.92,
     3: 0.97,
 }
-
 
 def _is_pinned_soulmate_user(user_id: str) -> bool:
     return str(user_id or '').strip() == SPECIAL_AFFINITY_101_USER_ID
@@ -81,6 +86,7 @@ def _default_profile(user_id: str) -> dict[str, Any]:
         'display_name': '',
         'nickname_history': [],
         'card_history': [],
+        'external_ids': {'qqbot': []},
         'wotb': {'bound_nickname': '', 'server': '', 'clan_tag': '', 'last_verified_at': ''},
         'roles': {'is_leader': False, 'is_deputy': False, 'detected_clan_role': '', 'last_role_detected_at': ''},
         'preferences': {'tone': '', 'language': '', 'reply_style': []},
@@ -129,12 +135,8 @@ def _runtime_profile_keys() -> tuple[str, ...]:
     return tuple(_default_profile('').keys())
 
 
-def _read_json_dict(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
+def _read_json_dict(path: Path, *, missing_ok: bool = False) -> dict[str, Any]:
+    return read_json_object(path, missing_ok=missing_ok)
 
 
 L3_PROFILE_SECTION_CATEGORY = {
@@ -242,6 +244,8 @@ def _runtime_profile_payload(profile: dict[str, Any]) -> dict[str, Any]:
 
 def _load_runtime_profile_from_v2(uid: str) -> tuple[dict[str, Any], bool]:
     path = _profile_path(uid)
+    if not path.exists():
+        return _default_profile(uid), True
     data = _read_json_dict(path)
     if data:
         profile = _runtime_profile_from_document(data, user_id=uid)
@@ -338,8 +342,9 @@ PROFILE_ITEM_TEXT_LIMIT = 160
 PROFILE_ITEM_ALIAS_LIMIT = 12
 PROFILE_ALIAS_RESOLVE_LIMIT = 8
 PROFILE_ALIAS_MIN_LEN = 2
-PROFILE_ALIAS_INDEX_VERSION = 1
-PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL = 'gpt5.4mini'
+PROFILE_ALIAS_INDEX_VERSION = 4
+PROFILE_ALIAS_GLOBAL_GROUP = '__global__'
+PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL = 'gpt5.6luna'
 PROFILE_MAINTENANCE_MIN_INTERVAL_DAYS = 7
 PROFILE_DYNAMIC_CONFIDENCE_WEIGHT = 0.5
 PROFILE_DYNAMIC_CONFIDENCE_ARCHIVE_THRESHOLD = 0.55
@@ -479,6 +484,17 @@ def _user_alias_norm(value: Any) -> str:
 
 def _profile_alias_values(profile: dict[str, Any], *, group_id: str = '') -> list[tuple[str, str]]:
     aliases: list[tuple[str, str]] = []
+    profile_display = ' '.join(str(profile.get('display_name') or '').split())[:80]
+    profile_display_norm = _user_alias_norm(profile_display)
+    card_norms = {
+        _user_alias_norm(value)
+        for value in list(profile.get('card_history') or [])
+        if _user_alias_norm(value)
+    }
+    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+    for group_seen in groups.values():
+        if isinstance(group_seen, dict) and _user_alias_norm(group_seen.get('last_card')):
+            card_norms.add(_user_alias_norm(group_seen.get('last_card')))
 
     def add(raw: Any, source: str) -> None:
         alias = ' '.join(str(raw or '').split())[:80]
@@ -489,10 +505,10 @@ def _profile_alias_values(profile: dict[str, Any], *, group_id: str = '') -> lis
 
     add(profile.get('display_name'), 'profile_display_name')
     for raw in list(profile.get('nickname_history') or [])[-30:]:
+        raw_norm = _user_alias_norm(raw)
+        if raw_norm in card_norms and raw_norm != profile_display_norm:
+            continue
         add(raw, 'nickname_history')
-    for raw in list(profile.get('card_history') or [])[-30:]:
-        add(raw, 'card_history')
-    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
     if group_id and isinstance(groups.get(group_id), dict):
         group_seen = groups[group_id]
         add(group_seen.get('display_name'), 'groups_seen_display_name')
@@ -514,7 +530,12 @@ def _profile_alias_index_path() -> Path:
 
 
 def _empty_profile_alias_index() -> dict[str, Any]:
-    return {'version': PROFILE_ALIAS_INDEX_VERSION, 'updated_at': '', 'aliases': {}}
+    return {
+        'version': PROFILE_ALIAS_INDEX_VERSION,
+        'updated_at': '',
+        'aliases': {},
+        'external_ids': {},
+    }
 
 
 def _load_profile_alias_index() -> dict[str, Any]:
@@ -544,6 +565,14 @@ def _profile_alias_index_add(index: dict[str, Any], profile: dict[str, Any]) -> 
     aliases_by_group = index.setdefault('aliases', {})
     if not isinstance(aliases_by_group, dict):
         index['aliases'] = aliases_by_group = {}
+    for alias, source in _profile_alias_values(profile):
+        _profile_alias_index_add_value(
+            index,
+            group_id=PROFILE_ALIAS_GLOBAL_GROUP,
+            user_id=uid,
+            alias=alias,
+            source=source,
+        )
     for gid in sorted(str(g or '').strip() for g in groups.keys()):
         if not gid:
             continue
@@ -551,21 +580,242 @@ def _profile_alias_index_add(index: dict[str, Any], profile: dict[str, Any]) -> 
         if not isinstance(group_bucket, dict):
             aliases_by_group[gid] = group_bucket = {}
         for alias, source in _profile_alias_values(profile, group_id=gid):
-            norm = _user_alias_norm(alias)
-            if len(norm) < PROFILE_ALIAS_MIN_LEN or norm == uid:
+            _profile_alias_index_add_value(index, group_id=gid, user_id=uid, alias=alias, source=source)
+    # Transport-native ids are a stronger identity key than a mutable display
+    # name.  Keep them in the same persistent owner as the alias index so every
+    # inbound path (sender or @ target) resolves through one canonical index.
+    if uid.isdecimal():
+        external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
+        for provider, raw_rows in external_ids.items():
+            rows = raw_rows if isinstance(raw_rows, list) else []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                _profile_external_index_add_value(
+                    index,
+                    provider=str(provider or ''),
+                    external_id=str(row.get('id') or ''),
+                    user_id=uid,
+                    display_name=str(row.get('display_name') or profile.get('display_name') or ''),
+                )
+
+
+def _profile_external_index_add_value(
+    index: dict[str, Any],
+    *,
+    provider: str,
+    external_id: str,
+    user_id: str,
+    display_name: str = '',
+) -> None:
+    provider_key = str(provider or '').strip().lower()
+    native_id = str(external_id or '').strip()
+    uid = str(user_id or '').strip()
+    if not provider_key or not native_id or not uid.isdecimal():
+        return
+    providers = index.setdefault('external_ids', {})
+    if not isinstance(providers, dict):
+        index['external_ids'] = providers = {}
+    provider_bucket = providers.setdefault(provider_key, {})
+    if not isinstance(provider_bucket, dict):
+        providers[provider_key] = provider_bucket = {}
+    rows = provider_bucket.setdefault(native_id, [])
+    if not isinstance(rows, list):
+        provider_bucket[native_id] = rows = []
+    if any(isinstance(row, dict) and str(row.get('user_id') or '') == uid for row in rows):
+        return
+    rows.append({
+        'user_id': uid[:64],
+        'display': ' '.join(str(display_name or '').split())[:80],
+        'source': 'profile_external_id',
+    })
+
+
+def _profile_alias_index_add_value(
+    index: dict[str, Any],
+    *,
+    group_id: str,
+    user_id: str,
+    alias: Any,
+    source: str,
+) -> None:
+    gid = str(group_id or '').strip()
+    uid = str(user_id or '').strip()
+    display = ' '.join(str(alias or '').split())[:80]
+    norm = _user_alias_norm(display)
+    if not gid or not uid or len(norm) < PROFILE_ALIAS_MIN_LEN or norm == uid:
+        return
+    aliases_by_group = index.setdefault('aliases', {})
+    if not isinstance(aliases_by_group, dict):
+        index['aliases'] = aliases_by_group = {}
+    group_bucket = aliases_by_group.setdefault(gid, {})
+    if not isinstance(group_bucket, dict):
+        aliases_by_group[gid] = group_bucket = {}
+    rows = group_bucket.setdefault(norm, [])
+    if not isinstance(rows, list):
+        group_bucket[norm] = rows = []
+    row = next((item for item in rows if isinstance(item, dict) and str(item.get('user_id') or '') == uid), None)
+    if row is None:
+        rows.append({'user_id': uid[:64], 'display': display, 'sources': [str(source or 'profile_alias')]})
+        return
+    sources = list(row.get('sources') or []) if isinstance(row.get('sources'), list) else []
+    if source not in sources:
+        sources.append(str(source or 'profile_alias'))
+    row['display'] = str(row.get('display') or display)[:80]
+    row['sources'] = sorted(sources)
+
+
+def _profile_alias_index_add_recent_context(index: dict[str, Any]) -> None:
+    """Add historical QQ names from the canonical per-user recent-context store."""
+    recent_root = PROFILE_ROOT.parent / 'user_recent_context'
+    if not recent_root.exists():
+        return
+    for path in sorted(recent_root.glob('*.md')):
+        uid = path.stem.strip()
+        if not uid:
+            continue
+        profile = load_user_profile(uid)
+        profile_display = str(profile.get('display_name') or '').strip()
+        profile_display_norm = _user_alias_norm(profile_display)
+        card_values = {
+            _user_alias_norm(value)
+            for value in list(profile.get('card_history') or [])
+            if _user_alias_norm(value)
+        }
+        groups_seen = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+        for group_seen in groups_seen.values():
+            if isinstance(group_seen, dict) and _user_alias_norm(group_seen.get('last_card')):
+                card_values.add(_user_alias_norm(group_seen.get('last_card')))
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except Exception:
+            continue
+        rows: list[dict[str, Any]] = []
+        for line in lines[-800:]:
+            raw = line.strip()
+            if not raw.startswith('- {'):
                 continue
-            rows = group_bucket.setdefault(norm, [])
-            if not isinstance(rows, list):
-                group_bucket[norm] = rows = []
-            row = next((item for item in rows if isinstance(item, dict) and str(item.get('user_id') or '') == uid), None)
-            if row is None:
-                rows.append({'user_id': uid[:64], 'display': str(alias)[:80], 'sources': [str(source or 'profile_alias')]})
+            try:
+                item = json.loads(raw[2:])
+            except Exception:
                 continue
-            sources = list(row.get('sources') or []) if isinstance(row.get('sources'), list) else []
-            if source not in sources:
-                sources.append(str(source or 'profile_alias'))
-            row['display'] = str(row.get('display') or alias)[:80]
-            row['sources'] = sorted(sources)
+            if isinstance(item, dict) and str(item.get('user_id') or uid).strip() == uid:
+                rows.append(item)
+        for row in rows:
+            gid = str(row.get('group_id') or '').strip()
+            sender_card = str(row.get('sender_card') or '').strip()
+            for field in ('display_name', 'nickname', 'user_name'):
+                value = str(row.get(field) or '').strip()
+                value_norm = _user_alias_norm(value)
+                if not value or (sender_card and value == sender_card) or (value_norm in card_values and value_norm != profile_display_norm):
+                    continue
+                _profile_alias_index_add_value(
+                    index,
+                    group_id=PROFILE_ALIAS_GLOBAL_GROUP,
+                    user_id=uid,
+                    alias=value,
+                    source=f'user_recent_context_{field}',
+                )
+                if gid:
+                    _profile_alias_index_add_value(
+                        index,
+                        group_id=gid,
+                        user_id=uid,
+                        alias=value,
+                        source=f'user_recent_context_{field}',
+                    )
+            if sender_card and gid:
+                _profile_alias_index_add_value(
+                    index,
+                    group_id=gid,
+                    user_id=uid,
+                    alias=sender_card,
+                    source='user_recent_context_sender_card',
+                )
+
+
+def _profile_alias_index_add_group_memory(index: dict[str, Any]) -> None:
+    """Index observed historical QQ names that are paired with numeric UIDs.
+
+    Group memory is the durable source that still preserves the NapCat-era
+    nickname/card pair when a recovered v2 profile is sparse.  Only observed
+    human chat blocks are accepted; bot replies and non-numeric temporary
+    identities are deliberately excluded.
+    """
+    group_memory_root = PROFILE_ROOT.parent / 'group_memory'
+    if not group_memory_root.exists():
+        return
+
+    def add_block(group_id: str, block: dict[str, str]) -> None:
+        uid = str(block.get('user_id') or '').strip()
+        if not uid.isdecimal() or str(block.get('source') or '').strip() != 'group_observed_chat':
+            return
+        for field in ('sender_card', 'nickname'):
+            value = str(block.get(field) or '').strip()
+            if not value:
+                continue
+            source = f'group_memory_{field}'
+            if field == 'nickname' and value != str(block.get('sender_card') or '').strip():
+                _profile_alias_index_add_value(
+                    index,
+                    group_id=PROFILE_ALIAS_GLOBAL_GROUP,
+                    user_id=uid,
+                    alias=value,
+                    source=source,
+                )
+            _profile_alias_index_add_value(
+                index,
+                group_id=group_id,
+                user_id=uid,
+                alias=value,
+                source=source,
+            )
+
+    for path in sorted(group_memory_root.glob('group_memory_*_*.md')):
+        match = re.match(r'^group_memory_(\d+)_\d{4}-\d{2}-\d{2}$', path.stem)
+        if not match:
+            continue
+        group_id = match.group(1)
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except Exception:
+            continue
+        block: dict[str, str] = {}
+        for line in lines:
+            raw = line.strip()
+            if raw.startswith('### ') or raw == '---':
+                if block:
+                    add_block(group_id, block)
+                    block = {}
+                continue
+            field_match = re.match(r'^\[(user_id|sender_card|nickname|source):\s*(.*?)\]$', raw)
+            if field_match:
+                block[field_match.group(1)] = field_match.group(2).strip()
+        if block:
+            add_block(group_id, block)
+
+
+def _profile_alias_index_add_wotb_bindings(index: dict[str, Any]) -> None:
+    """Index durable numeric UID bindings as transport-independent aliases."""
+    bindings_path = PROFILE_ROOT.parent / 'wotb' / 'bindings.json'
+    data = _read_json_dict(bindings_path, missing_ok=True)
+    bindings = data.get('global') if isinstance(data.get('global'), dict) else {}
+    for raw_uid, raw_binding in bindings.items():
+        uid = str(raw_uid or '').strip()
+        binding = raw_binding if isinstance(raw_binding, dict) else {}
+        if not uid.isdecimal():
+            continue
+        for field in ('qq_display_name', 'nickname'):
+            value = str(binding.get(field) or '').strip()
+            if not value:
+                continue
+            _profile_alias_index_add_value(
+                index,
+                group_id=PROFILE_ALIAS_GLOBAL_GROUP,
+                user_id=uid,
+                alias=value,
+                source=f'wotb_binding_{field}',
+            )
 
 
 def _profile_alias_index_remove_user(index: dict[str, Any], user_id: str) -> None:
@@ -584,6 +834,23 @@ def _profile_alias_index_remove_user(index: dict[str, Any], user_id: str) -> Non
                 group_bucket.pop(norm, None)
         if not group_bucket:
             aliases_by_group.pop(gid, None)
+    providers = index.get('external_ids') if isinstance(index.get('external_ids'), dict) else {}
+    for provider in list(providers.keys()):
+        provider_bucket = providers.get(provider)
+        if not isinstance(provider_bucket, dict):
+            providers.pop(provider, None)
+            continue
+        for native_id in list(provider_bucket.keys()):
+            rows = [
+                row for row in list(provider_bucket.get(native_id) or [])
+                if isinstance(row, dict) and str(row.get('user_id') or '') != uid
+            ]
+            if rows:
+                provider_bucket[native_id] = rows
+            else:
+                provider_bucket.pop(native_id, None)
+        if not provider_bucket:
+            providers.pop(provider, None)
 
 
 def rebuild_user_alias_index() -> dict[str, Any]:
@@ -593,6 +860,9 @@ def rebuild_user_alias_index() -> dict[str, Any]:
         profile = load_user_profile(path.stem)
         if isinstance(profile, dict):
             _profile_alias_index_add(index, profile)
+    _profile_alias_index_add_recent_context(index)
+    _profile_alias_index_add_group_memory(index)
+    _profile_alias_index_add_wotb_bindings(index)
     _write_profile_alias_index(index)
     return index
 
@@ -633,6 +903,80 @@ def _profile_alias_index_rows(group_id: str) -> list[dict[str, Any]]:
                 'sources': [str(src or 'profile_alias') for src in list(entry.get('sources') or [])],
             })
     return rows
+
+
+def resolve_user_id_by_exact_alias(
+    *,
+    group_id: str,
+    alias: str,
+    excluded_user_ids: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve an inbound QQ display name to the canonical historical numeric UID."""
+    gid = str(group_id or '').strip()
+    display = ' '.join(str(alias or '').split())[:80]
+    norm = _user_alias_norm(display)
+    if not gid or len(norm) < PROFILE_ALIAS_MIN_LEN:
+        return None
+    excluded = {str(uid or '').strip() for uid in (excluded_user_ids or set()) if str(uid or '').strip()}
+    index = _ensure_user_alias_index()
+    aliases = index.get('aliases') if isinstance(index.get('aliases'), dict) else {}
+    group_bucket = aliases.get(gid) if isinstance(aliases.get(gid), dict) else {}
+    rows = group_bucket.get(norm) if isinstance(group_bucket.get(norm), list) else []
+    candidates = [row for row in rows if isinstance(row, dict) and str(row.get('user_id') or '').strip() not in excluded]
+    if not candidates:
+        global_bucket = aliases.get(PROFILE_ALIAS_GLOBAL_GROUP) if isinstance(aliases.get(PROFILE_ALIAS_GLOBAL_GROUP), dict) else {}
+        rows = global_bucket.get(norm) if isinstance(global_bucket.get(norm), list) else []
+        candidates = [row for row in rows if isinstance(row, dict) and str(row.get('user_id') or '').strip() not in excluded]
+    if not candidates:
+        return None
+    # A name-based temporary profile is only a holding identity.  Once the
+    # same exact alias has durable numeric-UID evidence, the numeric owner is
+    # canonical and provisional rows must not shadow it merely because they
+    # accumulated more runtime fields.
+    numeric_candidates = [row for row in candidates if str(row.get('user_id') or '').strip().isdecimal()]
+    if numeric_candidates:
+        candidates = numeric_candidates
+    candidates.sort(key=lambda row: (-len(list(row.get('sources') or [])), str(row.get('user_id') or '')))
+    selected = candidates[0]
+    return {
+        'user_id': str(selected.get('user_id') or '')[:64],
+        'display': str(selected.get('display') or display)[:80],
+        'matched_alias': display,
+        'source': 'sender_name_exact',
+        'sources': [str(source or '') for source in list(selected.get('sources') or [])],
+    }
+
+
+def resolve_user_id_by_external_identity(*, provider: str, external_id: str) -> dict[str, Any] | None:
+    """Resolve a transport-native id to one canonical numeric user profile.
+
+    Conflicting legacy rows are rejected instead of selecting an arbitrary
+    owner.  The profile repair tool is then the only place that may reconcile
+    such pollution.
+    """
+    provider_key = str(provider or '').strip().lower()
+    native_id = str(external_id or '').strip()
+    if not provider_key or not native_id:
+        return None
+    index = _ensure_user_alias_index()
+    providers = index.get('external_ids') if isinstance(index.get('external_ids'), dict) else {}
+    provider_bucket = providers.get(provider_key) if isinstance(providers.get(provider_key), dict) else {}
+    rows = provider_bucket.get(native_id) if isinstance(provider_bucket.get(native_id), list) else []
+    candidates = {
+        str(row.get('user_id') or '').strip(): row
+        for row in rows
+        if isinstance(row, dict) and str(row.get('user_id') or '').strip().isdecimal()
+    }
+    if len(candidates) != 1:
+        return None
+    uid, row = next(iter(candidates.items()))
+    return {
+        'user_id': uid,
+        'display': str(row.get('display') or '')[:80],
+        'source': 'profile_external_id',
+        'provider': provider_key,
+        'external_id': native_id,
+    }
 
 
 def resolve_user_alias_candidates(
@@ -3697,16 +4041,16 @@ def save_user_profile(profile: dict[str, Any]) -> None:
     if not uid:
         return
     path = _profile_path(uid)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    existing = _read_json_dict(path)
-    doc = _v2_profile_base(user_id=uid, existing=existing)
-    doc[RUNTIME_PROFILE_KEY] = _runtime_profile_payload(profile)
-    doc['runtime_profile_schema_version'] = RUNTIME_PROFILE_SCHEMA_VERSION
-    source = doc.setdefault('source', {})
-    if isinstance(source, dict):
-        source['runtime_owner'] = 'user_profile_service.py'
-        source['legacy_user_profiles_active'] = False
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    with UserProfileDocumentLock(path):
+        existing = _read_json_dict(path) if path.exists() else {}
+        doc = _v2_profile_base(user_id=uid, existing=existing)
+        doc[RUNTIME_PROFILE_KEY] = _runtime_profile_payload(profile)
+        doc['runtime_profile_schema_version'] = RUNTIME_PROFILE_SCHEMA_VERSION
+        source = doc.setdefault('source', {})
+        if isinstance(source, dict):
+            source['runtime_owner'] = 'user_profile_service.py'
+            source['legacy_user_profiles_active'] = False
+        atomic_write_json_object(path, doc)
     try:
         update_user_alias_index_for_profile(profile)
     except Exception as exc:
@@ -3718,15 +4062,18 @@ def update_user_seen(user_id: str, group_id: str | None, display_name: str = '',
     profile = load_user_profile(user_id)
     now = _now_iso()
     gid = str(group_id or 'private')
+    clean_display = str(display_name or '').strip()[:80]
+    clean_card = str(card or '').strip()[:80]
+    display_is_card = bool(clean_display and clean_card and clean_display == clean_card)
     groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
     seen = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
     if not seen.get('first_seen_at'):
         seen['first_seen_at'] = now
     seen['last_seen_at'] = now
-    if display_name:
-        seen['display_name'] = str(display_name)[:80]
-    if card:
-        seen['last_card'] = str(card)[:80]
+    if clean_display and not display_is_card:
+        seen['display_name'] = clean_display
+    if clean_card:
+        seen['last_card'] = clean_card
     groups[gid] = seen
     profile['groups_seen'] = groups
 
@@ -3740,19 +4087,78 @@ def update_user_seen(user_id: str, group_id: str | None, display_name: str = '',
         interaction['last_message_preview'] = preview
     profile['interaction'] = interaction
 
-    if display_name:
-        profile['display_name'] = str(display_name)[:80]
+    if clean_display and not display_is_card:
+        profile['display_name'] = clean_display
         hist = list(profile.get('nickname_history', []) or [])
-        if str(display_name) not in hist:
-            hist.append(str(display_name)[:80])
+        if clean_display not in hist:
+            hist.append(clean_display)
         profile['nickname_history'] = hist[-30:]
-    if card:
+    if clean_card:
         cards = list(profile.get('card_history', []) or [])
-        if str(card) not in cards:
-            cards.append(str(card)[:80])
+        if clean_card not in cards:
+            cards.append(clean_card)
         profile['card_history'] = cards[-30:]
 
     save_user_profile(profile)
+    return profile
+
+
+def link_user_external_identity(
+    user_id: str,
+    *,
+    provider: str,
+    external_id: str,
+    display_name: str = '',
+    group_id: str = '',
+) -> dict[str, Any]:
+    """Attach a transport-native identifier without changing the numeric profile owner."""
+    uid = str(user_id or '').strip()
+    provider_key = str(provider or '').strip().lower()
+    native_id = str(external_id or '').strip()
+    if not uid or not provider_key or not native_id:
+        return {}
+    profile = load_user_profile(uid)
+    external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
+    rows = external_ids.get(provider_key) if isinstance(external_ids.get(provider_key), list) else []
+    now = _now_iso()
+    row = next((item for item in rows if isinstance(item, dict) and str(item.get('id') or '') == native_id), None)
+    if row is None:
+        row = {'id': native_id, 'first_seen_at': now, 'groups': []}
+        rows.append(row)
+    row['last_seen_at'] = now
+    if display_name:
+        row['display_name'] = str(display_name)[:80]
+    gid = str(group_id or '').strip()
+    groups = [str(item or '').strip() for item in list(row.get('groups') or []) if str(item or '').strip()]
+    if gid and gid not in groups:
+        groups.append(gid)
+    row['groups'] = groups[-30:]
+    external_ids[provider_key] = rows[-20:]
+    profile['external_ids'] = external_ids
+    if display_name:
+        clean_name = str(display_name)[:80]
+        profile['display_name'] = clean_name
+        nickname_history = list(profile.get('nickname_history') or [])
+        if clean_name not in nickname_history:
+            nickname_history.append(clean_name)
+        profile['nickname_history'] = nickname_history[-30:]
+        if gid:
+            groups_seen = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+            seen = groups_seen.get(gid) if isinstance(groups_seen.get(gid), dict) else {}
+            if not seen.get('first_seen_at'):
+                seen['first_seen_at'] = now
+            seen['last_seen_at'] = now
+            seen['display_name'] = clean_name
+            groups_seen[gid] = seen
+            profile['groups_seen'] = groups_seen
+    save_user_profile(profile)
+    _log('user_external_identity_linked', {
+        'user_id': uid,
+        'provider': provider_key,
+        'external_id': native_id,
+        'group_id': gid,
+        'display_name': str(display_name or '')[:80],
+    })
     return profile
 
 

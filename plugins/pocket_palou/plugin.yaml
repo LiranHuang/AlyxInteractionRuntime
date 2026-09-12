@@ -8,7 +8,7 @@ permissions:
   - pocket_palou.manage
 state_dir: qq_agent_service/state/plugins/pocket_palou
 config:
-  legacy_handler: qq_agent_service.skills.pocket_palou.try_handle
+  legacy_handler: plugins.pocket_palou.runtime.try_handle
   scope:
     default: enabled
     enabled_groups: []

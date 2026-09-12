@@ -1,0 +1,417 @@
+plugins:
+- name: wotb
+  module: plugins.wotb.plugin
+  factory: create_plugin
+  priority: 30
+  enabled: true
+  permissions:
+  - wotb.query
+  - wotb.binding
+  - wotb.identity_gate
+  state_dir: qq_agent_service/state/plugins/wotb
+  config:
+    handler: plugins.wotb.runtime.try_handle
+    query_provider: api_plus_frontend
+    player_cache_ttl_seconds: 21600
+- name: economy
+  module: plugins.economy.plugin
+  factory: create_plugin
+  priority: 34
+  enabled: true
+  permissions:
+  - economy.wallet
+  - economy.assets
+  - economy.purchase
+  - economy.item_usage
+  - economy.manage
+  state_dir: qq_agent_service/state/plugins/economy
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    wallet:
+      ledger_mode: legacy
+    catalog:
+      purchase_mode: legacy
+    handlers:
+      merit: plugins.economy.runtime_merit.try_handle
+      item_usage: plugins.economy.runtime_item_usage.try_handle
+- name: arsenal
+  module: plugins.arsenal.plugin
+  factory: create_plugin
+  priority: 35
+  enabled: true
+  permissions:
+  - arsenal.catalog
+  - arsenal.orders
+  - arsenal.recharge
+  - arsenal.manage
+  state_dir: qq_agent_service/state/plugins/arsenal
+  config:
+    legacy_handler: plugins.arsenal.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    catalog:
+      mode: custom
+    orders:
+      review_mode: legacy
+- name: deer
+  module: plugins.deer.plugin
+  factory: create_plugin
+  priority: 36
+  enabled: true
+  permissions:
+  - deer.checkin
+  - deer.manage
+  state_dir: qq_agent_service/state/plugins/deer
+  config:
+    legacy_handler: plugins.deer.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    calendar:
+      render_mode: legacy
+      allow_makeup: true
+- name: niuniu
+  module: plugins.niuniu.plugin
+  factory: create_plugin
+  priority: 38
+  enabled: true
+  permissions:
+  - niuniu.play
+  - niuniu.manage
+  state_dir: qq_agent_service/state/plugins/niuniu
+  config:
+    legacy_handler: plugins.niuniu.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    economy:
+      item_prices:
+        viagra: 3
+        guard: 2
+        steal: 3
+        lock: 3
+        reflect: 5
+    balance:
+      user_cooldown_seconds: 5
+      base_win_rate: 50.0
+      advantage_rate_per_length: 0.2
+      advantage_cap: 20.0
+- name: pocket_palou
+  module: plugins.pocket_palou.plugin
+  factory: create_plugin
+  priority: 39
+  enabled: true
+  permissions:
+  - pocket_palou.play
+  - pocket_palou.manage
+  state_dir: qq_agent_service/state/plugins/pocket_palou
+  config:
+    legacy_handler: plugins.pocket_palou.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    economy:
+      price_mode: legacy
+    balance:
+      capture_mode: legacy
+      duel_mode: legacy
+- name: zombie
+  module: plugins.zombie.plugin
+  factory: create_plugin
+  priority: 41
+  enabled: true
+  permissions:
+  - zombie.play
+  - zombie.manage
+  state_dir: qq_agent_service/state/plugins/zombie
+  config:
+    legacy_handler: plugins.zombie.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    balance:
+      action_recovery_mode: legacy
+      resource_pool_mode: legacy
+- name: farm
+  module: plugins.farm.plugin
+  factory: create_plugin
+  priority: 42
+  enabled: true
+  permissions:
+  - farm.play
+  - farm.manage
+  state_dir: qq_agent_service/state/plugins/farm
+  config:
+    legacy_handler: plugins.farm.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    economy:
+      price_mode: legacy
+    growth:
+      energy_mode: legacy
+    rendering:
+      status_card_mode: legacy
+- name: team_match
+  module: plugins.team_match.plugin
+  factory: create_plugin
+  priority: 43
+  enabled: true
+  permissions:
+  - team_match.play
+  - team_match.manage
+  state_dir: qq_agent_service/state/plugins/team_match
+  config:
+    legacy_handler: plugins.team_match.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    matching:
+      mode: legacy
+    tick:
+      enabled: true
+- name: title
+  module: plugins.title.plugin
+  factory: create_plugin
+  priority: 44
+  enabled: true
+  permissions:
+  - title.customize
+  - title.manage
+  state_dir: qq_agent_service/state/plugins/title
+  config:
+    legacy_handler: plugins.title.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    title_rules:
+      max_chars: 6
+    expiry:
+      check_interval_seconds: 300
+- name: weekly_legion_report
+  module: plugins.weekly_legion_report.plugin
+  factory: create_plugin
+  priority: 45
+  enabled: true
+  permissions:
+  - weekly_report.upload
+  - weekly_report.status
+  - weekly_report.generate
+  - weekly_report.forward
+  - weekly_report.settle
+  - weekly_report.manage
+  state_dir: qq_agent_service/state/plugins/weekly_legion_report
+  config:
+    legacy_handler: plugins.weekly_legion_report.runtime.try_handle
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    generation:
+      qqma_image_timeout_seconds: 180
+- name: multimodal_companion
+  module: plugins.multimodal_companion.plugin
+  factory: create_plugin
+  priority: 46
+  enabled: false
+  permissions:
+  - multimodal.text
+  - multimodal.image
+  - multimodal.voice
+  - multimodal.memory
+  - multimodal.manage
+  state_dir: qq_agent_service/state/plugins/multimodal_companion
+  config:
+    scope:
+      default: disabled
+      enabled_groups: []
+      disabled_groups: []
+      private_enabled: false
+    memory:
+      enabled: true
+      max_chars: 1200
+- name: meme_learning
+  module: plugins.meme_learning.plugin
+  factory: create_plugin
+  priority: 46
+  enabled: true
+  permissions:
+  - meme_learning.candidates
+  - meme_learning.feedback
+  - meme_learning.persona_render
+  - meme_learning.manage
+  state_dir: qq_agent_service/state/plugins/meme_learning
+  config:
+    owner_user_ids:
+    - '534612161'
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    retention:
+      pending_days: 30
+      max_candidates: 500
+    feedback:
+      auto_promote_score: 3
+- name: memory
+  module: plugins.memory.plugin
+  factory: create_plugin
+  priority: 47
+  enabled: true
+  permissions:
+  - memory.status
+  - memory.recall_debug
+  - memory.prompt_debug
+  - memory.retention
+  - memory.reliability
+  - memory.manage
+  state_dir: qq_agent_service/state/plugins/memory
+  config:
+    owner_user_ids:
+    - '534612161'
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
+    recall:
+      l2_top_k: 8
+      l3_top_k: 5
+    retention:
+      l1_days: 7
+      l2_status: active
+    reliability:
+      daily_audit_enabled: true
+      rebuild_requires_approval: true
+- name: image_source_test
+  module: plugins.image_source_test.plugin
+  factory: create_plugin
+  priority: 48
+  enabled: true
+  permissions:
+  - diagnostics.image_source
+  state_dir: qq_agent_service/state/image_source_tests
+  config: {}
+- name: all_members_counter
+  module: plugins.all_members_counter.plugin
+  factory: create_plugin
+  priority: 49
+  enabled: true
+  permissions:
+  - group.all_members_counter
+  state_dir: qq_agent_service/state/all_members_counter
+  config: {}
+- name: join_request_admin
+  module: plugins.join_request_admin.plugin
+  factory: create_plugin
+  priority: 50
+  enabled: true
+  permissions:
+  - group.join_request_admin
+  state_dir: qq_agent_service/state/join_request
+  config: {}
+- name: group_card_audit
+  module: plugins.group_card_audit.plugin
+  factory: create_plugin
+  priority: 51
+  enabled: true
+  permissions:
+  - group.card_audit
+  state_dir: qq_agent_service/state/group_card_audit
+  config: {}
+- name: group_level
+  module: plugins.group_level.plugin
+  factory: create_plugin
+  priority: 52
+  enabled: true
+  permissions:
+  - group.level
+  state_dir: qq_agent_service/state/plugins/group_level
+  config: {}
+- name: pdf_reader
+  module: plugins.pdf_reader.plugin
+  factory: create_plugin
+  priority: 53
+  enabled: true
+  permissions:
+  - documents.pdf_read
+  state_dir: qq_agent_service/state/pdf_ingest
+  config: {}
+- name: ping
+  module: plugins.ping.plugin
+  factory: create_plugin
+  priority: 54
+  enabled: true
+  permissions:
+  - diagnostics.ping
+  state_dir: qq_agent_service/state/plugins/ping
+  config: {}
+- name: summarize
+  module: plugins.summarize.plugin
+  factory: create_plugin
+  priority: 55
+  enabled: true
+  permissions:
+  - conversation.summarize
+  state_dir: qq_agent_service/state/plugins/summarize
+  config: {}
+- name: help
+  module: plugins.help.plugin
+  factory: create_plugin
+  priority: 56
+  enabled: true
+  permissions:
+  - help.read
+  state_dir: qq_agent_service/state/plugins/help
+  config: {}
+- name: join_workflows
+  module: plugins.join_workflows.plugin
+  factory: create_plugin
+  priority: 57
+  enabled: true
+  permissions:
+  - group.join_review
+  - group.join_card
+  - group.join_welcome
+  state_dir: qq_agent_service/state/join_request
+  config: {}
+- name: non_at_business
+  module: plugins.non_at_business.plugin
+  factory: create_plugin
+  priority: 58
+  enabled: true
+  permissions:
+  - group.non_at_business
+  state_dir: qq_agent_service/state/plugins/non_at_business
+  config: {}
+- name: proactive
+  module: plugins.proactive.plugin
+  factory: create_plugin
+  priority: 59
+  enabled: true
+  permissions:
+  - proactive.schedule
+  - proactive.memory_maintenance
+  state_dir: qq_agent_service/state
+  config: {}
+- name: moderation
+  module: plugins.moderation.plugin
+  factory: create_plugin
+  priority: 60
+  enabled: true
+  permissions:
+  - moderation.spam_guard
+  - moderation.qqma_actions
+  state_dir: qq_agent_service/state
+  config: {}

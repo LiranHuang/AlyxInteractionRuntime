@@ -9,7 +9,7 @@ permissions:
   - wotb.identity_gate
 state_dir: qq_agent_service/state/plugins/wotb
 config:
-  legacy_handler: qq_agent_service.skills.wotb_stats.try_handle
+  handler: plugins.wotb.runtime.try_handle
   query_provider: frontend_then_blitzstars
   player_cache_ttl_seconds: 21600
   identity_cache_ttl_seconds: 86400

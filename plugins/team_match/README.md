@@ -1,8 +1,8 @@
 # Team Match Plugin
 
-Top-level QQA plugin boundary for team matching commands.
+Top-level QQA plugin runtime for team matching commands.
 
-This plugin owns the team-matching command route and admin metadata. It currently reuses the mature legacy implementation in `qq_agent_service.skills.team_match` for matching state, passive pairing, outbound prompts, and tick behavior.
+This plugin owns the team-matching command route, runtime implementation, tick behavior, and admin metadata. The canonical implementation now lives in `plugins.team_match.runtime`; `qq_agent_service.skills.team_match` remains as a compatibility import for older scripts and app call sites.
 
 Owned command areas:
 

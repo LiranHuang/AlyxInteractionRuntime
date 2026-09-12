@@ -8,7 +8,7 @@ permissions:
   - niuniu.manage
 state_dir: qq_agent_service/state/plugins/niuniu
 config:
-  legacy_handler: qq_agent_service.skills.niuniu_duel.try_handle
+  legacy_handler: plugins.niuniu.runtime.try_handle
   scope:
     default: enabled
     enabled_groups: []

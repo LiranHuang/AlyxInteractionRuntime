@@ -27,10 +27,12 @@ from qq_agent_service.app.sticker_service import has_sticker_token
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.openclaw_persistent_backend import load_config as load_runtime_config, _probe_worker_health
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
-from qq_agent_service.app import qqma_proactive_scheduler
+from plugins.proactive import runtime as qqma_proactive_scheduler
 from qq_agent_service.app import arsenal_catalog_update_recording, arsenal_catalog_update_runner
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action
+from qq_agent_service.app.qqma_session_mirror import notify_route_polling_activated
+from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event
 
 CONFIG = yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8'))
 ensure_safe_path(str(BASE))
@@ -284,6 +286,38 @@ async def internal_qqma_recharge_action(request: Request):
     return {'ok': True, 'result': result}
 
 
+@app.post('/internal/qqma-source-reply-event')
+async def internal_qqma_source_reply_event(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    persistent_cfg = (CONFIG.get('persistent_backend', {}) or {}) if isinstance(CONFIG, dict) else {}
+    worker_url = str(persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916')
+    try:
+        result = forward_source_reply_event(body, worker_url)
+        notify_route_polling_activated()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        log_event('internal_qqma_source_reply_relay_failed', {
+            'exception_type': exc.__class__.__name__,
+            'error_preview': str(exc)[:300],
+            'run_id': str(body.get('run_id') or body.get('runId') or '')[:200],
+            'tool_call_id': str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
+        })
+        raise HTTPException(status_code=502, detail='worker_source_reply_relay_failed')
+    log_event('internal_qqma_source_reply_relayed', {
+        'duplicate': bool(result.get('duplicate')),
+        'run_id': str(body.get('run_id') or body.get('runId') or '')[:200],
+        'tool_call_id': str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
+        'text_chars': len(str(body.get('text') or body.get('message') or '')),
+    })
+    return result
+
+
 @app.post('/internal/recording-product')
 async def internal_recording_product(request: Request):
     try:
@@ -293,6 +327,7 @@ async def internal_recording_product(request: Request):
     try:
         payload = body if isinstance(body, dict) else {}
         result = arsenal_catalog_update_recording.record_product(payload)
+        result = arsenal_catalog_update_runner.recording_product_tool_result(result)
     except Exception as exc:
         log_event('internal_recording_product_failed', {
             'exception_type': exc.__class__.__name__,
@@ -337,6 +372,53 @@ async def internal_arsenal_catalog_action(request: Request):
         'terminal': bool(result.get('terminal')),
     })
     return {'ok': bool(result.get('ok')), 'result': result}
+
+
+@app.post('/internal/arsenal-catalog-start')
+async def internal_arsenal_catalog_start(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        result = arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
+            nonce=str(body.get('nonce') or ''),
+            run_id=str(body.get('run_id') or ''),
+            wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    log_event('internal_arsenal_catalog_start_finished', {
+        'started': bool(result.get('started')),
+        'run_id': str(result.get('run_id') or ''),
+        'reason': str(result.get('reason') or ''),
+    })
+    return {'ok': bool(result.get('started')), 'result': result}
+
+
+@app.post('/internal/arsenal-catalog-resume')
+async def internal_arsenal_catalog_resume(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        result = arsenal_catalog_update_runner.resume_catalog_session(
+            str(body.get('run_id') or ''),
+            timeout_seconds=int(body.get('timeout_seconds') or 12),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    log_event('internal_arsenal_catalog_resume_finished', {
+        'submitted': bool(result.get('submitted')),
+        'run_id': str(result.get('run_id') or ''),
+        'reason': str(result.get('reason') or ''),
+    })
+    return {'ok': bool(result.get('submitted')), 'result': result}
 
 
 

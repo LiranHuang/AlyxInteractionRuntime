@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import team_match
+from plugins.team_match import runtime as team_match
 
 
-TEAM_MATCH_HANDLER_KEY = 'qq_agent_service.skills.team_match.try_handle'
+TEAM_MATCH_HANDLER_KEY = 'plugins.team_match.runtime.try_handle'
 
 
 class TeamMatchPlugin:

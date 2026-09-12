@@ -1,0 +1,6 @@
+name: all_members_counter
+module: plugins.all_members_counter.plugin
+factory: create_plugin
+priority: 49
+enabled: true
+config: {}

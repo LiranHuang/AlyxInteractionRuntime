@@ -1,0 +1,1534 @@
+from __future__ import annotations
+
+import json
+import random
+import hashlib
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
+from qq_agent_service.app.config_service import get_qqmanager_memory_root
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
+from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
+from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import process_dual_debug_requests
+from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS, route_has_pending_run
+from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app import qqma_recharge_watchdog
+from qq_agent_service.app import merit_economy
+from qq_agent_service.app import arsenal_catalog_update_flow
+from plugins.pocket_palou import runtime as pocket_palou
+
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
+_LOCK = threading.RLock()
+_STOP = threading.Event()
+_WAKE = threading.Event()
+_THREAD: threading.Thread | None = None
+
+TOPIC_PROBE_MIN_SECONDS = 900
+TOPIC_PROBE_MAX_SECONDS = 1800
+TICK_SECONDS = 15
+POCKET_PALOU_WORK_TICK_SECONDS = 60
+POCKET_PALOU_LEGENDARY_TICK_SECONDS = 900
+TOPIC_RECENT_WINDOW_SECONDS = 1800
+MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD = 0.78
+MEMORY_BUILD_TICK_THRESHOLD = 0.84
+MEMORY_BUILD_DRAIN_STEP_SECONDS = 60
+MEMORY_BUILD_WAKE_WINDOW_SECONDS = 300
+MEMORY_BUILD_COOLDOWN_MIN_SECONDS = 900
+MEMORY_BUILD_COOLDOWN_MAX_SECONDS = 1800
+MEMORY_BUILD_BACKOFF_SECONDS = 1800
+MEMORY_BUILD_MAX_PER_WAKE = 3
+MEMORY_BUILD_HISTORY_LIMIT = 100
+L1_RECENT_CANDIDATE_LIMIT = 24
+L1_RECENT_MIN_USER_MESSAGES = 1
+L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
+L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
+L3_BUILD_PENDING_MIN_L2_ITEMS = 5
+L3_BUILD_PENDING_MAX_DELAY_SECONDS = 600
+L3_BUILD_PENDING_MAX_USERS_PER_DRAIN = 3
+L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS = 21600
+MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS = 86400
+MEMORY_RELIABILITY_WEEKLY_INTERVAL_SECONDS = 7 * MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS
+MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS = 30 * MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS
+MEMORY_BUILD_SOURCE_POLICIES = {
+    'active_mention_reply': {
+        'threshold': MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD,
+        'requires_reply': True,
+        'requires_group': True,
+        'max_candidates': 1,
+        'build_user_scope': 'subject',
+        'private_group_fallback': False,
+        'include_group_recent': False,
+    },
+    'private_direct_reply': {
+        'threshold': MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD,
+        'requires_reply': True,
+        'requires_group': False,
+        'max_candidates': 1,
+        'build_user_scope': 'subject',
+        'private_group_fallback': True,
+        'include_group_recent': False,
+    },
+    'l1_recent_candidate': {
+        'threshold': MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD,
+        'requires_reply': False,
+        'requires_group': True,
+        'max_candidates': 1,
+        'build_user_scope': 'group',
+        'private_group_fallback': False,
+        'include_group_recent': True,
+        'include_user_recent': False,
+    },
+    'l1_private_recent_candidate': {
+        'threshold': MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD,
+        'requires_reply': False,
+        'requires_group': False,
+        'max_candidates': 1,
+        'build_user_scope': 'subject',
+        'private_group_fallback': True,
+        'include_group_recent': False,
+        'include_user_recent': True,
+    },
+}
+ARSENAL_CATALOG_UPDATE_HOUR = 17
+ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 1, 2, 3, 4}
+BEIJING_TZ = ZoneInfo('Asia/Shanghai')
+PROACTIVE_TOPIC_ACTION_WEIGHTS = {
+    'continue_topic': 1,
+    'new_topic': 1,
+    'poke': 1,
+    'no_reply': 1,
+}
+_TOPIC_TASK = 'group_proactive_topic'
+BOT_USER_IDS = {'2267236706'}
+
+
+def _catalog_update_marker_still_blocks_today(
+    state: dict[str, Any],
+    *,
+    run_key: str,
+) -> bool:
+    last_started_run_key = str(state.get('last_started_run_key') or '')
+    last_start_result = state.get('last_start_result')
+    marker_matches = last_started_run_key == run_key or last_started_run_key.startswith(f'{run_key}T')
+    if not marker_matches:
+        return False
+    if not isinstance(last_start_result, dict) or not bool(last_start_result.get('started')):
+        state['last_failure_result'] = dict(last_start_result) if isinstance(last_start_result, dict) else {}
+        state['retry_needed'] = True
+        return True
+    run_id = str(last_start_result.get('run_id') or '').strip()
+    if not run_id:
+        return True
+    try:
+        if arsenal_catalog_update_flow.catalog_run_finalized(run_id):
+            return True
+        if arsenal_catalog_update_flow.active_catalog_run_id() == run_id:
+            return True
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        return True
+    state['last_incomplete_result'] = {
+        **last_start_result,
+        'reason': 'catalog_run_not_finalized_and_not_active_manual_retry_required',
+    }
+    state['retry_needed'] = True
+    return True
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _read_state() -> dict[str, Any]:
+    try:
+        if STATE_PATH.exists():
+            data = json.loads(STATE_PATH.read_text(encoding='utf-8'))
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+    return {}
+
+
+def _write_state(data: dict[str, Any]) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_PATH.with_suffix(STATE_PATH.suffix + '.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
+    tmp.replace(STATE_PATH)
+
+
+def _safe_id(value: str | int | None) -> str:
+    return ''.join(ch for ch in str(value or '').strip() if ch.isalnum() or ch in {'_', '-'})[:64]
+
+
+def _numeric_id(value: Any) -> str:
+    text = str(value or '').strip()
+    return text if text.isdigit() and len(text) <= 20 else ''
+
+
+def _memory_build_key(user_id: str, group_id: str) -> str:
+    return f'{_safe_id(group_id)}:{_safe_id(user_id)}'
+
+
+def _memory_build_state(data: dict[str, Any]) -> dict[str, Any]:
+    state = data.setdefault('memory_build', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['memory_build'] = state
+    queue = state.setdefault('queue', {})
+    if not isinstance(queue, dict):
+        queue = {}
+        state['queue'] = queue
+    cooldowns = state.setdefault('cooldowns', {})
+    if not isinstance(cooldowns, dict):
+        cooldowns = {}
+        state['cooldowns'] = cooldowns
+    counters = state.setdefault('ingress_counters', {})
+    if not isinstance(counters, dict):
+        counters = {}
+        state['ingress_counters'] = counters
+    return state
+
+
+def _memory_build_history_summary(item: dict[str, Any], result: dict[str, Any] | None, *, now: float, error: Exception | None = None) -> dict[str, Any]:
+    l2_result = result.get('l2') if isinstance(result, dict) and isinstance(result.get('l2'), dict) else {}
+    reject_reasons = l2_result.get('quality_gate_reject_reasons') if isinstance(l2_result.get('quality_gate_reject_reasons'), dict) else {}
+    result_ok = error is None and (not isinstance(result, dict) or bool(result.get('ok', True)))
+    summary = {
+        'processed_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)),
+        'source_kind': str(item.get('source_kind') or '')[:64],
+        'subtype': str(item.get('subtype') or item.get('source') or '')[:64],
+        'route_scene': str(item.get('route_scene') or '')[:64],
+        'source_scope': str(item.get('source_scope') or '')[:64],
+        'group_id': _safe_id(item.get('group_id')),
+        'subject_user_id': _numeric_id(item.get('subject_user_id')),
+        'evidence_message_ids': [prompt_message_id(mid) for mid in (item.get('evidence_message_ids') or []) if prompt_message_id(mid)][:12],
+        'attempts': int(item.get('attempts') or 0),
+        'processed': result_ok,
+        'l2_inserted': int((result or {}).get('l2_inserted') or 0),
+        'items_written': int(l2_result.get('items_written') or 0),
+        'quality_gate_seen': int(l2_result.get('quality_gate_seen') or 0),
+        'quality_gate_accepted': int(l2_result.get('quality_gate_accepted') or 0),
+        'quality_gate_rejected': int(l2_result.get('quality_gate_rejected') or 0),
+        'quality_gate_reject_reasons': {str(k)[:80]: int(v or 0) for k, v in reject_reasons.items()},
+        'attempted': int(l2_result.get('llm_calls_attempted') or 0),
+        'succeeded': int(l2_result.get('llm_calls_succeeded') or 0),
+        'parse_failures': int(l2_result.get('llm_parse_failures') or 0),
+        'llm_calls_attempted': int(l2_result.get('llm_calls_attempted') or 0),
+        'llm_calls_succeeded': int(l2_result.get('llm_calls_succeeded') or 0),
+        'llm_parse_failures': int(l2_result.get('llm_parse_failures') or 0),
+        'llm_memories_seen': int(l2_result.get('llm_memories_seen') or l2_result.get('llm_memories_returned') or 0),
+        'llm_memories_accepted': int(l2_result.get('llm_memories_accepted') or 0),
+        'llm_memories_rejected': int(l2_result.get('llm_memories_rejected') or 0),
+        'llm_last_error_type': str(l2_result.get('llm_last_error_type') or '')[:80],
+        'llm_last_error_message': str(l2_result.get('llm_last_error_message') or '')[:180],
+    }
+    if error is not None:
+        summary['error_type'] = error.__class__.__name__
+        summary['error_message'] = str(error)[:180]
+    elif not result_ok:
+        summary['error_type'] = summary['llm_last_error_type'] or 'L2BuildFailed'
+        summary['error_message'] = summary['llm_last_error_message'] or str((result or {}).get('reason') or l2_result.get('reason') or 'l2_build_failed')[:180]
+    return summary
+
+
+def _append_memory_build_history(state: dict[str, Any], entry: dict[str, Any]) -> None:
+    history = state.get('history') if isinstance(state.get('history'), list) else []
+    history.append(entry)
+    state['history'] = history[-MEMORY_BUILD_HISTORY_LIMIT:]
+    state['last_history_at'] = entry.get('processed_at')
+
+
+def _normalize_memory_build_evidence(raw: Any) -> list[dict[str, Any]]:
+    items = raw if isinstance(raw, list) else [raw]
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        uid = _numeric_id(item.get('subject_user_id') or item.get('candidate_user_id') or item.get('user_id'))
+        gid = _numeric_id(item.get('group_id'))
+        raw_ids = item.get('evidence_message_ids') or item.get('message_ids') or item.get('evidence_ids') or []
+        if isinstance(raw_ids, (str, int)):
+            raw_ids = [raw_ids]
+        evidence_ids: list[str] = []
+        seen: set[str] = set()
+        if isinstance(raw_ids, list):
+            for raw_id in raw_ids:
+                mid = prompt_message_id(raw_id)
+                if not mid or mid in seen:
+                    continue
+                seen.add(mid)
+                evidence_ids.append(mid)
+                if len(evidence_ids) >= 8:
+                    break
+        try:
+            confidence = float(item.get('confidence', 0.0) or 0.0)
+        except Exception:
+            confidence = 0.0
+        reason = str(item.get('reason') or '').strip()[:180]
+        if uid and evidence_ids:
+            out.append({
+                'subject_user_id': uid,
+                'group_id': gid,
+                'evidence_message_ids': evidence_ids,
+                'confidence': max(0.0, min(1.0, confidence)),
+                'reason': reason,
+            })
+    return out
+
+
+def _normalize_memory_build_signal(signal: dict[str, Any]) -> dict[str, Any]:
+    source_kind = str(signal.get('source_kind') or '').strip()
+    subtype = str(signal.get('subtype') or signal.get('source') or '').strip()
+    return {
+        'source_kind': source_kind,
+        'subtype': subtype,
+        'route_scene': str(signal.get('route_scene') or '').strip(),
+        'source_scope': str(signal.get('source_scope') or '').strip(),
+        'task_type': str(signal.get('task_type') or '').strip()[:64],
+        'reply_text': str(signal.get('reply_text') or '').strip(),
+        'user_id': _numeric_id(signal.get('user_id')),
+        'group_id': _numeric_id(signal.get('group_id')),
+        'message_id': prompt_message_id(signal.get('message_id')),
+        'text': str(signal.get('text') or ''),
+        'evidence': signal.get('evidence'),
+    }
+
+
+def evaluate_memory_build_trigger(signal: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+    normalized = _normalize_memory_build_signal(signal if isinstance(signal, dict) else {})
+    source_kind = normalized['source_kind']
+    subtype = normalized['subtype']
+    if source_kind == 'recent_observation':
+        candidates = _recent_observation_memory_build_candidates(normalized)
+    elif source_kind == 'model_final':
+        candidates = _model_final_memory_build_candidates(normalized)
+    else:
+        return {'enqueued': 0, 'skipped': True, 'reason': 'invalid_source_kind'}
+    return _enqueue_memory_build_candidates(candidates, signal=normalized, now=now)
+
+
+def _model_final_memory_build_candidates(signal: dict[str, Any]) -> list[dict[str, Any]]:
+    subtype = str(signal.get('subtype') or '').strip()
+    if subtype not in MEMORY_BUILD_SOURCE_POLICIES:
+        return []
+    return _normalize_memory_build_evidence(signal.get('evidence'))
+
+
+def _recent_observation_memory_build_candidates(signal: dict[str, Any]) -> list[dict[str, Any]]:
+    if str(signal.get('subtype') or '').strip() != 'ingress_recent':
+        return []
+    scene = str(signal.get('route_scene') or '').strip()
+    if scene == 'private' or str(signal.get('source_scope') or '').strip() == 'user_recent_context':
+        return _l1_private_recent_memory_build_candidate(
+            user_id=str(signal.get('user_id') or ''),
+            message_id=str(signal.get('message_id') or ''),
+            text=str(signal.get('text') or ''),
+        )
+    return _l1_recent_memory_build_candidate(
+        group_id=str(signal.get('group_id') or ''),
+        user_id=str(signal.get('user_id') or ''),
+        message_id=str(signal.get('message_id') or ''),
+        text=str(signal.get('text') or ''),
+    )
+
+
+def _enqueue_memory_build_candidates(candidates: list[dict[str, Any]], *, signal: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    source_kind = str(signal.get('source_kind') or '').strip()
+    signal_subtype = str(signal.get('subtype') or '').strip()
+    candidate_subtype = str(candidates[0].get('subtype') or signal_subtype) if candidates else signal_subtype
+    policy = MEMORY_BUILD_SOURCE_POLICIES.get(candidate_subtype)
+    if not policy:
+        return {'enqueued': 0, 'skipped': True, 'reason': 'invalid_subtype'}
+    text = str(signal.get('reply_text') or '').strip()
+    if bool(policy.get('requires_reply')) and (not text or text in {'NO_REPLY', '__NO_REPLY__'}):
+        return {'enqueued': 0, 'skipped': True, 'reason': 'empty_or_no_reply'}
+    threshold = float(policy.get('threshold') or MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD)
+    accepted: list[dict[str, Any]] = []
+    skipped = 0
+    for item in candidates:
+        uid = str(item.get('subject_user_id') or '')
+        gid = str(item.get('group_id') or '')
+        if uid in BOT_USER_IDS:
+            skipped += 1
+            continue
+        if bool(policy.get('requires_group')) and not gid:
+            skipped += 1
+            continue
+        if float(item.get('confidence') or 0.0) < threshold:
+            skipped += 1
+            continue
+        accepted.append(item)
+        max_candidates = int(policy.get('max_candidates') or 1)
+        if len(accepted) >= max_candidates:
+            break
+    if not accepted:
+        return {'enqueued': 0, 'skipped': True, 'reason': 'no_accepted_evidence', 'rejected': skipped}
+    ts = _now() if now is None else float(now)
+    with _LOCK:
+        data = _read_state()
+        state = _memory_build_state(data)
+        queue = state.setdefault('queue', {})
+        for item in accepted:
+            subtype = str(item.get('subtype') or candidate_subtype)
+            key = _memory_build_key(str(item.get('subject_user_id') or ''), str(item.get('group_id') or ''))
+            existing = queue.get(key) if isinstance(queue.get(key), dict) else {}
+            evidence_ids = list(existing.get('evidence_message_ids') if isinstance(existing.get('evidence_message_ids'), list) else [])
+            for mid in item.get('evidence_message_ids') or []:
+                if mid not in evidence_ids:
+                    evidence_ids.append(mid)
+            queue[key] = {
+                'subject_user_id': str(item.get('subject_user_id') or ''),
+                'group_id': str(item.get('group_id') or ''),
+                'evidence_message_ids': evidence_ids[:12],
+                'confidence': max(float(existing.get('confidence') or 0.0), float(item.get('confidence') or 0.0)),
+                'reason': str(item.get('reason') or existing.get('reason') or '')[:180],
+                'source_kind': source_kind,
+                'subtype': subtype,
+                'source': subtype,
+                'source_scope': str(signal.get('source_scope') or existing.get('source_scope') or '')[:64],
+                'route_scene': str(signal.get('route_scene') or existing.get('route_scene') or '')[:64],
+                'task_type': str(signal.get('task_type') or existing.get('task_type') or '')[:64],
+                'first_enqueued_at': float(existing.get('first_enqueued_at') or ts),
+                'last_enqueued_at': ts,
+                'attempts': int(existing.get('attempts') or 0),
+            }
+        state['queue'] = queue
+        prior_wake_until_at = float(state.get('wake_until_at') or 0.0)
+        prior_wake_processed_count = int(state.get('wake_processed_count') or 0)
+        if prior_wake_until_at <= ts or prior_wake_processed_count >= MEMORY_BUILD_MAX_PER_WAKE:
+            state['wake_processed_count'] = 0
+        state['wake_until_at'] = max(float(state.get('wake_until_at') or 0.0), ts + MEMORY_BUILD_WAKE_WINDOW_SECONDS)
+        state['next_drain_at'] = min(float(state.get('next_drain_at') or ts), ts)
+        state['last_wake_at'] = ts
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts))
+        _write_state(data)
+    _WAKE.set()
+    audit(
+        'qqma_memory_build_signal_enqueued',
+        source_kind=source_kind,
+        subtype=candidate_subtype,
+        route_scene=str(signal.get('route_scene') or ''),
+        group_id=safe_group_id(accepted[0].get('group_id', '') if accepted else ''),
+        user_id=safe_user_id(accepted[0].get('subject_user_id', '') if accepted else ''),
+        evidence_count=len(accepted[0].get('evidence_message_ids') or []) if accepted else 0,
+        task_type=str(signal.get('task_type') or ''),
+        accepted=len(accepted),
+        rejected=skipped,
+    )
+    return {'enqueued': len(accepted), 'skipped': False, 'rejected': skipped, 'subtype': candidate_subtype}
+
+
+def _group_ids_from_recent_context() -> list[str]:
+    root = get_qqmanager_memory_root() / 'group_recent_context'
+    if not root.exists():
+        return []
+    out: list[str] = []
+    for path in sorted(root.glob('*.md')):
+        gid = _safe_id(path.stem)
+        if gid and gid not in out:
+            out.append(gid)
+    return out
+
+
+def _next_topic_due(now: float | None = None) -> float:
+    base = _now() if now is None else float(now)
+    return base + random.randint(TOPIC_PROBE_MIN_SECONDS, TOPIC_PROBE_MAX_SECONDS)
+
+
+def _compact_recent_lines(entries: list[dict[str, Any]], *, limit: int = 12) -> str:
+    rows: list[str] = []
+    for item in list(entries or [])[-limit:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get('role') or '').strip()
+        uid = str(item.get('user_id') or '').strip()
+        text = ' '.join(str(item.get('text') or '').split())
+        if not text:
+            continue
+        rows.append(f'- {role} user_id={uid}: {text}')
+    return '\n'.join(rows) if rows else '- none'
+
+
+def _active_user_ids_from_recent_context(recent_ctx: dict[str, Any], *, limit: int = 8) -> list[str]:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    out: list[str] = []
+    for item in reversed(entries):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('role') or '').strip() != 'user':
+            continue
+        uid = _safe_id(item.get('user_id'))
+        if uid and uid not in out:
+            out.append(uid)
+        if len(out) >= max(1, int(limit or 8)):
+            break
+    random.shuffle(out)
+    return out
+
+
+def _latest_active_user_id_from_recent_context(recent_ctx: dict[str, Any]) -> str:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    for item in reversed(entries):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('role') or '').strip() != 'user':
+            continue
+        uid = _safe_id(item.get('user_id'))
+        if uid:
+            return uid
+    return ''
+
+
+def _latest_user_context_marker(recent_ctx: dict[str, Any]) -> str:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    for item in reversed(entries):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('role') or '').strip() != 'user':
+            continue
+        message_id = str(item.get('message_id') or '').strip()
+        if message_id:
+            return f'message:{message_id}'
+        raw = json.dumps(
+            {
+                'ts': str(item.get('ts') or ''),
+                'user_id': str(item.get('user_id') or ''),
+                'text': str(item.get('text') or ''),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        return 'entry:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
+    return ''
+
+
+def _latest_user_message_has_later_assistant_reply(recent_ctx: dict[str, Any]) -> bool:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    latest_user_index = -1
+    for index in range(len(entries) - 1, -1, -1):
+        item = entries[index]
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('role') or '').strip() == 'user':
+            latest_user_index = index
+            break
+    if latest_user_index < 0:
+        return False
+    for item in entries[latest_user_index + 1:]:
+        if isinstance(item, dict) and str(item.get('role') or '').strip() == 'assistant':
+            return True
+    return False
+
+
+
+def _single_recent_text_is_disposable(text: str) -> bool:
+    clean = ' '.join(str(text or '').strip().split())
+    if not clean:
+        return True
+    lower = clean.lower()
+    if clean.startswith(('/', '／', '!', '！')):
+        return True
+    command_prefixes = ('查询', '查一下', '查战绩', '好感度查询', '签到', '鹿', '菜单', '帮助', 'help')
+    if any(lower.startswith(prefix.lower()) for prefix in command_prefixes):
+        return True
+    joke_only = {
+        '哈哈', '哈哈哈', '笑死', '草', '绷', '6', '666', '？', '?', '。', '。。。', '...', '啊？', '不是哥们',
+        'g', 'gg', '寄', '牛逼', 'nb', '乐', '乐死', '你说得对', '确实', '对对对',
+    }
+    if clean in joke_only:
+        return True
+    if 2 <= len(clean) <= 12 and set(clean) == {'哈'}:
+        return True
+    if clean.startswith('笑死') and len(clean) <= 5:
+        return True
+    return clean in {'哈哈草', '我草'}
+
+
+def _preferred_poke_user_id(poke_candidates: list[str], latest_user_id: str) -> str:
+    candidates = [str(uid or '').strip() for uid in list(poke_candidates or []) if str(uid or '').strip()]
+    if not candidates:
+        return ''
+    latest = str(latest_user_id or '').strip()
+    weights = [4 if latest and uid == latest else 1 for uid in candidates]
+    try:
+        return str(random.choices(candidates, weights=weights, k=1)[0])
+    except Exception:
+        return latest if latest in candidates else candidates[0]
+
+
+def _entry_timestamp_seconds(item: dict[str, Any]) -> float:
+    raw = str((item or {}).get('ts') or '').strip()
+    if not raw:
+        return 0.0
+    try:
+        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except Exception:
+        return 0.0
+
+
+def _topic_recent_context_within_window(recent_ctx: dict[str, Any], *, now: float, window_seconds: int = TOPIC_RECENT_WINDOW_SECONDS) -> dict[str, Any]:
+    ctx = dict(recent_ctx or {})
+    entries = ctx.get('entries') if isinstance(ctx.get('entries'), list) else []
+    cutoff = float(now) - max(1, int(window_seconds or TOPIC_RECENT_WINDOW_SECONDS))
+    kept = [
+        item for item in entries
+        if isinstance(item, dict) and _entry_timestamp_seconds(item) >= cutoff
+    ]
+    ctx['entries'] = kept
+    ctx['recent_window_seconds'] = int(window_seconds or TOPIC_RECENT_WINDOW_SECONDS)
+    ctx['recent_window_filtered'] = True
+    return ctx
+
+
+def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
+    try:
+        result = generate_model_reply(payload, timeout_seconds=30)
+        ret = result if isinstance(result, dict) else {}
+        session_key = str(ret.get('session_key') or '')
+        run_id = str(ret.get('run_id') or '')
+        if not session_key or not run_id:
+            audit(
+                'qqma_proactive_submit_failed',
+                source=source,
+                task_type=str(payload.get('task_type') or ''),
+                group_id=safe_group_id(((payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {}).get('group_id', '')),
+                user_id=safe_user_id(((payload.get('user') or {}) if isinstance(payload.get('user'), dict) else {}).get('user_id', '')),
+                reply_suppressed=bool(ret.get('reply_suppressed', False)),
+                session_key=session_key,
+                run_id=run_id,
+                error_type='missing_submit_identity',
+                error_message='generate_model_reply returned without session_key/run_id',
+            )
+            return {'submitted': False, 'reason': 'missing_submit_identity', 'result': ret}
+        audit(
+            'qqma_proactive_submitted',
+            source=source,
+            task_type=str(payload.get('task_type') or ''),
+            group_id=safe_group_id(((payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {}).get('group_id', '')),
+            user_id=safe_user_id(((payload.get('user') or {}) if isinstance(payload.get('user'), dict) else {}).get('user_id', '')),
+            reply_suppressed=bool(ret.get('reply_suppressed', False)),
+            session_key=session_key,
+            run_id=run_id,
+        )
+        return {'submitted': True, 'result': ret}
+    except Exception as exc:
+        audit(
+            'qqma_proactive_submit_failed',
+            source=source,
+            task_type=str(payload.get('task_type') or ''),
+            group_id=safe_group_id(((payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {}).get('group_id', '')),
+            error_type=exc.__class__.__name__,
+            error_message=str(exc)[:240],
+        )
+        return {'submitted': False, 'reason': exc.__class__.__name__}
+
+
+def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
+    poke_candidates = _active_user_ids_from_recent_context(recent_ctx)
+    latest_poke_user_id = _latest_active_user_id_from_recent_context(recent_ctx)
+    preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
+    poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
+    message = (
+        'QQA 主动找话题 tick：仅基于 30 分钟内的群消息/上下文选择一个动作。'
+        '一级三选一：话题动作 / POKE / NO_REPLY。'
+        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题 user_id 和 message_id 留空。'
+        '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
+        'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
+        '每次只能选择一个动作；优先静默只观察群动态，非必要不回复，reply 必须是 NO_REPLY。'
+        f'\npoke_candidates: {poke_candidate_text}'
+        f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
+    )
+    payload = {
+        'task_type': _TOPIC_TASK,
+        'content': message,
+        'raw_content': message,
+        'current_user_message': message,
+        'message_id': f'proactive-topic-{group_id}-{int(_now() * 1000)}',
+        'user': {'user_id': '', 'role': 'system'},
+        'group': {'group_id': group_id, 'allowed': True},
+        'group_recent_context': recent_ctx,
+        'group_proactive_topic': {
+            'decision_mode': 'topic_poke_or_silent_then_topic_subtype',
+            'allowed_actions': ['continue_topic', 'new_topic', 'poke', 'no_reply'],
+            'action_weights': dict(PROACTIVE_TOPIC_ACTION_WEIGHTS),
+            'poke_candidates': poke_candidates,
+            'preferred_poke_user_id': preferred_poke_user_id,
+            'latest_poke_user_id': latest_poke_user_id,
+            'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only NapCat send_poke, no text',
+            'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact source group message_id that the reply actually answers, not merely the newest follow-up/echo in the same topic; set user_id to that QQ user_id so QQA can quote that message without an at segment',
+            'silence_token': 'NO_REPLY',
+        },
+        'reply_delivery': {
+            'proactive_group_topic': True,
+            'freshness_ttl_seconds': max(1, int(PROACTIVE_TOPIC_REPLY_TTL_MS / 1000)),
+            'allow_poke': True,
+            'poke_user_ids': poke_candidates,
+            'mention_sender': False,
+            'mention_user_ids': [],
+            'mention_from_metadata_user_id': False,
+            'quote_from_metadata_message_id': True,
+        },
+    }
+    return payload
+
+
+def _ingress_counter_key(*, route_scene: str, group_id: str, user_id: str) -> str:
+    scene = str(route_scene or '').strip()
+    if scene == 'private':
+        return f'private:{_safe_id(user_id)}'
+    return f'group:{_safe_id(group_id)}'
+
+
+def _mark_ingress_candidate_due(*, route_scene: str, group_id: str, user_id: str, message_id: str, now: float) -> bool:
+    key = _ingress_counter_key(route_scene=route_scene, group_id=group_id, user_id=user_id)
+    if not key or key.endswith(':'):
+        return False
+    with _LOCK:
+        data = _read_state()
+        state = _memory_build_state(data)
+        counters = state.setdefault('ingress_counters', {})
+        item = counters.get(key) if isinstance(counters.get(key), dict) else {}
+        last_mid = str(item.get('last_message_id') or '')
+        count = int(item.get('count_since_last_candidate') or 0)
+        recent_message_ids = [
+            str(value)
+            for value in (item.get('recent_message_ids') if isinstance(item.get('recent_message_ids'), list) else [])
+            if str(value or '').strip()
+        ]
+        if not recent_message_ids and last_mid:
+            recent_message_ids.append(last_mid)
+        is_new_message = bool(message_id and message_id not in recent_message_ids)
+        if is_new_message:
+            count += 1
+            recent_message_ids.append(message_id)
+            recent_message_ids = recent_message_ids[-L1_INGRESS_DEDUPE_HISTORY_LIMIT:]
+        item = {
+            'route_scene': route_scene,
+            'group_id': group_id,
+            'user_id': user_id,
+            'last_message_id': str(message_id or last_mid),
+            'last_seen_at': now,
+            'count_since_last_candidate': count,
+            'recent_message_ids': recent_message_ids,
+        }
+        due = count >= L1_RECENT_INGRESS_TRIGGER_MESSAGES
+        if due:
+            item['count_since_last_candidate'] = 0
+            item['last_candidate_at'] = now
+        counters[key] = item
+        state['ingress_counters'] = counters
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+        _write_state(data)
+    return due
+
+
+def record_inbound_activity(*, route_scene: str, group_id: str | None, user_id: str | None, message_id: str = '', text: str = '') -> None:
+    scene = str(route_scene or '').strip()
+    gid = _safe_id(group_id)
+    uid = _numeric_id(user_id)
+    mid = prompt_message_id(message_id)
+    if scene not in {'group', 'private'} or not uid or uid in BOT_USER_IDS:
+        return
+    if scene == 'group' and not gid:
+        return
+    now = _now()
+    if scene == 'group':
+        with _LOCK:
+            data = _read_state()
+            groups = data.setdefault('groups', {})
+            group = groups.setdefault(gid, {})
+            group.setdefault('next_topic_probe_at', _next_topic_due(now))
+            _write_state(data)
+    if not _mark_ingress_candidate_due(route_scene=scene, group_id=gid, user_id=uid, message_id=mid, now=now):
+        return
+    ret = evaluate_memory_build_trigger(
+        {
+            'source_kind': 'recent_observation',
+            'subtype': 'ingress_recent',
+            'route_scene': scene,
+            'source_scope': 'group_recent_context' if scene == 'group' else 'user_recent_context',
+            'user_id': uid,
+            'group_id': gid,
+            'message_id': mid,
+            'text': text,
+        },
+        now=now,
+    )
+    if int(ret.get('enqueued') or 0) <= 0:
+        key = _ingress_counter_key(route_scene=scene, group_id=gid, user_id=uid)
+        with _LOCK:
+            data = _read_state()
+            state = _memory_build_state(data)
+            counters = state.setdefault('ingress_counters', {})
+            item = counters.get(key) if isinstance(counters.get(key), dict) else {}
+            item['count_since_last_candidate'] = L1_RECENT_INGRESS_TRIGGER_MESSAGES
+            counters[key] = item
+            state['ingress_counters'] = counters
+            _write_state(data)
+    _WAKE.set()
+
+
+def record_group_activity(*, group_id: str | None, user_id: str | None, message_id: str = '', text: str = '') -> None:
+    record_inbound_activity(route_scene='group', group_id=group_id, user_id=user_id, message_id=message_id, text=text)
+
+
+def _l1_recent_memory_build_candidate(*, group_id: str, user_id: str, message_id: str, text: str) -> list[dict[str, Any]]:
+    gid = _safe_id(group_id)
+    uid = _numeric_id(user_id)
+    current_text = str(text or '')
+    current_mid = prompt_message_id(message_id)
+    if not gid or not current_text or not uid or uid in BOT_USER_IDS:
+        return []
+    ctx = get_group_recent_context(gid, limit=L1_RECENT_CANDIDATE_LIMIT)
+    entries = ctx.get('entries') if isinstance(ctx, dict) else []
+    rows = [item for item in entries if isinstance(item, dict)]
+    if current_mid and not any(str(item.get('message_id') or '') == current_mid for item in rows):
+        rows.append({'role': 'user', 'user_id': uid, 'group_id': gid, 'message_id': current_mid, 'text': current_text})
+    user_rows = [
+        row for row in rows
+        if str(row.get('role') or '').strip().lower() == 'user'
+        and _numeric_id(row.get('user_id')) not in BOT_USER_IDS
+        and prompt_message_id(row.get('message_id'))
+        and str(row.get('text') or '').strip()
+    ]
+    evidence_ids: list[str] = []
+    for row in user_rows[-L1_RECENT_INGRESS_TRIGGER_MESSAGES:]:
+        mid = prompt_message_id(row.get('message_id'))
+        if mid and mid not in evidence_ids:
+            evidence_ids.append(mid)
+    if len(evidence_ids) < L1_RECENT_MIN_USER_MESSAGES:
+        return []
+    if len(evidence_ids) == 1 and _single_recent_text_is_disposable(current_text):
+        return []
+    confidence = min(0.95, 0.78 + 0.02 * (len(evidence_ids) - L1_RECENT_MIN_USER_MESSAGES))
+    return [{
+        'subject_user_id': uid,
+        'group_id': gid,
+        'evidence_message_ids': evidence_ids,
+        'confidence': round(confidence, 2),
+        'reason': 'generic L1 recent context is ready for L2 candidate extraction',
+        'subtype': 'l1_recent_candidate',
+    }]
+
+
+def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, text: str) -> list[dict[str, Any]]:
+    uid = _numeric_id(user_id)
+    current_text = str(text or '')
+    current_mid = prompt_message_id(message_id)
+    if not current_text or not uid or uid in BOT_USER_IDS:
+        return []
+    ctx = get_user_recent_context(uid, limit=L1_RECENT_CANDIDATE_LIMIT)
+    entries = ctx.get('entries') if isinstance(ctx, dict) else []
+    rows = [item for item in entries if isinstance(item, dict)]
+    if current_mid and not any(str(item.get('message_id') or '') == current_mid for item in rows):
+        rows.append({'role': 'user', 'user_id': uid, 'group_id': '', 'message_id': current_mid, 'text': current_text})
+    user_rows = [
+        row for row in rows
+        if str(row.get('role') or '').strip().lower() == 'user'
+        and _numeric_id(row.get('user_id')) == uid
+        and prompt_message_id(row.get('message_id'))
+        and str(row.get('text') or '').strip()
+    ]
+    evidence_ids: list[str] = []
+    for row in user_rows[-L1_RECENT_INGRESS_TRIGGER_MESSAGES:]:
+        mid = prompt_message_id(row.get('message_id'))
+        if mid and mid not in evidence_ids:
+            evidence_ids.append(mid)
+    if len(evidence_ids) < L1_RECENT_MIN_USER_MESSAGES:
+        return []
+    confidence = min(0.95, 0.78 + 0.02 * (len(evidence_ids) - L1_RECENT_MIN_USER_MESSAGES))
+    return [{
+        'subject_user_id': uid,
+        'group_id': '',
+        'evidence_message_ids': evidence_ids,
+        'confidence': round(confidence, 2),
+        'reason': 'private L1 recent context is ready for L2 candidate extraction',
+        'subtype': 'l1_private_recent_candidate',
+    }]
+
+
+def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[str, Any], int]:
+    groups = data.setdefault('groups', {})
+    for gid in _group_ids_from_recent_context():
+        groups.setdefault(gid, {}).setdefault('next_topic_probe_at', _next_topic_due(now))
+    submitted = 0
+    for gid, item in list(groups.items()):
+        if not isinstance(item, dict):
+            item = {}
+            groups[gid] = item
+        due_at = float(item.get('next_topic_probe_at') or 0)
+        if due_at > now:
+            continue
+        if not is_feature_enabled(gid, 'chat_gate'):
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            audit('qqma_group_topic_probe_skipped_chat_gate_disabled', group_id=safe_group_id(gid))
+            continue
+        if route_has_pending_run(scene='group', group_id=gid):
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            audit('qqma_group_topic_probe_skipped_active_route_pending', group_id=safe_group_id(gid), route_key=f'group:{_safe_id(gid)}')
+            continue
+        recent_ctx = get_group_recent_context(gid, limit=16)
+        recent_ctx = _topic_recent_context_within_window(recent_ctx, now=now)
+        entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+        user_entries = [x for x in entries if isinstance(x, dict) and str(x.get('role') or '') == 'user']
+        if len(user_entries) < 1:
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            audit('qqma_group_topic_probe_skipped_no_recent_context', group_id=safe_group_id(gid), entries=len(entries), user_entries=len(user_entries), recent_window_seconds=TOPIC_RECENT_WINDOW_SECONDS)
+            continue
+        latest_marker = _latest_user_context_marker(recent_ctx)
+        if _latest_user_message_has_later_assistant_reply(recent_ctx):
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            if latest_marker:
+                item['last_topic_probe_activity_marker'] = latest_marker
+            audit('qqma_group_topic_probe_skipped_latest_user_already_answered', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))
+            continue
+        if latest_marker and str(item.get('last_topic_probe_activity_marker') or '') == latest_marker:
+            item['next_topic_probe_at'] = _next_topic_due(now)
+            audit('qqma_group_topic_probe_skipped_no_new_group_message', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))
+            continue
+        ret = _submit_payload(_topic_payload(gid, recent_ctx), source='qqma_group_topic_probe')
+        submitted += 1 if ret.get('submitted') else 0
+        item['last_topic_probe_at'] = now
+        if ret.get('submitted') and latest_marker:
+            item['last_topic_probe_activity_marker'] = latest_marker
+        item['next_topic_probe_at'] = _next_topic_due(now)
+    data['groups'] = groups
+    return data, submitted
+
+
+def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
+    state = data.setdefault('weekly_user_asset_tax', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['weekly_user_asset_tax'] = state
+    week_id = merit_economy.current_user_asset_tax_week_id()
+    if str(state.get('last_completed_week_id') or '') == week_id:
+        return data
+    try:
+        result = merit_economy.settle_weekly_user_asset_tax(week_id)
+        if result.get('ok'):
+            state['last_completed_week_id'] = week_id
+            state['last_result'] = {
+                'week_id': week_id,
+                'already_settled': bool(result.get('already_settled')),
+                'taxed_count': int(result.get('taxed_count') or 0),
+                'skipped_count': int(result.get('skipped_count') or 0),
+                'total_tax': int(result.get('total_tax') or 0),
+            }
+        else:
+            state['last_error'] = str(result.get('reason') or 'unknown')[:200]
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        audit('weekly_user_asset_tax_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+    return data
+
+
+def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[str, Any]:
+    state = data.setdefault('arsenal_catalog_update', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['arsenal_catalog_update'] = state
+    dt = datetime.fromtimestamp(now, BEIJING_TZ)
+    force_request_id = str(state.get('force_request_id') or '').strip()
+    forced = bool(force_request_id)
+    if not forced and (dt.weekday() not in ARSENAL_CATALOG_UPDATE_WEEKDAYS or dt.hour < ARSENAL_CATALOG_UPDATE_HOUR):
+        return data
+    run_key = f'force:{force_request_id}' if forced else dt.strftime('%Y-%m-%d')
+    if _catalog_update_marker_still_blocks_today(state, run_key=run_key):
+        return data
+    last_attempt_run_key = str(state.get('last_attempt_run_key') or '')
+    if last_attempt_run_key == run_key:
+        return data
+    state['last_attempt_run_key'] = run_key
+    state['last_attempt_at'] = now
+    try:
+        result = arsenal_catalog_update_flow.start_catalog_update()
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        state['last_failure_result'] = {'reason': state['last_error'], 'started': False, 'submitted': False}
+        audit('arsenal_catalog_update_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return data
+    start_result = {
+        'run_id': str(result.get('run_id') or ''),
+        'task_id': str(result.get('task_id') or ''),
+        'started': bool(result.get('started')),
+        'submitted': bool(result.get('submitted')),
+        'reason': str(result.get('reason') or ''),
+    }
+    if not start_result['started']:
+        state['last_failure_result'] = start_result
+        state['last_error'] = start_result['reason'] or 'catalog_update_start_rejected'
+        state['retry_needed'] = True
+        if forced:
+            state.pop('force_request_id', None)
+            state.pop('force_requested_at', None)
+        audit('arsenal_catalog_update_schedule_failed', **start_result)
+        return data
+    state['last_started_run_key'] = run_key
+    state['last_start_result'] = start_result
+    if forced:
+        state.pop('force_request_id', None)
+        state.pop('force_requested_at', None)
+    state.pop('last_error', None)
+    state.pop('retry_needed', None)
+    audit('arsenal_catalog_update_schedule_started', **start_result)
+    return data
+
+
+def _checked_recently(state: dict[str, Any], now: float, min_interval_seconds: int) -> bool:
+    last = float(state.get('last_checked_epoch') or 0)
+    return last > 0 and now - last < max(1, int(min_interval_seconds or 1))
+
+
+def _mark_checked(state: dict[str, Any], now: float) -> str:
+    checked_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+    state['last_checked_epoch'] = now
+    state['last_checked_at'] = checked_at
+    return checked_at
+
+
+def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    current = _now() if now is None else float(now)
+    state = data.setdefault('pocket_palou_legendary', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['pocket_palou_legendary'] = state
+    if _checked_recently(state, current, POCKET_PALOU_LEGENDARY_TICK_SECONDS):
+        return data
+    try:
+        result = pocket_palou.legendary_announcement_tick()
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        _mark_checked(state, current)
+        audit('pocket_palou_legendary_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return data
+    state['last_result'] = result
+    checked_at = _mark_checked(state, current)
+    if int(result.get('sent') or 0) > 0:
+        state['last_sent_at'] = checked_at
+    return data
+
+
+def _process_pocket_palou_work(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    current = _now() if now is None else float(now)
+    state = data.setdefault('pocket_palou_work', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['pocket_palou_work'] = state
+    if _checked_recently(state, current, POCKET_PALOU_WORK_TICK_SECONDS):
+        return data
+    try:
+        result = pocket_palou.work_completion_tick()
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        _mark_checked(state, current)
+        audit('pocket_palou_work_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return data
+    state['last_result'] = result
+    checked_at = _mark_checked(state, current)
+    if int(result.get('sent') or 0) > 0:
+        state['last_sent_at'] = checked_at
+    return data
+
+
+def _run_triggered_memory_build(item: dict[str, Any]) -> dict[str, Any]:
+    from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
+
+    uid = str(item.get('subject_user_id') or '').strip()
+    gid = str(item.get('group_id') or '').strip()
+    subtype = str(item.get('subtype') or item.get('source') or '').strip()
+    policy = MEMORY_BUILD_SOURCE_POLICIES.get(subtype, MEMORY_BUILD_SOURCE_POLICIES['active_mention_reply'])
+    build_gid = 'private' if bool(policy.get('private_group_fallback')) and not gid else gid
+    build_uid = None if str(policy.get('build_user_scope') or '') == 'group' else uid
+    source_message_ids = [prompt_message_id(mid) for mid in (item.get('evidence_message_ids') or []) if prompt_message_id(mid)]
+    l2_result = build_l2_memory(
+        user_id=build_uid,
+        group_id=build_gid,
+        max_source_files=80,
+        max_items=5,
+        replace_scope=False,
+        extraction_mode='summarizer',
+        staging=False,
+        max_llm_calls=1,
+        summarizer_timeout_seconds=120,
+        include_group_recent=bool(policy.get('include_group_recent')) and bool(build_gid and build_gid != 'private'),
+        include_user_recent=bool(policy.get('include_user_recent')) and bool(build_uid),
+        source_message_ids=source_message_ids,
+    )
+    l2_inserted = int(l2_result.get('items_written') or 0)
+    l3_result: dict[str, Any] = {'skipped': True, 'reason': 'phase13_l3_pending_async'}
+    return {
+        'ok': bool(l2_result.get('ok')),
+        'reason': str(l2_result.get('reason') or ''),
+        'l2': l2_result,
+        'l3': l3_result,
+        'l2_inserted': l2_inserted,
+    }
+
+
+def _string_ids(values: Any) -> list[str]:
+    raw_values = values if isinstance(values, list) else []
+    out: list[str] = []
+    for value in raw_values:
+        sid = _numeric_id(value)
+        if sid and sid not in out and sid not in BOT_USER_IDS:
+            out.append(sid)
+    return out
+
+
+def _mark_l3_build_pending(state: dict[str, Any], *, item: dict[str, Any], result: dict[str, Any], now: float) -> None:
+    l2_inserted = int(result.get('l2_inserted') or 0)
+    if l2_inserted <= 0:
+        return
+    l2_result = result.get('l2') if isinstance(result.get('l2'), dict) else {}
+    user_ids = _string_ids(l2_result.get('touched_subject_user_ids'))
+    group_ids = _string_ids(l2_result.get('touched_group_ids'))
+    fallback_uid = _numeric_id(item.get('subject_user_id'))
+    fallback_gid = _numeric_id(item.get('group_id'))
+    if not user_ids and fallback_uid and fallback_uid not in BOT_USER_IDS:
+        user_ids.append(fallback_uid)
+    if not group_ids and fallback_gid:
+        group_ids.append(fallback_gid)
+    pending = state.get('l3_pending') if isinstance(state.get('l3_pending'), dict) else {}
+    pending_users = _string_ids(pending.get('user_ids'))
+    pending_groups = _string_ids(pending.get('group_ids'))
+    for uid in user_ids:
+        if uid not in pending_users:
+            pending_users.append(uid)
+    for gid in group_ids:
+        if gid not in pending_groups:
+            pending_groups.append(gid)
+    pending['user_ids'] = pending_users[:50]
+    pending['group_ids'] = pending_groups[:50]
+    pending['pending_l2_items'] = int(pending.get('pending_l2_items') or 0) + l2_inserted
+    pending['first_pending_at'] = float(pending.get('first_pending_at') or now)
+    pending['last_pending_at'] = now
+    pending.setdefault('next_due_at', now + L3_BUILD_PENDING_MAX_DELAY_SECONDS)
+    state['l3_pending'] = pending
+
+
+def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+    from qq_agent_service.app.qqma_memory_v2.build_l2_memory import l3_consumer_backlog
+
+    state = data.get('memory_build') if isinstance(data.get('memory_build'), dict) else {}
+    pending = state.get('l3_pending') if isinstance(state.get('l3_pending'), dict) else {}
+    ledger = l3_consumer_backlog()
+    ledger_pending = ledger.get('pending') if isinstance(ledger.get('pending'), list) else []
+    user_ids = _string_ids([
+        row.get('subject_user_id')
+        for row in ledger_pending
+        if isinstance(row, dict) and row.get('consumer') == 'profile_abstractor'
+    ])
+    group_ids = _string_ids([
+        row.get('group_id')
+        for row in ledger_pending
+        if isinstance(row, dict) and row.get('consumer') == 'profile_abstractor'
+    ])
+    pending_l2_items = sum(
+        int(row.get('count') or 0)
+        for row in ledger_pending
+        if isinstance(row, dict)
+    )
+    if pending_l2_items <= 0:
+        if pending:
+            state.pop('l3_pending', None)
+            if state:
+                data['memory_build'] = state
+            else:
+                data.pop('memory_build', None)
+        return data, {'skipped': True, 'reason': 'no_l3_pending'}
+    next_due_at = float(pending.get('next_due_at') or 0.0)
+    if pending_l2_items < L3_BUILD_PENDING_MIN_L2_ITEMS and next_due_at > now:
+        return data, {
+            'skipped': True,
+            'reason': 'l3_pending_not_due',
+            'pending_l2_items': pending_l2_items,
+            'next_due_at': next_due_at,
+        }
+
+    from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
+        build_l3_group_profiles,
+        build_l3_user_profiles_batch,
+        refresh_l3_kg_from_l2,
+    )
+
+    built_users = 0
+    built_groups = 0
+    results: dict[str, Any] = {}
+    processed_user_ids: list[str] = []
+    for _ in range(max(1, L3_BUILD_PENDING_MAX_USERS_PER_DRAIN)):
+        if not user_ids:
+            break
+        processed_user_ids.append(user_ids.pop(0))
+    if processed_user_ids:
+        user_result = build_l3_user_profiles_batch(
+            user_ids=processed_user_ids,
+            max_users=L3_BUILD_PENDING_MAX_USERS_PER_DRAIN,
+            min_l2_items=1,
+            max_l2_items_per_user=24,
+            max_llm_calls=1,
+            timeout_seconds=120,
+            refresh_kg=False,
+        )
+        if not bool(user_result.get('ok')):
+            user_ids = processed_user_ids + user_ids
+        else:
+            built_users += int(user_result.get('users_built') or 0)
+            retry_user_ids = _string_ids(user_result.get('failed_user_ids'))
+            if retry_user_ids:
+                user_ids = retry_user_ids + user_ids
+        results['users'] = user_result
+
+    processed_group_id = ''
+    if not processed_user_ids and group_ids:
+        processed_group_id = group_ids.pop(0)
+        group_result = build_l3_group_profiles(
+            group_id=processed_group_id,
+            max_groups=1,
+            min_l2_items=1,
+            max_l2_items_per_group=24,
+            max_llm_calls=1,
+            timeout_seconds=120,
+            refresh_kg=False,
+        )
+        results['group'] = group_result
+        built_groups = int(group_result.get('groups_built') or 0)
+        if not bool(group_result.get('ok')):
+            group_ids.insert(0, processed_group_id)
+    l2_kg_result = refresh_l3_kg_from_l2(
+        max_items=20,
+        only_pending=True,
+        mark_processed=True,
+        timeout_seconds=300,
+    )
+    kg_result = {
+        'profile_rebuild': {'skipped': True, 'reason': 'daily_full_rebuild_removed'},
+        'direct_l2': l2_kg_result,
+    }
+    pending['user_ids'] = user_ids
+    pending['group_ids'] = group_ids
+    pending['pending_l2_items'] = 0 if not user_ids and not group_ids else max(0, pending_l2_items - L3_BUILD_PENDING_MIN_L2_ITEMS)
+    if user_ids or group_ids:
+        pending['next_due_at'] = now + L3_BUILD_PENDING_MAX_DELAY_SECONDS
+    else:
+        pending.pop('next_due_at', None)
+        pending.pop('first_pending_at', None)
+    pending['last_drain_at'] = now
+    state['l3_pending'] = pending
+    state['last_l3_result'] = {
+        'processed': True,
+        'user_ids': processed_user_ids,
+        'group_id': processed_group_id,
+        'users_built': built_users,
+        'groups_built': built_groups,
+        'kg': kg_result,
+        **results,
+    }
+    data['memory_build'] = state
+    audit(
+        'qqma_l3_build_pending_drained',
+        user_id=safe_user_id(','.join(processed_user_ids)),
+        group_id=safe_group_id(processed_group_id),
+        users_built=built_users,
+        groups_built=built_groups,
+    )
+    return data, state['last_l3_result']
+
+
+def _process_memory_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+    state = data.get('memory_build') if isinstance(data.get('memory_build'), dict) else {}
+    queue = state.get('queue') if isinstance(state.get('queue'), dict) else {}
+    if not queue:
+        if isinstance(data.get('memory_build'), dict):
+            state.pop('wake_until_at', None)
+            state.pop('next_drain_at', None)
+            state['last_result'] = {'skipped': True, 'reason': 'inactive_empty_queue'}
+            data['memory_build'] = state
+            return data, state['last_result']
+        return data, {'skipped': True, 'reason': 'inactive_empty_queue'}
+    wake_until_at = float(state.get('wake_until_at') or 0.0)
+    if wake_until_at <= now:
+        state['last_result'] = {'skipped': True, 'reason': 'inactive_waiting_for_event', 'queued': len(queue)}
+        return data, state['last_result']
+    next_drain_at = float(state.get('next_drain_at') or 0.0)
+    if next_drain_at > now:
+        state['last_result'] = {'skipped': True, 'reason': 'waiting_next_drain', 'queued': len(queue), 'next_drain_at': next_drain_at}
+        return data, state['last_result']
+    if int(state.get('wake_processed_count') or 0) >= MEMORY_BUILD_MAX_PER_WAKE:
+        state['last_result'] = {'skipped': True, 'reason': 'wake_work_limit_reached', 'queued': len(queue)}
+        state['wake_until_at'] = 0.0
+        return data, state['last_result']
+
+    cooldowns = state.get('cooldowns') if isinstance(state.get('cooldowns'), dict) else {}
+    selected_key = ''
+    selected_item: dict[str, Any] = {}
+    blocked_until = 0.0
+    for key, raw_item in sorted(queue.items(), key=lambda pair: float((pair[1] if isinstance(pair[1], dict) else {}).get('first_enqueued_at') or 0.0)):
+        if not isinstance(raw_item, dict):
+            continue
+        cooldown_until = float(cooldowns.get(key) or 0.0)
+        backoff_until = float(raw_item.get('backoff_until_at') or 0.0)
+        until = max(cooldown_until, backoff_until)
+        if until > now:
+            blocked_until = min(blocked_until or until, until)
+            continue
+        selected_key = str(key)
+        selected_item = dict(raw_item)
+        break
+    if not selected_key:
+        state['wake_until_at'] = 0.0
+        state['last_result'] = {'skipped': True, 'reason': 'all_items_blocked', 'queued': len(queue), 'blocked_until_at': blocked_until}
+        return data, state['last_result']
+
+    selected_item['attempts'] = int(selected_item.get('attempts') or 0) + 1
+    try:
+        result = _run_triggered_memory_build(selected_item)
+    except Exception as exc:
+        selected_item['backoff_until_at'] = now + MEMORY_BUILD_BACKOFF_SECONDS
+        selected_item['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        queue[selected_key] = selected_item
+        state['next_drain_at'] = now + MEMORY_BUILD_DRAIN_STEP_SECONDS
+        history_entry = _memory_build_history_summary(selected_item, None, now=now, error=exc)
+        _append_memory_build_history(state, history_entry)
+        state['last_result'] = {'processed': False, 'reason': exc.__class__.__name__, 'queued': len(queue), 'history': history_entry}
+        audit(
+            'qqma_memory_build_triggered_failed',
+            group_id=safe_group_id(selected_item.get('group_id', '')),
+            user_id=safe_user_id(selected_item.get('subject_user_id', '')),
+            error_type=exc.__class__.__name__,
+            error_message=str(exc)[:240],
+            attempted=history_entry['attempted'],
+            succeeded=history_entry['succeeded'],
+            parse_failures=history_entry['parse_failures'],
+            llm_calls_attempted=history_entry['llm_calls_attempted'],
+            llm_calls_succeeded=history_entry['llm_calls_succeeded'],
+            llm_parse_failures=history_entry['llm_parse_failures'],
+        )
+        return data, state['last_result']
+
+    if not bool(result.get('ok')):
+        selected_item['backoff_until_at'] = now + MEMORY_BUILD_BACKOFF_SECONDS
+        l2_result = result.get('l2') if isinstance(result.get('l2'), dict) else {}
+        failure_type = str(l2_result.get('llm_last_error_type') or 'L2BuildFailed')[:80]
+        failure_message = str(l2_result.get('llm_last_error_message') or result.get('reason') or 'l2_build_failed')[:180]
+        selected_item['last_error'] = f'{failure_type}: {failure_message}'
+        queue[selected_key] = selected_item
+        state['next_drain_at'] = now + MEMORY_BUILD_DRAIN_STEP_SECONDS
+        history_entry = _memory_build_history_summary(selected_item, result, now=now)
+        _append_memory_build_history(state, history_entry)
+        state['last_result'] = {
+            'processed': False,
+            'reason': selected_item['last_error'],
+            'queued': len(queue),
+            'history': history_entry,
+        }
+        audit(
+            'qqma_memory_build_triggered_failed',
+            group_id=safe_group_id(selected_item.get('group_id', '')),
+            user_id=safe_user_id(selected_item.get('subject_user_id', '')),
+            error_type=history_entry['error_type'],
+            error_message=history_entry['error_message'],
+            attempted=history_entry['attempted'],
+            succeeded=history_entry['succeeded'],
+            parse_failures=history_entry['parse_failures'],
+            llm_calls_attempted=history_entry['llm_calls_attempted'],
+            llm_calls_succeeded=history_entry['llm_calls_succeeded'],
+            llm_parse_failures=history_entry['llm_parse_failures'],
+        )
+        return data, state['last_result']
+
+    queue.pop(selected_key, None)
+    _mark_l3_build_pending(state, item=selected_item, result=result, now=now)
+    cooldowns[selected_key] = now + random.randint(MEMORY_BUILD_COOLDOWN_MIN_SECONDS, MEMORY_BUILD_COOLDOWN_MAX_SECONDS)
+    state['cooldowns'] = cooldowns
+    state['wake_processed_count'] = int(state.get('wake_processed_count') or 0) + 1
+    if queue:
+        state['next_drain_at'] = now + MEMORY_BUILD_DRAIN_STEP_SECONDS
+    else:
+        state.pop('next_drain_at', None)
+        state.pop('wake_until_at', None)
+        state['wake_processed_count'] = 0
+    history_entry = _memory_build_history_summary(selected_item, result, now=now)
+    _append_memory_build_history(state, history_entry)
+    state['last_result'] = {
+        'processed': True,
+        'group_id': selected_item.get('group_id'),
+        'subject_user_id': selected_item.get('subject_user_id'),
+        'l2_inserted': int(result.get('l2_inserted') or 0),
+        'l3_result': result.get('l3') if isinstance(result.get('l3'), dict) else {},
+        'history': history_entry,
+        'queued': len(queue),
+    }
+    audit(
+        'qqma_memory_build_triggered_completed',
+        group_id=safe_group_id(selected_item.get('group_id', '')),
+        user_id=safe_user_id(selected_item.get('subject_user_id', '')),
+        source_kind=history_entry['source_kind'],
+        subtype=history_entry['subtype'],
+        route_scene=history_entry['route_scene'],
+        evidence_count=len(history_entry['evidence_message_ids']),
+        l2_inserted=history_entry['l2_inserted'],
+        quality_gate_seen=history_entry['quality_gate_seen'],
+        quality_gate_accepted=history_entry['quality_gate_accepted'],
+        quality_gate_rejected=history_entry['quality_gate_rejected'],
+        quality_gate_reject_reasons=history_entry['quality_gate_reject_reasons'],
+        attempted=history_entry['attempted'],
+        succeeded=history_entry['succeeded'],
+        parse_failures=history_entry['parse_failures'],
+        llm_calls_attempted=history_entry['llm_calls_attempted'],
+        llm_calls_succeeded=history_entry['llm_calls_succeeded'],
+        llm_parse_failures=history_entry['llm_parse_failures'],
+        llm_memories_seen=history_entry['llm_memories_seen'],
+        llm_memories_accepted=history_entry['llm_memories_accepted'],
+        llm_memories_rejected=history_entry['llm_memories_rejected'],
+        queued=len(queue),
+    )
+    return data, state['last_result']
+
+
+def _process_l2_lifecycle_maintenance(data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+    state = data.get('memory_build') if isinstance(data.get('memory_build'), dict) else {}
+    lifecycle = state.get('l2_lifecycle') if isinstance(state.get('l2_lifecycle'), dict) else {}
+    last_run_at = float(lifecycle.get('last_run_at') or 0.0)
+    if not last_run_at:
+        return data, {'skipped': True, 'reason': 'l2_lifecycle_not_initialized'}
+    if now - last_run_at < L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS:
+        return data, {'skipped': True, 'reason': 'l2_lifecycle_not_due'}
+    from qq_agent_service.app.qqma_memory_v2.build_l2_memory import run_l2_dream_maintenance
+    from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
+        refresh_l3_kg_from_l2,
+        retire_l3_profile_items_without_active_evidence,
+    )
+
+    l2_result = run_l2_dream_maintenance()
+    profile_result = retire_l3_profile_items_without_active_evidence()
+    kg_result = refresh_l3_kg_from_l2(
+        max_items=1,
+        only_pending=True,
+        mark_processed=True,
+        mode='deterministic_debug',
+    )
+    lifecycle = {
+        'last_run_at': now,
+        'last_result': {
+            'l2': l2_result,
+            'profiles': profile_result,
+            'kg': kg_result,
+        },
+    }
+    state['l2_lifecycle'] = lifecycle
+    data['memory_build'] = state
+    return data, lifecycle['last_result']
+
+
+def _process_memory_reliability_controls(data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Scheduler-owned observability and shadow checks; never mutate production memory."""
+    from qq_agent_service.app.qqma_memory_v2 import reliability_controls
+
+    state = data.get('memory_reliability') if isinstance(data.get('memory_reliability'), dict) else {}
+    result: dict[str, Any] = {}
+    controls = (
+        ('daily', MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS, reliability_controls.collect_daily_audit),
+        ('weekly_quality_dry_run', MEMORY_RELIABILITY_WEEKLY_INTERVAL_SECONDS, reliability_controls.run_weekly_quality_dry_run),
+        ('monthly_shadow_recovery', MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS, reliability_controls.run_monthly_shadow_recovery),
+    )
+    for name, interval, runner in controls:
+        item = state.get(name) if isinstance(state.get(name), dict) else {}
+        last_run_at = float(item.get('last_run_at') or 0.0)
+        if not last_run_at and name != 'daily':
+            state[name] = {'last_run_at': now, 'last_result': {'skipped': True, 'reason': 'initialized_waiting_for_due'}}
+            result[name] = state[name]['last_result']
+            continue
+        if last_run_at and now - last_run_at < interval:
+            result[name] = {'skipped': True, 'reason': 'not_due'}
+            continue
+        try:
+            report = runner(now=now)
+            state[name] = {'last_run_at': now, 'last_result': report}
+            result[name] = report
+            audit('qqma_memory_reliability_control_completed', control=name, run_id=str(report.get('run_id') or ''), warning_count=len(report.get('warnings') or []), report_path=str(report.get('report_path') or ''))
+        except Exception as exc:
+            result[name] = {'ok': False, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240]}
+            audit('qqma_memory_reliability_control_failed', control=name, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+    data['memory_reliability'] = state
+    return data, result
+
+
+def _process_l2_shadow_recall_drain() -> dict[str, Any]:
+    """The scheduler is the single owner of bounded L2 shadow evaluation."""
+    result = process_dual_debug_requests()
+    if int(result.get('processed') or 0) or int(result.get('failed') or 0):
+        audit(
+            'qqma_l2_shadow_recall_drained',
+            requested=int(result.get('requested') or 0),
+            processed=int(result.get('processed') or 0),
+            failed=int(result.get('failed') or 0),
+            min_score=float(result.get('min_score') or 0.0),
+            legacy_baseline=str(result.get('legacy_baseline') or ''),
+        )
+    return result
+
+
+def run_once() -> dict[str, Any]:
+    now = _now()
+    with _LOCK:
+        data = _read_state()
+        data.pop('followups', None)
+        data.pop('activity', None)
+        data, memory_build_result = _process_memory_build_drain(data, now)
+        if bool(memory_build_result.get('processed')):
+            l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
+        else:
+            data, l3_build_result = _process_l3_build_drain(data, now)
+        data, lifecycle_result = _process_l2_lifecycle_maintenance(data, now)
+        data, reliability_result = _process_memory_reliability_controls(data, now)
+        l2_shadow_result = _process_l2_shadow_recall_drain()
+        data, topics = _process_due_topic_probes(data, now)
+        recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
+        data = _process_weekly_user_asset_tax(data)
+        data = _process_arsenal_catalog_update(data, now)
+        data = _process_pocket_palou_work(data)
+        data = _process_pocket_palou_legendary(data)
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+        _write_state(data)
+    return {'topic_probes_submitted': topics, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
+
+
+def _loop() -> None:
+    audit('qqma_proactive_scheduler_started')
+    while not _STOP.is_set():
+        try:
+            run_once()
+        except Exception as exc:
+            audit('qqma_proactive_scheduler_tick_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        _WAKE.wait(TICK_SECONDS)
+        _WAKE.clear()
+    audit('qqma_proactive_scheduler_stopped')
+
+
+def start() -> None:
+    global _THREAD
+    if _THREAD and _THREAD.is_alive():
+        return
+    _STOP.clear()
+    _THREAD = threading.Thread(target=_loop, name='qqma-proactive-scheduler', daemon=True)
+    _THREAD.start()
+
+
+def stop(timeout_seconds: float = 3.0) -> None:
+    _STOP.set()
+    _WAKE.set()
+    thread = _THREAD
+    if thread and thread.is_alive():
+        thread.join(timeout=max(0.1, float(timeout_seconds or 0.1)))

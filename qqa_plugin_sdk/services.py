@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .economy import EconomyService
+from .memory import MemoryService
+from .multimodal import MultimodalService
+
+
+@dataclass(slots=True)
+class PluginServices:
+    """Runtime services exposed to plugins through a narrow boundary."""
+
+    config: dict[str, Any] = field(default_factory=dict)
+    state_dir: Path | None = None
+    logger: Callable[[str, dict[str, Any]], None] | None = None
+    transport: Any = None
+    backend: Any = None
+    storage: Any = None
+    scheduler: Any = None
+    media: Any = None
+    economy: EconomyService | None = None
+    memory: MemoryService | None = None
+    multimodal: MultimodalService | None = None
+
+    def audit(self, event_type: str, **payload: Any) -> None:
+        if self.logger is not None:
+            self.logger(event_type, payload)
+
+    def economy_service(self) -> EconomyService:
+        if self.economy is None:
+            raise RuntimeError('economy service is not configured')
+        return self.economy
+
+    def memory_service(self) -> MemoryService:
+        if self.memory is None:
+            raise RuntimeError('memory service is not configured')
+        return self.memory
+
+    def multimodal_service(self) -> MultimodalService:
+        if self.multimodal is None:
+            raise RuntimeError('multimodal service is not configured')
+        return self.multimodal

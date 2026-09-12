@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+from typing import Any
+
+
+class EconomyServiceAdapter:
+    """QQA implementation of the public economy service contract."""
+
+    def wallet(self, user_id: str) -> dict[str, Any]:
+        from qq_agent_service.app.merit_wallet import get_wallet
+        return get_wallet(user_id)
+
+    def grant_merit(
+        self,
+        user_id: str,
+        amount: int,
+        reason: str,
+        operator_user_id: str | None = None,
+        *,
+        tx_type: str = 'grant',
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        from qq_agent_service.app.merit_wallet import grant_merit
+        return grant_merit(user_id, amount, reason, operator_user_id, tx_type=tx_type)
+
+    def deduct_merit(
+        self,
+        user_id: str,
+        amount: int,
+        reason: str,
+        operator_user_id: str | None = None,
+        *,
+        tx_type: str = 'deduct',
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        from qq_agent_service.app.merit_wallet import deduct_merit
+        return deduct_merit(user_id, amount, reason, operator_user_id, tx_type=tx_type)
+
+    def item_changes(
+        self,
+        user_id: str,
+        *,
+        adds: dict[str, int] | None = None,
+        removes: dict[str, int] | None = None,
+        source: str = '',
+        reason: str = '',
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from qq_agent_service.app import asset_service
+        from qq_agent_service.app.user_warehouse import item_category, item_label
+        return asset_service.apply_item_changes(
+            user_id,
+            adds=adds,
+            removes=removes,
+            source=source,
+            reason=reason,
+            meta=meta,
+            label_fn=item_label,
+            category_fn=item_category,
+        )
+
+    def merit_item_transaction(
+        self,
+        user_id: str,
+        *,
+        merit_delta: int = 0,
+        lifetime_earned_delta: int = 0,
+        lifetime_spent_delta: int = 0,
+        item_adds: dict[str, int] | None = None,
+        item_removes: dict[str, int] | None = None,
+        reason: str,
+        tx_type: str = 'asset_transaction',
+        operator_user_id: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        from qq_agent_service.app import asset_service
+        from qq_agent_service.app.user_warehouse import item_category, item_label
+        return asset_service.merit_item_transaction(
+            user_id,
+            merit_delta=merit_delta,
+            lifetime_earned_delta=lifetime_earned_delta,
+            lifetime_spent_delta=lifetime_spent_delta,
+            item_adds=item_adds,
+            item_removes=item_removes,
+            reason=reason,
+            tx_type=tx_type,
+            operator_user_id=operator_user_id,
+            label_fn=item_label,
+            category_fn=item_category,
+        )
+
+
+class MemoryServiceAdapter:
+    """QQA implementation of the public memory service contract."""
+
+    def status(self) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import memory_v2_status
+        return memory_v2_status()
+
+    def inspect_l2(self, *, user_id: str = '', group_id: str = '', status: str = 'active', limit: int = 20) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import inspect_l2_memory
+        return inspect_l2_memory(user_id=user_id or None, group_id=group_id or None, status=status, limit=limit)
+
+    def recall_l2(self, *, user_id: str, group_id: str = '', query: str, top_k: int = 8, min_score: float = 0.0) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import debug_recall_l2_memory_hybrid
+        return debug_recall_l2_memory_hybrid(user_id=user_id, group_id=group_id, query=query, top_k=top_k, min_score=min_score)
+
+    def recall_l3(self, *, user_id: str = '', group_id: str = '', query: str = '', top_k: int = 5) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import debug_recall_l3_profile
+        return debug_recall_l3_profile(user_id=user_id, group_id=group_id, query=query, top_k=top_k)
+
+    def assemble_front_prompt(
+        self,
+        *,
+        user_id: str,
+        group_id: str = '',
+        current_text: str = '',
+        current_speaker: dict[str, Any] | None = None,
+        user_profile_context: dict[str, Any] | None = None,
+        recalled_l2: list[dict[str, Any]] | None = None,
+        recalled_l3: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
+        return assemble_front_prompt(
+            user_id=user_id,
+            group_id=group_id,
+            current_text=current_text,
+            current_speaker=current_speaker or {},
+            user_profile_context=user_profile_context or {},
+            recalled_l2=recalled_l2,
+            recalled_l3=recalled_l3,
+        )
+
+    def assemble_tick_prompt(
+        self,
+        *,
+        group_id: str,
+        group_recent_context: dict[str, Any] | None = None,
+        candidate_user_ids: list[str] | None = None,
+        current_text: str = '',
+        task_type: str = 'group_proactive_topic',
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
+        return assemble_qqma_tick_memory_prompt(
+            group_id=group_id,
+            group_recent_context=group_recent_context,
+            candidate_user_ids=candidate_user_ids,
+            current_text=current_text,
+            task_type=task_type,
+        )
+
+    def mark_l1_prompt_injected(
+        self,
+        *,
+        user_id: str,
+        group_id: str,
+        injected_ids: dict[str, Any] | None = None,
+        injected_refs: dict[str, Any] | None = None,
+    ) -> dict[str, int]:
+        from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_l1_prompt_injected_everywhere
+        return mark_l1_prompt_injected_everywhere(
+            user_id=user_id,
+            group_id=group_id,
+            injected_ids=injected_ids,
+            injected_refs=injected_refs,
+        )
+
+    def daily_audit(self, *, now: float) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.reliability_controls import collect_daily_audit
+        return collect_daily_audit(now=now)

@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from typing import Any
+
+from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from plugins.weekly_legion_report import runtime as weekly_legion_report
+
+
+WEEKLY_LEGION_REPORT_HANDLER_KEY = 'plugins.weekly_legion_report.runtime.try_handle'
+
+
+class WeeklyLegionReportPlugin:
+    name = 'weekly_legion_report'
+    priority = 45
+
+    def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
+        self.config = config or {}
+        self.services = services or PluginServices()
+
+    def setup(self, services: PluginServices) -> None:
+        self.services = services
+
+    def on_message(self, context: PluginContext) -> PluginResult:
+        legacy_context = context.to_legacy()
+        text = str(context.content or '').strip()
+        result = weekly_legion_report.try_handle(text, legacy_context)
+        if isinstance(result, dict) and result.get('handled'):
+            self._audit_claim(context, text)
+            return PluginResult.from_legacy(result, plugin=self.name)
+        if isinstance(result, str) and result.strip():
+            self._audit_claim(context, text)
+            return PluginResult.reply_(result, plugin=self.name, payload={'handled': True, 'reply': result})
+        return PluginResult.pass_(plugin=self.name, reason='not_weekly_legion_report')
+
+    def _audit_claim(self, context: PluginContext, text: str) -> None:
+        self.services.audit(
+            'weekly_legion_report_plugin_claimed',
+            message_id=context.message_id,
+            group_id=context.group_id,
+            user_id=context.user_id,
+            command=text[:80],
+        )
+
+    def on_command(self, context: PluginContext) -> PluginResult:
+        return self.on_message(context)
+
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        return PluginResult.pass_(plugin=self.name)
+
+    def on_tick(self) -> None:
+        return None
+
+    def shutdown(self) -> None:
+        return None
+
+    def admin_schema(self) -> dict[str, Any]:
+        scope = self.config.get('scope') or {}
+        generation = self.config.get('generation') or {}
+        return {
+            'name': self.name,
+            'title': 'Weekly Legion Report',
+            'description': 'Weekly legion progress uploads, status, QQMA image validation, report generation, forwarding, and merit settlement.',
+            'settings': [
+                {'key': 'scope.enabled_groups', 'type': 'group_list', 'label': 'Enabled groups', 'default': list(scope.get('enabled_groups') or [])},
+                {'key': 'scope.disabled_groups', 'type': 'group_list', 'label': 'Disabled groups', 'default': list(scope.get('disabled_groups') or [])},
+                {'key': 'generation.qqma_image_timeout_seconds', 'type': 'number', 'label': 'QQMA image timeout seconds', 'default': int(generation.get('qqma_image_timeout_seconds') or 180)},
+            ],
+            'actions': [
+                {'key': 'inspect_weekly_report_state', 'label': 'Inspect weekly report state', 'danger': False},
+                {'key': 'resolve_pending_weekly_images', 'label': 'Resolve pending images', 'danger': False},
+                {'key': 'resend_weekly_report_image', 'label': 'Resend weekly report image', 'danger': False},
+            ],
+            'status': {
+                'handler': WEEKLY_LEGION_REPORT_HANDLER_KEY,
+                'state_dir': str(self.services.state_dir or ''),
+                'runtime_state_base': str(weekly_legion_report.STATE_BASE),
+                'qqma_image_timeout_seconds': 180,
+            },
+        }
+
+
+def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> WeeklyLegionReportPlugin:
+    return WeeklyLegionReportPlugin(config=config, services=services)

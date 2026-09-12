@@ -25,12 +25,14 @@ from qq_agent_service.app.group_level_quota import check_group_level_quota, incr
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.napcat_account_runtime import active_napcat_account_id
 from qq_agent_service.app.manager_core import classify_task_type, get_help_reply, is_persona_question, parse_help_command
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
+from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command
 from qq_agent_service.app.outbound_service import send_private_reply
-from qq_agent_service.app.qqma_moderation_actions import apply_qqma_moderation_actions
+from plugins.moderation.actions import apply_qqma_moderation_actions
 from qq_agent_service.app.quota_overage import QQMA_IMAGE_GENERATION_EXTRA_COST, QQMA_IMAGE_RECOGNITION_EXTRA_COST, QQMA_PRIVATE_DAILY_FREE_ACCESSES, charge_daily_qqma_access, charge_qqma_extra_usage, daily_access_charge_text, daily_access_insufficient_text, frontend_billing_note_text, get_daily_qqma_access_context, is_qqma_access_blocked, qqma_access_blocked_reply, qqma_extra_usage_insufficient_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -41,13 +43,38 @@ from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_r
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
-from qq_agent_service.app.qqma_proactive_scheduler import record_inbound_activity as record_qqma_inbound_activity
-from qq_agent_service.skills.pdf_reader import extract_pdf_context
-from qq_agent_service.skills.router import route as skill_route
-from qq_agent_service.skills import all_members_counter, ironblood_arsenal, team_match, wotb_stats
+from plugins.proactive.runtime import record_inbound_activity as record_qqma_inbound_activity
+from plugins.pdf_reader.runtime import extract_pdf_context
+from qqa_core import PluginRuntime
+from qqa_plugin_sdk import PluginServices
+from qq_agent_service.app.audit_logger import audit as plugin_audit
+from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter
+from plugins.all_members_counter import runtime as all_members_counter
+from plugins.arsenal import runtime as ironblood_arsenal
+from plugins.team_match import runtime as team_match
+from plugins.wotb import runtime as wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
+
+
+def _audit_plugin_event(event_type: str, payload: dict[str, Any]) -> None:
+    plugin_audit(event_type, **payload)
+
+
+_PLUGIN_RUNTIME = PluginRuntime(services=PluginServices(
+    logger=_audit_plugin_event,
+    economy=EconomyServiceAdapter(),
+    memory=MemoryServiceAdapter(),
+))
+
+
+def plugin_runtime() -> PluginRuntime:
+    return _PLUGIN_RUNTIME
+
+
+def _route_plugins(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+    return _PLUGIN_RUNTIME.dispatch_legacy(content, context)
 
 
 def active_newcomer_followup(group_id: str | int | None, user_id: str | int | None) -> dict[str, Any] | None:
@@ -105,7 +132,8 @@ PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
 )
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX = (
     '请以 Alyx 的身份主动发起一句简短自然的开场。'
-    '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用菜单服务，发送 # 返回主菜单。'
+    '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用主菜单服务；进入子菜单后发送 0 返回上一菜单。'
+    '泛代充意图只提示用户发送“军火库”激活 QQA 本地代充流程。若当前消息明确包含在售商品完整名称，则必须交给 QQA 军火库私聊商品购买流程拉起选择页；不得调用 qqma_recharge_action，也不得口头代为切换商品。'
 )
 GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开喵。涉及隐私身体、病症、药物剂量、违法危险操作、隐私扒人、未成年人或露骨成人内容，我会拒答；身体不舒服请去正规医院/急救渠道。'
 
@@ -245,6 +273,9 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
 
 
 def _bot_self_id() -> str:
+    active_id = active_napcat_account_id()
+    if active_id:
+        return active_id
     try:
         cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
         accounts = ((cfg.get('napcat') or {}).get('accounts') or {}) if isinstance(cfg, dict) else {}
@@ -280,7 +311,7 @@ def _append_conversation_turn(
             role=role,
             text=text,
             message_id=recent_message_id,
-            user_name=sender_card or display_name or nickname or '',
+            user_name=display_name or nickname or '',
             display_name=display_name,
             sender_card=sender_card,
             nickname=nickname,
@@ -295,7 +326,7 @@ def _append_conversation_turn(
                 role=role,
                 text=text,
                 message_id=recent_message_id,
-                user_name=sender_card or display_name or nickname or '',
+                user_name=display_name or nickname or '',
                 display_name=display_name,
                 sender_card=sender_card,
                 nickname=nickname,
@@ -417,9 +448,36 @@ def _read_group_member_identity_for_prompt(
     user_id: str | None,
     audit_events: list[dict] | None = None,
     route: str = '',
+    transport: str = 'napcat',
+    display_name: str = '',
+    sender_card: str = '',
+    nickname: str = '',
+    sender_title: str = '',
+    sender_role: str = '',
 ) -> dict[str, Any]:
     if scene != 'group' or not str(group_id or '').strip() or not str(user_id or '').strip():
         return {}
+    if str(transport or '').strip().lower() == 'qqbot':
+        identity = {
+            'ok': True,
+            'user_id': str(user_id or '').strip(),
+            'card': str(sender_card or '').strip(),
+            'nickname': str(nickname or display_name or '').strip(),
+            'title': str(sender_title or '').strip(),
+            'special_title': str(sender_title or '').strip(),
+            'role': str(sender_role or '').strip(),
+            'source': 'qqbot.inbound_event',
+        }
+        if audit_events is not None:
+            audit_events.append({'event_type': 'qqbot_inbound_member_identity_used', 'payload': {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'route': route,
+                'has_card': bool(identity['card']),
+                'has_nickname': bool(identity['nickname']),
+                'role': str(identity['role'])[:40],
+            }})
+        return identity
     try:
         identity = get_napcat_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
     except Exception as exc:
@@ -463,7 +521,7 @@ def _build_current_speaker(
     return {
         'user_id': uid,
         'group_id': gid,
-        'display_name': str(display_name or card or nick or uid)[:80],
+        'display_name': str(display_name or nick or uid)[:80],
         'card': card,
         'nickname': nick,
         'title': title,
@@ -489,7 +547,7 @@ def _recent_identity_from_speaker(
     speaker = current_speaker if isinstance(current_speaker, dict) else {}
     card = str(speaker.get('card') or sender_card or '').strip()[:80]
     nick = str(speaker.get('nickname') or nickname or '').strip()[:80]
-    display = str(speaker.get('display_name') or display_name or card or nick or '').strip()[:80]
+    display = str(speaker.get('display_name') or display_name or nick or '').strip()[:80]
     return {
         'display_name': display,
         'sender_card': card,
@@ -497,19 +555,19 @@ def _recent_identity_from_speaker(
     }
 
 
-ARSENAL_TOOL_INTENT_PATTERN = re.compile(
-    r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass|买|购买|下单|想要|想买|我要|来一|多少钱|价格)'
-)
 ARSENAL_PURCHASE_ACTION_PATTERN = re.compile(r'(买|购买|下单|想买|想要|我要|我想|来一|多少钱|价格|怎么弄|怎么下单|有没有)')
 ARSENAL_PRODUCT_HINT_PATTERN = re.compile(r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass)')
 ARSENAL_PRONOUN_PURCHASE_PATTERN = re.compile(r'(买|购买|下单|想要|想买|我要|来一).{0,6}(这个|那个|这[个款份单]?|那[个款份单]?|它|礼包|商品|坦克|箱子|战令)')
+ARSENAL_GENERIC_RECHARGE_PATTERN = re.compile(r'(军火库|代充|充值|氪金|查看商品|军火库商品)')
 
 
-def _should_offer_arsenal_qqa_tool(current_text: str, quoted_text: str, recent: list[dict] | None) -> bool:
-    """Detect clear current-message arsenal/recharge intent before offering the QQA tool."""
+def _has_arsenal_recharge_intent(current_text: str, quoted_text: str, recent: list[dict] | None) -> bool:
+    """Detect current recharge intent without treating ordinary WOTB chat as commerce."""
     text = str(current_text or '').strip()
-    if not text or not ARSENAL_TOOL_INTENT_PATTERN.search(text):
+    if not text:
         return False
+    if ARSENAL_GENERIC_RECHARGE_PATTERN.search(text):
+        return True
     if ARSENAL_PURCHASE_ACTION_PATTERN.search(text) and ARSENAL_PRODUCT_HINT_PATTERN.search(text):
         return True
     context_parts = [str(quoted_text or '')]
@@ -533,15 +591,37 @@ def _arsenal_qqa_tool_context(
     sender_card: str,
     nickname: str,
 ) -> dict[str, Any]:
-    if not _should_offer_arsenal_qqa_tool(current_text, quoted_text, recent):
+    normalized_scene = str(scene or ('group' if str(group_id or '').strip() else 'private'))
+    products = []
+    if normalized_scene == 'private':
+        products = ironblood_arsenal.match_explicit_product_names(current_text, str(user_id or ''))
+    if products:
+        return {
+            'enabled': True,
+            'mode': 'explicit_product_selection',
+            'intent': 'explicit_arsenal_product_name',
+            'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_qqa_tool.py'),
+            'recommended_command': str(current_text or '').strip(),
+            'matched_product_names': [str(product.get('name') or '') for product in products[:8]],
+            'content': str(current_text or ''),
+            'scene': 'private',
+            'group_id': '',
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'display_name': str(display_name or ''),
+            'sender_card': str(sender_card or ''),
+            'nickname': str(nickname or ''),
+        }
+    if not _has_arsenal_recharge_intent(current_text, quoted_text, recent):
         return {}
     return {
-        'enabled': True,
-        'intent': 'clear_arsenal_recharge_or_purchase_intent',
+        'enabled': False,
+        'mode': 'activation_guidance',
+        'intent': 'generic_arsenal_recharge_intent',
         'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_qqa_tool.py'),
-        'recommended_command': '军火库商品',
+        'recommended_command': '军火库',
         'content': str(current_text or ''),
-        'scene': str(scene or ('group' if str(group_id or '').strip() else 'private')),
+        'scene': normalized_scene,
         'group_id': str(group_id or ''),
         'user_id': str(user_id or ''),
         'message_id': str(message_id or ''),
@@ -1281,6 +1361,7 @@ def _append_ingress_perf(
         return
     payload = {
         'stage': stage,
+        'trace_id': _trace_id_for_message(message_id, ingress_started_at),
         'message_id': str(message_id or ''),
         'elapsed_ms': int((time.time() - ingress_started_at) * 1000),
         'scene': str(scene or ''),
@@ -1289,6 +1370,16 @@ def _append_ingress_perf(
     }
     payload.update(extra)
     audit_events.append({'event_type': 'perf_marker', 'payload': payload})
+
+
+def _trace_id_for_message(message_id: str | None, ingress_started_at: float = 0.0) -> str:
+    raw_message_id = str(message_id or '').strip()
+    if raw_message_id:
+        clean = re.sub(r'[^A-Za-z0-9_.:-]+', '-', raw_message_id).strip('-')[:80]
+        if clean:
+            return f'qqa-{clean}'
+    seed = f'{float(ingress_started_at or 0.0):.6f}' if ingress_started_at > 0 else uuid.uuid4().hex
+    return f'qqa-{hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20]}'
 
 
 def _submit_private_main_menu_proactive_qqma(
@@ -1697,39 +1788,46 @@ def _extract_quoted_message_id(message_segments: list[dict] | None) -> str:
     return ''
 
 
-def _napcat_headers() -> tuple[str, dict[str, str]]:
-    cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
-    napcat_cfg = (cfg.get('napcat', {}) if isinstance(cfg, dict) else {}) or {}
-    api_base = str(napcat_cfg.get('api_base', 'http://127.0.0.1:3001')).rstrip('/')
-    auth = napcat_cfg.get('auth', {}) if isinstance(napcat_cfg.get('auth'), dict) else {}
-    headers: dict[str, str] = {'Content-Type': 'application/json'}
-    if auth.get('enabled') and auth.get('token'):
-        headers[str(auth.get('header_name', 'Authorization'))] = str(auth.get('token'))
-    return api_base, headers
+def _onebot_message_id_int(value: str) -> int | None:
+    text = str(value or '').strip()
+    if not re.fullmatch(r'-?\d+', text):
+        return None
+    return int(text)
 
 
 def _call_napcat(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    api_base, headers = _napcat_headers()
-    req = urllib.request.Request(
-        f'{api_base}{path}',
-        data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-        headers=headers,
-        method='POST',
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            body = resp.read().decode('utf-8', errors='replace')
-        parsed = json.loads(body)
-        return parsed if isinstance(parsed, dict) else None
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError):
-        return None
+    from qq_agent_service.app.napcat_client import get_napcat_client
+    result = get_napcat_client().call_api(path, payload, timeout=15)
+    return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 
 
 def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str) -> tuple[dict[str, Any] | None, list[dict], list[dict]]:
     quoted_message_id = _extract_quoted_message_id(message_segments)
-    if not quoted_message_id or not quoted_message_id.isdigit():
+    inline_text = ''
+    for segment in message_segments or []:
+        if not isinstance(segment, dict) or segment.get('type') != 'reply':
+            continue
+        data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
+        inline_text = str(data.get('text') or data.get('content') or data.get('body') or '').strip()
+        if inline_text:
+            break
+    if quoted_message_id and inline_text:
+        return {
+            'quoted_message_id': quoted_message_id,
+            'text': inline_text,
+            'forward_record_expanded': False,
+            'user_id': '',
+            'nickname': '',
+            'sender_card': '',
+            'message_segments': [],
+            'media': {'images': [], 'audio': [], 'files': []},
+            'image_count': 0,
+            'source': 'inbound_reply_context',
+        }, [], []
+    quoted_message_id_int = _onebot_message_id_int(quoted_message_id)
+    if not quoted_message_id or quoted_message_id_int is None:
         return None, [], []
-    result = _call_napcat('/get_msg', {'message_id': int(quoted_message_id)})
+    result = _call_napcat('/get_msg', {'message_id': quoted_message_id_int})
     data = result.get('data') if isinstance(result, dict) else None
     if not isinstance(data, dict):
         return None, [], []
@@ -2046,8 +2144,12 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'napcat', reply_to_bot_mention: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
+    inbound_transport = str(transport or 'napcat').strip().lower()
+    if inbound_transport not in {'napcat', 'qqbot'}:
+        inbound_transport = 'napcat'
+    trace_id = _trace_id_for_message(message_id, ingress_started_at)
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
     textual_hit, textual_source, matched_prefix, clean_content = _extract_textual_bot_mention(content)
@@ -2058,8 +2160,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             clean_content = raw_clean
             if not str(content or '').strip() and str(raw_clean or '').strip():
                 content = str(raw_clean or '').strip()
-    has_bot_mention = bool(qq_at_segment_hit or textual_hit)
-    mention_source = 'qq_at_segment' if qq_at_segment_hit else (textual_source if textual_hit else 'none')
+    has_bot_mention = bool(qq_at_segment_hit or textual_hit or (scene == 'group' and reply_to_bot_mention))
+    mention_source = 'qq_at_segment' if qq_at_segment_hit else (textual_source if textual_hit else ('reply_to_bot' if scene == 'group' and reply_to_bot_mention else 'none'))
     if has_bot_mention and observed_non_at:
         observed_non_at = False
         audit_events.append({'event_type': 'observed_non_at_overridden_by_bot_mention', 'payload': {'message_id': str(message_id or ''), 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'mention_source': mention_source}})
@@ -2073,12 +2175,28 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if re.search(r'alyx', str(content or ''), flags=re.I):
                 audit_events.append({'event_type': 'textual_bot_mention_ignored', 'payload': {'raw_content': str(content or '')[:200], 'clean_content': str(content or '')[:200], 'mention_source': 'none', 'matched_prefix': ''}})
 
-    audit_events.append({'event_type': 'router_entry', 'payload': {'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'message_id': str(message_id or '')}})
+    audit_events.append({'event_type': 'router_entry', 'payload': {'trace_id': trace_id, 'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'reply_to_bot_mention': bool(reply_to_bot_mention), 'message_id': str(message_id or ''), 'transport': inbound_transport}})
     _append_ingress_perf(audit_events, stage='router_entry', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, mention_source=mention_source)
 
     if _is_private_qq_auto_reply(scene, content, raw_text):
         audit_events.append({'event_type': 'private_qq_auto_reply_suppressed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or raw_text or '')[:120]}})
         return '', audit_events
+
+    slash_handled, slash_reply = maybe_handle_slash_command(
+        scene=scene,
+        user_id=user_id,
+        group_id=group_id,
+        content=content,
+        message_id=str(message_id or ''),
+    )
+    if slash_handled:
+        audit_events.append({'event_type': 'qqma_slash_command_handled', 'payload': {
+            'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''),
+            'message_id': str(message_id or ''),
+            'command_preview': str(content or '')[:120],
+        }})
+        return slash_reply, audit_events
 
     action, target = parse_acl_command(content)
     if action and not target:
@@ -2147,6 +2265,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'napcat_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
     chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
     bypass_hit = _is_chat_gate_bypass(content, message_segments)
+    if chat_gate_enabled and trusted_identity:
+        bypass_hit = True
+        audit_events.append({'event_type': 'chat_gate_identity_trusted_adapter_bypass', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'identity_source': 'qqbot_explicit_mapping'}})
     if chat_gate_enabled and observed_non_at and not bypass_hit:
         audit_events.append({'event_type': 'chat_gate_identity_skipped_for_observed_non_at', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
     if chat_gate_enabled and not bypass_hit and not observed_non_at:
@@ -2210,7 +2331,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     if scene == 'group' and not has_bot_mention:
         recent = get_recent(user_id, group_id, limit=3)
-        group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='observed_non_at_recent')
+        group_member_identity = _read_group_member_identity_for_prompt(
+            scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events,
+            route='observed_non_at_recent', transport=inbound_transport,
+            display_name=display_name, sender_card=sender_card, nickname=nickname,
+            sender_title=sender_title, sender_role=sender_role,
+        )
         current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
         recent_identity = _recent_identity_from_speaker(current_speaker, display_name=display_name, sender_card=sender_card, nickname=nickname)
         _append_conversation_turn(
@@ -2360,7 +2486,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'help', 'kind': help_kind, 'message_id': str(message_id or '')}})
             _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
             return help_reply, audit_events
-        skill_reply = skill_route(cleaned, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
+        skill_reply = _route_plugins(cleaned, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
         if isinstance(skill_reply, dict) and skill_reply.get('handled'):
             reply_text = str(skill_reply.get('reply') or '')
             audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'skill', 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
@@ -2471,7 +2597,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
     recent = get_recent(user_id, group_id, limit=3)
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
-    group_member_identity = _read_group_member_identity_for_prompt(scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events, route='main_qqma_recent')
+    group_member_identity = _read_group_member_identity_for_prompt(
+        scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events,
+        route='main_qqma_recent', transport=inbound_transport,
+        display_name=display_name, sender_card=sender_card, nickname=nickname,
+        sender_title=sender_title, sender_role=sender_role,
+    )
     current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
     recent_identity = _recent_identity_from_speaker(current_speaker, display_name=display_name, sender_card=sender_card, nickname=nickname)
     _append_conversation_turn(
@@ -2547,7 +2678,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return reply_text, audit_events
 
     # Hard-route WOTB commands to avoid falling through generic chat runtime.
-    if wotb_stats._looks_like_wotb_command(str(content or ''), {  # noqa: SLF001
+    # QQBot preserves the self mention as literal ``@Alyx`` for ordinary QQMA
+    # context.  Command ownership must instead use the already-normalized text,
+    # otherwise an explicit bot-at causes a valid binding command to miss this
+    # route and leak into generic chat.
+    wotb_command_text = str(clean_content if textual_hit else content or '').strip()
+    if wotb_stats._looks_like_wotb_command(wotb_command_text, {  # noqa: SLF001
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
@@ -2563,8 +2699,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'content': content,
         'dry_run': dry_run,
     }):
-        audit_events.append({'event_type': 'wotb_hard_route_triggered', 'payload': {'content': str(content or '')[:120], 'message_id': str(message_id or '')}})
-        direct_wotb = wotb_stats.try_handle(str(content or ''), {
+        audit_events.append({'event_type': 'wotb_hard_route_triggered', 'payload': {'content': wotb_command_text[:120], 'message_id': str(message_id or '')}})
+        direct_wotb = _route_plugins(wotb_command_text, {
             'recent': recent,
             'scene': scene,
             'user_id': str(user_id or ''),
@@ -2599,7 +2735,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'help_path_reply', 'payload': {'kind': help_kind, 'reply': help_reply[:200]}})
             _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
             return help_reply, audit_events
-    skill_reply = skill_route(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
+    skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
         reply_delivery = skill_reply.get('reply_delivery') if isinstance(skill_reply.get('reply_delivery'), dict) else {}
@@ -2669,6 +2805,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    payload_preview['_trace_id'] = trace_id
     if ingress_started_at > 0:
         payload_preview['_ingress_started_at'] = float(ingress_started_at)
     newcomer_direct_qqma_chat = _is_active_newcomer_direct_qqma_chat(scene, group_id, user_id, has_bot_mention)

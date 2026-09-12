@@ -4,7 +4,7 @@ Top-level QQA plugin for Niuniu duel commands.
 
 This plugin owns Niuniu profile, duel, ranking, item, title, bounty, reset, and related game commands. It is a peer plugin under `plugins/niuniu`, not a child of `plugins/group_games`.
 
-The first extraction stage keeps the mature legacy implementation in `qq_agent_service.skills.niuniu_duel` and routes it through the QQA Plugin SDK boundary. Later stages can move state, economy configuration, and admin actions behind this plugin without changing the runtime contract.
+The canonical implementation is `plugins.niuniu.runtime`. The old `qq_agent_service.skills.niuniu_duel` path is a temporary compatibility alias and must not own business logic.
 
 ## Scope
 

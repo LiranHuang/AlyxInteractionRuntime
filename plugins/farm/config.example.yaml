@@ -1,4 +1,4 @@
-legacy_handler: qq_agent_service.skills.ironblood_farm.try_handle
+legacy_handler: plugins.farm.runtime.try_handle
 
 scope:
   default: enabled

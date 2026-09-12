@@ -23,9 +23,7 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
     qqma_main_control_system_prompt,
 )
-from qqa_plugin_sdk.memory import MemoryService
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
-from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_l1_prompt_injected_everywhere
+from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter as MemoryService
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -244,7 +242,7 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
         return []
     candidates = topic.get('poke_candidates') if isinstance(topic.get('poke_candidates'), list) else []
     try:
-        packet = assemble_qqma_tick_memory_prompt(
+        packet = MemoryService().assemble_tick_prompt(
             group_id=gid,
             group_recent_context=recent_ctx,
             candidate_user_ids=[str(item) for item in candidates],
@@ -284,7 +282,7 @@ def _mark_qqma_l1_prompt_injected(*, user_id: str, group_id: str, injected_ids: 
     if not any(isinstance(injected_ids.get(key), list) and injected_ids.get(key) for key in ('user_recent_context', 'group_recent_context')):
         return
     try:
-        marked = mark_l1_prompt_injected_everywhere(
+        marked = MemoryService().mark_l1_prompt_injected(
             user_id=user_id,
             group_id=group_id,
             injected_refs=injected_ids,
@@ -490,7 +488,7 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
     if not source:
         return
     try:
-        from qq_agent_service.app import qqma_proactive_scheduler
+        from plugins.proactive import runtime as qqma_proactive_scheduler
         qqma_proactive_scheduler.evaluate_memory_build_trigger({
             'source_kind': 'model_final',
             'subtype': source,
@@ -567,6 +565,18 @@ def _probe_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str,
             'last_error': str(payload.get('last_error', '') or '')[:300],
             'worker_url': url,
         }
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = json.loads(exc.read().decode('utf-8', errors='replace'))
+        except Exception:
+            payload = {}
+        return {
+            'reachable': True,
+            'status': str(payload.get('status', '') or f'http_{exc.code}'),
+            'gateway_client_ready': bool(payload.get('gateway_client_ready', False)),
+            'last_error': str(payload.get('last_error', '') or str(exc))[:300],
+            'worker_url': url,
+        }
     except Exception as exc:
         return {
             'reachable': False,
@@ -575,21 +585,6 @@ def _probe_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str,
             'last_error': f"{exc.__class__.__name__}: {str(exc)[:240]}",
             'worker_url': url,
         }
-
-
-def _wait_for_worker_ready(worker_url: str, timeout_seconds: int = 30) -> dict[str, Any]:
-    deadline = time.monotonic() + max(0.0, float(timeout_seconds or 0))
-    last_health: dict[str, Any] = {}
-    while True:
-        last_health = _probe_worker_health(worker_url, timeout_seconds=2)
-        if last_health.get('reachable') and last_health.get('gateway_client_ready'):
-            return last_health
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            status = str(last_health.get('status', '') or '')
-            error = str(last_health.get('last_error', '') or '')[:200]
-            raise RuntimeError(f'worker_not_ready: status={status} error={error}')
-        time.sleep(min(0.5, remaining))
 
 
 def _classify_persistent_error(exc: Exception) -> str:
@@ -1062,8 +1057,8 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
             'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
-            'Use arsenal_catalog_action for coordinate_click, scroll_store, back_to_shop, category_complete, recording_product, waiting, logout_account, and abort_scan; close or return from detail pages, shop pages, and popups with coordinate_click + target_type=page_exit on the visible upper-left X/back-arrow style control. '
-            'Product-card handling has exactly three branches: clear outer USD card -> click detail, then if detail page shows USD the next tool call must be arsenal_catalog_action(action=recording_product) with real detail-page contents/reward lines in contents only, never discount/remaining/timer labels as contents; the current detail screenshot is bound automatically as the product display image, do not provide an image path; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first with price_text empty. '
+            'Use arsenal_catalog_action for coordinate_click, scroll_store, back_to_shop, category_complete, recording_product, waiting, logout_account, and abort_scan; close or return from non-family detail pages, shop pages, and popups with coordinate_click + target_type=page_exit on the visible control. '
+            'Product-card handling has exactly three branches: clear outer USD card -> click detail and follow the injected recording contract; when 上一个/下一个 is visible, preserve the outer card as the family identity, traverse every child in one direction with target_type=family_next or family_previous until the backend closes the loop, then submit one structured family record; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first with price_text empty. '
             'For catalog-listed products with the same category/title/USD price, mark the product_card through arsenal_catalog_action and skip opening detail. '
             'Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '
             f'{shop_category_contract} '
@@ -1222,7 +1217,7 @@ def _memory_prompt_audit(message_text: str, payload: dict[str, Any]) -> dict[str
     audit = {
         'owner': 'retired_memory_prompt_contract',
         'memory_prompt_retired': True,
-        'memory_prompt_v2_owner': 'assemble_front_prompt',
+        'memory_prompt_v2_owner': 'MemoryService',
         'memory_prompt_v2_active': all(count == 1 for count in front_marker_counts.values()),
         'front_marker_counts': front_marker_counts,
         'has_retired_memory_prompt_artifacts': any(count > 0 for count in marker_counts.values()),
@@ -1387,17 +1382,6 @@ def _run_subprocess_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
 
 def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict[str, Any]:
     url = f"{worker_url.rstrip('/')}/generate"
-    request_id = str(request_payload.get('request_id', '') or '')
-    ready_timeout_seconds = int(request_payload.get('worker_ready_timeout_seconds', 30) or 30)
-    ready_started = time.time()
-    _log('worker_server_ready_wait_started', {'request_id': request_id, 'worker_url': worker_url, 'ready_timeout_seconds': ready_timeout_seconds})
-    health = _wait_for_worker_ready(worker_url, timeout_seconds=ready_timeout_seconds)
-    _log('worker_server_ready_wait_finished', {
-        'request_id': request_id,
-        'worker_url': worker_url,
-        'ready_wait_ms': int((time.time() - ready_started) * 1000),
-        'worker_health': health,
-    })
     body = json.dumps(request_payload, ensure_ascii=False).encode('utf-8')
     headers = {'Content-Type': 'application/json; charset=utf-8'}
     trace_id = str(request_payload.get('trace_id') or '').strip()
@@ -1412,19 +1396,6 @@ def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict
         error_message = str(payload.get('error_message', 'persistent_worker_server_failed'))[:300]
         raise RuntimeError(error_message)
     return payload
-
-
-def _reset_worker_gateway_client(worker_url: str, request_id: str, reason: str) -> bool:
-    url = f"{worker_url.rstrip('/')}/health/reset"
-    body = json.dumps({'request_id': request_id, 'reason': reason}, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            payload = json.loads(resp.read().decode('utf-8', errors='replace'))
-        return bool(payload.get('ok', False))
-    except Exception as exc:
-        _log('gateway_client_reset_failed', {'request_id': request_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
-        return False
 
 
 def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -> dict:
@@ -1468,7 +1439,6 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
     req['submit_only'] = bool(payload.get('persistent_submit_only', True))
     req['inbound_message_id'] = inbound_message_id
-    req['worker_ready_timeout_seconds'] = int(cfg.get('worker_ready_timeout_seconds', 30) or 30)
     _log('persistent_request_context', {
         'request_id': str(req.get('request_id', '') or ''),
         'conversation_id': conversation_id,
@@ -1529,7 +1499,6 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'fallback_to_cli': False,
             })
             _log('transient_error_retry_started', {'request_id': str(req.get('request_id', '') or ''), 'backend_used': 'persistent_worker_server'})
-            _reset_worker_gateway_client(worker_url, str(req.get('request_id', '') or ''), exc.__class__.__name__)
             if retry_delay_ms > 0:
                 time.sleep(retry_delay_ms / 1000.0)
             try:

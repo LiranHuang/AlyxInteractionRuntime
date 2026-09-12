@@ -10,5 +10,5 @@ catalog:
   purchase_mode: legacy
 
 handlers:
-  merit: qq_agent_service.skills.merit_system.try_handle
-  item_usage: qq_agent_service.skills.item_usage.try_handle
+  merit: plugins.economy.runtime_merit.try_handle
+  item_usage: plugins.economy.runtime_item_usage.try_handle

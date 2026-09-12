@@ -1,0 +1,20 @@
+name: weekly_legion_report
+module: plugins.weekly_legion_report.plugin
+factory: create_plugin
+priority: 45
+enabled: true
+permissions:
+  - weekly_report.upload
+  - weekly_report.status
+  - weekly_report.generate
+  - weekly_report.forward
+  - weekly_report.settle
+  - weekly_report.manage
+state_dir: qq_agent_service/state/plugins/weekly_legion_report
+config:
+  scope:
+    default: enabled
+    enabled_groups: []
+    disabled_groups: []
+  generation:
+    qqma_image_timeout_seconds: 180

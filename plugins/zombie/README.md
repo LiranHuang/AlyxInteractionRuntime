@@ -2,7 +2,7 @@
 
 Top-level QQA plugin for Last Base / Zombie Base commands.
 
-This plugin owns the command boundary for the survival mini-game while reusing the mature legacy implementation in `qq_agent_service.skills.zombie_base` during Stage 4b.
+This plugin owns the survival mini-game command boundary and canonical implementation in `plugins.zombie.runtime`. The old skill path is a temporary compatibility alias only.
 
 Handled capability areas:
 

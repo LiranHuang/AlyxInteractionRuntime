@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import pocket_palou
+from plugins.pocket_palou import runtime as pocket_palou
 
 
-POCKET_PALOU_HANDLER_KEY = 'qq_agent_service.skills.pocket_palou.try_handle'
+POCKET_PALOU_HANDLER_KEY = 'plugins.pocket_palou.runtime.try_handle'
 
 
 def _looks_like_pocket_palou(text: str, context: dict[str, Any]) -> bool:

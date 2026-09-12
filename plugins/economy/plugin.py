@@ -3,11 +3,12 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import item_usage, merit_system
+from plugins.economy import runtime_item_usage as item_usage
+from plugins.economy import runtime_merit as merit_system
 
 
-MERIT_HANDLER_KEY = 'qq_agent_service.skills.merit_system.try_handle'
-ITEM_USAGE_HANDLER_KEY = 'qq_agent_service.skills.item_usage.try_handle'
+MERIT_HANDLER_KEY = 'plugins.economy.runtime_merit.try_handle'
+ITEM_USAGE_HANDLER_KEY = 'plugins.economy.runtime_item_usage.try_handle'
 ECONOMY_HANDLER_KEYS = (MERIT_HANDLER_KEY, ITEM_USAGE_HANDLER_KEY)
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
@@ -60,13 +61,9 @@ class EconomyPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        # Instantiate the facade once so dependent plugins can rely on the same
-        # service boundary when they receive PluginServices from QQA Core.
-        self.services.economy_service()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        self.services.economy_service()
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()

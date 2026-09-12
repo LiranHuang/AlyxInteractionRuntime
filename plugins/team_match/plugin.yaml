@@ -8,7 +8,7 @@ permissions:
   - team_match.manage
 state_dir: qq_agent_service/state/plugins/team_match
 config:
-  legacy_handler: qq_agent_service.skills.team_match.try_handle
+  legacy_handler: plugins.team_match.runtime.try_handle
   scope:
     default: enabled
     enabled_groups: []

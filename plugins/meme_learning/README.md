@@ -4,6 +4,8 @@ Top-level QQA plugin for meme candidate capture, pending evidence retention, fee
 
 ## Boundary
 
+Canonical runtime: `plugins.meme_learning.runtime`.
+
 This plugin owns the QQA-side meme learning runtime:
 
 - candidate storage

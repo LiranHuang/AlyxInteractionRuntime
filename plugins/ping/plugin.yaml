@@ -1,0 +1,6 @@
+name: ping
+module: plugins.ping.plugin
+factory: create_plugin
+priority: 54
+enabled: true
+config: {}

@@ -4,10 +4,26 @@ import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.skills import ironblood_arsenal
+from plugins.arsenal import runtime as ironblood_arsenal
 
 
-ARSENAL_HANDLER_KEY = 'qq_agent_service.skills.ironblood_arsenal.try_handle'
+ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
+ARSENAL_PRIVATE_SESSION_STEPS = {
+    'arsenal_menu',
+    'shop_front',
+    'shop_front_series',
+    'product',
+    'discount',
+    'custom_discount',
+    'payment',
+    'merit_recharge',
+    'custom_merit_recharge',
+    'collect_server',
+    'collect_credentials',
+}
+ARSENAL_FREEFORM_PRIVATE_SESSION_STEPS = {
+    'collect_credentials',
+}
 
 
 def _strip(text: str) -> str:
@@ -22,7 +38,11 @@ def _has_arsenal_session(user_id: str, text: str) -> bool:
     except Exception:
         return False
     step = str((session or {}).get('step') or '')
-    return step in {'arsenal_menu', 'product', 'shop_front', 'shop_front_series'} and (text in {'#', '0'} or text.isdigit())
+    if step not in ARSENAL_PRIVATE_SESSION_STEPS:
+        return False
+    if step in ARSENAL_FREEFORM_PRIVATE_SESSION_STEPS:
+        return bool(text)
+    return text in {'#', '0'} or text.isdigit()
 
 
 def looks_like_arsenal_command(text: str, user_id: str = '') -> bool:
@@ -49,18 +69,16 @@ class ArsenalPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.economy = self.services.economy_service()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        self.economy = self.services.economy_service()
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()
         text = _strip(context.content)
         if not looks_like_arsenal_command(text, context.user_id):
             return PluginResult.pass_(plugin=self.name, reason='not_arsenal')
-        result = ironblood_arsenal.try_handle(text, legacy_context)
+        result = ironblood_arsenal.try_handle(context.content, legacy_context)
         if isinstance(result, dict) and result.get('handled'):
             payload = dict(result)
             payload.setdefault('arsenal_handler', 'ironblood_arsenal')
@@ -100,18 +118,48 @@ class ArsenalPlugin:
             'name': self.name,
             'title': 'Ironblood Arsenal',
             'description': 'Recharge, product catalog, order workflow, payment review, and arsenal-specific live maintenance.',
+            'page': {
+                'featured': True,
+                'order': 30,
+                'icon': '▦',
+                'nav_label': '军火库',
+                'eyebrow': 'ARSENAL COMMERCE',
+                'resources': [
+                    {
+                        'key': 'catalog',
+                        'title': '商品目录实时状态',
+                        'endpoint': '/admin/api/arsenal/catalog',
+                        'items_path': 'products',
+                        'editable': True,
+                        'identity_key': 'sku',
+                        'save_endpoint': '/admin/api/arsenal/products',
+                        'delete_endpoint': '/admin/api/arsenal/products/{sku}',
+                        'columns': [
+                            {'key': 'sku', 'label': 'SKU'},
+                            {'key': 'name', 'label': '商品'},
+                            {'key': 'category', 'label': '分类'},
+                            {'key': 'status', 'label': '状态'},
+                            {'key': 'base_price_cny', 'label': '价格'},
+                        ],
+                        'fields': [
+                            {'key': 'sku', 'label': 'SKU', 'type': 'text', 'required': True},
+                            {'key': 'name', 'label': '商品名称', 'type': 'text', 'required': True},
+                            {'key': 'category', 'label': '分类', 'type': 'text', 'required': True},
+                            {'key': 'status', 'label': '状态', 'type': 'select', 'options': ['available', 'hidden', 'disabled']},
+                            {'key': 'base_price_cny', 'label': '人民币价格', 'type': 'number', 'min': 0},
+                            {'key': 'aliases', 'label': '商品别名', 'type': 'string_list'},
+                            {'key': 'image_paths', 'label': '图片路径', 'type': 'string_list'},
+                        ],
+                    },
+                ],
+            },
             'settings': [
                 {'key': 'scope.enabled_groups', 'type': 'group_list', 'label': 'Enabled groups', 'default': list(scope.get('enabled_groups') or [])},
                 {'key': 'scope.disabled_groups', 'type': 'group_list', 'label': 'Disabled groups', 'default': list(scope.get('disabled_groups') or [])},
                 {'key': 'catalog.mode', 'type': 'select', 'label': 'Catalog mode', 'options': ['legacy', 'locked', 'custom'], 'default': str(catalog.get('mode') or 'legacy')},
                 {'key': 'orders.review_mode', 'type': 'select', 'label': 'Order review mode', 'options': ['legacy', 'manual', 'strict'], 'default': str(orders.get('review_mode') or 'legacy')},
             ],
-            'actions': [
-                {'key': 'inspect_catalog', 'label': 'Inspect catalog', 'danger': False},
-                {'key': 'inspect_orders', 'label': 'Inspect orders', 'danger': False},
-                {'key': 'apply_catalog_update', 'label': 'Apply catalog update', 'danger': True},
-                {'key': 'repair_order_state', 'label': 'Repair order state', 'danger': True},
-            ],
+            'actions': [],
             'status': {
                 'handlers': [ARSENAL_HANDLER_KEY],
                 'state_dir': str(self.services.state_dir or ''),
