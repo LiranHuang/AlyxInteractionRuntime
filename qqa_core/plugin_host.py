@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -130,8 +131,22 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+def _default_plugin_config_path() -> Path:
+    configured = str(os.environ.get('QQA_PLUGIN_CONFIG') or '').strip()
+    if configured:
+        return Path(configured).expanduser()
+    root = _repo_root()
+    candidates = [root / 'config' / 'plugins.yaml', *sorted(root.glob('*/config/plugins.yaml'))]
+    existing = [path for path in candidates if path.is_file()]
+    if len(existing) == 1:
+        return existing[0]
+    if len(existing) > 1:
+        raise ValueError(f'ambiguous plugin config paths: {existing}')
+    return candidates[0]
+
+
 def load_plugin_manifests(config_path: str | Path | None = None) -> list[PluginManifest]:
-    path = Path(config_path) if config_path else _repo_root() / 'qq_agent_service' / 'config' / 'plugins.yaml'
+    path = Path(config_path) if config_path else _default_plugin_config_path()
     if not path.exists():
         raise FileNotFoundError(f'plugin config not found: {path}')
     raw = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
