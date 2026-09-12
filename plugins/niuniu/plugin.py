@@ -104,6 +104,29 @@ class NiuniuPlugin:
     def shutdown(self) -> None:
         return None
 
+    @staticmethod
+    def _balance_analysis(rounds: int) -> dict[str, Any]:
+        count = max(100, min(1_000_000, int(rounds or 10_000)))
+        gaps = (-100, -50, -20, -10, -5, 0, 5, 10, 20, 50, 100)
+        rows = []
+        for gap in gaps:
+            win_rate = float(niuniu_duel._koishi_duel_win_probability(100 + gap, 100))  # noqa: SLF001
+            rows.append({
+                'length_gap': gap,
+                'win_rate_percent': round(win_rate, 3),
+                'expected_wins': round(count * win_rate / 100, 1),
+                'expected_losses': round(count * (100 - win_rate) / 100, 1),
+            })
+        return {
+            'rounds_per_scenario': count,
+            'base_win_rate': float(niuniu_duel.DUEL_BASE_WIN_RATE),
+            'close_diff_max': int(niuniu_duel.DUEL_CLOSE_DIFF_MAX),
+            'advantage_rate_per_length': float(niuniu_duel.DUEL_ADVANTAGE_RATE_PER_LENGTH),
+            'advantage_cap': float(niuniu_duel.DUEL_ADVANTAGE_CAP),
+            'item_prices': dict(niuniu_duel.SHOP_ITEM_PRICES),
+            'scenarios': rows,
+        }
+
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}
         return {
@@ -142,6 +165,14 @@ class NiuniuPlugin:
             ],
             'actions': [
                 {'key': 'inspect_niuniu_state', 'label': '检查牛牛状态', 'danger': False},
+                {
+                    'key': 'simulate_balance',
+                    'label': '运行经济/胜率模拟',
+                    'danger': False,
+                    'fields': [
+                        {'key': 'rounds', 'type': 'number', 'label': '每场景模拟局数', 'min': 100, 'max': 1000000, 'default': 10000, 'required': True},
+                    ],
+                },
             ],
             'status': {
                 'handler': NIUNIU_HANDLER_KEY,
@@ -152,10 +183,12 @@ class NiuniuPlugin:
             },
         }
 
-    def admin_action(self, action: str) -> dict[str, Any]:
-        if action != 'inspect_niuniu_state':
-            raise ValueError('unknown_action')
-        return self._state_health()
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if action == 'inspect_niuniu_state':
+            return self._state_health()
+        if action == 'simulate_balance':
+            return self._balance_analysis(int((params or {}).get('rounds') or 10000))
+        raise ValueError('unknown_action')
 
 
 def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> NiuniuPlugin:

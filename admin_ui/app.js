@@ -111,14 +111,26 @@ function renderFacts(container,status){
   container.replaceChildren();Object.entries(status||{}).forEach(pair=>{const fact=node("div","fact");fact.append(node("span","",pair[0].replaceAll("_"," ")),node("strong","",safeValue(pair[1])));container.append(fact)});
   if(!Object.keys(status||{}).length)container.append(node("p","muted","无运行状态。"));
 }
-async function executeAction(plugin,key,button){
+async function executeAction(plugin,action,button,params,output){
+  if(action.danger&&!confirm('确认执行“'+(action.label||action.key)+'”？'))return;
   button.disabled=true;
-  try{const data=await api("/admin/api/plugins/"+encodeURIComponent(plugin.name)+"/actions/"+encodeURIComponent(key),{method:"POST"});toast("动作已完成");showActionResult(data.result)}
+  try{const data=await api("/admin/api/plugins/"+encodeURIComponent(plugin.name)+"/actions/"+encodeURIComponent(action.key),{method:"POST",body:JSON.stringify({params:params||{}})});toast("动作已完成");showActionResult(data.result,output)}
   catch(error){toast("动作失败："+error.message)}finally{button.disabled=false}
 }
-function showActionResult(result){const value=typeof result==="string"?result:JSON.stringify(result,null,2);toast(value.length>180?value.slice(0,180)+"…":value)}
+function showActionResult(result,output){const value=typeof result==="string"?result:JSON.stringify(result,null,2);if(output){output.hidden=false;output.textContent=value}toast(value.length>180?value.slice(0,180)+"…":value)}
 function renderActions(container,plugin){
-  container.replaceChildren();(plugin.schema?.actions||[]).forEach(action=>{const button=node("button",action.danger?"danger":"",action.label||action.key);button.type="button";button.onclick=()=>executeAction(plugin,action.key,button);container.append(button)});
+  container.replaceChildren();(plugin.schema?.actions||[]).forEach(action=>{
+    const form=node("form","action-form"),fields=node("div","form-grid"),output=node("pre","resource-json");output.hidden=true;
+    (action.fields||[]).forEach(spec=>fields.append(resourceField(spec,spec.default)));
+    const button=node("button",action.danger?"danger":"",action.label||action.key);button.type="submit";
+    form.append(fields,button,output);
+    form.onsubmit=event=>{
+      event.preventDefault();const params={};
+      form.querySelectorAll("[data-key]").forEach(input=>{let value=input.value;if(input.dataset.kind==="number")value=Number(value);else if(input.dataset.kind==="boolean")value=input.checked;else if(input.dataset.kind==="group_list"||input.dataset.kind==="string_list")value=value.split(",").map(item=>item.trim()).filter(Boolean);params[input.dataset.key]=value});
+      executeAction(plugin,action,button,params,output);
+    };
+    container.append(form);
+  });
   if(!(plugin.schema?.actions||[]).length)container.append(node("span","muted","没有已发布动作。"));
 }
 function pluginVisible(plugin){

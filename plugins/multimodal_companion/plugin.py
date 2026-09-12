@@ -165,7 +165,7 @@ class MultimodalCompanionPlugin:
     def on_tick(self) -> None:
         return None
 
-    def admin_action(self, action: str) -> dict[str, Any]:
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if action != 'probe_services':
             raise ValueError('unknown_action')
         if self.services.multimodal is None:

@@ -54,8 +54,13 @@ Mutations:
 - emit an audit event with plugin and changed keys, never values.
 
 Actions must be declared by the plugin schema and implemented by
-`admin_action()`. Requests and outcomes are audited. Missing handlers fail
-closed at the API and are suppressed from the rendered catalog.
+`admin_action()`. Action forms are generated from schema fields and validate
+types, options, ranges, required presence, and non-empty required values before
+dispatch. Dangerous actions require explicit browser confirmation. Requests
+and outcomes are audited without parameter values. Missing handlers fail closed
+at the API and are suppressed from the rendered catalog.
+
+Microsoft Edge browser acceptance covers desktop and 390x844 responsive views.
 
 ## Preferences
 

@@ -378,9 +378,11 @@ Current local status (2026-09-12, outline re-executed):
 
 - Completed: the extracted `admin_ui/` console now replaces the former inline `/admin` page. `/admin/console` is a compatibility redirect to the canonical `/admin` surface; the old embedded HTML, `ADMIN_FEATURES`, and duplicate feature/resource APIs have been removed.
 - Completed: live service/worker/backend/NapCat status, recent pipeline events and latency summary, 27-plugin catalog with schema-owned settings/status/actions, schema-validated atomic writes, runtime reload, audit events, and fail-closed action dispatch.
-- Completed: schema-generated featured workspaces for WOTB, Niuniu, and Arsenal. Arsenal publishes an editable catalog resource for product availability, pricing, aliases, images, create/update, and delete operations through existing token-gated audited APIs.
+- Completed: schema-generated featured workspaces for WOTB, Niuniu, and Arsenal. WOTB now exposes parameterized identity-gate inspection and canonical binding repair; Niuniu exposes canonical probability/economy analysis; Arsenal publishes editable catalog operations plus recorded-vs-applied live-update status.
+- Completed: admin action fields are rendered from plugin schemas, validated for type/range/required values, confirmed when dangerous, and audited without parameter values.
 - Completed: default light futuristic presentation plus persistent light/dark/system mode, five accent themes, comfortable/compact density, and per-panel visibility preferences.
 - Completed: the catalog suppresses schema-declared actions when the plugin has no callable `admin_action()` handler, so the UI never presents a known-broken mutation path.
+- Completed: real Microsoft Edge acceptance covered the desktop overview, WOTB/Niuniu/Arsenal workspaces, action and resource forms, and the 390x844 responsive layout. No login/app overlap, horizontal overflow, or blocked primary controls were observed.
 
 Rollback:
 

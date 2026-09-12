@@ -3164,10 +3164,16 @@ async def admin_plugin_update(plugin_name: str, request: Request):
 async def admin_plugin_action(plugin_name: str, action_name: str, request: Request):
     ensure_admin_request(request)
     try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    params = body.get('params') if isinstance(body, dict) else {}
+    try:
         return admin_run_plugin_action(
             plugin_runtime(),
             plugin_name,
             action_name,
+            params=params if isinstance(params, dict) else {},
             actor=getattr(request.client, 'host', '') or 'admin',
         )
     except KeyError:

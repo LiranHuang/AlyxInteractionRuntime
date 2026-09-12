@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -110,6 +112,37 @@ class ArsenalPlugin:
     def shutdown(self) -> None:
         return None
 
+    @staticmethod
+    def _catalog_update_status() -> dict[str, Any]:
+        runs_root = arsenal_catalog_update_recording.RUNS_ROOT
+        files = sorted(
+            runs_root.glob('*/recorded_products.json') if runs_root.exists() else [],
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        latest: dict[str, Any] = {}
+        if files:
+            try:
+                value = json.loads(files[0].read_text(encoding='utf-8'))
+                latest = value if isinstance(value, dict) else {}
+            except Exception as exc:
+                latest = {'error': exc.__class__.__name__}
+        shop_front = arsenal_catalog.shop_front_config()
+        applied = shop_front.get('last_recording_product_run') if isinstance(shop_front.get('last_recording_product_run'), dict) else {}
+        latest_run_id = str(latest.get('run_id') or '')
+        applied_run_id = str(applied.get('run_id') or '')
+        return {
+            'recorded_runs': len(files),
+            'latest_recorded_run_id': latest_run_id,
+            'latest_recorded_at': str(latest.get('updated_at') or ''),
+            'latest_record_count': len(latest.get('records') or []) if isinstance(latest.get('records'), list) else 0,
+            'last_applied_run_id': applied_run_id,
+            'last_applied_at': str(applied.get('applied_at') or ''),
+            'pending_apply': bool(latest_run_id and latest_run_id != applied_run_id),
+            'last_apply_added': len(applied.get('added_skus') or []) if isinstance(applied.get('added_skus'), list) else 0,
+            'last_apply_updated': len(applied.get('updated_skus') or []) if isinstance(applied.get('updated_skus'), list) else 0,
+        }
+
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}
         catalog = self.config.get('catalog') or {}
@@ -164,6 +197,7 @@ class ArsenalPlugin:
                 'handlers': [ARSENAL_HANDLER_KEY],
                 'state_dir': str(self.services.state_dir or ''),
                 'economy_service': 'PluginServices.economy_service()',
+                'catalog_live_update': self._catalog_update_status(),
             },
         }
 

@@ -224,22 +224,56 @@ def update_plugin(runtime: PluginRuntime, plugin_name: str, payload: dict[str, A
     return {'success': True, 'plugin': plugin_name, 'changed': changed}
 
 
-def run_plugin_action(runtime: PluginRuntime, plugin_name: str, action: str, *, actor: str = '') -> dict[str, Any]:
+def run_plugin_action(
+    runtime: PluginRuntime,
+    plugin_name: str,
+    action: str,
+    *,
+    params: dict[str, Any] | None = None,
+    actor: str = '',
+) -> dict[str, Any]:
     manifest = next((item for item in load_plugin_manifests(runtime.config_path) if item.name == plugin_name), None)
     if manifest is None:
         raise KeyError(plugin_name)
     instance = _plugin_instance(runtime, manifest)
     schema_provider = getattr(instance, 'admin_schema', None)
     schema = schema_provider() if callable(schema_provider) else {}
-    allowed = {str(item.get('key')) for item in list((schema or {}).get('actions') or []) if isinstance(item, dict)}
-    if action not in allowed:
+    action_spec = next((
+        item for item in list((schema or {}).get('actions') or [])
+        if isinstance(item, dict) and str(item.get('key')) == action
+    ), None)
+    if action_spec is None:
         raise ValueError('unknown_action')
+    raw_params = params or {}
+    if not isinstance(raw_params, dict):
+        raise ValueError('action_params_must_be_mapping')
+    field_specs = {
+        str(item.get('key')): item
+        for item in list(action_spec.get('fields') or [])
+        if isinstance(item, dict) and item.get('key')
+    }
+    unknown = sorted(set(str(key) for key in raw_params) - set(field_specs))
+    if unknown:
+        raise ValueError(f'unknown_action_param:{unknown[0]}')
+    validated: dict[str, Any] = {}
+    for key, spec in field_specs.items():
+        if key not in raw_params:
+            if bool(spec.get('required', False)):
+                raise ValueError(f'missing_action_param:{key}')
+            continue
+        value = _validate_setting(spec, raw_params[key])
+        if bool(spec.get('required', False)) and (
+            (isinstance(value, str) and not value.strip())
+            or (isinstance(value, list) and not value)
+        ):
+            raise ValueError(f'empty_action_param:{key}')
+        validated[key] = value
     handler = getattr(instance, 'admin_action', None)
-    audit('admin_plugin_action_requested', plugin=plugin_name, action=action, actor=str(actor or 'admin'))
+    audit('admin_plugin_action_requested', plugin=plugin_name, action=action, actor=str(actor or 'admin'), param_keys=sorted(validated))
     if not callable(handler):
         audit('admin_plugin_action_rejected', plugin=plugin_name, action=action, reason='handler_missing')
         raise ValueError('action_not_implemented')
-    result = handler(action)
+    result = handler(action, validated)
     audit('admin_plugin_action_completed', plugin=plugin_name, action=action, success=True)
     return {'success': True, 'plugin': plugin_name, 'action': action, 'result': result}
 

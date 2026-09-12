@@ -15,7 +15,7 @@ from qq_agent_service.skills import router  # noqa: E402
 
 EXPECTED_ORDER = [
     'wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou',
-    'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'meme_learning', 'memory',
+    'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory',
     'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
     'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation',
 ]

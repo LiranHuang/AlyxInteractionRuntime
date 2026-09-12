@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.app.group_identity_gate import build_group_card_identity_index
 from plugins.wotb import runtime as wotb_runtime
 
 
@@ -85,6 +87,51 @@ class WotbPlugin:
     def shutdown(self) -> None:
         return None
 
+    @staticmethod
+    def _identity_gate_health(group_id: str) -> dict[str, Any]:
+        result = build_group_card_identity_index(group_id, force_refresh=True)
+        index = result.get('index') if isinstance(result.get('index'), dict) else {}
+        members = [
+            member
+            for bucket in index.values()
+            if isinstance(bucket, dict)
+            for member in list(bucket.get('members') or [])
+            if isinstance(member, dict)
+        ]
+        return {
+            'group_id': str(group_id),
+            'error': str(result.get('error') or ''),
+            'identity_keys': len(index),
+            'members': len(members),
+            'duplicates': sum(1 for bucket in index.values() if isinstance(bucket, dict) and bucket.get('duplicate')),
+            'binding_mismatches': sum(1 for member in members if member.get('bound_match_card') is False),
+            'unbound_cards': sum(1 for member in members if not member.get('bound_game_id')),
+        }
+
+    def _repair_binding(self, params: dict[str, Any]) -> dict[str, Any]:
+        user_id = str(params.get('user_id') or '').strip()
+        nickname = str(params.get('nickname') or '').strip()
+        server = wotb_runtime.normalize_server(str(params.get('server') or 'asia')) or 'asia'
+        account_id = int(params.get('account_id') or 0)
+        if not user_id.isdigit() or not nickname or account_id <= 0:
+            raise ValueError('invalid_binding_repair_params')
+        before = copy.deepcopy(wotb_runtime._find_binding_for_user({}, user_id) or {})  # noqa: SLF001
+        reply = wotb_runtime._finalize_bind_candidate(  # noqa: SLF001
+            {'user_id': 'admin_console', 'group_id': '', 'sender_card': 'admin_console'},
+            user_id,
+            {
+                'nickname': nickname, 'canonical_nickname': nickname,
+                'account_id': account_id, 'player_id': str(account_id),
+                'region': server, 'server': server,
+            },
+            target_display_name=str(params.get('display_name') or user_id),
+            allow_replace=True,
+            bypass_daily_limit=True,
+        )
+        after = copy.deepcopy(wotb_runtime._find_binding_for_user({}, user_id) or {})  # noqa: SLF001
+        self.services.audit('wotb_admin_binding_repaired', target_user_id=user_id, server=server, account_id=str(account_id))
+        return {'updated': bool(after), 'before': before, 'after': after, 'reply': reply}
+
     def admin_schema(self) -> dict[str, Any]:
         return {
             'name': self.name,
@@ -115,6 +162,26 @@ class WotbPlugin:
             ],
             'actions': [
                 {'key': 'inspect_binding_health', 'label': '检查绑定健康度', 'danger': False},
+                {
+                    'key': 'inspect_identity_gate',
+                    'label': '检查 Identity Gate',
+                    'danger': False,
+                    'fields': [
+                        {'key': 'group_id', 'type': 'string', 'label': 'QQ群号', 'required': True},
+                    ],
+                },
+                {
+                    'key': 'repair_user_binding',
+                    'label': '修复用户绑定',
+                    'danger': True,
+                    'fields': [
+                        {'key': 'user_id', 'type': 'string', 'label': 'QQ用户ID', 'required': True},
+                        {'key': 'nickname', 'type': 'string', 'label': 'WOTB 昵称', 'required': True},
+                        {'key': 'server', 'type': 'select', 'label': '服务器', 'options': ['asia', 'eu', 'na'], 'default': 'asia', 'required': True},
+                        {'key': 'account_id', 'type': 'number', 'label': 'WOTB Account ID', 'min': 1, 'required': True},
+                        {'key': 'display_name', 'type': 'string', 'label': 'QQ显示名', 'required': False},
+                    ],
+                },
             ],
             'status': {
                 'handler': WOTB_HANDLER_KEY,
@@ -125,10 +192,15 @@ class WotbPlugin:
             },
         }
 
-    def admin_action(self, action: str) -> dict[str, int]:
-        if action != 'inspect_binding_health':
-            raise ValueError('unknown_action')
-        return self._binding_health()
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        values = params or {}
+        if action == 'inspect_binding_health':
+            return self._binding_health()
+        if action == 'inspect_identity_gate':
+            return self._identity_gate_health(str(values.get('group_id') or ''))
+        if action == 'repair_user_binding':
+            return self._repair_binding(values)
+        raise ValueError('unknown_action')
 
 
 def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> WotbPlugin:

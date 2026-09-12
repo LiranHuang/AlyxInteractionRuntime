@@ -12,6 +12,7 @@ import yaml
 from qqa_core import PluginRuntime
 from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app import admin_console, audit_logger
+from plugins.arsenal.plugin import ArsenalPlugin
 from plugins.niuniu import runtime as niuniu_runtime
 from plugins.niuniu.plugin import NiuniuPlugin
 from plugins.wotb import runtime as wotb_runtime
@@ -133,6 +134,7 @@ def main() -> None:
         assert wotb_runtime.QUERY_PROVIDER == 'api_plus_frontend'
         assert wotb_runtime.CACHE_TTL_SECONDS == 321
         assert wotb.admin_action('inspect_binding_health').keys() == {'scopes', 'bindings'}
+        assert {'inspect_identity_gate', 'repair_user_binding'} <= {item['key'] for item in wotb.admin_schema()['actions']}
         niuniu = NiuniuPlugin({
             'economy': {'item_prices': {'viagra': 7}},
             'balance': {'user_cooldown_seconds': 9, 'base_win_rate': 55, 'advantage_rate_per_length': 0.4, 'advantage_cap': 25},
@@ -142,6 +144,11 @@ def main() -> None:
         assert niuniu_runtime.DUEL_BASE_WIN_RATE == 55
         assert niuniu.admin_action('inspect_niuniu_state')['state_health'] in {'ok', 'FileNotFoundError'}
     finally:
+        analysis = niuniu.admin_action('simulate_balance', {'rounds': 1000})
+        assert analysis['rounds_per_scenario'] == 1000
+        assert len(analysis['scenarios']) == 11
+        assert next(row for row in analysis['scenarios'] if row['length_gap'] == 0)['win_rate_percent'] == 55
+        assert 'catalog_live_update' in ArsenalPlugin().admin_schema()['status']
         wotb_runtime.QUERY_PROVIDER, wotb_runtime.CACHE_TTL_SECONDS = original_wotb
         niuniu_runtime.SHOP_ITEM_PRICES.clear()
         niuniu_runtime.SHOP_ITEM_PRICES.update(original_prices)
@@ -173,6 +180,52 @@ def main() -> None:
         admin_console.load_plugin_manifests = original_loader
         admin_console._plugin_instance = original_instance
 
+    class ParameterActionPlugin:
+        def admin_schema(self):
+            return {'actions': [{
+                'key': 'simulate',
+                'fields': [
+                    {'key': 'rounds', 'type': 'number', 'min': 100, 'max': 1000, 'required': True},
+                    {'key': 'label', 'type': 'string', 'required': True},
+                ],
+            }]}
+
+        def admin_action(self, action, params):
+            assert action == 'simulate'
+            return {'rounds': params['rounds']}
+
+    manifest = SimpleNamespace(
+        name='parameter_action', module='tests.parameter_action', factory='create_plugin', enabled=True,
+        priority=1, permissions=[], state_dir='', config={},
+    )
+    original_loader = admin_console.load_plugin_manifests
+    original_instance = admin_console._plugin_instance
+    admin_console.load_plugin_manifests = lambda path: [manifest]
+    admin_console._plugin_instance = lambda runtime, item: ParameterActionPlugin()
+    try:
+        action_result = admin_console.run_plugin_action(
+            SimpleNamespace(config_path='unused'), 'parameter_action', 'simulate',
+            params={'rounds': 500, 'label': 'baseline'}, actor='test'
+        )
+        assert action_result['result'] == {'rounds': 500}
+        for params, expected in (
+            ({}, 'missing_action_param:rounds'),
+            ({'rounds': 500, 'label': '   '}, 'empty_action_param:label'),
+            ({'rounds': 50, 'label': 'baseline'}, 'below_minimum'),
+            ({'rounds': 500, 'label': 'baseline', 'extra': 1}, 'unknown_action_param:extra'),
+        ):
+            try:
+                admin_console.run_plugin_action(
+                    SimpleNamespace(config_path='unused'), 'parameter_action', 'simulate', params=params, actor='test'
+                )
+            except ValueError as exc:
+                assert str(exc) == expected
+            else:
+                raise AssertionError(f'action params must fail closed: {params}')
+    finally:
+        admin_console.load_plugin_manifests = original_loader
+        admin_console._plugin_instance = original_instance
+
     html = (admin_console.CONSOLE_ROOT / 'index.html').read_text(encoding='utf-8')
     js = (admin_console.CONSOLE_ROOT / 'app.js').read_text(encoding='utf-8')
     css = (admin_console.CONSOLE_ROOT / 'styles.css').read_text(encoding='utf-8')
@@ -188,6 +241,8 @@ def main() -> None:
     main_source = (admin_console.PROJECT_ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert "@app.get('/admin')" in main_source
     assert "RedirectResponse('/admin', status_code=308)" in main_source
+    assert 'action.fields' in js
+    assert 'confirm(' in js
     assert "@app.get('/admin/console/assets/{asset_name}')" in main_source
     assert 'ADMIN_FEATURES' not in main_source
     assert "response_class=HTMLResponse" not in main_source
