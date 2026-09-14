@@ -1567,6 +1567,15 @@ def test_same_run_record_rejects_duplicate_and_quantity_conflict() -> None:
         'product_title': '超级惊喜 x10',
         'price_text': '$44.99',
     }) is None
+    assert recording._same_run_record_conflict([{
+        'product_title': '超级惊喜 x1',
+        'price_text': '$4.99',
+        'source_category': '优惠',
+    }], {
+        'product_title': '超级惊喜 x1',
+        'price_text': '$4.99',
+        'source_category': '集装箱',
+    }) is None
 
 
 def test_family_navigation_clears_wrong_entry_when_detail_is_already_recorded() -> None:

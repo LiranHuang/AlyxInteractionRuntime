@@ -357,8 +357,11 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
 def _same_run_record_conflict(records: list[Any], record: dict[str, Any]) -> dict[str, Any] | None:
     title = re.sub(r'\s+', ' ', str(record.get('product_title') or '').strip()).casefold()
     title_base = re.sub(r'\s*[x×]\s*\d+\s*$', '', title, flags=re.I).strip()
+    source_category = _source_category(record.get('source_category'))
     for item in records:
         if not isinstance(item, dict) or not _price_matches(item.get('price_text'), record.get('price_text')):
+            continue
+        if _source_category(item.get('source_category')) != source_category:
             continue
         existing_title = re.sub(r'\s+', ' ', str(item.get('product_title') or '').strip()).casefold()
         if existing_title == title:
