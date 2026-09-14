@@ -2761,6 +2761,7 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
         assert 'Do not restart login' in payload['content']
         assert 'next response must contain exactly one arsenal_catalog_action tool call' in payload['content']
         assert 'do not answer with prose or NO_REPLY' in payload['content']
+        assert 'family_traversal.family_complete is true, call recording_product now' in payload['content']
         assert 'awaiting_product_recording is non-empty, waiting and page_exit are forbidden' in payload['content']
         assert 'otherwise call recording_product now' in payload['content']
         assert f'run_id: {run_id}' in payload['content']
