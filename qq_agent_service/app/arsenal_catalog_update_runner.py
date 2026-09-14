@@ -482,6 +482,11 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         } if awaiting else {},
         'family_traversal': family or {},
         'required_recovery_action': str(state.get('required_recovery_action') or ''),
+        'category_start_status': {
+            key: dict(value)
+            for key, value in (state.get('category_start_status') or {}).items()
+            if key in TARGET_CATEGORIES and isinstance(value, dict)
+        },
         'next_target_category': next_category,
         'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category),
         'last_action': str(last_action or ''),
@@ -494,7 +499,9 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     guidance = (
         'The grid overlay is the only visual frame. For coordinate_click, copy the exact current page.capture.visual_grid.grid_json and choose a same-frame grid_cell. '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
-        'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details.'
+        'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details. '
+        'Every target category must first reach category_start_verified from its visible central category title. '
+        'While category_start_status is pending, use scroll_store target_type=category_start_reset; the backend scrolls toward the start and blocks product clicks, forward scanning, and category_complete.'
     )
     if scan_progress.get('required_recovery_action') == 'page_exit':
         guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click with target_type=page_exit; every other action is blocked.'
@@ -614,13 +621,14 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能看见 USD 价格或点进后能确认 USD，则先按商品详情页规则调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗，再进入商店。',
         '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录，不作为商店四栏目之后的第五个扫描栏目。',
+        '四个栏目每次都必须从起点开始：切入栏目后，若中央栏目标题尚未出现，只能调用 scroll_store + target_type=category_start_reset 向起点复位；工具返回 category_start_verified 后才可点击商品、用普通 scroll_store(-1800) 向后扫描或 category_complete。左栏橙色高亮只证明选中了栏目，不证明已到起点。',
         '橙色高亮为当前商品栏；注入的 grid 图是唯一视觉帧，同时用于页面判断与选择同帧 grid_cell。',
         '商品卡处理只有四类：1) 外层清晰 USD 且商品卡完整露出：点击详情页并按上述契约判断普通单品或家族；2) 外层清晰金币/免费/非现金标记：跳过；3) 商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情；4) 商品卡完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认，不允许 category_complete。',
         '无下标/不确定但完整露出商品卡点击格式：arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=可见标题,price_text="",source_category=当前栏目,grid_cell=同帧格子)。详情页若显示 USD，按上一条记录规则处理；详情页仍是金币/免费/非现金再返回商店继续扫描。',
         '商品卡 source_category 必须是当前橙色高亮栏目；推送商品只允许来自进入游戏后的弹出推送/活动/新闻商品弹窗并写 source_category=推送。如果画面已进入资源/金币/高级账号/单人优惠/下一个栏目，不属于当前目标栏目，必须 category_complete 当前栏目，禁止点击这些商品进详情。',
         '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=...,price_text=...,source_category=...) 标记已观察，工具会跳过点击。',
         '优惠栏目下滑到“单人优惠”标题时，单人优惠不属于优惠栏目商品；视为优惠栏目结束，调用 arsenal_catalog_action(action=category_complete,source_category=优惠,boundary_status=next_section_single_offer)，不要点击单人优惠商品。',
-        '每个栏目由 QQMA 判断已 scroll_store 到边界/重复屏/下个栏目标题后调用 arsenal_catalog_action(action=category_complete,source_category=...,boundary_status=...)，再切换下个栏目；boundary_status 是可选证据，工具不会因缺字段拒绝。',
+        '每个栏目只有在中央栏目标题已触发 category_start_verified 后，才由 QQMA 从该起点向后扫描；到边界/重复屏/下个栏目标题后调用 arsenal_catalog_action(action=category_complete,source_category=...,boundary_status=...)，再切换下个栏目。未验证起点时后端拒绝完成栏目。',
         *qqma_main_control_shop_category_rulebook_lines(tool_name='arsenal_catalog_action', source_category_field='source_category'),
         '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；禁止把 Windows 路径改写成 /mnt/... 或复用旧帧；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
         'terminal report => output exactly NO_REPLY。',
@@ -1507,6 +1515,8 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         decision,
         assume_shop_page=True,
     )
+    if runner_action == 'scroll_store' and str(decision.get('target_type') or '').strip() == 'category_start_reset':
+        decision['wheel_delta'] = 1800
     for grid_key in ('grid_json', 'visual_grid_json'):
         if grid_key in decision:
             decision[grid_key] = windows_native_path(decision.get(grid_key))
@@ -1665,6 +1675,130 @@ def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
     state['visited_categories'] = sorted(visited)
 
 
+def _category_start_entries(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    entries = state.get('category_start_status')
+    if not isinstance(entries, dict):
+        entries = {}
+        state['category_start_status'] = entries
+    return entries
+
+
+def _begin_category_start(state: dict[str, Any], source_category: str) -> None:
+    if source_category not in TARGET_CATEGORIES:
+        return
+    _mark_category_visited(state, source_category)
+    entries = _category_start_entries(state)
+    previous = entries.get(source_category) if isinstance(entries.get(source_category), dict) else {}
+    entries[source_category] = {
+        'status': 'pending',
+        'expected_title': TARGET_CATEGORY_LABEL_BY_KEY[source_category],
+        'reset_scroll_count': int(previous.get('reset_scroll_count') or 0),
+    }
+
+
+def _category_start_verified(state: dict[str, Any], source_category: str) -> bool:
+    entries = state.get('category_start_status')
+    entry = entries.get(source_category) if isinstance(entries, dict) else None
+    return isinstance(entry, dict) and str(entry.get('status') or '') == 'verified'
+
+
+def _category_title_observation(capture: dict[str, Any]) -> dict[str, Any]:
+    direct = capture.get('shop_category_title')
+    if isinstance(direct, dict) and direct.get('category'):
+        return dict(direct)
+    metadata_path = openclaw_readable_path(str(capture.get('metadata_path') or '').strip())
+    if not metadata_path:
+        return {}
+    try:
+        metadata = json.loads(Path(metadata_path).read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    selection = metadata.get('shop_category_selection') if isinstance(metadata, dict) else None
+    if not isinstance(selection, dict):
+        return {}
+    if not str(selection.get('reason') or '').startswith('ocr shop title anchor:'):
+        return {}
+    category = _category_key(str(selection.get('category') or ''))
+    if category not in TARGET_CATEGORIES:
+        return {}
+    return {
+        'category': category,
+        'label': str(selection.get('label') or TARGET_CATEGORY_LABEL_BY_KEY[category]),
+        'reason': str(selection.get('reason') or ''),
+        'bbox': selection.get('bbox'),
+        'confidence': selection.get('confidence'),
+    }
+
+
+def _verify_category_start_from_capture(state: dict[str, Any], source_category: str, capture: dict[str, Any]) -> bool:
+    observed = _category_title_observation(capture)
+    if _category_key(str(observed.get('category') or '')) != source_category:
+        return False
+    entries = _category_start_entries(state)
+    previous = entries.get(source_category) if isinstance(entries.get(source_category), dict) else {}
+    entries[source_category] = {
+        'status': 'verified',
+        'expected_title': TARGET_CATEGORY_LABEL_BY_KEY[source_category],
+        'observed_title': str(observed.get('label') or TARGET_CATEGORY_LABEL_BY_KEY[source_category]),
+        'title_evidence': observed,
+        'reset_scroll_count': int(previous.get('reset_scroll_count') or 0),
+        'verified_at': datetime.now(timezone.utc).isoformat(),
+    }
+    _mark_category_visited(state, source_category)
+    return True
+
+
+def _mark_category_start_reset_scroll(state: dict[str, Any], source_category: str) -> None:
+    if source_category not in TARGET_CATEGORIES:
+        return
+    if _category_start_verified(state, source_category):
+        return
+    entries = _category_start_entries(state)
+    entry = entries.get(source_category) if isinstance(entries.get(source_category), dict) else {}
+    entries[source_category] = {
+        'status': 'pending',
+        'expected_title': TARGET_CATEGORY_LABEL_BY_KEY[source_category],
+        'reset_scroll_count': int(entry.get('reset_scroll_count') or 0) + 1,
+    }
+    _mark_category_visited(state, source_category)
+
+
+def _category_start_required_result(
+    paths: dict[str, Path],
+    state: dict[str, Any],
+    run_id: str,
+    action: str,
+    payload: dict[str, Any],
+    source_category: str,
+) -> dict[str, Any]:
+    if source_category not in TARGET_CATEGORIES:
+        raise ValueError('category start gate requires target source_category')
+    _begin_category_start(state, source_category)
+    capture = _observe_current_page(paths, enrich_with_ocr=True)
+    _write_json(paths['page_fact'], capture)
+    verified = _verify_category_start_from_capture(state, source_category, capture)
+    _save_scan_state(paths, state)
+    status = 'category_start_verified_retry_action' if verified else 'category_start_required'
+    result = {
+        'ok': False,
+        'status': status,
+        'run_id': run_id,
+        'source_category': source_category,
+        'expected_category_title': TARGET_CATEGORY_LABEL_BY_KEY[source_category],
+        'rejected_action': action,
+        'next_action': 'retry_rejected_action' if verified else 'scroll_store:category_start_reset',
+        '_openclaw_tool_result_bridge': bridge_for_capture(
+            capture,
+            state=state,
+            last_action=status,
+            source_category=source_category,
+        ),
+    }
+    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
 def _mark_successful_category_scroll(state: dict[str, Any], source_category: str) -> None:
     if source_category not in TARGET_CATEGORIES:
         return
@@ -1757,6 +1891,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     source_category = _category_key(str(payload.get('source_category') or ''))
     awaiting_recording = _awaiting_product_recording(state)
     is_family_navigation = action == 'coordinate_click' and target_type in {'family_next', 'family_previous'}
+    is_category_start_reset = action == 'scroll_store' and target_type == 'category_start_reset'
     required_recovery_action = str(state.get('required_recovery_action') or '')
     is_required_page_exit = action == 'coordinate_click' and target_type == required_recovery_action == 'page_exit'
     if required_recovery_action and not is_required_page_exit and action != 'abort_scan':
@@ -1780,6 +1915,21 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return result
     if awaiting_recording and action not in {'waiting', 'abort_scan'} and not is_family_navigation:
         return _recording_required_result(paths, state, run_id, action, payload, awaiting_recording)
+    category_scan_action = (
+        action == 'category_complete'
+        or (action == 'scroll_store' and not is_category_start_reset)
+        or (action == 'coordinate_click' and target_type == 'product_card')
+    )
+    gated_category = source_category
+    if (
+        action == 'coordinate_click'
+        and target_type == 'product_card'
+        and previous_category in TARGET_CATEGORIES
+        and source_category != previous_category
+    ):
+        gated_category = previous_category
+    if category_scan_action and gated_category in TARGET_CATEGORIES and not _category_start_verified(state, gated_category):
+        return _category_start_required_result(paths, state, run_id, action, payload, gated_category)
     staged_family_traversal: dict[str, Any] | None = None
     if is_family_navigation:
         if not awaiting_recording:
@@ -1974,11 +2124,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             return _invalid_coordinate_grid_result(paths, state, run_id, action, payload, grid_blocker)
 
     if action == 'waiting':
-        capture = _observe_current_page(paths, enrich_with_ocr=False)
+        pending_category = source_category if source_category in TARGET_CATEGORIES else previous_category
+        needs_start_verification = pending_category in TARGET_CATEGORIES and not _category_start_verified(state, pending_category)
+        capture = _observe_current_page(paths, enrich_with_ocr=needs_start_verification)
         _write_json(paths['page_fact'], capture)
+        start_verified = bool(
+            needs_start_verification
+            and _verify_category_start_from_capture(state, pending_category, capture)
+        )
+        if start_verified:
+            _save_scan_state(paths, state)
         result = {
             'ok': True,
-            'status': 'observed',
+            'status': 'category_start_verified' if start_verified else 'observed',
             'run_id': run_id,
             '_openclaw_tool_result_bridge': bridge_for_capture(
                 capture,
@@ -2011,7 +2169,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if capture:
             _write_json(paths['page_fact'], capture)
     else:
-        capture = _observe_current_page(paths, enrich_with_ocr=False)
+        needs_start_ocr = proc.returncode == 0 and (
+            is_category_start_reset
+            or (action == 'coordinate_click' and target_type == 'shop_category')
+        )
+        capture = _observe_current_page(paths, enrich_with_ocr=needs_start_ocr)
         _write_json(paths['page_fact'], capture)
     if proc.returncode == 0 and is_required_page_exit:
         state.pop('required_recovery_action', None)
@@ -2025,10 +2187,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         staged_family_traversal['navigation_count'] = int(staged_family_traversal.get('navigation_count') or 0) + 1
         state['family_traversal'] = staged_family_traversal
         _save_scan_state(paths, state)
-    if proc.returncode == 0 and action == 'scroll_store':
+    category_start_verified_now = False
+    if proc.returncode == 0 and is_category_start_reset:
+        _mark_category_start_reset_scroll(state, source_category)
+        category_start_verified_now = _verify_category_start_from_capture(state, source_category, capture)
+        _save_scan_state(paths, state)
+    elif proc.returncode == 0 and action == 'scroll_store':
         _mark_successful_category_scroll(state, source_category)
         _save_scan_state(paths, state)
-    elif proc.returncode == 0 and action == 'coordinate_click' and target_type in {'shop_category', 'product_card'}:
+    elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
+        _begin_category_start(state, source_category)
+        category_start_verified_now = _verify_category_start_from_capture(state, source_category, capture)
+        _save_scan_state(paths, state)
+    elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
         _mark_category_visited(state, source_category)
         _save_scan_state(paths, state)
     elif proc.returncode != 0 and action == 'coordinate_click' and target_type == 'product_card':
@@ -2060,7 +2231,15 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             else (
                 'family_member_observed'
                 if proc.returncode == 0 and staged_family_traversal is not None
-                else ('store_page_action_executed' if proc.returncode == 0 else 'store_page_action_failed')
+                else (
+                    'category_start_verified'
+                    if proc.returncode == 0 and category_start_verified_now
+                    else (
+                        'category_start_reset_progress'
+                        if proc.returncode == 0 and is_category_start_reset
+                        else ('store_page_action_executed' if proc.returncode == 0 else 'store_page_action_failed')
+                    )
+                )
             )
         ),
         'run_id': run_id,

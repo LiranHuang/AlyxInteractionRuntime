@@ -131,13 +131,14 @@ const ARSENAL_CATALOG_TARGET_TYPE_PARAMETER = Type.Union([
   Type.Literal("page_exit"),
   Type.Literal("confirm_button"),
   Type.Literal("shop_category"),
+  Type.Literal("category_start_reset"),
   Type.Literal("product_card"),
   Type.Literal("family_next"),
   Type.Literal("family_previous"),
   Type.Literal("back_button"),
   Type.Literal("logout_button"),
 ], {
-  description: "Catalog scan target type. family_next/family_previous are the only navigation allowed while traversing one family detail; page_exit is the visible dynamic upper-left X/back control elsewhere.",
+  description: "Catalog scan target type. category_start_reset is valid only with scroll_store and moves toward the category start until the central category title is verified. family_next/family_previous are the only navigation allowed while traversing one family detail; page_exit is the visible dynamic upper-left X/back control elsewhere.",
 });
 
 export const FAMILY_NAVIGATION_REQUIRED_FIELDS = [
@@ -191,7 +192,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     description: "Same-frame grid cell id from current_grid_source. For shop_category, choose the visible left-rail category button cell for source_category.",
   })),
   wheel_delta: Type.Optional(Type.Number({
-    description: "scroll_store wheel delta; the catalog backend always executes exactly -1800 on shop pages.",
+    description: "Catalog forward scan always executes -1800. With target_type=category_start_reset, the backend executes +1800 toward the category start until its central title is verified.",
   })),
   target_type: Type.Optional(ARSENAL_CATALOG_TARGET_TYPE_PARAMETER),
   source_category: Type.Optional(Type.String({
@@ -214,7 +215,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
   boundary_status: Type.Optional(Type.String({
     enum: ["bottom", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"],
-    description: "Optional QQMA boundary evidence for action=category_complete after a scroll_store reaches bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
+    description: "Optional QQMA boundary evidence for action=category_complete after that category reached category_start_verified and forward scanning reached bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
   })),
   completed_categories: Type.Optional(Type.Array(Type.String({
     enum: ["当红爆款", "优惠", "坦克", "集装箱", "hot", "discount", "tank", "container"],

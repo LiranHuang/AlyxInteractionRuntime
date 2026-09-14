@@ -33,6 +33,22 @@ def _prime_current_grid(paths: dict[str, Path], *, stamp: str = '20260908T120000
     return grid
 
 
+def _verified_category_state(category: str, **extra: object) -> dict[str, object]:
+    key = runner._category_key(category)
+    state: dict[str, object] = {
+        'current_category': key,
+        'category_start_status': {
+            key: {
+                'status': 'verified',
+                'expected_title': runner.TARGET_CATEGORY_LABEL_BY_KEY[key],
+                'observed_title': runner.TARGET_CATEGORY_LABEL_BY_KEY[key],
+            },
+        },
+    }
+    state.update(extra)
+    return state
+
+
 def _family_member(title: str, price_text: str, screenshot_path: Path, *, contents: list[str] | None = None) -> dict[str, object]:
     return {
         'title': title,
@@ -1064,6 +1080,8 @@ def test_catalog_action_skips_existing_visible_product_card_without_clicking() -
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, _verified_category_state('hot'))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
@@ -1092,6 +1110,7 @@ def test_catalog_action_skips_product_already_recorded_in_current_run_without_cl
             patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('must not click recorded product')),
         ):
             paths = runner.artifact_paths('run-current-recorded')
+            runner._save_scan_state(paths, _verified_category_state('container'))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-current-recorded',
                 'target_type': 'product_card',
@@ -1128,6 +1147,8 @@ def test_catalog_action_skips_cross_category_existing_product_card_without_click
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, _verified_category_state('container'))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
@@ -1178,12 +1199,14 @@ def test_catalog_action_does_not_count_failed_scroll_as_boundary_progress() -> N
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'unknown'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=2, stdout='', stderr='')),
         ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, _verified_category_state('hot'))
             result = runner.run_catalog_action('scroll_store', {
                 'run_id': 'run-1',
                 'source_category': 'hot',
             })
             assert result['status'] == 'store_page_action_failed'
-            assert runner._load_scan_state(runner.artifact_paths('run-1')) == {}
+            assert 'category_scroll_counts' not in runner._load_scan_state(runner.artifact_paths('run-1'))
 
 
 def test_catalog_action_does_not_mark_shop_entry_source_category_as_visited() -> None:
@@ -1251,16 +1274,16 @@ def test_catalog_action_fourth_category_completion_finalizes_without_logout() ->
             patch.object(runner, 'clear_active_run') as clear_active,
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {
-                'current_category': 'container',
-                'completed_categories': ['hot', 'discount', 'tank'],
-                'observed_existing_products': [{
+            runner._save_scan_state(paths, _verified_category_state(
+                'container',
+                completed_categories=['hot', 'discount', 'tank'],
+                observed_existing_products=[{
                     'sku': 'known-hot',
                     'category': 'hot',
                     'name': 'Known',
                     'usd_price': 1.99,
                 }],
-            })
+            ))
             result = runner.run_catalog_action('category_complete', {
                 'run_id': 'run-1',
                 'source_category': 'container',
@@ -1283,13 +1306,15 @@ def test_catalog_action_requires_recording_after_new_usd_product_detail_opens() 
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(recording, 'find_existing_product', lambda **kwargs: None),
         ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, _verified_category_state('discount'))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
                 'source_category': '优惠',
                 'product_title': 'QA Sentinel Bundle',
                 'price_text': '$77.77',
-                'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
+                'grid_json': str(_prime_current_grid(paths)),
                 'grid_cell': 'R06C10',
             })
             assert result['status'] == 'store_page_action_executed'
@@ -1386,6 +1411,7 @@ def test_family_product_navigation_observes_members_closes_loop_and_records_pare
             patch.object(recording, 'find_existing_product', lambda **kwargs: None),
         ):
             paths = runner.artifact_paths('run-family')
+            runner._save_scan_state(paths, _verified_category_state('discount'))
             opened = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-family',
                 'target_type': 'product_card',
@@ -1734,7 +1760,7 @@ def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {'current_category': 'hot', 'completed_categories': []})
+            runner._save_scan_state(paths, _verified_category_state('hot', completed_categories=[]))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
@@ -1761,7 +1787,7 @@ def test_catalog_action_blocks_product_card_from_non_target_resource_category() 
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {'current_category': 'discount', 'completed_categories': []})
+            runner._save_scan_state(paths, _verified_category_state('discount', completed_categories=[]))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
@@ -1793,6 +1819,7 @@ def test_catalog_action_bottom_clipped_product_card_redirects_to_scroll_store() 
             patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
         ):
             paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, _verified_category_state('discount'))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
@@ -1825,7 +1852,7 @@ def test_catalog_action_product_card_saves_last_detail_capture() -> None:
             patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {'current_category': 'hot'})
+            runner._save_scan_state(paths, _verified_category_state('hot'))
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
                 'target_type': 'product_card',
@@ -1884,7 +1911,7 @@ def test_catalog_action_invalid_run_grid_path_blocks_product_until_retry() -> No
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {'current_category': 'discount', 'completed_categories': ['hot']})
+            runner._save_scan_state(paths, _verified_category_state('discount', completed_categories=['hot']))
             bad_grid = root / 'artifacts' / 'arsenal_catalog_update_runs' / 'run-1_20260902T163147Z_qqma_grid.json'
 
             result = runner.run_catalog_action('coordinate_click', {
@@ -2103,9 +2130,9 @@ def test_catalog_action_successful_product_retry_clears_pending_click() -> None:
         ):
             paths = runner.artifact_paths('run-1')
             grid = _prime_current_grid(paths, stamp='20260902T163147Z')
-            runner._save_scan_state(paths, {
-                'current_category': 'discount',
-                'pending_product_clicks': [{
+            runner._save_scan_state(paths, _verified_category_state(
+                'discount',
+                pending_product_clicks=[{
                     'key': runner._pending_product_key(
                         source_category='discount',
                         title='QA Sentinel Bundle',
@@ -2116,7 +2143,7 @@ def test_catalog_action_successful_product_retry_clears_pending_click() -> None:
                     'price_text': '$77.77',
                     'reason': 'coordinate_click_failed:grid_json_not_found',
                 }],
-            })
+            ))
 
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
@@ -2149,7 +2176,7 @@ def test_catalog_action_normalizes_grid_path_missing_store_scans_segment() -> No
             paths = runner.artifact_paths('run-1')
             grid = _prime_current_grid(paths, stamp='20260902T163147Z')
             bad_grid = paths['task_root'] / grid.name
-            runner._save_scan_state(paths, {'current_category': 'discount'})
+            runner._save_scan_state(paths, _verified_category_state('discount'))
 
             result = runner.run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
@@ -2183,20 +2210,93 @@ def test_catalog_action_rejects_coordinate_click_without_target_type() -> None:
                 raise AssertionError('coordinate_click without target_type should fail')
 
 
-def test_catalog_action_accepts_qqma_category_complete_without_boundary_gate() -> None:
+def test_catalog_category_title_evidence_accepts_central_ocr_and_rejects_left_rail_selection() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        metadata_path = Path(tmp) / 'frame.json'
+        capture = {'metadata_path': str(metadata_path)}
+
+        metadata_path.write_text(json.dumps({
+            'shop_category_selection': {
+                'ok': True,
+                'category': 'tank',
+                'label': '坦克',
+                'reason': 'orange-selected dynamic category slot 5/9: 坦克',
+            },
+        }), encoding='utf-8')
+        assert runner._category_title_observation(capture) == {}
+
+        metadata_path.write_text(json.dumps({
+            'shop_category_selection': {
+                'ok': True,
+                'category': 'tank',
+                'label': '坦克',
+                'reason': 'ocr shop title anchor: 坦克',
+                'bbox': [800, 120, 90, 30],
+            },
+        }), encoding='utf-8')
+        observed = runner._category_title_observation(capture)
+        assert observed['category'] == 'tank'
+        assert observed['label'] == '坦克'
+
+
+def test_catalog_action_blocks_all_categories_until_their_start_title_is_verified() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
-            result = runner.run_catalog_action('category_complete', {
+            paths = runner.artifact_paths('run-1')
+            for category in runner.TARGET_CATEGORIES:
+                runner._save_scan_state(paths, {'current_category': category})
+                result = runner.run_catalog_action('category_complete', {
+                    'run_id': 'run-1',
+                    'source_category': category,
+                    'reason': 'QQMA sees repeated screen',
+                })
+                assert result['status'] == 'category_start_required'
+                assert result['source_category'] == category
+                assert category not in runner._load_scan_state(paths).get('completed_categories', [])
+
+
+def test_catalog_category_start_reset_scrolls_to_title_then_allows_forward_scan() -> None:
+    events: list[dict[str, object]] = []
+
+    def fake_run_windows_store_page_action(paths, command_path):
+        events.append(json.loads(Path(command_path).read_text(encoding='utf-8')))
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    captures = iter([
+        {'page_type': 'shop_page', 'shop_category_title': {'category': 'discount', 'label': '优惠'}},
+        {'page_type': 'shop_page'},
+    ])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: next(captures)),
+            patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
+        ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, {'current_category': 'discount'})
+
+            reset = runner.run_catalog_action('scroll_store', {
                 'run_id': 'run-1',
-                'source_category': 'hot',
-                'reason': 'QQMA sees repeated screen',
+                'source_category': '优惠',
+                'target_type': 'category_start_reset',
             })
-            assert result['status'] == 'category_completed'
-            assert runner._load_scan_state(runner.artifact_paths('run-1'))['completed_categories'] == ['hot']
+            state = runner._load_scan_state(paths)
+            assert reset['status'] == 'category_start_verified'
+            assert state['category_start_status']['discount']['status'] == 'verified'
+            assert events[0]['agent_decision']['wheel_delta'] == 1800
+
+            forward = runner.run_catalog_action('scroll_store', {
+                'run_id': 'run-1',
+                'source_category': '优惠',
+                'wheel_delta': -900,
+            })
+            assert forward['ok'] is True
+            assert events[1]['agent_decision']['wheel_delta'] == -1800
 
 
 def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -> None:
@@ -2207,10 +2307,10 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {
-                'current_category': 'tank',
-                'completed_categories': ['hot', 'discount'],
-            })
+            runner._save_scan_state(paths, _verified_category_state(
+                'tank',
+                completed_categories=['hot', 'discount'],
+            ))
 
             result = runner.run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -2241,10 +2341,10 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
             patch.object(runner, '_publish_launch_notice_if_needed', lambda *args, **kwargs: {'ok': True, 'sent': False}),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {
-                'current_category': 'container',
-                'completed_categories': ['hot', 'discount', 'tank'],
-            })
+            runner._save_scan_state(paths, _verified_category_state(
+                'container',
+                completed_categories=['hot', 'discount', 'tank'],
+            ))
             result = runner.run_catalog_action('category_complete', {
                 'run_id': 'run-1',
                 'source_category': 'container',
@@ -2263,10 +2363,10 @@ def test_catalog_category_complete_bridge_requires_garage_before_logout() -> Non
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {
-                'current_category': 'container',
-                'completed_categories': ['hot', 'discount', 'tank'],
-            })
+            runner._save_scan_state(paths, _verified_category_state(
+                'container',
+                completed_categories=['hot', 'discount', 'tank'],
+            ))
 
             result = runner.run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -2425,11 +2525,11 @@ def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {
-                'current_category': 'discount',
-                'category_scroll_counts': {'discount': 1},
-                'category_last_actions': {'discount': 'scroll_store'},
-            })
+            runner._save_scan_state(paths, _verified_category_state(
+                'discount',
+                category_scroll_counts={'discount': 1},
+                category_last_actions={'discount': 'scroll_store'},
+            ))
 
             complete_result = runner.run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -2692,6 +2792,8 @@ def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabiliza
                 ),
             ):
                 paths = runner.artifact_paths('run-1')
+                if action == 'scroll_store':
+                    runner._save_scan_state(paths, _verified_category_state('hot'))
                 request = {'run_id': 'run-1', **payload}
                 if action == 'coordinate_click':
                     request['grid_json'] = str(_prime_current_grid(paths))

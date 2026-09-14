@@ -1062,7 +1062,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             'For catalog-listed products with the same category/title/USD price, mark the product_card through arsenal_catalog_action and skip opening detail. '
             'Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '
             f'{shop_category_contract} '
-            'Scroll each category to the boundary or repeated screen and call category_complete before switching categories. '
+            'For each of 当红爆款/优惠/坦克/集装箱, first move to its start: until the central category title is visible and the tool reports category_start_verified, use scroll_store with target_type=category_start_reset. Left-rail selection alone is not start evidence. Only then scan forward with ordinary scroll_store and call category_complete at the boundary or repeated screen. '
             'After all four target categories are complete, return to garage/login first with coordinate_click target_type=page_exit when needed; click the visible upper-left X or back arrow, which may be at the outer corner or one ring inward; only call logout_account after lobby/login is visible. '
             'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
         )

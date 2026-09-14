@@ -169,6 +169,7 @@ describe("qqma recharge plugin metadata", () => {
     const targetType = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.target_type as unknown as { anyOf?: Array<{ const?: string }> };
     const targetValues = (targetType.anyOf ?? []).map((item) => item.const);
     expect(targetValues).toContain("page_exit");
+    expect(targetValues).toContain("category_start_reset");
     expect(targetValues).toContain("family_next");
     expect(targetValues).toContain("family_previous");
     expect(targetValues).not.toContain("close_button");
