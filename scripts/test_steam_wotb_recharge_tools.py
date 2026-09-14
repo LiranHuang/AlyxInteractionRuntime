@@ -3594,6 +3594,27 @@ def test_store_page_runner_logout_keeps_left_rail_x_stable_on_wide_window() -> N
     }
 
 
+def test_store_page_runner_visually_locates_logout_controls() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        garage_path = Path(td) / "garage.png"
+        garage = Image.new("RGB", (2074, 1290), (30, 34, 36))
+        ImageDraw.Draw(garage).rectangle((45, 1110, 89, 1154), fill=(180, 180, 180))
+        garage.save(garage_path)
+        settings_path = Path(td) / "settings.png"
+        settings = Image.new("RGB", (2074, 1290), (30, 34, 36))
+        ImageDraw.Draw(settings).rectangle((1295, 650, 1697, 708), fill=(180, 20, 20))
+        settings.save(settings_path)
+
+        assert runner.visual_settings_gear_point({"image_path": str(garage_path)}) == [67, 1132]
+        assert runner.visual_disconnect_button_point({"image_path": str(settings_path)}) == [1496, 679]
+
+
 def test_store_page_runner_logout_has_no_page_type_back_click_contract() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 

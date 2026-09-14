@@ -3512,6 +3512,105 @@ def payment_reveal_movement_report(
     }
 
 
+def _visual_pixel_components(
+    image: Any,
+    bounds: tuple[int, int, int, int],
+    predicate: Any,
+) -> list[dict[str, Any]]:
+    left, top, right, bottom = bounds
+    pixels = image.load()
+    pending = {
+        (x, y)
+        for y in range(max(0, top), min(image.height, bottom))
+        for x in range(max(0, left), min(image.width, right))
+        if predicate(*pixels[x, y])
+    }
+    components: list[dict[str, Any]] = []
+    while pending:
+        seed = pending.pop()
+        stack = [seed]
+        points = [seed]
+        while stack:
+            point_x, point_y = stack.pop()
+            for delta_x in (-1, 0, 1):
+                for delta_y in (-1, 0, 1):
+                    neighbor = (point_x + delta_x, point_y + delta_y)
+                    if neighbor not in pending:
+                        continue
+                    pending.remove(neighbor)
+                    stack.append(neighbor)
+                    points.append(neighbor)
+        xs = [point[0] for point in points]
+        ys = [point[1] for point in points]
+        components.append({
+            "area": len(points),
+            "left": min(xs),
+            "top": min(ys),
+            "width": max(xs) - min(xs) + 1,
+            "height": max(ys) - min(ys) + 1,
+        })
+    return components
+
+
+def visual_settings_gear_point(metadata: dict[str, Any]) -> list[int] | None:
+    image_path = str(metadata.get("image_path") or "")
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+    except Exception:
+        return None
+    components = _visual_pixel_components(
+        image,
+        (0, round(image.height * 0.70), min(140, round(image.width * 0.10)), round(image.height * 0.96)),
+        lambda red, green, blue: min(red, green, blue) >= 120 and max(red, green, blue) - min(red, green, blue) <= 55,
+    )
+    candidates = [
+        component
+        for component in components
+        if component["area"] >= 500
+        and 35 <= component["width"] <= 60
+        and 35 <= component["height"] <= 60
+        and max(component["width"], component["height"]) <= min(component["width"], component["height"]) * 1.3
+    ]
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda component: (component["area"], component["top"]))
+    return [
+        round(best["left"] + (best["width"] - 1) / 2),
+        round(best["top"] + (best["height"] - 1) / 2),
+    ]
+
+
+def visual_disconnect_button_point(metadata: dict[str, Any]) -> list[int] | None:
+    image_path = str(metadata.get("image_path") or "")
+    try:
+        from PIL import Image
+
+        image = Image.open(image_path).convert("RGB")
+    except Exception:
+        return None
+    components = _visual_pixel_components(
+        image,
+        (round(image.width * 0.55), round(image.height * 0.35), round(image.width * 0.90), round(image.height * 0.70)),
+        lambda red, green, blue: red >= 130 and red > green * 1.5 and red > blue * 1.5 and green < 120,
+    )
+    candidates = [
+        component
+        for component in components
+        if component["area"] >= 2000
+        and component["width"] >= image.width * 0.12
+        and component["height"] >= image.height * 0.03
+    ]
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda component: component["area"])
+    return [
+        round(best["left"] + (best["width"] - 1) / 2),
+        round(best["top"] + (best["height"] - 1) / 2),
+    ]
+
+
 def default_logout_point(name: str, size: tuple[int, int] | None) -> list[int] | None:
     if not size:
         return None
@@ -3664,8 +3763,11 @@ def execute_game_logout_rail_sequence(
     metadata: dict[str, Any],
     decision: dict[str, Any],
     hwnd: int | None = None,
-) -> None:
+) -> dict[str, Any]:
     points = logout_sequence_points(decision, metadata)
+    visual_settings_point = visual_settings_gear_point(metadata)
+    if visual_settings_point:
+        points["settings_gear"] = visual_settings_point
     absolute_points = {name: execution_absolute_point(metadata, point, hwnd=hwnd) for name, point in points.items()}
     required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
     if not all(absolute_points.get(name) for name in required_points):
@@ -3678,8 +3780,29 @@ def execute_game_logout_rail_sequence(
         )
         time.sleep(GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS)
     click_point_repeated(absolute_points["settings_gear"] or [], 1, hwnd=hwnd)
-    time.sleep(GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS)
-    click_point_repeated(absolute_points["disconnect_button"] or [], 1, hwnd=hwnd)
+    settings_capture: dict[str, Any] = {}
+    disconnect_detection = "proportional_fallback"
+    if visual_settings_point:
+        settings_capture = capture_current_page_like(metadata)
+        visual_disconnect_point = visual_disconnect_button_point(settings_capture)
+        if visual_disconnect_point:
+            points["disconnect_button"] = visual_disconnect_point
+            disconnect_detection = "visual_red_settings_button"
+        disconnect_absolute = execution_absolute_point(settings_capture, points["disconnect_button"], hwnd=hwnd)
+    else:
+        time.sleep(GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS)
+        disconnect_absolute = absolute_points["disconnect_button"]
+    if not disconnect_absolute:
+        raise RuntimeError("disconnect button point missing after settings transition")
+    click_point_repeated(disconnect_absolute, 1, hwnd=hwnd)
+    return {
+        "settings_gear": points["settings_gear"],
+        "settings_gear_detection": "visual_neutral_component" if visual_settings_point else "proportional_fallback",
+        "disconnect_button": points["disconnect_button"],
+        "disconnect_button_detection": disconnect_detection,
+        "settings_capture_metadata_path": str(settings_capture.get("metadata_path") or ""),
+        "settings_capture_screenshot_path": str(settings_capture.get("image_path") or settings_capture.get("screenshot_path") or ""),
+    }
 
 
 def perform_post_checkout_reveal(
@@ -4450,7 +4573,7 @@ def build_store_page_action(
         hwnd = focus_window(str(metadata.get("window_title") or "Blitz"))
         time.sleep(0.2)
         if action == "logout_account":
-            execute_game_logout_rail_sequence(metadata, {}, hwnd=hwnd)
+            payload["logout_runtime"] = execute_game_logout_rail_sequence(metadata, {}, hwnd=hwnd)
         elif action == "scroll_store":
             assert wheel_delta is not None
             exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
