@@ -392,6 +392,23 @@ def recorded_source_categories(run_id: str) -> list[str]:
     return sorted(categories)
 
 
+def run_already_recorded_product(run_id: str, *, product_title: Any, price_text: Any) -> bool:
+    """Return whether this run already recorded the same visible title and cash price."""
+    title = re.sub(r'\s+', ' ', str(product_title or '').strip()).casefold()
+    price = _price_fact(price_text)
+    if not title or price is None:
+        return False
+    data = _read_json(_record_path(run_id), {})
+    records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        recorded_title = re.sub(r'\s+', ' ', str(item.get('product_title') or '').strip()).casefold()
+        if recorded_title == title and _price_matches(item.get('price_text'), price_text):
+            return True
+    return False
+
+
 def find_existing_product(*, product_title: Any, price_text: Any, source_category: Any) -> dict[str, Any] | None:
     title = str(product_title or '').strip()
     price = _price_fact(price_text)

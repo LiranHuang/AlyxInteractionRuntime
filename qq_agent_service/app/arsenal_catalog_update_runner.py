@@ -1105,7 +1105,21 @@ def _family_navigation_preflight(
     member, reason = _family_member_from_payload(paths, payload)
     if not member:
         return None, {'status': 'family_member_invalid', 'reason': reason}
-    traversal = dict(_family_traversal(state) or _new_family_traversal(awaiting, target_type))
+    existing_traversal = _family_traversal(state)
+    if not existing_traversal and arsenal_catalog_update_recording.run_already_recorded_product(
+        paths['task_root'].name,
+        product_title=member.get('title'),
+        price_text=member.get('price_text'),
+    ):
+        state.pop('awaiting_product_recording', None)
+        state.pop('family_traversal', None)
+        _save_scan_state(paths, state)
+        return None, {
+            'status': 'family_entry_reopened_recorded_product',
+            'reason': 'current detail is already recorded in this run; the claimed product card did not open',
+            'recovery_action': 'page_exit',
+        }
+    traversal = dict(existing_traversal or _new_family_traversal(awaiting, target_type))
     if str(traversal.get('navigation_direction') or '') != target_type:
         return None, {'status': 'family_navigation_direction_mismatch', 'reason': 'use one navigation direction for the complete family loop'}
     member_key = arsenal_catalog_update_recording.family_member_key(member)

@@ -1520,6 +1520,56 @@ def test_family_navigation_rejects_missing_facts_with_explicit_field_list() -> N
             }
 
 
+def test_family_navigation_clears_wrong_entry_when_detail_is_already_recorded() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        record_path = root / 'recorded_products.json'
+        record_path.write_text(json.dumps({
+            'records': [{
+                'product_title': 'WZ-111 model 5A',
+                'price_text': '$34.99',
+            }],
+        }), encoding='utf-8')
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, '_record_path', return_value=record_path),
+        ):
+            paths = runner.artifact_paths('run-family-wrong-entry')
+            _prime_current_grid(paths)
+            awaiting = runner._pending_product_from_payload({
+                'source_category': 'tank',
+                'product_title': 'VIII Škoda T 56',
+                'price_text': '$34.99',
+            }, reason='recording_product_required_after_detail_open')
+            assert awaiting is not None
+            state = {'awaiting_product_recording': awaiting}
+
+            traversal, blocked = runner._family_navigation_preflight(
+                paths,
+                state,
+                awaiting,
+                {
+                    'source_category': 'tank',
+                    'product_title': 'WZ-111 model 5A',
+                    'price_text': '$34.99',
+                    'contents': ['WZ-111 5A'],
+                    'labels': [],
+                    'remaining_delist_time': '',
+                },
+                'family_next',
+            )
+
+            assert traversal is None
+            assert blocked == {
+                'status': 'family_entry_reopened_recorded_product',
+                'reason': 'current detail is already recorded in this run; the claimed product card did not open',
+                'recovery_action': 'page_exit',
+            }
+            saved = runner._load_scan_state(paths)
+            assert 'awaiting_product_recording' not in saved
+            assert 'family_traversal' not in saved
+
+
 def test_family_product_recording_rejects_unclosed_or_fabricated_members() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
