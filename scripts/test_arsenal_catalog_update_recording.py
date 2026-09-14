@@ -1082,6 +1082,31 @@ def test_catalog_action_skips_existing_visible_product_card_without_clicking() -
             assert 'do not call product_card for the same name/USD again' in guidance
 
 
+def test_catalog_action_skips_product_already_recorded_in_current_run_without_clicking() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, 'run_already_recorded_product', return_value=True),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('must not click recorded product')),
+        ):
+            paths = runner.artifact_paths('run-current-recorded')
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-current-recorded',
+                'target_type': 'product_card',
+                'source_category': 'container',
+                'product_title': '超级惊喜 x5',
+                'price_text': '$24.99',
+                'grid_json': str(_prime_current_grid(paths)),
+                'grid_cell': 'R06C10:1',
+            })
+
+            assert result['status'] == 'run_recorded_product_skipped'
+            assert result['product_title'] == '超级惊喜 x5'
+            assert result['price_text'] == '$24.99'
+
+
 def test_catalog_action_skips_cross_category_existing_product_card_without_clicking() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

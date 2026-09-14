@@ -1864,6 +1864,32 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             )
         title = str(payload.get('product_title') or payload.get('visible_product_title') or '').strip()
         price_text = str(payload.get('price_text') or '').strip()
+        if arsenal_catalog_update_recording.run_already_recorded_product(
+            run_id,
+            product_title=title,
+            price_text=price_text,
+        ):
+            _mark_category_visited(state, source_category)
+            _save_scan_state(paths, state)
+            capture = _observe_current_page(paths, enrich_with_ocr=False)
+            _write_json(paths['page_fact'], capture)
+            result = {
+                'ok': True,
+                'status': 'run_recorded_product_skipped',
+                'run_id': run_id,
+                'action': action,
+                'product_title': title,
+                'price_text': price_text,
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    capture,
+                    state=state,
+                    last_action='run_recorded_product_skipped',
+                    source_category=source_category,
+                ),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
         existing = arsenal_catalog_update_recording.find_existing_product(product_title=title, price_text=price_text, source_category=source_category)
         if existing:
             _mark_category_visited(state, source_category)
