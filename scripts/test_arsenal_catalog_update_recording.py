@@ -1860,6 +1860,16 @@ def test_catalog_bridge_family_invalid_guidance_lists_required_retry_fields() ->
     assert 'latest same-frame grid_json and grid_cell' in guidance
 
 
+def test_catalog_bridge_awaiting_guidance_keeps_family_fields_after_waiting() -> None:
+    guidance = runner._bridge_tool_guidance({
+        'last_action': 'waiting',
+        'awaiting_product_recording': {'product_title': 'WZ-111 model 5A'},
+    })
+    for field in ('product_title', 'price_text', 'labels', 'contents', 'remaining_delist_time', 'source_category'):
+        assert field in guidance
+    assert 'latest same-frame grid_json and grid_cell' in guidance
+
+
 def test_recording_product_result_reuses_canonical_capture_bridge() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

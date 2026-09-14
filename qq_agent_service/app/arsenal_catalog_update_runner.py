@@ -542,7 +542,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         )
     elif scan_progress.get('awaiting_product_recording'):
         guidance += (
-            ' awaiting_product_recording means a new USD detail is open: if 上一个/下一个 is visible, start family_next/family_previous traversal with current child facts; otherwise record the exact single product before page_exit, scroll_store, category_complete, shop_category, or logout_account.'
+            ' awaiting_product_recording means a new USD detail is open: if 上一个/下一个 is visible, call family_next/family_previous with the current member product_title, price_text, labels, contents, remaining_delist_time, and source_category (use empty lists, not omitted fields, when labels or contents are visibly empty), plus the latest same-frame grid_json and grid_cell; otherwise record the exact single product before page_exit, scroll_store, category_complete, shop_category, or logout_account.'
         )
     return guidance
 
