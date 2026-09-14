@@ -3615,6 +3615,38 @@ def test_store_page_runner_visually_locates_logout_controls() -> None:
         assert runner.visual_disconnect_button_point({"image_path": str(settings_path)}) == [1496, 679]
 
 
+def test_store_page_runner_logout_resumes_from_visible_settings() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "settings.png"
+        image = Image.new("RGB", (2074, 1290), (30, 34, 36))
+        ImageDraw.Draw(image).rectangle((1295, 650, 1697, 708), fill=(180, 20, 20))
+        image.save(image_path)
+        clicks: list[list[int]] = []
+        original_drag_point = runner.drag_point
+        original_click_point_repeated = runner.click_point_repeated
+        try:
+            runner.drag_point = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("settings resume must not drag"))
+            runner.click_point_repeated = lambda point, _count, hwnd=None: clicks.append(list(point))
+            runtime = runner.execute_game_logout_sequence(
+                {"image_path": str(image_path), "metadata_path": str(image_path.with_suffix('.json')), "window_rect": [100, 200, 2074, 1290]},
+                {},
+                hwnd=None,
+            )
+        finally:
+            runner.drag_point = original_drag_point
+            runner.click_point_repeated = original_click_point_repeated
+
+    assert clicks == [[1596, 879]]
+    assert runtime["settings_gear_detection"] == "settings_already_visible"
+    assert runtime["disconnect_button"] == [1496, 679]
+
+
 def test_store_page_runner_logout_has_no_page_type_back_click_contract() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 

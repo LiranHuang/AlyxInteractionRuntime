@@ -3765,6 +3765,20 @@ def execute_game_logout_rail_sequence(
     hwnd: int | None = None,
 ) -> dict[str, Any]:
     points = logout_sequence_points(decision, metadata)
+    visible_disconnect_point = visual_disconnect_button_point(metadata)
+    if visible_disconnect_point:
+        disconnect_absolute = execution_absolute_point(metadata, visible_disconnect_point, hwnd=hwnd)
+        if not disconnect_absolute:
+            raise RuntimeError("visible disconnect button point missing absolute coordinates")
+        click_point_repeated(disconnect_absolute, 1, hwnd=hwnd)
+        return {
+            "settings_gear": None,
+            "settings_gear_detection": "settings_already_visible",
+            "disconnect_button": visible_disconnect_point,
+            "disconnect_button_detection": "visual_red_settings_button",
+            "settings_capture_metadata_path": str(metadata.get("metadata_path") or ""),
+            "settings_capture_screenshot_path": str(metadata.get("image_path") or metadata.get("screenshot_path") or ""),
+        }
     visual_settings_point = visual_settings_gear_point(metadata)
     if visual_settings_point:
         points["settings_gear"] = visual_settings_point
@@ -3921,8 +3935,8 @@ def execute_game_logout_sequence(
     *,
     force_initial_back: bool = False,
     min_back_clicks: int = 0,
-) -> None:
-    execute_game_logout_rail_sequence(metadata, decision, hwnd=hwnd)
+) -> dict[str, Any]:
+    return execute_game_logout_rail_sequence(metadata, decision, hwnd=hwnd)
 
 
 def dismiss_post_purchase_reward_popup_if_present(metadata: dict[str, Any], hwnd: int | None = None) -> dict[str, Any]:
