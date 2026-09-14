@@ -1858,6 +1858,15 @@ def test_catalog_bridge_family_invalid_guidance_lists_required_retry_fields() ->
     for field in ('product_title', 'price_text', 'labels', 'contents', 'remaining_delist_time', 'source_category'):
         assert field in guidance
     assert 'latest same-frame grid_json and grid_cell' in guidance
+    assert 'visible USD/EUR cash offer price' in guidance
+
+
+def test_catalog_bridge_family_active_rejects_gold_as_member_price() -> None:
+    guidance = runner._bridge_tool_guidance({
+        'family_traversal': {'family_complete': False},
+    })
+    assert 'visible USD/EUR cash offer' in guidance
+    assert 'gold/resource numbers belong in contents' in guidance
 
 
 def test_catalog_bridge_awaiting_guidance_keeps_family_fields_after_waiting() -> None:

@@ -499,6 +499,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         guidance += (
             ' Retry the same visible family_next/family_previous control with all current-member fields: '
             'product_title, price_text, labels, contents, remaining_delist_time, and source_category; '
+            'price_text must be the visible USD/EUR cash offer price, never a gold/resource amount (put that amount in contents); '
             'also copy the latest same-frame grid_json and grid_cell. Do not omit empty lists for labels or contents.'
         )
     if scan_progress.get('last_action') == 'category_complete':
@@ -538,7 +539,8 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         )
     elif family:
         guidance += (
-            ' family_traversal is active; continue only its recorded navigation_direction with the current child title/price/contents/labels until the backend reports family_traversal_complete.'
+            ' family_traversal is active; continue only its recorded navigation_direction with the current child title/price/contents/labels until the backend reports family_traversal_complete. '
+            'Use the visible USD/EUR cash offer as price_text; gold/resource numbers belong in contents and are not a member price.'
         )
     elif scan_progress.get('awaiting_product_recording'):
         guidance += (
