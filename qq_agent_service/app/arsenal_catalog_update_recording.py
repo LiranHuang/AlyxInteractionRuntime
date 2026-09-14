@@ -409,6 +409,19 @@ def run_already_recorded_product(run_id: str, *, product_title: Any, price_text:
     return False
 
 
+def recorded_run_product_summaries(run_id: str) -> list[dict[str, str]]:
+    data = _read_json(_record_path(run_id), {})
+    records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
+    return [
+        {
+            'product_title': str(item.get('product_title') or '').strip(),
+            'price_text': str(item.get('price_text') or '').strip(),
+        }
+        for item in records
+        if isinstance(item, dict) and str(item.get('product_title') or '').strip()
+    ]
+
+
 def find_existing_product(*, product_title: Any, price_text: Any, source_category: Any) -> dict[str, Any] | None:
     title = str(product_title or '').strip()
     price = _price_fact(price_text)

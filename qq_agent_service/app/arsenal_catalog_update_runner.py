@@ -696,6 +696,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     state = _load_scan_state(paths)
     base_content, facts = dispatch_message(dispatch, capture)
     progress = _scan_progress_payload(state, last_action='resume_after_interrupted_tool_turn')
+    recorded_run_products = arsenal_catalog_update_recording.recorded_run_product_summaries(requested_run_id)
     content = (
         '【Continue the existing canonical arsenal catalog run】\n'
         f'run_id: {requested_run_id}\n'
@@ -704,7 +705,9 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
         'When scan_progress.family_traversal.family_complete is true, call recording_product now with is_family_product=true and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument and do not navigate again. '
         'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and page_exit are forbidden: if 上一个/下一个 is visible, call family_next/family_previous with product_title, price_text, labels, contents, remaining_delist_time, source_category, latest grid_json, and grid_cell; otherwise call recording_product now. '
+        'When awaiting_product_recording is empty and the visible detail title/price matches recorded_run_products, this product is already complete: call page_exit once and do not navigate or record it again. '
         'Continue with one tool call per turn until final_apply; only after a terminal=true tool result output exactly NO_REPLY.\n'
+        f'recorded_run_products: {json.dumps(recorded_run_products, ensure_ascii=False, sort_keys=True)}\n'
         f'scan_progress: {json.dumps(progress, ensure_ascii=False, sort_keys=True)}\n\n'
         + base_content
     )

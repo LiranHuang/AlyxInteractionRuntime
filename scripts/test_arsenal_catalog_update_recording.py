@@ -2806,6 +2806,7 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
             patch.object(runner, 'artifact_paths', lambda _run_id: remapped),
             patch.object(runner, 'source_facts_for_capture', lambda _capture: ([{'path': '/mnt/d/capture.png', 'mimeType': 'image/png', 'role': 'visual_judgment'}], {})),
             patch.object(runner, '_known_catalog_lines', lambda: []),
+            patch.object(runner.arsenal_catalog_update_recording, 'recorded_run_product_summaries', lambda _run_id: [{'product_title': 'WZ-111 model 5A', 'price_text': '$34.99'}]),
             patch.object(runner, 'set_active_run', lambda _run_id, _paths: calls.append({'active': _run_id})),
             patch.object(runner, '_pin_recharge_session_direct_image_model', lambda _key: None),
             patch('qq_agent_service.app.model_backend.generate_reply', lambda payload, timeout_seconds: calls.append(payload) or {'reply_suppressed': True, 'reason': 'submitted_to_qqma_session', 'session_key': payload['persistent_session_key'], 'run_id': 'turn-1'}),
@@ -2823,6 +2824,8 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
         assert 'do not send an observed_members argument' in payload['content']
         assert 'awaiting_product_recording is non-empty, waiting and page_exit are forbidden' in payload['content']
         assert 'otherwise call recording_product now' in payload['content']
+        assert 'matches recorded_run_products' in payload['content']
+        assert 'WZ-111 model 5A' in payload['content']
         assert f'run_id: {run_id}' in payload['content']
 
 
