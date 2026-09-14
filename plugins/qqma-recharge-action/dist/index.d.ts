@@ -39,10 +39,18 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
     contents: Type.TArray<Type.TString>;
     price_text: Type.TString;
     is_family_product: Type.TBoolean;
-    family_members: Type.TArray<Type.TString>;
+    family_members: Type.TArray<Type.TObject<{
+        title: Type.TString;
+        price_text: Type.TString;
+        contents: Type.TArray<Type.TString>;
+        labels: Type.TArray<Type.TString>;
+        remaining_delist_time: Type.TString;
+        screenshot_path: Type.TString;
+    }>>;
     remaining_delist_time: Type.TString;
     source_category: Type.TString;
 }>;
+export declare const FAMILY_NAVIGATION_REQUIRED_FIELDS: readonly ["product_title", "price_text", "labels", "contents", "remaining_delist_time", "source_category"];
 export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
     run_id: Type.TOptional<Type.TString>;
@@ -51,7 +59,7 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     visual_grid_json: Type.TOptional<Type.TString>;
     grid_cell: Type.TOptional<Type.TString>;
     wheel_delta: Type.TOptional<Type.TNumber>;
-    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"page_exit">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
+    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"page_exit">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"family_next">, Type.TLiteral<"family_previous">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
     source_category: Type.TOptional<Type.TString>;
     product_title: Type.TOptional<Type.TString>;
     visible_product_title: Type.TOptional<Type.TString>;
@@ -59,7 +67,14 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;
     is_family_product: Type.TOptional<Type.TBoolean>;
-    family_members: Type.TOptional<Type.TArray<Type.TString>>;
+    family_members: Type.TOptional<Type.TArray<Type.TObject<{
+        title: Type.TString;
+        price_text: Type.TString;
+        contents: Type.TArray<Type.TString>;
+        labels: Type.TArray<Type.TString>;
+        remaining_delist_time: Type.TString;
+        screenshot_path: Type.TString;
+    }>>>;
     remaining_delist_time: Type.TOptional<Type.TString>;
     boundary_status: Type.TOptional<Type.TString>;
     completed_categories: Type.TOptional<Type.TArray<Type.TString>>;

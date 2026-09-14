@@ -18,7 +18,6 @@ from typing import Any
 from qq_agent_service.app import arsenal_orders, qqma_recharge_queue
 from qq_agent_service.app.acl import role_members
 from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.qqma_recharge_post_action import (
     POST_ACTION_STABILIZE_SECONDS,
     wait_post_action_stabilize,
@@ -51,6 +50,13 @@ WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS = 12.0
 WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS = 5.0
 WINDOWS_RUNNER_PYTHON_LAUNCHER = "py"
 WINDOWS_RUNNER_PYTHON_VERSION = "-3.13"
+
+
+def send_private_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Load the optional notification layer only when a private notice is sent."""
+    from qq_agent_service.app.outbound_service import send_private_reply as outbound_send_private_reply
+
+    return outbound_send_private_reply(*args, **kwargs)
 
 
 def _load_dispatch_override(order_id: str, operator_user_id: str) -> dict[str, Any] | None:
@@ -130,7 +136,13 @@ def _main_control_capture_for_qqma(capture: dict[str, Any] | None) -> dict[str, 
     normalized = _normalize_page_type_owner(capture)
     if not normalized:
         return {}
-    normalized['page_type'] = _qqma_visible_page_type(normalized.get('page_type'))
+    if _page_type_value(normalized, default='') == 'login_page':
+        normalized['page_type_owner'] = 'runner_logout_terminal_gate'
+        return normalized
+    normalized['page_type'] = QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE
+    normalized['page_type_owner'] = 'qqma'
+    normalized.pop('screen_inference', None)
+    normalized.pop('page_type_inference', None)
     return normalized
 
 
@@ -1438,12 +1450,9 @@ def _persist_capture_metadata_enrichment(
             )
         except TypeError:
             enriched_metadata = runner.enrich_metadata_with_ocr(metadata)
-        infer = getattr(runner, 'infer_page_type', None)
-        if not callable(infer):
-            raise AttributeError('store page runner missing infer_page_type')
-        enriched = infer(enriched_metadata)
+        enriched = runner.qqma_owned_page_metadata(enriched_metadata)
         if isinstance(enriched, dict):
-            enriched = _normalize_local_artifact_paths(_normalize_page_type_owner(enriched))
+            enriched = _normalize_local_artifact_paths(enriched)
         if local_metadata:
             local_metadata.write_text(json.dumps(enriched, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         return enriched if isinstance(enriched, dict) else {}
@@ -1704,45 +1713,28 @@ def _capture_payload(
         )
     else:
         enriched = _normalize_page_type_owner(_raw_capture_metadata(payload))
-    page_type = _page_type_value(enriched, default=_page_type_value(payload))
+    page_type = QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE
     screenshot_path = str(enriched.get('image_path') or payload.get('image_path') or '')
     page_type_inference = ''
-    if enrich_with_ocr and page_type == 'unknown' and screenshot_path:
-        try:
-            page_type = _page_type_value(enriched, default=page_type)
-        except Exception:
-            page_type = page_type or 'unknown'
-    shop_cart_point = _top_right_shop_cart_point(screenshot_path)
     looks_like_login_page = _looks_like_wotb_login_page(screenshot_path)
     looks_like_logged_out_start = _looks_like_wotb_logged_out_start_page(screenshot_path)
-    looks_like_human_verification = _looks_like_wotb_human_verification_page(screenshot_path)
-    if page_type in {'unknown', 'lobby_page', 'news_popup'} and (looks_like_login_page or looks_like_logged_out_start):
+    if looks_like_login_page or looks_like_logged_out_start:
         page_type_inference = 'visual_logout_terminal_page'
         page_type = 'login_page'
-    if (
-        enrich_with_ocr
-        and page_type in {'unknown', 'lobby_page'}
-        and not shop_cart_point
-        and not looks_like_login_page
-        and not looks_like_logged_out_start
-        and not looks_like_human_verification
-    ):
-        if _has_top_left_close_x(screenshot_path):
-            page_type_inference = 'post_login_close_x_without_shop_cart'
-            page_type = 'news_popup'
-        elif page_type == 'lobby_page':
-            page_type_inference = 'post_login_lobby_without_shop_cart'
-            page_type = 'news_popup'
-    screen_inference = enriched.get('screen_inference') if isinstance(enriched.get('screen_inference'), dict) else {}
+    screen_inference = (
+        {
+            'method': page_type_inference,
+            'confidence': 1.0,
+            'anchors': ['credential_fields_or_logged_out_start'],
+            'owner': 'runner_logout_terminal_gate',
+        }
+        if page_type == 'login_page'
+        else {}
+    )
     ocr_words = enriched.get('ocr_words') if isinstance(enriched.get('ocr_words'), list) else []
     page_analysis = {
-        'page_type': page_type,
-        'initial_judgment': {
-            'page_type': page_type,
-            'method': str(screen_inference.get('method') or page_type_inference or ''),
-            'confidence': screen_inference.get('confidence'),
-            'anchors': screen_inference.get('anchors') or [],
-        },
+        'page_type_owner': 'runner_logout_terminal_gate' if page_type == 'login_page' else 'qqma',
+        'judgment_status': 'terminal_login_verified' if page_type == 'login_page' else 'waiting_for_qqma',
     }
     return {
         'ok': result.returncode == 0,
@@ -1750,6 +1742,7 @@ def _capture_payload(
         'metadata_path': str(payload.get('metadata_path') or ''),
         'screenshot_path': screenshot_path,
         'page_type': page_type,
+        'page_type_owner': 'runner_logout_terminal_gate' if page_type == 'login_page' else 'qqma',
         'page_type_inference': page_type_inference,
         'screen_inference': screen_inference,
         'ocr_text': str(enriched.get('ocr_text') or ''),
@@ -1833,6 +1826,7 @@ def _observe_current_page(
         'metadata_path': str(payload.get('metadata_path') or ''),
         'screenshot_path': str(payload.get('screenshot_path') or payload.get('image_path') or ''),
         'page_type': _page_type_value(payload),
+        'page_type_owner': str(payload.get('page_type_owner') or 'qqma'),
         'stdout_tail': capture.stdout[-1000:],
         'stderr_tail': capture.stderr[-1000:],
     }

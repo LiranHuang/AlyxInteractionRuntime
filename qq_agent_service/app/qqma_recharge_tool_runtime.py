@@ -2,11 +2,51 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'
 _TOOL_MODULE: Any = None
+_EMPTY_VALUES = ('', None, [], {})
+
+
+def _selected(source: dict[str, Any], keys: Iterable[str]) -> dict[str, Any]:
+    return {
+        key: source.get(key)
+        for key in keys
+        if source.get(key) not in _EMPTY_VALUES
+    }
+
+
+def compact_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any]:
+    """Build the compact text contract shared by both QQMA desktop flows."""
+    page = response.get('page') if isinstance(response.get('page'), dict) else {}
+    decision = response.get('decision') if isinstance(response.get('decision'), dict) else {}
+    execution = response.get('execution') if isinstance(response.get('execution'), dict) else {}
+    meta = response.get('meta') if isinstance(response.get('meta'), dict) else {}
+    payload = {
+        'ok': response.get('ok'),
+        'meta': _selected(meta, ('tool',)),
+        'page': _selected(page, ('capture', 'flow_state', 'current_grid_source')),
+        'decision': _selected(
+            decision,
+            ('tool_guidance', 'scan_progress', 'required_field', 'required_value', 'blockers'),
+        ),
+        'execution': _selected(
+            execution,
+            ('action', 'terminal', 'terminal_reason', 'authorization_channel', 'manual_handoff_required'),
+        ),
+        'terminal': response.get('terminal'),
+    }
+    return {key: value for key, value in payload.items() if value not in _EMPTY_VALUES}
+
+
+def build_tool_result_bridge(response: dict[str, Any], images: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Attach compact text and current-frame images through one OpenClaw bridge."""
+    return {
+        'text_payload': compact_tool_result_text_payload(response),
+        'images': [dict(image) for image in images if isinstance(image, dict) and image.get('path')],
+    }
 
 
 def load_recharge_tool_module() -> Any:

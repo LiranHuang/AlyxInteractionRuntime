@@ -86,12 +86,21 @@ export const ACTION_PARAMETERS = Type.Object({
   waiting: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 
+const FAMILY_MEMBER_PARAMETERS = Type.Object({
+  title: Type.String({ description: "Exact visible child-product title." }),
+  price_text: Type.String({ description: "Exact visible child-product USD price." }),
+  contents: Type.Array(Type.String(), { description: "Visible contents for this child product only." }),
+  labels: Type.Array(Type.String(), { description: "Visible labels for this child product only." }),
+  remaining_delist_time: Type.String({ description: "Visible delist time for this child product, or empty." }),
+  screenshot_path: Type.String({ description: "Backend-bound evidence screenshot path returned by family traversal; copy it unchanged." }),
+}, { additionalProperties: false });
+
 export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
   run_id: Type.String({
     description: "Arsenal catalog update run id from the dispatch.",
   }),
   product_title: Type.String({
-    description: "Exact product title from the latest opened product detail page. Never reuse a previous product payload; it must match awaiting_product_recording.",
+    description: "For a single product, the exact latest detail title. For a family, the outer entry-card family title from awaiting_product_recording. Never reuse a previous payload.",
   }),
   labels: Type.Array(Type.String(), {
     description: "Visible labels/tags on the detail page.",
@@ -100,13 +109,13 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
     description: "Visible product contents/reward lines from the detail page only. Do not put discount labels, remaining-count labels, delist timers, or generic store-item descriptions here. Use an empty array only when no real content lines are visible.",
   }),
   price_text: Type.String({
-    description: "Visible USD price from the latest opened detail page, such as US$5.99 or $5.99. It must match awaiting_product_recording; gold/non-USD prices and stale product payloads are rejected. After a product detail page shows USD, call this tool before any close/back/scroll/category action.",
+    description: "For a single product, the latest detail USD price. For a family, the outer entry-card price from awaiting_product_recording. Gold/non-USD and stale payloads are rejected; traverse a visible family control before recording.",
   }),
   is_family_product: Type.Boolean({
     description: "True only when the detail page clearly shows a family/series product.",
   }),
-  family_members: Type.Array(Type.String(), {
-    description: "Visible same-family products; required when is_family_product is true.",
+  family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
+    description: "Exact backend-observed closed-loop child list; required when is_family_product is true. Never invent, omit, duplicate, or edit members.",
   }),
   remaining_delist_time: Type.String({
     description: "Visible remaining delist time, or empty string if none is visible.",
@@ -123,11 +132,35 @@ const ARSENAL_CATALOG_TARGET_TYPE_PARAMETER = Type.Union([
   Type.Literal("confirm_button"),
   Type.Literal("shop_category"),
   Type.Literal("product_card"),
+  Type.Literal("family_next"),
+  Type.Literal("family_previous"),
   Type.Literal("back_button"),
   Type.Literal("logout_button"),
 ], {
-  description: "Catalog scan target type for page movement and product-detail inspection. Use page_exit for the visible dynamic upper-left X/back control on promo pages, details, and other in-game overlays.",
+  description: "Catalog scan target type. family_next/family_previous are the only navigation allowed while traversing one family detail; page_exit is the visible dynamic upper-left X/back control elsewhere.",
 });
+
+export const FAMILY_NAVIGATION_REQUIRED_FIELDS = [
+  "product_title",
+  "price_text",
+  "labels",
+  "contents",
+  "remaining_delist_time",
+  "source_category",
+] as const;
+
+const FAMILY_NAVIGATION_REQUIRED_SCHEMA = {
+  if: {
+    properties: {
+      action: { const: "coordinate_click" },
+      target_type: { enum: ["family_next", "family_previous"] },
+    },
+    required: ["action", "target_type"],
+  },
+  then: {
+    required: [...FAMILY_NAVIGATION_REQUIRED_FIELDS],
+  },
+};
 
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   action: Type.String({
@@ -158,7 +191,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     description: "Same-frame grid cell id from current_grid_source. For shop_category, choose the visible left-rail category button cell for source_category.",
   })),
   wheel_delta: Type.Optional(Type.Number({
-    description: "scroll_store wheel delta, normally -1800 on shop pages.",
+    description: "scroll_store wheel delta; the catalog backend always executes exactly -1800 on shop pages.",
   })),
   target_type: Type.Optional(ARSENAL_CATALOG_TARGET_TYPE_PARAMETER),
   source_category: Type.Optional(Type.String({
@@ -188,7 +221,10 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   }))),
   reason: Type.Optional(Type.String()),
   waiting: Type.Optional(Type.Boolean()),
-}, { additionalProperties: false });
+}, {
+  additionalProperties: false,
+  allOf: [FAMILY_NAVIGATION_REQUIRED_SCHEMA],
+});
 
 function jsonObject(value: unknown): JsonObject | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : null;
@@ -251,7 +287,7 @@ async function buildRechargeToolResult(result: JsonObject): Promise<{
       mimeType: imageMimeType(imagePath),
     });
   }
-  return { content, details: result };
+  return { content, details: bridgeTextPayload(result) };
 }
 
 export default defineToolPlugin({
@@ -304,7 +340,11 @@ export default defineToolPlugin({
             const { action, ...payload } = params as { action: ArsenalCatalogAction } & JsonObject;
             if (action === "recording_product") {
               const result = await runRecordingProductTool(payload, config, { signal });
-              return payloadTextResult(result);
+              const toolResult = await buildRechargeToolResult(result);
+              return {
+                ...toolResult,
+                terminate: Boolean(result.terminal),
+              };
             }
             const result = await runArsenalCatalogTool(action, payload, config, { signal });
             const toolResult = await buildRechargeToolResult(result);

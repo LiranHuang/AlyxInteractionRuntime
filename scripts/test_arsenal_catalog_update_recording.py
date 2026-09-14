@@ -33,6 +33,54 @@ def _prime_current_grid(paths: dict[str, Path], *, stamp: str = '20260908T120000
     return grid
 
 
+def _family_member(title: str, price_text: str, screenshot_path: Path, *, contents: list[str] | None = None) -> dict[str, object]:
+    return {
+        'title': title,
+        'price_text': price_text,
+        'contents': list(contents or []),
+        'labels': [],
+        'remaining_delist_time': '',
+        'screenshot_path': str(screenshot_path),
+    }
+
+
+
+
+def _prime_completed_family(
+    paths: dict[str, Path],
+    *,
+    title: str,
+    price_text: str,
+    source_category: str,
+    members: list[dict[str, object]],
+) -> None:
+    awaiting = runner._pending_product_from_payload({
+        'source_category': source_category,
+        'product_title': title,
+        'price_text': price_text,
+    }, reason='recording_product_required_after_detail_open')
+    assert awaiting is not None
+    category_key = runner._category_key(source_category)
+    keys = [recording.family_member_key(member) for member in members]
+    runner._save_scan_state(paths, {
+        'awaiting_product_recording': awaiting,
+        'family_traversal': {
+            'family_title': title,
+            'source_category': category_key,
+            'entry_card_title': title,
+            'entry_card_price': price_text,
+            'navigation_direction': 'family_next',
+            'current_member': members[0],
+            'observed_members': members,
+            'visited_member_keys': keys,
+            'start_member_key': keys[0],
+            'navigation_count': len(members),
+            'family_complete': True,
+            'max_navigation_count': recording.MAX_FAMILY_NAVIGATION_COUNT,
+        },
+    })
+
+
 def test_recording_product_rejects_gold_price() -> None:
     result = recording.record_product({
         'run_id': 'test',
@@ -726,17 +774,32 @@ def test_apply_recorded_run_expands_family_members_and_preserves_existing_skus()
 ''',
             encoding='utf-8',
         )
+        detail = root / 'kame-family.png'
+        detail.write_bytes(b'kame-family')
         with (
             patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(recording, 'ARSENAL_PRODUCT_IMAGE_ROOT', root / 'images'),
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
         ):
+            members = [
+                _family_member('Kame高级集装箱 x1', '$3.99', detail),
+                _family_member('Kame高级集装箱 x3', '$10.99', detail),
+            ]
+            _prime_completed_family(
+                runner.artifact_paths('run-family'),
+                title='Kame高级集装箱 x1',
+                price_text='$3.99',
+                source_category='优惠',
+                members=members,
+            )
             assert recording.record_product({
                 'run_id': 'run-family',
                 'product_title': 'Kame高级集装箱 x1',
                 'labels': [],
                 'price_text': '$3.99',
                 'is_family_product': True,
-                'family_members': ['Kame高级集装箱 x1 $3.99', 'Kame高级集装箱 x3 $10.99'],
+                'family_members': members,
                 'remaining_delist_time': '',
                 'source_category': '优惠',
             })['ok'] is True
@@ -751,7 +814,7 @@ def test_apply_recorded_run_expands_family_members_and_preserves_existing_skus()
             assert '旧坦克' in by_name
 
 
-def test_apply_recorded_run_family_members_share_one_series_image_path() -> None:
+def test_apply_recorded_run_family_members_preserve_individual_image_paths() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -762,8 +825,24 @@ def test_apply_recorded_run_family_members_share_one_series_image_path() -> None
         with (
             patch.object(recording, 'RUNS_ROOT', root / 'runs'),
             patch.object(recording, 'ARSENAL_PRODUCT_IMAGE_ROOT', image_root),
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
         ):
+            members = [
+                _family_member('最新坦克集装箱 x20', '$84.99', detail),
+                _family_member('最新坦克集装箱 x10', '$44.99', detail),
+                _family_member('最新坦克集装箱 x7', '$34.99', detail),
+                _family_member('最新坦克集装箱 x5', '$24.99', detail),
+                _family_member('最新坦克集装箱 x3', '$14.99', detail),
+                _family_member('最新坦克集装箱 x1', '$4.99', detail),
+            ]
+            _prime_completed_family(
+                runner.artifact_paths('run-family-image'),
+                title='最新坦克集装箱 x10',
+                price_text='$44.99',
+                source_category='集装箱',
+                members=members,
+            )
             assert recording.record_product({
                 'run_id': 'run-family-image',
                 'product_title': '最新坦克集装箱 x10',
@@ -772,14 +851,7 @@ def test_apply_recorded_run_family_members_share_one_series_image_path() -> None
                 'detail_screenshot_path': str(detail),
                 'price_text': '$44.99',
                 'is_family_product': True,
-                'family_members': [
-                    '最新坦克集装箱 x20 $84.99',
-                    '最新坦克集装箱 x10 $44.99',
-                    '最新坦克集装箱 x7 $34.99',
-                    '最新坦克集装箱 x5 $24.99',
-                    '最新坦克集装箱 x3 $14.99',
-                    '最新坦克集装箱 x1 $4.99',
-                ],
+                'family_members': members,
                 'remaining_delist_time': '',
                 'source_category': '集装箱',
             })['ok'] is True
@@ -791,9 +863,8 @@ def test_apply_recorded_run_family_members_share_one_series_image_path() -> None
                 for product in products
                 if str(product.get('series_key') or '') == '最新坦克集装箱'
             }
-            assert image_paths == {(str(image_root / 'wotb_auto_family_最新坦克集装箱_usd_detail.png'),)}
-            assert (image_root / 'wotb_auto_family_最新坦克集装箱_usd_detail.png').read_bytes() == b'same-series-image'
-            assert not list(image_root.glob('*_x*_usd_detail.png'))
+            assert len(image_paths) == 6
+            assert all(Path(path).read_bytes() == b'same-series-image' for paths in image_paths for path in paths)
 
 
 def test_apply_recorded_run_matches_existing_product_across_source_categories() -> None:
@@ -840,14 +911,31 @@ def test_apply_recorded_run_collapses_same_family_seen_in_discount_and_container
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
         shop_front.write_text('{"version":1,"updated_at":"","products":[],"entries":[]}\n', encoding='utf-8')
+        detail = root / 'super-family.png'
+        detail.write_bytes(b'super-family')
         with (
             patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(recording, 'ARSENAL_PRODUCT_IMAGE_ROOT', root / 'images'),
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
         ):
             for category, contents in [
                 ('优惠', ['每个超级集装箱必定包含6种奖励']),
                 ('集装箱', ['每个超级集装箱必定包含6种奖励', '1张28,000点全局经验兑换券']),
             ]:
+                members = [
+                    _family_member('超级集装箱 x20', '$119.99', detail, contents=contents),
+                    _family_member('超级集装箱 x10', '$64.99', detail, contents=contents),
+                    _family_member('超级集装箱 x5', '$32.99', detail, contents=contents),
+                    _family_member('超级集装箱 x1', '$6.99', detail, contents=contents),
+                ]
+                _prime_completed_family(
+                    runner.artifact_paths('run-super-container-once'),
+                    title='超级集装箱 x20',
+                    price_text='$119.99',
+                    source_category=category,
+                    members=members,
+                )
                 assert recording.record_product({
                     'run_id': 'run-super-container-once',
                     'product_title': '超级集装箱 x20',
@@ -855,12 +943,7 @@ def test_apply_recorded_run_collapses_same_family_seen_in_discount_and_container
                     'contents': contents,
                     'price_text': '$119.99',
                     'is_family_product': True,
-                    'family_members': [
-                        '超级集装箱 x20 $119.99',
-                        '超级集装箱 x10 $64.99',
-                        '超级集装箱 x5 $32.99',
-                        '超级集装箱 x1 $6.99',
-                    ],
+                    'family_members': members,
                     'remaining_delist_time': '',
                     'source_category': category,
                 })['ok'] is True
@@ -1254,6 +1337,250 @@ def test_recording_product_rejects_stale_payload_and_preserves_latest_detail_gat
             assert runner._load_scan_state(paths)['awaiting_product_recording']['product_title'] == 'VII Endurance'
 
 
+def test_family_product_navigation_observes_members_closes_loop_and_records_parent() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text('{"version":1,"updated_at":"","products":[],"entries":[]}\n', encoding='utf-8')
+        action_calls: list[str] = []
+
+        def fake_action(paths, command_path):
+            action_calls.append(json.loads(command_path.read_text(encoding='utf-8'))['agent_decision']['target_type'])
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, 'RUNS_ROOT', root / 'recording_runs'),
+            patch.object(recording, 'ARSENAL_PRODUCT_IMAGE_ROOT', root / 'images'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {
+                'page_type': 'product_detail_page',
+                'screenshot_path': str(paths['store_scans'] / 'current.png'),
+            }),
+            patch.object(runner, '_run_windows_store_page_action', fake_action),
+            patch.object(recording, 'find_existing_product', lambda **kwargs: None),
+        ):
+            paths = runner.artifact_paths('run-family')
+            opened = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-family',
+                'target_type': 'product_card',
+                'source_category': '优惠',
+                'product_title': '博格科技',
+                'price_text': '＄12.99',
+                'grid_json': str(_prime_current_grid(paths)),
+                'grid_cell': 'R06C10',
+            })
+            assert opened['ok'] is True
+
+            first = {
+                'run_id': 'run-family',
+                'target_type': 'family_next',
+                'source_category': '优惠',
+                'product_title': '博格个体涂装',
+                'price_text': '＄9.99',
+                'labels': ['下一个'],
+                'contents': ['博格个体涂装 x1'],
+                'remaining_delist_time': '',
+                'grid_json': str(_prime_current_grid(paths, stamp='20260908T120001Z')),
+                'grid_cell': 'R11C20',
+            }
+            assert runner.run_catalog_action('coordinate_click', first)['status'] == 'family_member_observed'
+
+            second = dict(first, product_title='博格战车涂装', price_text='＄12.99', contents=['博格战车涂装 x1'])
+            second['grid_json'] = str(_prime_current_grid(paths, stamp='20260908T120002Z'))
+            assert runner.run_catalog_action('coordinate_click', second)['status'] == 'family_member_observed'
+
+            repeated_first = dict(first)
+            repeated_first['grid_json'] = str(_prime_current_grid(paths, stamp='20260908T120003Z'))
+            completed = runner.run_catalog_action('coordinate_click', repeated_first)
+            assert completed['status'] == 'family_traversal_complete'
+            assert completed['family_complete'] is True
+            assert action_calls == ['product_card', 'family_next', 'family_next']
+
+            state = runner._load_scan_state(paths)
+            members = state['family_traversal']['observed_members']
+            assert [item['title'] for item in members] == ['博格个体涂装', '博格战车涂装']
+            assert all(item['screenshot_path'].endswith('.png') for item in members)
+
+            recorded = recording.record_product({
+                'run_id': 'run-family',
+                'product_title': '博格科技',
+                'labels': [],
+                'contents': [],
+                'price_text': '＄12.99',
+                'is_family_product': True,
+                'family_members': members,
+                'remaining_delist_time': '',
+                'source_category': '优惠',
+            })
+            assert recorded['recorded'] is True
+            final_state = runner._load_scan_state(paths)
+            assert 'awaiting_product_recording' not in final_state
+            assert 'family_traversal' not in final_state
+
+            applied = recording.apply_recorded_run('run-family', scanned_categories=['discount'])
+            assert len(applied['added_skus']) == 2
+            products = arsenal_catalog.shop_front_config()['products']
+            assert {item['name'] for item in products} == {'博格个体涂装', '博格战车涂装'}
+            assert {item['family_label'] for item in products} == {'博格科技系列'}
+            assert {tuple(item['contents']) for item in products} == {
+                ('博格个体涂装 x1',),
+                ('博格战车涂装 x1',),
+            }
+            image_paths = [tuple(item.get('image_paths') or []) for item in products]
+            assert len(set(image_paths)) == 2
+
+
+def test_family_navigation_rejects_direction_change_and_enforces_limit() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-family-guard')
+            _prime_current_grid(paths)
+            awaiting = runner._pending_product_from_payload({
+                'source_category': '优惠',
+                'product_title': '博格科技',
+                'price_text': '$12.99',
+            }, reason='recording_product_required_after_detail_open')
+            assert awaiting is not None
+            state = {'awaiting_product_recording': awaiting}
+            payload = {
+                'source_category': '优惠',
+                'product_title': '博格个体涂装',
+                'price_text': '$9.99',
+                'contents': [],
+                'labels': ['下一个'],
+                'remaining_delist_time': '',
+            }
+            traversal, blocked = runner._family_navigation_preflight(
+                paths, state, awaiting, payload, 'family_next',
+            )
+            assert blocked is None
+            assert traversal is not None
+            state['family_traversal'] = traversal
+
+            _, blocked = runner._family_navigation_preflight(
+                paths, state, awaiting, payload, 'family_previous',
+            )
+            assert blocked == {
+                'status': 'family_navigation_direction_mismatch',
+                'reason': 'use one navigation direction for the complete family loop',
+            }
+
+            state['family_traversal']['visited_member_keys'] = [
+                f'member-{index}|{index + 1:.2f}'
+                for index in range(recording.MAX_FAMILY_NAVIGATION_COUNT)
+            ]
+            state['family_traversal']['start_member_key'] = state['family_traversal']['visited_member_keys'][0]
+            _, blocked = runner._family_navigation_preflight(
+                paths,
+                state,
+                awaiting,
+                dict(payload, product_title='新的未闭环成员', price_text='$99.99'),
+                'family_next',
+            )
+            assert blocked == {
+                'status': 'family_navigation_limit_reached',
+                'reason': 'family_loop_did_not_close',
+            }
+
+
+def test_family_navigation_rejects_missing_facts_with_explicit_field_list() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-family-missing-fields')
+            awaiting = runner._pending_product_from_payload({
+                'source_category': '优惠',
+                'product_title': '博格科技',
+                'price_text': '$12.99',
+            }, reason='recording_product_required_after_detail_open')
+            assert awaiting is not None
+
+            traversal, blocked = runner._family_navigation_preflight(
+                paths,
+                {'awaiting_product_recording': awaiting},
+                awaiting,
+                {},
+                'family_next',
+            )
+
+            assert traversal is None
+            assert blocked == {
+                'status': 'family_member_invalid',
+                'reason': 'family_navigation_missing_required_fields',
+                'missing_fields': [
+                    'product_title',
+                    'price_text',
+                    'labels',
+                    'contents',
+                    'remaining_delist_time',
+                    'source_category',
+                ],
+            }
+
+
+def test_family_product_recording_rejects_unclosed_or_fabricated_members() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, 'RUNS_ROOT', root / 'recording_runs'),
+        ):
+            paths = runner.artifact_paths('run-family')
+            awaiting = runner._pending_product_from_payload({
+                'source_category': '优惠',
+                'product_title': '博格科技',
+                'price_text': '$12.99',
+            }, reason='recording_product_required_after_detail_open')
+            member_screenshot = root / 'member.png'
+            member_screenshot.write_bytes(b'family-member')
+            observed = [{
+                'title': '博格个体涂装',
+                'price_text': '$9.99',
+                'contents': [],
+                'labels': ['下一个'],
+                'remaining_delist_time': '',
+                'screenshot_path': str(member_screenshot),
+            }]
+            runner._save_scan_state(paths, {
+                'awaiting_product_recording': awaiting,
+                'family_traversal': {
+                    'family_title': '博格科技',
+                    'source_category': 'discount',
+                    'entry_card_title': '博格科技',
+                    'entry_card_price': '$12.99',
+                    'observed_members': observed,
+                    'visited_member_keys': ['博格个体涂装|$9.99'],
+                    'start_member_key': '博格个体涂装|$9.99',
+                    'navigation_count': 1,
+                    'family_complete': False,
+                },
+            })
+            payload = {
+                'run_id': 'run-family',
+                'product_title': '博格科技',
+                'labels': [],
+                'contents': [],
+                'price_text': '$12.99',
+                'is_family_product': True,
+                'family_members': [dict(observed[0], title='伪造成员')],
+                'remaining_delist_time': '',
+                'source_category': '优惠',
+            }
+            rejected = recording.record_product(payload)
+            assert rejected['reason'] == 'family_traversal_not_complete'
+            assert not recording._record_path('run-family').exists()
+
+            state = runner._load_scan_state(paths)
+            state['family_traversal']['family_complete'] = True
+            runner._save_scan_state(paths, state)
+            rejected = recording.record_product(payload)
+            assert rejected['reason'] == 'family_members_do_not_match_observed'
+            assert not recording._record_path('run-family').exists()
+
+
+
 def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1373,6 +1700,38 @@ def test_catalog_action_product_card_saves_last_detail_capture() -> None:
             assert snapshot['screenshot_path'] == str(detail)
 
 
+def test_coordinate_grid_visibility_retry_keeps_same_frame() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, "RUN_ARTIFACT_ROOT", root / "artifacts"):
+            paths = runner.artifact_paths("run-1")
+            screenshot = paths["store_scans"] / "raw_observation_20260911T090706Z.png"
+            grid = screenshot.with_name(f"{screenshot.stem}_qqma_grid.json")
+            screenshot.parent.mkdir(parents=True, exist_ok=True)
+            screenshot.write_bytes(b"frame")
+            runner._write_json(paths["page_fact"], {"screenshot_path": str(screenshot)})
+            with patch.object(runner.time, "sleep", lambda _delay: grid.write_text("{}", encoding="utf-8")):
+                assert runner._coordinate_grid_blocker(paths, {"grid_json": str(grid)}) == ""
+
+
+def test_coordinate_grid_visibility_timeout_and_frame_change_stay_blocked() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, "RUN_ARTIFACT_ROOT", root / "artifacts"):
+            paths = runner.artifact_paths("run-1")
+            first = paths["store_scans"] / "raw_observation_20260911T090706Z.png"
+            grid = first.with_name(f"{first.stem}_qqma_grid.json")
+            first.parent.mkdir(parents=True, exist_ok=True)
+            first.write_bytes(b"first")
+            runner._write_json(paths["page_fact"], {"screenshot_path": str(first)})
+            with patch.object(runner.time, "sleep", lambda _delay: None):
+                assert runner._coordinate_grid_blocker(paths, {"grid_json": str(grid)}) == "grid_json_visibility_timeout"
+            second = paths["store_scans"] / "raw_observation_20260911T090707Z.png"
+            second.write_bytes(b"second")
+            with patch.object(runner.time, "sleep", lambda _delay: runner._write_json(paths["page_fact"], {"screenshot_path": str(second)})):
+                assert runner._coordinate_grid_blocker(paths, {"grid_json": str(grid)}) == "grid_json_frame_changed"
+
+
 def test_catalog_action_invalid_run_grid_path_blocks_product_until_retry() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1461,6 +1820,57 @@ def test_catalog_bridge_compacts_grid_and_returns_windows_command_path() -> None
     assert compact['rows'] == 16
     assert compact['cols'] == 24
     assert 'cells' not in compact
+    assert 'overlay_image' not in compact
+
+
+def test_catalog_bridge_omits_duplicate_screenshot_sources_and_stays_compact() -> None:
+    facts = [
+        {'path': '/mnt/d/current.png', 'mimeType': 'image/png', 'role': 'visual_judgment'},
+        {'path': '/mnt/d/current_grid.png', 'mimeType': 'image/png', 'role': 'grid_cell_selection'},
+    ]
+    visual_grid = {
+        'ok': True,
+        'grid_json': r'D:\\OpenClawWorkspaces\\QQAgent\\current_grid.json',
+        'overlay_image': '/mnt/d/current_grid.png',
+        'rows': 16,
+        'cols': 24,
+    }
+    with patch.object(runner, 'source_facts_for_capture', lambda _capture: (facts, visual_grid)):
+        bridge = runner.bridge_for_capture({'page_type': 'shop_page', 'metadata_path': '/tmp/current.json'})
+
+    text_payload = bridge['text_payload']
+    page = text_payload['page']
+    assert set(page) == {'capture'}
+    assert set(page['capture']) == {'page_type', 'visual_grid'}
+    assert len(json.dumps(text_payload, ensure_ascii=False).encode('utf-8')) <= 2200
+    assert [item['role'] for item in bridge['images']] == ['grid_cell_selection']
+
+
+def test_catalog_bridge_guidance_uses_grid_as_the_only_visual_frame() -> None:
+    guidance = runner._bridge_tool_guidance({})
+    assert 'grid overlay is the only visual frame' in guidance
+    assert guidance.count('grid overlay is the only visual frame') == 1
+    assert 'Use raw screenshot for visual judgment' not in guidance
+
+
+def test_recording_product_result_reuses_canonical_capture_bridge() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        capture = {'page_type': 'product_detail_page', 'screenshot_path': ''}
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: capture),
+        ):
+            result = runner.recording_product_tool_result({
+                'ok': True,
+                'recorded': True,
+                'run_id': 'run-1',
+                'source_category': '优惠',
+            })
+
+    assert result['status'] == 'product_recorded'
+    assert result['terminal'] is False
+    assert result['_openclaw_tool_result_bridge']['text_payload']['decision']['scan_progress']['last_action'] == 'recording_product'
 
 
 def test_catalog_action_blocks_category_switch_when_previous_category_has_pending_product() -> None:
@@ -1919,8 +2329,13 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert 'target_type=close_button' not in text
         assert 'close_page / coordinate_click' not in text
         assert 'current_grid_source 网格图是唯一真实界面参考' in text
+        assert '所有点击全局优先四宫格精确选点' in text
+        assert 'grid_cell 优先写 RxxCyy:1..4' in text
+        assert text.count('所有点击全局优先四宫格精确选点') == 1
+        assert '购买按钮禁区' not in text
         assert 'shop_entry 只能是右上角绿色底白色购物车按钮' in text
-        assert 'R01C24' in text
+        assert 'C23/C24 子格' in text
+        assert '禁止跨帧复用固定格子' in text
         assert '单人优惠不属于优惠栏目商品' in text
         assert text.count('boundary_status=next_section_single_offer') == 1
         assert '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗' in text
@@ -1932,18 +2347,25 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert '推送商品只允许来自进入游戏后的弹出推送/活动/新闻商品弹窗' in text
         assert '资源/金币/高级账号/单人优惠/下一个栏目' in text
         assert 'price_text=""' in text
-        assert '详情页确认 USD 后，下一次工具调用必须是 arsenal_catalog_action(action=recording_product)' in text
-        assert '所有参数必须来自最新打开的详情页，禁止复用上一件商品的参数' in text
-        assert text.count('所有参数必须来自最新打开的详情页') == 1
-        assert 'contents 只写详情页可见商品内容/奖励行' in text
-        assert 'remaining_delist_time 必须原文记录' in text
-        assert 'expires_at 并到期自动下架' in text
-        assert '不能写折扣、剩余、倒计时或“店内限时商品”这类标签说明' in text
-        assert '系统会自动把当前详情页截图绑定为商品展示图，不要手填图片路径' in text
-        assert '不能只在 reason 中写“已记录”' in text
+        assert '若详情可见“上一个”或“下一个”，外层卡是家族入口' in text
+        assert 'target_type=family_next 或 family_previous' in text
+        assert '再次观察到首成员并返回 family_traversal_complete' in text
+        assert '后端 observed_members 原样结构化列表' in text
+        assert '不要求子商品标题/价格等于外层卡' in text
+        assert 'contents 只写当前详情真实奖励行' in text
+        assert '系统自动绑定各页截图，不要手填路径' in text
+        assert '未闭环前禁止 page_exit、scroll_store、category_complete、shop_category、logout_account' in text
+        assert text.count('唯一记录契约') == 1
+        assert text.count('外层卡是家族入口') == 1
         assert 'target_type=shop_category' in text
         assert 'source_category=目标栏目' in text
-        assert 'rail_rule=orange highlight marks the current shop category' in text
+        assert 'rail_icon_identity:' in text
+        assert '禁止按图标序号、栏目总数或纵向位置推断栏目' in text
+        assert '闪光切面钻石=当红爆款/hot' in text
+        assert '重叠百分比便签=优惠/discount' in text
+        assert '坦克剪影=坦克/tank' in text
+        assert '立方盒子=集装箱/container' in text
+        assert '7/8/9/10 visible category cases' not in text
         assert 'grid_json=当前工具回包中的同帧 Windows grid_json 原文' in text
         assert '禁止把 Windows 路径改写成 /mnt/... 或复用旧帧' in text
         assert 'grid_cell=左栏目标按钮格子' in text
@@ -1951,7 +2373,7 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert text.count('扫描范围只限') == 1
         assert '四个商店栏目完成后，先退回车库/大厅检查推送' not in text
         assert '五个目标' not in text
-        assert text.count('下一次工具调用必须是 arsenal_catalog_action(action=recording_product)') == 1
+        assert '下一次工具调用必须是 arsenal_catalog_action(action=recording_product)' not in text
         assert '商品卡必须同时看清标题和 USD 价格才可点进详情' not in text
         assert '继续下滑确认' not in text
         assert 'qqma_recharge_action' not in text
@@ -1977,6 +2399,52 @@ def test_catalog_update_legacy_close_page_maps_to_coordinate_page_exit() -> None
     assert command['reason'] == 'legacy close'
 
 
+def test_catalog_update_scroll_store_forces_canonical_wheel_delta() -> None:
+    command = runner._command_for_action('scroll_store', {
+        'page_type': 'shop_hot',
+        'source_category': '当红爆款',
+        'wheel_delta': -667,
+    })
+
+    assert command['agent_decision']['wheel_delta'] == -1800
+
+
+def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabilization() -> None:
+    assert 2.0 <= qqma_recharge_login_worker.POST_ACTION_CAPTURE_DELAY_SECONDS <= 3.0
+    for action, payload in (
+        ('coordinate_click', {
+            'target_type': 'shop_entry',
+            'source_category': '当红爆款',
+            'grid_cell': 'R01C23:3',
+        }),
+        ('scroll_store', {'source_category': '当红爆款', 'wheel_delta': -900}),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            events: list[str] = []
+            with (
+                patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+                patch.object(
+                    runner,
+                    '_run_windows_store_page_action',
+                    lambda _paths, _command_path: events.append('action') or SimpleNamespace(returncode=0, stdout='', stderr=''),
+                ),
+                patch.object(
+                    runner,
+                    '_observe_current_page',
+                    lambda _paths, enrich_with_ocr=False: events.append('stable_capture') or {'page_type': 'shop_page'},
+                ),
+            ):
+                paths = runner.artifact_paths('run-1')
+                request = {'run_id': 'run-1', **payload}
+                if action == 'coordinate_click':
+                    request['grid_json'] = str(_prime_current_grid(paths))
+                result = runner.run_catalog_action(action, request)
+
+            assert result['ok'] is True
+            assert events == ['action', 'stable_capture']
+
+
 def test_catalog_update_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:
     command = runner._command_for_action('coordinate_click', {
         'target_type': 'shop_category',
@@ -1993,6 +2461,27 @@ def test_catalog_bridge_converts_windows_capture_path_for_openclaw_runtime() -> 
         role='visual_judgment',
     )
     assert fact['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
+
+
+def test_catalog_model_image_injection_keeps_only_grid_overlay() -> None:
+    facts = [
+        {'path': '/mnt/d/current.png', 'mimeType': 'image/png', 'role': 'visual_judgment'},
+        {'path': '/mnt/d/current_grid.png', 'mimeType': 'image/png', 'role': 'grid_cell_selection'},
+    ]
+    visual_grid = {
+        'ok': True,
+        'grid_json': r'D:\OpenClawWorkspaces\QQAgent\current_grid.json',
+        'overlay_image': r'D:\OpenClawWorkspaces\QQAgent\current_grid.png',
+    }
+
+    with patch.object(runner, 'source_facts_for_capture', lambda _capture: (facts, visual_grid)):
+        bridge = runner.bridge_for_capture({'screenshot_path': 'unused'})
+        _text, dispatch_facts = runner.dispatch_message({'run_id': 'run-1'}, {'screenshot_path': 'unused'})
+
+    assert [item['role'] for item in bridge['images']] == ['grid_cell_selection']
+    assert [item['role'] for item in dispatch_facts] == ['grid_cell_selection']
+    assert all(item['role'] != 'visual_judgment' for item in bridge['images'])
+    assert all(item['role'] != 'visual_judgment' for item in dispatch_facts)
 
 
 def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
@@ -2042,6 +2531,7 @@ def test_catalog_update_submit_retries_persistent_unavailable() -> None:
     assert result['submitted'] is True
     assert result['run_id'] == 'qqagent-test-run'
     assert len(calls) == 2
+    assert all(call[0]['disable_route_polling'] is True for call in calls)
 
 
 def test_catalog_update_flow_delegates_to_independent_runner() -> None:
@@ -2241,6 +2731,7 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
         assert result['submitted'] is True
         payload = next(item for item in calls if 'persistent_session_key' in item)
         assert payload['persistent_session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:{run_id}'
+        assert payload['disable_route_polling'] is True
         assert 'Do not restart login' in payload['content']
         assert f'run_id: {run_id}' in payload['content']
 

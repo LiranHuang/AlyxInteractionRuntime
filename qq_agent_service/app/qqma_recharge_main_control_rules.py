@@ -29,8 +29,8 @@ QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE = (
     f'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA}'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE = (
-    'shop_category_title_gate: 进入商店/切换栏目后先核对商品列表正上方的栏目标题。'
-    '标题不一致或无法确认时，禁止扫描商品和 scroll_store；必须 coordinate_click(target_type=shop_category) 切至目标栏目，收到新截图并确认标题匹配后才可继续。'
+    'shop_category_identity_gate: 左栏图标形状 + 橙色高亮是当前栏目唯一身份依据；栏目标题只作辅助阅读，'
+    '标题 OCR 缺失或冲突不得覆盖高亮图标结论。切换后必须从新截图确认目标形状已高亮，再扫描商品或 scroll_store。'
 )
 QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE = (
     'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。'
@@ -39,17 +39,20 @@ QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE = (
     '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或确认弹窗统一使用 action=coordinate_click + target_type=page_exit；QQMA 按当前截图自由点击可见动态退出控件，通常在左上区域，可能是 ← 或 X，也可能在最外角或靠内一圈；若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”。'
 )
 QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
-    'main-control coordinate_click 必须使用同帧 visual_grid.grid_json + agent_decision.grid_cell；grid_cell 可写 RxxCyy 或 RxxCyy:1..4，1=左上、2=右上、3=左下、4=右下；禁止 relative_point。'
+    'main-control coordinate_click 必须使用同帧 visual_grid.grid_json + agent_decision.grid_cell；所有点击全局优先四宫格精确选点，grid_cell 优先写 RxxCyy:1..4（1=左上、2=右上、3=左下、4=右下），根据当前网格图选择目标控件内部最准确的子格；禁止 relative_point。'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
-    'rail_rule=orange highlight marks the current shop category; regular left rail has 7/8/9/10 visible category cases: '
-    '7=当红爆款, 优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
-    '8=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱; '
-    '9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装; '
-    '10=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 电竞, 高级账号, 集装箱, 涂装'
+    'rail_icon_identity: 禁止按图标序号、栏目总数或纵向位置推断栏目。只按形状识别：'
+    '降落伞吊箱=活动优惠（非四个商店扫描目标）；闪光切面钻石=当红爆款/hot；'
+    '重叠百分比便签=优惠/discount；坦克剪影=坦克/tank；立方盒子=集装箱/container。'
+    '哪个图标具有橙色底/橙色侧边高亮，哪个就是当前栏目；金币、奖杯、徽章等其他形状均不得冒充目标栏目。'
+)
+QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE = (
+    'page_type_owner: 普通截图的 page_type 初始为 waiting_for_judgment，由 QQMA 根据 current_grid_source 判断并在动作参数中写入；'
+    'runner 不得推断或覆盖。只有登录页/已登出终态允许 runner 写 page_type=login_page。'
 )
 QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE = (
-    '大厅/车库进入商店时，shop_entry 只能是右上角绿色底白色购物车按钮；16x24 网格优先选已验证的购物车按钮内部 cell R01C24；活动/轮播/促销 popup 必须先用 coordinate_click + target_type=page_exit 点击当前可见动态退出控件；不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
+    '大厅/车库进入商店时，shop_entry 只能是右上角绿色底白色购物车按钮；16x24 网格必须按当前帧选择购物车按钮主体内部的 C23/C24 子格，不得把固定格子当作跨帧坐标；若进入资源兑换页，先退出并等车库稳定后重新识别购物车主体；活动/轮播/促销 popup 必须先用 coordinate_click + target_type=page_exit 点击当前可见动态退出控件；不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
 )
 
 
@@ -67,6 +70,7 @@ def qqma_main_control_shop_category_rulebook_lines(*, tool_name: str = 'qqma_rec
 def qqma_main_control_pre_shop_rulebook_lines() -> list[str]:
     return [
         QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE,
+        QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE,
         QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE,
         QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE,
         QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE,
@@ -78,6 +82,7 @@ def qqma_main_control_rulebook_lines() -> list[str]:
         '【QQMA 主控代充最小入口 v5】',
         '主控只允许 qqma_recharge_action；不要输出 action JSON，不要手写 agent_decision 包装对象。',
         QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE,
+        QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE,
         QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE,
         QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE,
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
@@ -115,3 +120,17 @@ def qqma_main_control_dispatch_header(dispatch: dict[str, Any], *, runner_starte
         f'tool_host: OpenClaw internal tool qqma_recharge_action -> {tool_script}',
         'QQMA 必须直接调用 internal tool，不允许输出动作 JSON，不允许直接写 shell/tool 调用。',
     ]
+
+
+def canonicalize_shop_scroll_decision(
+    action: str,
+    decision: dict[str, Any] | None,
+    *,
+    assume_shop_page: bool = False,
+) -> dict[str, Any]:
+    """Return the one canonical main-control decision for shop-page scrolling."""
+    normalized = dict(decision) if isinstance(decision, dict) else {}
+    page_type = str(normalized.get('page_type') or '').strip()
+    if str(action or '').strip() == 'scroll_store' and (assume_shop_page or page_type == 'shop_page'):
+        normalized['wheel_delta'] = QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA
+    return normalized

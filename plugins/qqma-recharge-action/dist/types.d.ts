@@ -24,6 +24,14 @@ export type RechargeToolParams = {
     waiting?: boolean;
 };
 export type RechargeToolPayload = Omit<RechargeToolParams, "action">;
+export type ArsenalCatalogFamilyMember = {
+    title: string;
+    price_text: string;
+    contents: string[];
+    labels: string[];
+    remaining_delist_time: string;
+    screenshot_path: string;
+};
 export type ArsenalCatalogToolParams = {
     action: ArsenalCatalogAction;
     run_id?: string;
@@ -40,7 +48,7 @@ export type ArsenalCatalogToolParams = {
     labels?: string[];
     contents?: string[];
     is_family_product?: boolean;
-    family_members?: string[];
+    family_members?: ArsenalCatalogFamilyMember[];
     remaining_delist_time?: string;
     boundary_status?: string;
     completed_categories?: string[];

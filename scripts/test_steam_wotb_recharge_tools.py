@@ -1079,7 +1079,33 @@ def test_login_once_detects_server_from_status_text_without_pytesseract_words() 
     assert detected["server"] == "eu"
     assert detected["status"] == "ready"
     assert detected["server_line"] == "服务器: 欧洲"
-    assert ocr_calls == [((726, 97), 6)]
+    assert ocr_calls == [((726, 97), 11)]
+
+
+def test_login_once_falls_back_to_dense_text_mode_for_server_status_line() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (2074, 1607), (35, 35, 35))
+    ocr_calls: list[int] = []
+    original_ocr_text = login.ocr_text
+    try:
+        def fake_ocr_text(_crop, *, psm=6):
+            ocr_calls.append(psm)
+            return "| eee OA" if psm == 11 else "服务器: 亚太"
+
+        login.ocr_text = fake_ocr_text
+        detected = login.detect_login_selected_server(image)
+    finally:
+        login.ocr_text = original_ocr_text
+
+    assert detected["server"] == "asia"
+    assert detected["status"] == "ready"
+    assert detected["server_line"] == "服务器: 亚太"
+    assert ocr_calls == [11, 6]
 
 
 def test_login_once_rejects_last_login_as_current_server() -> None:
@@ -1137,7 +1163,7 @@ def test_login_once_uses_first_detectable_server_frame_without_stability_wait() 
         raise AssertionError(f"PIL is required for this test: {exc}") from exc
 
     frames = []
-    for state in ("ready", "ready"):
+    for state in ("missing", "ready"):
         image = Image.new("RGB", (1280, 1000), (35, 35, 35))
         image.info["server_state"] = state
         frames.append(image)
@@ -1180,8 +1206,8 @@ def test_login_once_uses_first_detectable_server_frame_without_stability_wait() 
     assert captured.info["server_state"] == "ready"
     assert detected_controls is controls
     assert server_detection["server"] == "asia"
-    assert server_detection["attempt_count"] == 1
-    assert calls == []
+    assert server_detection["attempt_count"] == 2
+    assert calls == ["wait"]
 
 
 def test_login_once_server_status_timeout_is_fail_closed_with_evidence() -> None:
@@ -1454,8 +1480,8 @@ def test_login_once_stops_when_server_entry_does_not_open_menu() -> None:
         login.capture_window_image = lambda _hwnd: stuck_login_image
         login.time.sleep = lambda _seconds: None
         original_time = login.time.time
-        ticks = iter([0, 7])
-        login.time.time = lambda: next(ticks, 7)
+        ticks = iter([0, 16])
+        login.time.time = lambda: next(ticks, 16)
         report = login.maybe_match_login_server(123, login_image, "asia")
     finally:
         login.ocr_words = original_ocr_words
@@ -1470,7 +1496,7 @@ def test_login_once_stops_when_server_entry_does_not_open_menu() -> None:
     assert report["current_server"] == "eu"
     assert report["target_server"] == "asia"
     assert report["saw_region_loading"] is True
-    assert report["menu_wait_seconds"] == 5.0
+    assert report["menu_wait_seconds"] == 15.0
     assert calls == [("click", [685, 926])]
 
 
@@ -4360,7 +4386,7 @@ def test_store_page_runner_click_point_uses_native_mouse_left_click_only() -> No
         ("mouse", (1, 0)),
         ("sleep", 0.03),
         ("mouse", (2, 0)),
-        ("sleep", 0.05),
+        ("sleep", 1.0),
     ]
 
 
@@ -5933,6 +5959,46 @@ def test_login_worker_capture_current_page_prefers_windows_runner_host() -> None
     assert host_calls[0]["payload"]["output_dir"] == f"WIN({paths['store_scans']})"
 
 
+def test_windows_runner_host_requires_verified_per_monitor_dpi_awareness() -> None:
+    host = load_script("steam_wotb_windows_runner_host.py")
+
+    class FakeUser32:
+        def __init__(self, awareness: int) -> None:
+            self.awareness = awareness
+            self.contexts: list[int | None] = []
+
+        def SetProcessDpiAwarenessContext(self, context) -> bool:
+            self.contexts.append(context.value)
+            return True
+
+        def GetThreadDpiAwarenessContext(self) -> int:
+            return 123
+
+        def GetAwarenessFromDpiAwarenessContext(self, _context) -> int:
+            return self.awareness
+
+    aware_api = FakeUser32(host.DPI_AWARENESS_PER_MONITOR)
+    result = host.enable_per_monitor_v2_dpi_awareness(aware_api)
+    assert aware_api.contexts == [host.ctypes.c_void_p(host.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).value]
+    assert result["mode"] == "per_monitor_v2"
+    assert result["awareness"] == host.DPI_AWARENESS_PER_MONITOR
+
+    virtualized_api = FakeUser32(0)
+    try:
+        host.enable_per_monitor_v2_dpi_awareness(virtualized_api)
+    except RuntimeError as exc:
+        assert "requires per-monitor DPI awareness" in str(exc)
+    else:
+        raise AssertionError("DPI-virtualized host must not enter the request loop")
+
+
+def test_windows_runner_host_initializes_dpi_before_loading_runner() -> None:
+    source = (ROOT / "scripts" / "steam_wotb_windows_runner_host.py").read_text(encoding="utf-8")
+    main_source = source[source.index("def main() -> int:"):]
+    assert main_source.index("enable_per_monitor_v2_dpi_awareness()") < main_source.index("_load_store_page_runner()")
+    assert main_source.count("enable_per_monitor_v2_dpi_awareness()") == 1
+
+
 def test_login_worker_capture_current_page_falls_back_to_legacy_when_host_fails() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
     legacy_calls: list[dict[str, Path]] = []
@@ -6107,10 +6173,11 @@ def test_login_worker_capture_payload_persists_enriched_ocr_metadata() -> None:
                 return payload
 
             @staticmethod
-            def infer_page_type(metadata):
+            def qqma_owned_page_metadata(metadata):
                 payload = dict(metadata)
-                payload["page_type"] = "shop_page"
-                payload["page_type"] = "shop_page"
+                payload["page_type"] = ""
+                payload["page_type_owner"] = "qqma"
+                payload.pop("screen_inference", None)
                 return payload
 
         completed = SimpleNamespace(
@@ -6136,11 +6203,36 @@ def test_login_worker_capture_payload_persists_enriched_ocr_metadata() -> None:
             worker._load_store_page_runner = original_runner
 
         persisted = json.loads(metadata_path.read_text(encoding="utf-8"))
-    assert payload["page_type"] == "shop_page"
+    assert payload["page_type"] == "waiting_for_judgment"
+    assert payload["page_type_owner"] == "qqma"
     assert payload["ocr_text"] == "SPHT集装箱 $4.99"
     assert payload["word_count"] == 2
+    assert persisted["page_type"] == ""
+    assert persisted["page_type_owner"] == "qqma"
     assert persisted["ocr_text"] == "SPHT集装箱 $4.99"
     assert len(persisted["ocr_words"]) == 2
+
+
+def test_login_worker_main_control_capture_discards_nonterminal_runner_page_type() -> None:
+    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+
+    capture = worker._main_control_capture_for_qqma({
+        "page_type": "lobby_page",
+        "page_type_inference": "window_capture_fallback",
+        "screen_inference": {"method": "window_capture_fallback"},
+        "screenshot_path": "/tmp/current.png",
+    })
+    assert capture["page_type"] == "waiting_for_judgment"
+    assert capture["page_type_owner"] == "qqma"
+    assert "page_type_inference" not in capture
+    assert "screen_inference" not in capture
+
+    terminal = worker._main_control_capture_for_qqma({
+        "page_type": "login_page",
+        "screenshot_path": "/tmp/logged-out.png",
+    })
+    assert terminal["page_type"] == "login_page"
+    assert terminal["page_type_owner"] == "runner_logout_terminal_gate"
 
 
 def test_login_worker_coordinate_click_purchase_option_reveals_payment_page_immediately() -> None:
@@ -6215,7 +6307,8 @@ def test_login_worker_coordinate_click_purchase_option_reveals_payment_page_imme
             worker._run_windows_store_page_action = original_run_store_action
 
     assert result["status"] == "store_page_action_executed"
-    assert result["post_action_capture"]["page_type"] == "payment_page"
+    assert result["post_action_capture"]["page_type"] == "waiting_for_judgment"
+    assert result["post_action_capture"]["page_type_owner"] == "qqma"
     assert "post_click_payment_reveal" not in result
 
 
@@ -6904,71 +6997,64 @@ def test_capture_sample_labels_cover_canonical_screen_anchor_pages() -> None:
     assert missing == set()
 
 
-def test_capture_sample_windows_uses_dxgi_desktop_duplication_not_gdi() -> None:
+def test_capture_sample_uses_fresh_pil_imagegrab_for_each_window_capture() -> None:
+    capture = load_script("steam_wotb_capture_sample.py")
+    from PIL import ImageGrab
+
+    calls: list[tuple[int, int, int, int] | None] = []
+    frames = [object(), object()]
+    original_grab = ImageGrab.grab
+    try:
+        ImageGrab.grab = lambda *, bbox=None: calls.append(bbox) or frames[len(calls) - 1]
+        first = capture.capture_image([10, 20, 300, 400])
+        second = capture.capture_image([15, 25, 320, 420])
+    finally:
+        ImageGrab.grab = original_grab
+
+    assert first is frames[0]
+    assert second is frames[1]
+    assert calls == [(10, 20, 310, 420), (15, 25, 335, 445)]
+
+
+def test_capture_sample_metadata_reports_pil_imagegrab_on_windows() -> None:
     capture = load_script("steam_wotb_capture_sample.py")
 
-    class FakeFrame:
-        shape = (900, 1600, 3)
+    class FakeImage:
+        @staticmethod
+        def save(path: Path) -> None:
+            path.write_bytes(b"fresh-image")
 
-    class FakeCamera:
-        def __init__(self) -> None:
-            self.regions: list[tuple[int, int, int, int] | None] = []
-            self.stopped = False
-
-        def grab(self, *, region=None):
-            self.regions.append(region)
-            return FakeFrame()
-
-        def stop(self) -> None:
-            self.stopped = True
-
-    camera = FakeCamera()
-    observed: dict[str, Any] = {}
     original_system = capture.platform.system
-    original_dxcam = sys.modules.get("dxcam")
-    original_image_from_frame = capture._image_from_rgb_frame
     try:
         capture.platform.system = lambda: "Windows"
-        sys.modules["dxcam"] = SimpleNamespace(
-            create=lambda **kwargs: observed.update(kwargs) or camera,
-        )
-        capture._image_from_rgb_frame = lambda frame: (frame, "RGB")
-
-        image = capture.capture_image([10, 20, 300, 400])
+        capture.enable_dpi_awareness = lambda: None
+        capture.capture_image = lambda _window_rect: FakeImage()
+        capture._latest_game_log_snapshot = lambda: None
+        capture._stale_frame_reason = lambda *_args: None
+        with tempfile.TemporaryDirectory() as td:
+            metadata = capture.capture_page_sample(page_type="unknown", output_dir=Path(td))
     finally:
         capture.platform.system = original_system
-        capture._image_from_rgb_frame = original_image_from_frame
-        if original_dxcam is None:
-            sys.modules.pop("dxcam", None)
-        else:
-            sys.modules["dxcam"] = original_dxcam
 
-    assert observed == {"output_color": "RGB"}
-    assert camera.regions == [(10, 20, 310, 420)]
-    assert camera.stopped is True
-    assert image[1] == "RGB"
-    assert isinstance(image[0], FakeFrame)
+    assert metadata["capture_backend"] == "pil_imagegrab"
+    assert "dxgi_desktop_duplication" not in (ROOT / "scripts/steam_wotb_capture_sample.py").read_text(encoding="utf-8")
 
 
-def test_capture_sample_windows_does_not_fall_back_to_gdi_when_dxgi_fails() -> None:
-    capture = load_script("steam_wotb_capture_sample.py")
-    original_system = capture.platform.system
-    original_dxcam = sys.modules.get("dxcam")
-    try:
-        capture.platform.system = lambda: "Windows"
-        sys.modules["dxcam"] = SimpleNamespace(create=lambda **_kwargs: None)
-        try:
-            capture.capture_image([0, 0, 100, 100])
-        except RuntimeError as exc:
-            assert "DXGI desktop duplication" in str(exc)
-        else:
-            raise AssertionError("Windows capture must fail closed when DXGI capture is unavailable")
-    finally:
-        capture.platform.system = original_system
-        if original_dxcam is None:
-            sys.modules.pop("dxcam", None)
-        else:
-            sys.modules["dxcam"] = original_dxcam
+def test_windows_runner_host_capture_uses_inprocess_imagegrab_path() -> None:
+    host = load_script("steam_wotb_windows_runner_host.py")
+    captured: dict[str, Any] = {}
+
+    class FakeCapture:
+        def capture_page_sample(self, **kwargs):
+            captured.update(kwargs)
+            return {"ok": True, "metadata_path": "C:/tmp/capture.json"}
+
+    result = host._handle_capture_current_page(FakeCapture(), {"output_dir": "C:/tmp/captures"})
+
+    assert result["returncode"] == 0
+    assert "capture_session" not in captured
+    assert captured["page_type"] == "unknown"
+    assert captured["output_dir"] == Path("C:/tmp/captures")
 
 
 def test_capture_sample_rejects_identical_frame_when_game_log_advances() -> None:
@@ -11248,6 +11334,39 @@ def test_store_page_runner_infers_discount_heading_as_shop_page() -> None:
     assert metadata.get("page_type") != "shop_page"
 
 
+def test_main_control_capture_semantics_are_owned_by_qqma() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    metadata = runner.action_guard_metadata(
+        {"task_type": "arsenal_catalog_update_dispatch"},
+        {
+            "page_type": "lobby_page",
+            "screen_inference": {"method": "window_capture_fallback"},
+            "shop_column": "tank",
+            "selected_column": "坦克",
+            "shop_category_selection": {"category": "tank"},
+            "image_path": "/tmp/current.png",
+        },
+    )
+
+    assert metadata["page_type"] == ""
+    assert metadata["page_type_owner"] == "qqma"
+    assert "screen_inference" not in metadata
+    assert "shop_column" not in metadata
+    assert "selected_column" not in metadata
+    assert "shop_category_selection" not in metadata
+
+    blockers: list[str] = []
+    runner.decision_screen_matches(
+        {"page_type": "shop_page", "reason": "QQMA sees the current shop grid"},
+        metadata,
+        blockers,
+    )
+    assert blockers == []
+    assert metadata["page_type"] == "shop_page"
+    assert metadata["page_type_owner"] == "qqma"
+    assert metadata["screen_inference"]["method"] == "qqma_visual_decision"
+
+
 def test_store_page_runner_requires_rail_plus_category_title_for_shop_page() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
@@ -12410,7 +12529,8 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "page_exit=visible dynamic in-game page exit control" in prompt
     assert "shop_search_categories=优惠, 集装箱" in prompt
     assert "pre_shop_entry_contract=" in prompt
-    assert "verified cart-button-inside cell R01C24" in prompt
+    assert "C23/C24 subcell inside the cart body" in prompt
+    assert "cross-frame coordinate" in prompt
     assert "activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit" in prompt
     assert "target_type=close_button" not in prompt
     assert "拒绝本次邀请" in prompt
@@ -12422,11 +12542,14 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "before scrolling or clicking products, identify the orange-highlighted current category on the left rail" in prompt
     assert "use only coordinate_click and scroll_store" in prompt
     assert "same-frame grid_cell" in prompt
-    assert "rail_rule=orange highlight marks the current shop category" in prompt
-    assert "7=当红爆款, 优惠, 资源, 坦克, 金币, 高级账号, 集装箱" in prompt
-    assert "8=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱" in prompt
-    assert "9=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 高级账号, 集装箱, 涂装" in prompt
-    assert "10=当红爆款, 优惠, 单人优惠, 资源, 坦克, 金币, 电竞, 高级账号, 集装箱, 涂装" in prompt
+    assert "rail_icon_identity:" in prompt
+    assert "降落伞吊箱=活动优惠" in prompt
+    assert "闪光切面钻石=当红爆款/hot" in prompt
+    assert "重叠百分比便签=优惠/discount" in prompt
+    assert "坦克剪影=坦克/tank" in prompt
+    assert "立方盒子=集装箱/container" in prompt
+    assert "7/8/9/10 visible category cases" not in prompt
+    assert "7=当红爆款" not in prompt
     assert "runner_post_click_flow=steam_authorization" not in prompt
     assert "qqma_page_type=shop_page" in prompt
     assert "current_category=discount" in prompt
@@ -12546,7 +12669,8 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     assert "coordinate_click 页面语义规则" not in content
     assert "与 ATAC 商品卡点击共用同一套 raw coordinate_click 能力" not in content
     assert "shop_entry 只能是右上角绿色底白色购物车按钮" in content
-    assert "R01C24" in content
+    assert "C23/C24 子格" in content
+    assert "不得把固定格子当作跨帧坐标" in content
     assert "target_type=page_exit" in content
     assert "target_type=close_button" not in content
     assert "若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”" in content
@@ -14236,7 +14360,7 @@ def test_main_control_scroll_store_no_longer_requires_page_type() -> None:
     assert not any("page_type" in blocker for blocker in blockers)
 
 
-def test_main_control_shop_page_scroll_store_requires_canonical_wheel_delta() -> None:
+def test_main_control_shop_page_scroll_store_canonicalizes_wheel_delta() -> None:
     runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
@@ -14255,14 +14379,21 @@ def test_main_control_shop_page_scroll_store_requires_canonical_wheel_delta() ->
             "wheel_delta": -15,
         },
     }
-    ok, blockers, _ = runner.validate_runner_command(command, dispatch)
-    assert ok is False
-    assert "shop_page scroll_store requires agent_decision.wheel_delta=-1800" in blockers
-
-    command["agent_decision"]["wheel_delta"] = -1800
-    ok, blockers, _ = runner.validate_runner_command(command, dispatch)
+    ok, blockers, normalized = runner.validate_runner_command(command, dispatch)
     assert ok is True
     assert not blockers
+    assert normalized["agent_decision"]["wheel_delta"] == -1800
+
+
+def test_main_control_payment_page_scroll_keeps_bounded_delta() -> None:
+    rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
+
+    normalized = rules.canonicalize_shop_scroll_decision(
+        "scroll_store",
+        {"page_type": "payment_page", "wheel_delta": -480},
+    )
+
+    assert normalized["wheel_delta"] == -480
 
 
 def test_qqma_recharge_tool_main_control_does_not_hard_gate_coordinate_click_targets() -> None:
@@ -15347,11 +15478,26 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
     assert '{"action":"waiting"}' not in text
     assert 'current_screenshot_source 原图' not in text
     assert 'current_grid_source 网格图是唯一真实界面参考' in text
+    assert '所有点击全局优先四宫格精确选点' in text
+    assert 'grid_cell 优先写 RxxCyy:1..4' in text
+    assert text.count('所有点击全局优先四宫格精确选点') == 1
+    assert '购买按钮禁区' not in text
     assert 'target_type_enum:' in text
     assert 'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta=-1800' in text
-    assert text.count('shop_category_title_gate:') == 1
-    assert '商品列表正上方的栏目标题' in text
-    assert '标题不一致或无法确认时，禁止扫描商品和 scroll_store' in text
+    assert text.count('shop_category_identity_gate:') == 1
+    assert text.count('rail_icon_identity:') == 1
+    assert '左栏图标形状 + 橙色高亮是当前栏目唯一身份依据' in text
+    assert '标题 OCR 缺失或冲突不得覆盖高亮图标结论' in text
+    assert '降落伞吊箱=活动优惠' in text
+    assert '闪光切面钻石=当红爆款/hot' in text
+    assert '重叠百分比便签=优惠/discount' in text
+    assert '坦克剪影=坦克/tank' in text
+    assert '立方盒子=集装箱/container' in text
+    assert '7/8/9/10 visible category cases' not in text
+    assert 'dynamic visual category rail slot' not in text
+    assert text.count('page_type_owner:') == 1
+    assert '普通截图的 page_type 初始为 waiting_for_judgment' in text
+    assert 'runner 不得推断或覆盖' in text
     assert 'shop_entry=only the right-top green button with the white cart icon' in text
     assert 'shop_category=visible left-rail shop category' in text
     assert 'target_product=exact target product card or same product_family member card on shop_page' in text

@@ -14,6 +14,7 @@ from qq_agent_service.app.qqma_recharge_order_flow import (
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
     QQMA_MAIN_CONTROL_TARGET_TYPES,
+    canonicalize_shop_scroll_decision,
 )
 
 
@@ -157,8 +158,6 @@ def _append_agent_decision_contract_blockers(
         wheel_delta = decision.get('wheel_delta')
         if not isinstance(wheel_delta, int) or int(wheel_delta) == 0:
             blockers.append(f'agent_decision.wheel_delta is required for {action}')
-        elif _page_type_value(decision, default='') == 'shop_page' and int(wheel_delta) != QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA:
-            blockers.append(f'shop_page scroll_store requires agent_decision.wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA}')
 SUCCESS_EVIDENCE_REQUIRED_COMMANDS: set[str] = set()
 RECHARGE_FLOW_CATEGORY_LABELS = SHOP_CATEGORY_LABELS
 RECHARGE_FLOW_SCREEN_MACROS = SCREEN_MACROS
@@ -286,6 +285,10 @@ def validate_runner_command(command: Any, dispatch: dict[str, Any]) -> tuple[boo
     if action in SAFE_ACTION_REQUIRED_COMMANDS and not isinstance(normalized.get('safe_action'), dict):
         blockers.append(f'safe_action is required for {action}')
     decision = normalized.get('agent_decision') if isinstance(normalized.get('agent_decision'), dict) else {}
+    if str(dispatch.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow':
+        decision = canonicalize_shop_scroll_decision(action, decision)
+        if decision:
+            normalized['agent_decision'] = decision
     if action in AGENT_DECISION_REQUIRED_COMMANDS and not decision:
         blockers.append(f'agent_decision is required for {action}')
     if decision:

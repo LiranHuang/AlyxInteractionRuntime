@@ -21,6 +21,10 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
     QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
 )
+from qq_agent_service.app.qqma_recharge_tool_runtime import (
+    build_tool_result_bridge,
+    compact_tool_result_text_payload as _runtime_tool_result_text_payload,
+)
 from qq_agent_service.app.qqma_recharge_runner import (
     QQMA_WRITABLE_PAGE_TYPES,
     RECHARGE_FLOW_CATEGORY_LABELS,
@@ -1365,7 +1369,7 @@ def _main_control_decision_prompt(
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         'grid_cell_quadrants=Use RxxCyy for the full cell center, or RxxCyy:1..4 for a quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.',
-        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid prefer the verified cart-button-inside cell R01C24; activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit on the visible dynamic upper-left X/back-arrow style exit control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
+        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid choose a C23/C24 subcell inside the cart body from the current frame instead of treating one cell as a cross-frame coordinate; if resource exchange opens, exit and wait for a stable garage frame before identifying the cart again; activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit on the visible dynamic upper-left X/back-arrow style exit control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
     ]
     if qqma_page_type:
         parts.append(f'qqma_page_type={qqma_page_type}')
@@ -1959,38 +1963,6 @@ def _runtime_tool_result_bridge(page: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _runtime_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any]:
-    page = response.get('page') if isinstance(response.get('page'), dict) else {}
-    decision = response.get('decision') if isinstance(response.get('decision'), dict) else {}
-    execution = response.get('execution') if isinstance(response.get('execution'), dict) else {}
-    meta = response.get('meta') if isinstance(response.get('meta'), dict) else {}
-    return {
-        key: value for key, value in {
-            'meta': {
-                item_key: meta.get(item_key)
-                for item_key in ('tool',)
-                if meta.get(item_key) not in ('', None, [], {})
-            },
-            'page': {
-                item_key: page.get(item_key)
-                for item_key in ('capture', 'flow_state', 'current_grid_source')
-                if page.get(item_key) not in ('', None, [], {})
-            },
-            'decision': {
-                item_key: decision.get(item_key)
-                for item_key in ('tool_guidance', 'required_field', 'required_value', 'blockers')
-                if decision.get(item_key) not in ('', None, [], {})
-            },
-            'execution': {
-                item_key: execution.get(item_key)
-                for item_key in ('action', 'terminal', 'terminal_reason', 'authorization_channel', 'manual_handoff_required')
-                if execution.get(item_key) not in ('', None, [], {})
-            },
-            'terminal': response.get('terminal'),
-        }.items() if value not in ('', None, [], {})
-    }
-
-
 def _template_response(
     tool: str,
     result: dict[str, Any],
@@ -2013,12 +1985,10 @@ def _template_response(
     }
     if decision.get('blockers'):
         response['blockers'] = list(decision.get('blockers') or [])
-    bridge = _runtime_tool_result_bridge(page)
-    if bridge or _direct_logout_handoff(result, terminal=terminal):
-        bridge = dict(bridge or {'images': []})
-        text_payload = _runtime_tool_result_text_payload(response)
-        bridge['text_payload'] = text_payload
-        response['_openclaw_tool_result_bridge'] = bridge
+    image_bridge = _runtime_tool_result_bridge(page)
+    images = image_bridge.get('images') if isinstance(image_bridge, dict) else []
+    if images or _direct_logout_handoff(result, terminal=terminal):
+        response['_openclaw_tool_result_bridge'] = build_tool_result_bridge(response, images or [])
     return response
 
 

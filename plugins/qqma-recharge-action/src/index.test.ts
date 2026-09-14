@@ -3,6 +3,7 @@ import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Check } from "typebox/value";
 
 import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
 import { DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
@@ -98,10 +99,25 @@ describe("qqma recharge plugin metadata", () => {
     ]);
     const recordingPriceText = RECORDING_PRODUCT_PARAMETERS.properties.price_text as unknown as { description?: string };
     const recordingProductTitle = RECORDING_PRODUCT_PARAMETERS.properties.product_title as unknown as { description?: string };
-    expect(recordingProductTitle.description).toContain("latest opened product detail page");
-    expect(recordingProductTitle.description).toContain("Never reuse a previous product payload");
-    expect(recordingPriceText.description).toContain("After a product detail page shows USD");
-    expect(recordingPriceText.description).toContain("call this tool before any close/back/scroll/category action");
+    expect(recordingProductTitle.description).toContain("outer entry-card family title");
+    expect(recordingProductTitle.description).toContain("Never reuse a previous payload");
+    expect(recordingPriceText.description).toContain("outer entry-card price");
+    expect(recordingPriceText.description).toContain("traverse a visible family control before recording");
+    const familyMembers = RECORDING_PRODUCT_PARAMETERS.properties.family_members as unknown as {
+      items?: { type?: string; properties?: Record<string, unknown>; additionalProperties?: boolean };
+      description?: string;
+    };
+    expect(familyMembers.items?.type).toBe("object");
+    expect(Object.keys(familyMembers.items?.properties ?? {})).toEqual([
+      "title",
+      "price_text",
+      "contents",
+      "labels",
+      "remaining_delist_time",
+      "screenshot_path",
+    ]);
+    expect(familyMembers.items?.additionalProperties).toBe(false);
+    expect(familyMembers.description).toContain("backend-observed closed-loop child list");
   });
 
   it("exposes arsenal_catalog_action without recharge purchase fields", () => {
@@ -153,8 +169,48 @@ describe("qqma recharge plugin metadata", () => {
     const targetType = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.target_type as unknown as { anyOf?: Array<{ const?: string }> };
     const targetValues = (targetType.anyOf ?? []).map((item) => item.const);
     expect(targetValues).toContain("page_exit");
+    expect(targetValues).toContain("family_next");
+    expect(targetValues).toContain("family_previous");
     expect(targetValues).not.toContain("close_button");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
+    const conditionalRequirements = (ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as {
+      allOf?: Array<{ if?: { properties?: Record<string, unknown> }; then?: { required?: string[] } }>;
+    }).allOf ?? [];
+    expect(conditionalRequirements).toHaveLength(1);
+    expect(conditionalRequirements[0]?.if?.properties).toEqual({
+      action: { const: "coordinate_click" },
+      target_type: { enum: ["family_next", "family_previous"] },
+    });
+    const requiredFamilyFields = [
+      "product_title",
+      "price_text",
+      "labels",
+      "contents",
+      "remaining_delist_time",
+      "source_category",
+    ];
+    expect(conditionalRequirements[0]?.then?.required).toEqual(requiredFamilyFields);
+
+    const completeFamilyNavigation = {
+      action: "coordinate_click",
+      target_type: "family_next",
+      product_title: "博格个体涂装",
+      price_text: "$9.99",
+      labels: [],
+      contents: [],
+      remaining_delist_time: "",
+      source_category: "优惠",
+    };
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, completeFamilyNavigation)).toBe(true);
+    for (const field of requiredFamilyFields) {
+      const missingField = { ...completeFamilyNavigation } as Record<string, unknown>;
+      delete missingField[field];
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, missingField), field).toBe(false);
+    }
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      action: "coordinate_click",
+      target_type: "shop_entry",
+    })).toBe(true);
   });
 
   it("accepts the existing empty production config", () => {
@@ -189,8 +245,30 @@ describe("qqma recharge plugin metadata", () => {
     expect(JSON.parse(String(requestInit.body))).toMatchObject({ product_title: "测试礼包", price_text: "US$5.99", contents: ["500金币", "1天高级账号"] });
   });
 
-  it("routes arsenal_catalog_action(action=recording_product) through the recording endpoint", async () => {
-    const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true, recorded: true, run_id: "run-1" } }));
+  it("routes arsenal_catalog_action(action=recording_product) through the recording endpoint and canonical result builder", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qqma-recording-product-grid-"));
+    const imagePath = join(dir, "grid.png");
+    const imageBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    await writeFile(imagePath, imageBytes);
+    const fetchImpl = vi.fn(async () => response(200, {
+      ok: true,
+      result: {
+        ok: true,
+        recorded: true,
+        run_id: "run-1",
+        terminal: false,
+        _openclaw_tool_result_bridge: {
+          text_payload: {
+            status: "product_recorded",
+            decision: { scan_progress: { current_category: "discount" } },
+          },
+          images: [{ path: imagePath, mimeType: "image/png" }],
+        },
+      },
+    }));
     const oldFetch = globalThis.fetch;
     globalThis.fetch = fetchImpl as unknown as typeof fetch;
     try {
@@ -206,7 +284,7 @@ describe("qqma recharge plugin metadata", () => {
         },
       } as never);
 
-      await registeredTool?.execute("call_1", {
+      const toolResult = await registeredTool?.execute("call_1", {
         action: "recording_product",
         run_id: "run-1",
         product_title: "测试礼包",
@@ -228,6 +306,14 @@ describe("qqma recharge plugin metadata", () => {
         price_text: "US$5.99",
       });
       expect(JSON.parse(String(calls[0][1].body))).not.toHaveProperty("action");
+      expect(toolResult).toMatchObject({
+        terminate: false,
+        content: [
+          { type: "text" },
+          { type: "image", mimeType: "image/png", data: imageBytes.toString("base64") },
+        ],
+      });
+      expect((toolResult as { content: Array<{ text?: string }> }).content[0]?.text).toContain("scan_progress");
     } finally {
       globalThis.fetch = oldFetch;
     }
@@ -359,6 +445,7 @@ describe("qqma recharge client", () => {
       let registeredTool: {
         execute: (toolCallId: string, params: unknown, signal?: AbortSignal) => Promise<{
           content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+          details: unknown;
         }>;
       } | null = null;
       plugin.register({
@@ -385,6 +472,7 @@ describe("qqma recharge client", () => {
         mimeType: "image/png",
         data: imageBytes.toString("base64"),
       });
+      expect(result?.details).toEqual({ status: "observed" });
     } finally {
       globalThis.fetch = oldFetch;
     }
