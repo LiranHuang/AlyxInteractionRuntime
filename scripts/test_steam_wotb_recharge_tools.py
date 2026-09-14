@@ -3574,7 +3574,7 @@ def test_store_page_runner_builds_logout_account_sequence_from_window_size() -> 
     assert "logout_return_back_clicks" not in report.flow_state
 
 
-def test_store_page_runner_logout_caps_large_capture_to_verified_ui_canvas() -> None:
+def test_store_page_runner_logout_keeps_left_rail_x_stable_on_wide_window() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
         from PIL import Image
@@ -3587,10 +3587,10 @@ def test_store_page_runner_logout_caps_large_capture_to_verified_ui_canvas() -> 
         points = runner.logout_sequence_points({}, {"image_path": str(image_path)})
 
     assert points == {
-        "left_rail_scroll_start": [64, 826],
-        "left_rail_scroll_end": [64, 554],
-        "settings_gear": [65, 929],
-        "disconnect_button": [1071, 650],
+        "left_rail_scroll_start": [64, 1058],
+        "left_rail_scroll_end": [64, 710],
+        "settings_gear": [65, 1191],
+        "disconnect_button": [1711, 832],
     }
 
 
