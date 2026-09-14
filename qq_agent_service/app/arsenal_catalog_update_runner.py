@@ -481,6 +481,7 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
             'reason': str(awaiting.get('reason') or '').strip(),
         } if awaiting else {},
         'family_traversal': family or {},
+        'required_recovery_action': str(state.get('required_recovery_action') or ''),
         'next_target_category': next_category,
         'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category),
         'last_action': str(last_action or ''),
@@ -495,6 +496,8 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details.'
     )
+    if scan_progress.get('required_recovery_action') == 'page_exit':
+        guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click with target_type=page_exit; every other action is blocked.'
     if scan_progress.get('last_action') == 'family_member_invalid':
         guidance += (
             ' Retry the same visible family_next/family_previous control with all current-member fields: '
@@ -705,6 +708,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
         'When scan_progress.family_traversal.family_complete is true, call recording_product now with is_family_product=true and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument and do not navigate again. '
         'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and page_exit are forbidden: if 上一个/下一个 is visible, call family_next/family_previous with product_title, price_text, labels, contents, remaining_delist_time, source_category, latest grid_json, and grid_cell; otherwise call recording_product now. '
+        'When scan_progress.required_recovery_action is page_exit, call exactly one same-frame page_exit; every other action is blocked. '
         'When awaiting_product_recording is empty and the visible detail title/price matches recorded_run_products, this product is already complete: call page_exit once and do not navigate or record it again. '
         'Continue with one tool call per turn until final_apply; only after a terminal=true tool result output exactly NO_REPLY.\n'
         f'recorded_run_products: {json.dumps(recorded_run_products, ensure_ascii=False, sort_keys=True)}\n'
@@ -1721,11 +1725,57 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     source_category = _category_key(str(payload.get('source_category') or ''))
     awaiting_recording = _awaiting_product_recording(state)
     is_family_navigation = action == 'coordinate_click' and target_type in {'family_next', 'family_previous'}
+    required_recovery_action = str(state.get('required_recovery_action') or '')
+    is_required_page_exit = action == 'coordinate_click' and target_type == required_recovery_action == 'page_exit'
+    if required_recovery_action and not is_required_page_exit and action != 'abort_scan':
+        capture = _observe_current_page(paths, enrich_with_ocr=False)
+        _write_json(paths['page_fact'], capture)
+        result = {
+            'ok': False,
+            'status': 'recovery_action_required',
+            'run_id': run_id,
+            'required_recovery_action': required_recovery_action,
+            'reason': 'complete the persisted recovery action before continuing the catalog scan',
+            '_openclaw_tool_result_bridge': bridge_for_capture(
+                capture,
+                state=state,
+                last_action='recovery_action_required',
+                source_category=source_category,
+            ),
+        }
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        write_runner_status(paths['status'], result)
+        return result
     if awaiting_recording and action not in {'waiting', 'abort_scan'} and not is_family_navigation:
         return _recording_required_result(paths, state, run_id, action, payload, awaiting_recording)
     staged_family_traversal: dict[str, Any] | None = None
     if is_family_navigation:
         if not awaiting_recording:
+            if arsenal_catalog_update_recording.run_already_recorded_product(
+                run_id,
+                product_title=payload.get('product_title') or payload.get('visible_product_title'),
+                price_text=payload.get('price_text'),
+            ):
+                state['required_recovery_action'] = 'page_exit'
+                _save_scan_state(paths, state)
+                capture = _observe_current_page(paths, enrich_with_ocr=False)
+                _write_json(paths['page_fact'], capture)
+                result = {
+                    'ok': False,
+                    'status': 'recovery_action_required',
+                    'run_id': run_id,
+                    'required_recovery_action': 'page_exit',
+                    'reason': 'current detail is already recorded in this run',
+                    '_openclaw_tool_result_bridge': bridge_for_capture(
+                        capture,
+                        state=state,
+                        last_action='recovery_action_required',
+                        source_category=source_category,
+                    ),
+                }
+                _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+                write_runner_status(paths['status'], result)
+                return result
             return _recording_required_result(paths, state, run_id, action, payload, {
                 'product_title': '',
                 'source_category': source_category,
@@ -1905,6 +1955,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     else:
         capture = _observe_current_page(paths, enrich_with_ocr=False)
         _write_json(paths['page_fact'], capture)
+    if proc.returncode == 0 and is_required_page_exit:
+        state.pop('required_recovery_action', None)
+        _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
         _clear_pending_product_click(state, payload)
         if arsenal_catalog_update_recording.usd_price_from_text(payload.get('price_text')) is not None:

@@ -1570,6 +1570,42 @@ def test_family_navigation_clears_wrong_entry_when_detail_is_already_recorded() 
             assert 'family_traversal' not in saved
 
 
+def test_recorded_detail_family_navigation_persists_page_exit_recovery_gate() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, 'run_already_recorded_product', return_value=True),
+            patch.object(runner, '_observe_current_page', lambda _paths, enrich_with_ocr=False: {
+                'page_type': 'product_detail',
+                'screenshot_path': str(_paths['store_scans'] / 'current.png'),
+            }),
+        ):
+            paths = runner.artifact_paths('run-recorded-detail-recovery')
+            grid = _prime_current_grid(paths)
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-recorded-detail-recovery',
+                'target_type': 'family_next',
+                'source_category': 'tank',
+                'product_title': 'WZ-111 model 5A',
+                'price_text': '$34.99',
+                'grid_json': str(grid),
+                'grid_cell': 'R14C10:2',
+            })
+
+            assert result['status'] == 'recovery_action_required'
+            assert result['required_recovery_action'] == 'page_exit'
+            saved = runner._load_scan_state(paths)
+            assert saved['required_recovery_action'] == 'page_exit'
+
+            blocked = runner.run_catalog_action('waiting', {
+                'run_id': 'run-recorded-detail-recovery',
+                'waiting': True,
+            })
+            assert blocked['status'] == 'recovery_action_required'
+            assert blocked['required_recovery_action'] == 'page_exit'
+
+
 def test_family_product_recording_rejects_unclosed_or_fabricated_members() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
