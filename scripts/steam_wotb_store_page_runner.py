@@ -389,6 +389,12 @@ def local_artifact_path(value: str | None) -> Path | None:
 
 def normalize_metadata_paths(metadata: dict[str, Any]) -> dict[str, Any]:
     normalized = _normalize_page_type_owner(metadata)
+    if platform.system().lower() == "windows":
+        for key in ("image_path", "metadata_path", "screenshot_path"):
+            windows_value = normalized.get(f"windows_{key}")
+            if isinstance(windows_value, str) and windows_value.strip():
+                normalized[key] = windows_value
+        return normalized
     for key in ("image_path", "metadata_path", "screenshot_path"):
         value = normalized.get(key)
         if not isinstance(value, str):
@@ -4259,7 +4265,7 @@ def build_store_page_action(
 ) -> StorePageAction:
     action = str(command.get("action") or "").strip()
     if action == "logout_account":
-        metadata = _normalize_page_type_owner(dict(metadata))
+        metadata = normalize_metadata_paths(_normalize_page_type_owner(dict(metadata)))
     else:
         metadata = action_guard_metadata(dispatch, metadata)
     capabilities = metadata.get("capabilities") if isinstance(metadata.get("capabilities"), dict) else {}

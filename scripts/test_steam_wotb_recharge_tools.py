@@ -11355,6 +11355,24 @@ def test_store_page_runner_normalizes_bare_windows_slash_wsl_paths() -> None:
     assert metadata["windows_metadata_path"].startswith(r"\home\leon")
 
 
+def test_store_page_runner_prefers_windows_capture_paths_on_windows() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_system = runner.platform.system
+    try:
+        runner.platform.system = lambda: "Windows"
+        metadata = runner.normalize_metadata_paths({
+            "image_path": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/store.png",
+            "metadata_path": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/store.json",
+            "windows_image_path": r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.png",
+            "windows_metadata_path": r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.json",
+        })
+    finally:
+        runner.platform.system = original_system
+
+    assert metadata["image_path"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.png"
+    assert metadata["metadata_path"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.json"
+
+
 def test_store_page_runner_infers_spaced_hot_heading_as_shop_page() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     metadata = runner.infer_page_type({"page_type": "unknown", "ocr_text": "久生 生 当红 爆 款"})
