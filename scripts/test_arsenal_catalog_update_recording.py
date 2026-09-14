@@ -2750,6 +2750,8 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
         assert payload['persistent_session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:{run_id}'
         assert payload['disable_route_polling'] is True
         assert 'Do not restart login' in payload['content']
+        assert 'next response must contain exactly one arsenal_catalog_action tool call' in payload['content']
+        assert 'do not answer with prose or NO_REPLY' in payload['content']
         assert f'run_id: {run_id}' in payload['content']
 
 

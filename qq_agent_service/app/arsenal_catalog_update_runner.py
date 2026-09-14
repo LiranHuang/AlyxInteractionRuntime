@@ -699,7 +699,8 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         f'run_id: {requested_run_id}\n'
         'The prior persistent turn was interrupted while waiting for a tool result. '
         'Do not restart login, do not create a new run, and do not repeat already recorded products. '
-        'Continue from the attached current screenshot and scan_progress using the same tools until final_apply.\n'
+        'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
+        'Continue with one tool call per turn until final_apply; only after a terminal=true tool result output exactly NO_REPLY.\n'
         f'scan_progress: {json.dumps(progress, ensure_ascii=False, sort_keys=True)}\n\n'
         + base_content
     )
