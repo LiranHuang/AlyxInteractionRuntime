@@ -495,6 +495,12 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details.'
     )
+    if scan_progress.get('last_action') == 'family_member_invalid':
+        guidance += (
+            ' Retry the same visible family_next/family_previous control with all current-member fields: '
+            'product_title, price_text, labels, contents, remaining_delist_time, and source_category; '
+            'also copy the latest same-frame grid_json and grid_cell. Do not omit empty lists for labels or contents.'
+        )
     if scan_progress.get('last_action') == 'category_complete':
         completed_label = str(scan_progress.get('last_completed_category_label') or '').strip()
         next_label = str(scan_progress.get('next_target_category_label') or '').strip()

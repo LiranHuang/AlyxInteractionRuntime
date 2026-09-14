@@ -1853,6 +1853,13 @@ def test_catalog_bridge_guidance_uses_grid_as_the_only_visual_frame() -> None:
     assert 'Use raw screenshot for visual judgment' not in guidance
 
 
+def test_catalog_bridge_family_invalid_guidance_lists_required_retry_fields() -> None:
+    guidance = runner._bridge_tool_guidance({'last_action': 'family_member_invalid'})
+    for field in ('product_title', 'price_text', 'labels', 'contents', 'remaining_delist_time', 'source_category'):
+        assert field in guidance
+    assert 'latest same-frame grid_json and grid_cell' in guidance
+
+
 def test_recording_product_result_reuses_canonical_capture_bridge() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
