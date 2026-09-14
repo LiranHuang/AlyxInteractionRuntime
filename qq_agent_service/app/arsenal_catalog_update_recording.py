@@ -354,6 +354,25 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     return record, ''
 
 
+def _same_run_record_conflict(records: list[Any], record: dict[str, Any]) -> dict[str, Any] | None:
+    title = re.sub(r'\s+', ' ', str(record.get('product_title') or '').strip()).casefold()
+    title_base = re.sub(r'\s*[x×]\s*\d+\s*$', '', title, flags=re.I).strip()
+    for item in records:
+        if not isinstance(item, dict) or not _price_matches(item.get('price_text'), record.get('price_text')):
+            continue
+        existing_title = re.sub(r'\s+', ' ', str(item.get('product_title') or '').strip()).casefold()
+        if existing_title == title:
+            return {'reason': 'duplicate_recorded_product', 'existing_product_title': item.get('product_title')}
+        existing_base = re.sub(r'\s*[x×]\s*\d+\s*$', '', existing_title, flags=re.I).strip()
+        if title_base and existing_base == title_base:
+            return {
+                'reason': 'recorded_product_quantity_conflict',
+                'existing_product_title': item.get('product_title'),
+                'existing_price_text': item.get('price_text'),
+            }
+    return None
+
+
 def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     record, reason = validate_record(_payload_with_current_page_fact_screenshot(payload if isinstance(payload, dict) else {}))
     if not record:
@@ -361,6 +380,9 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     path = _record_path(str(record.get('run_id') or ''))
     data = _read_json(path, {'version': 1, 'records': []})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
+    conflict = _same_run_record_conflict(records, record)
+    if conflict:
+        return {'ok': False, 'recorded': False, **conflict}
     records.append(record)
     data = {'version': 1, 'run_id': record['run_id'], 'updated_at': beijing_iso(), 'records': records}
     _write_json(path, data)

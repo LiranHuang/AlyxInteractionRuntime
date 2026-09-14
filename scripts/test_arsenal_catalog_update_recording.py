@@ -1520,6 +1520,30 @@ def test_family_navigation_rejects_missing_facts_with_explicit_field_list() -> N
             }
 
 
+def test_same_run_record_rejects_duplicate_and_quantity_conflict() -> None:
+    existing = [{
+        'product_title': '超级惊喜 x1',
+        'price_text': '$4.99',
+    }]
+
+    assert recording._same_run_record_conflict(existing, {
+        'product_title': '超级惊喜 x1',
+        'price_text': '$4.99',
+    })['reason'] == 'duplicate_recorded_product'
+    assert recording._same_run_record_conflict(existing, {
+        'product_title': '超级惊喜 x10',
+        'price_text': '$4.99',
+    }) == {
+        'reason': 'recorded_product_quantity_conflict',
+        'existing_product_title': '超级惊喜 x1',
+        'existing_price_text': '$4.99',
+    }
+    assert recording._same_run_record_conflict(existing, {
+        'product_title': '超级惊喜 x10',
+        'price_text': '$44.99',
+    }) is None
+
+
 def test_family_navigation_clears_wrong_entry_when_detail_is_already_recorded() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
