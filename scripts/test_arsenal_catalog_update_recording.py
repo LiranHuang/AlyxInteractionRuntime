@@ -2379,6 +2379,35 @@ def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() ->
             assert result['launch_notice_result']['reason'] == 'catalog_already_applied'
 
 
+def test_catalog_page_exit_is_allowed_after_existing_apply() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def fake_store_action(paths, command_path):
+            runner._write_json(paths['store_action_result'], {'ok': True, 'action': 'coordinate_click'})
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'garage'}),
+            patch.object(runner, '_run_windows_store_page_action', fake_store_action),
+        ):
+            paths = runner.artifact_paths('run-already-applied-exit')
+            grid = _prime_current_grid(paths)
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-already-applied-exit'})
+
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-already-applied-exit',
+                'target_type': 'page_exit',
+                'grid_json': str(grid),
+                'grid_cell': 'R02C02:2',
+            })
+
+            assert result['ok'] is True
+            assert result['terminal'] is False
+            assert result['action'] == 'coordinate_click'
+
+
 def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

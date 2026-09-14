@@ -1734,7 +1734,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         existing_apply_result = None
     terminal_result = _terminal_result_from_history(paths)
     if terminal_result or existing_apply_result:
-        if action != 'logout_account':
+        is_post_apply_page_exit = (
+            action == 'coordinate_click'
+            and str(payload.get('target_type') or '').strip() == 'page_exit'
+        )
+        if action != 'logout_account' and not is_post_apply_page_exit:
             return _terminal_run_rejected_result(
                 run_id,
                 terminal_result or {'status': 'catalog_applied', 'applied': True},
