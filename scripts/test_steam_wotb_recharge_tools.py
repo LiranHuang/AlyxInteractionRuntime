@@ -3735,6 +3735,39 @@ def test_store_page_runner_logout_left_rail_uses_mouse_drag_before_settings_clic
     assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
 
 
+def test_store_page_runner_logout_waits_for_settings_before_disconnect() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "garage.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
+        metadata = {"page_type": "lobby_page", "window_rect": [100, 200, 1200, 900], "image_path": str(image_path)}
+        sleeps: list[float] = []
+        original_drag_point = runner.drag_point
+        original_click_point_repeated = runner.click_point_repeated
+        original_sleep = runner.time.sleep
+        try:
+            runner.drag_point = lambda *_args, **_kwargs: None
+            runner.click_point_repeated = lambda *_args, **_kwargs: None
+            runner.time.sleep = lambda seconds: sleeps.append(float(seconds))
+            runner.execute_game_logout_sequence(metadata, {}, hwnd=None)
+        finally:
+            runner.drag_point = original_drag_point
+            runner.click_point_repeated = original_click_point_repeated
+            runner.time.sleep = original_sleep
+
+    assert sleeps == [
+        runner.GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS,
+        runner.GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS,
+        runner.POST_ACTION_OBSERVE_STABILIZE_SECONDS,
+    ]
+    assert 2.0 <= sleeps[-1] <= 3.0
+
+
 def test_store_page_runner_logout_ignores_agent_settings_gear_point() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
