@@ -2303,6 +2303,32 @@ def test_catalog_logout_account_requires_verified_login_page_before_terminal() -
             assert observed == [str(paths['task_root'])]
 
 
+def test_catalog_finalize_preserves_apply_when_launch_notice_fails() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_completion_blocker', return_value=''),
+            patch.object(recording, 'apply_recorded_run', return_value={'ok': True, 'run_id': 'run-notice-failure'}),
+            patch.object(runner, '_publish_launch_notice_if_needed', side_effect=RuntimeError('notify failed')),
+        ):
+            paths = runner.artifact_paths('run-notice-failure')
+            runner._save_scan_state(paths, {'completed_categories': list(runner.TARGET_CATEGORIES)})
+
+            applied, notice = runner._finalize_completed_catalog_run(paths, 'run-notice-failure')
+
+            assert applied['ok'] is True
+            assert notice == {
+                'ok': False,
+                'sent': False,
+                'run_id': 'run-notice-failure',
+                'reason': 'launch_notice_delivery_failed',
+                'error_type': 'RuntimeError',
+            }
+            assert json.loads(paths['final_apply'].read_text(encoding='utf-8'))['ok'] is True
+            assert json.loads(paths['launch_notice_delivery'].read_text(encoding='utf-8'))['reason'] == 'launch_notice_delivery_failed'
+
+
 def test_catalog_logout_account_terminal_after_verified_login_page() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2327,6 +2353,30 @@ def test_catalog_logout_account_terminal_after_verified_login_page() -> None:
             assert result['status'] == 'store_page_action_executed'
             assert result['terminal'] is True
             assert result['apply_result']['ok'] is True
+
+
+def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def fake_store_action(paths, command_path):
+            runner._write_json(paths['store_action_result'], {'ok': True, 'action': 'logout_account'})
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'login_page'}),
+            patch.object(runner, '_run_windows_store_page_action', fake_store_action),
+            patch.object(runner, '_finalize_completed_catalog_run', side_effect=AssertionError('must not reapply')),
+        ):
+            paths = runner.artifact_paths('run-already-applied')
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-already-applied', 'record_count': 8})
+
+            result = runner.run_catalog_action('logout_account', {'run_id': 'run-already-applied'})
+
+            assert result['terminal'] is True
+            assert result['apply_result']['record_count'] == 8
+            assert result['launch_notice_result']['reason'] == 'catalog_already_applied'
 
 
 def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None:

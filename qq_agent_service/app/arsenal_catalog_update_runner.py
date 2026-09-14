@@ -1637,7 +1637,23 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
         observed_existing_skus=observed_existing,
     )
     _write_json(paths['final_apply'], apply_result)
-    return apply_result, _publish_launch_notice_if_needed(paths, run_id, apply_result)
+    try:
+        launch_notice_result = _publish_launch_notice_if_needed(paths, run_id, apply_result)
+    except Exception as exc:
+        launch_notice_result = {
+            'ok': False,
+            'sent': False,
+            'run_id': run_id,
+            'reason': 'launch_notice_delivery_failed',
+            'error_type': type(exc).__name__,
+        }
+        _write_json(paths['launch_notice_delivery'], launch_notice_result)
+        audit(
+            'arsenal_launch_notice_delivery_failed',
+            run_id=run_id,
+            error_type=type(exc).__name__,
+        )
+    return apply_result, launch_notice_result
 
 
 def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
@@ -1709,9 +1725,21 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not run_id:
         raise ValueError('missing_run_id')
     paths = artifact_paths(run_id)
+    existing_apply_result: dict[str, Any] | None = None
+    try:
+        loaded_apply = json.loads(paths['final_apply'].read_text(encoding='utf-8'))
+        if isinstance(loaded_apply, dict) and bool(loaded_apply.get('ok')):
+            existing_apply_result = loaded_apply
+    except Exception:
+        existing_apply_result = None
     terminal_result = _terminal_result_from_history(paths)
-    if terminal_result:
-        return _terminal_run_rejected_result(run_id, terminal_result, action)
+    if terminal_result or existing_apply_result:
+        if action != 'logout_account':
+            return _terminal_run_rejected_result(
+                run_id,
+                terminal_result or {'status': 'catalog_applied', 'applied': True},
+                action,
+            )
     if action == 'coordinate_click' and not ((payload.get('grid_json') or payload.get('visual_grid_json')) and payload.get('grid_cell')):
         raise ValueError('coordinate_click requires same-frame grid_json and grid_cell')
     target_type = str(payload.get('target_type') or '').strip()
@@ -2010,7 +2038,16 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     apply_result: dict[str, Any] | None = None
     launch_notice_result: dict[str, Any] | None = None
     if terminal:
-        apply_result, launch_notice_result = _finalize_completed_catalog_run(paths, run_id)
+        if existing_apply_result:
+            apply_result = existing_apply_result
+            launch_notice_result = {
+                'ok': True,
+                'sent': False,
+                'skipped': True,
+                'reason': 'catalog_already_applied',
+            }
+        else:
+            apply_result, launch_notice_result = _finalize_completed_catalog_run(paths, run_id)
     result = {
         'ok': proc.returncode == 0,
         'status': (
