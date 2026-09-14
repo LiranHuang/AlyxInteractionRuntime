@@ -3574,6 +3574,26 @@ def test_store_page_runner_builds_logout_account_sequence_from_window_size() -> 
     assert "logout_return_back_clicks" not in report.flow_state
 
 
+def test_store_page_runner_logout_caps_large_capture_to_verified_ui_canvas() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "large_garage.png"
+        Image.new("RGB", (2074, 1290), (25, 28, 30)).save(image_path)
+        points = runner.logout_sequence_points({}, {"image_path": str(image_path)})
+
+    assert points == {
+        "left_rail_scroll_start": [64, 826],
+        "left_rail_scroll_end": [64, 554],
+        "settings_gear": [65, 929],
+        "disconnect_button": [1071, 650],
+    }
+
+
 def test_store_page_runner_logout_has_no_page_type_back_click_contract() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 

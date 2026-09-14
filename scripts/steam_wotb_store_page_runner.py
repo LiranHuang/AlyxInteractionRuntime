@@ -73,6 +73,7 @@ GAME_LOGOUT_LEFT_RAIL_SCROLL_DELTA = -3600
 GAME_LOGOUT_LEFT_RAIL_SCROLL_REPEATS = 2
 GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS = 0.20
 GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS = POST_ACTION_OBSERVE_STABILIZE_SECONDS
+GAME_LOGOUT_REFERENCE_MAX_SIZE = (1298, 1007)
 PRODUCT_DETAIL_BACK_POINT_RATIO = (0.076, 0.152)
 PRICE_TOKEN_RE = re.compile(r"(?:US\$|\$|USD\s*)(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:USD|美元)", re.I)
 GOLD_AMOUNT_TOKEN_RE = re.compile(r"(?<!\d)(\d{3,6})(?!\d)")
@@ -3515,12 +3516,15 @@ def default_logout_point(name: str, size: tuple[int, int] | None) -> list[int] |
     if not size:
         return None
     width, height = size
+    reference_width, reference_height = GAME_LOGOUT_REFERENCE_MAX_SIZE
+    layout_width = min(width, reference_width)
+    layout_height = min(height, reference_height)
     defaults = {
-        "garage_back_arrow": [round(min(width * 0.046, 76)), round(min(height * 0.085, 121))],
-        "left_rail_scroll_start": [round(width * 0.049), round(height * 0.820)],
-        "left_rail_scroll_end": [round(width * 0.049), round(height * 0.550)],
-        "settings_gear": [round(width * 0.050), round(height * 0.923)],
-        "disconnect_button": [round(width * 0.825), round(height * 0.645)],
+        "garage_back_arrow": [round(min(layout_width * 0.046, 76)), round(min(layout_height * 0.085, 121))],
+        "left_rail_scroll_start": [round(layout_width * 0.049), round(layout_height * 0.820)],
+        "left_rail_scroll_end": [round(layout_width * 0.049), round(layout_height * 0.550)],
+        "settings_gear": [round(layout_width * 0.050), round(layout_height * 0.923)],
+        "disconnect_button": [round(layout_width * 0.825), round(layout_height * 0.645)],
     }
     return defaults.get(name)
 
