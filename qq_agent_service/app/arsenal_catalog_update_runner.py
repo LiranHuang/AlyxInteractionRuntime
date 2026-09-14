@@ -501,7 +501,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details. '
         'Every target category must first reach category_start_verified from its visible central category title. '
-        'While category_start_status is pending, use scroll_store target_type=category_start_reset; the backend scrolls toward the start and blocks product clicks, forward scanning, and category_complete.'
+        'First inspect the current stable frame: if the expected central title is visible, the backend verifies the start without scrolling; only while the title is absent and category_start_status is pending should you use scroll_store target_type=category_start_reset. The backend rechecks before every reset, skips the +1800 scroll when the title is already visible, and blocks product clicks, forward scanning, and category_complete until verification.'
     )
     if scan_progress.get('required_recovery_action') == 'page_exit':
         guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click with target_type=page_exit; every other action is blocked.'
@@ -621,7 +621,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能看见 USD 价格或点进后能确认 USD，则先按商品详情页规则调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗，再进入商店。',
         '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录，不作为商店四栏目之后的第五个扫描栏目。',
-        '四个栏目每次都必须从起点开始：切入栏目后，若中央栏目标题尚未出现，只能调用 scroll_store + target_type=category_start_reset 向起点复位；工具返回 category_start_verified 后才可点击商品、用普通 scroll_store(-1800) 向后扫描或 category_complete。左栏橙色高亮只证明选中了栏目，不证明已到起点。',
+        '四个栏目每次都必须从起点开始：切入栏目后先检查工具返回的当前稳定帧；若中央栏目标题已经出现，直接以该帧完成 category_start_verified，不执行滚动；只有标题未出现时才调用 scroll_store + target_type=category_start_reset。后端会在每次 reset 前再次检查当前稳定帧，仍未出现才执行 +1800，出现则跳过滚动并返回 category_start_verified。之后才可点击商品、用普通 scroll_store(-1800) 向后扫描或 category_complete。左栏橙色高亮只证明选中了栏目，不证明已到起点。',
         '橙色高亮为当前商品栏；注入的 grid 图是唯一视觉帧，同时用于页面判断与选择同帧 grid_cell。',
         '商品卡处理只有四类：1) 外层清晰 USD 且商品卡完整露出：点击详情页并按上述契约判断普通单品或家族；2) 外层清晰金币/免费/非现金标记：跳过；3) 商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情；4) 商品卡完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认，不允许 category_complete。',
         '无下标/不确定但完整露出商品卡点击格式：arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=可见标题,price_text="",source_category=当前栏目,grid_cell=同帧格子)。详情页若显示 USD，按上一条记录规则处理；详情页仍是金币/免费/非现金再返回商店继续扫描。',
@@ -2155,6 +2155,40 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         write_runner_status(paths['status'], result)
         clear_active_run(run_id)
         return result
+
+    if is_category_start_reset:
+        capture = _observe_current_page(paths, enrich_with_ocr=True)
+        _write_json(paths['page_fact'], capture)
+        if _category_start_verified(state, source_category) or _verify_category_start_from_capture(state, source_category, capture):
+            _save_scan_state(paths, state)
+            result = {
+                'ok': True,
+                'status': 'category_start_verified',
+                'run_id': run_id,
+                'action': action,
+                'runner_action': 'scroll_store',
+                'source_category': source_category,
+                'execution_skipped': True,
+                'reason': 'current stable frame already shows the expected central category title',
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    capture,
+                    state=state,
+                    last_action='category_start_verified',
+                    source_category=source_category,
+                ),
+            }
+            _append_command_history(
+                paths,
+                {
+                    'action': action,
+                    'agent_decision': payload,
+                    'execution_skipped': 'category_title_already_visible',
+                },
+                result,
+            )
+            return result
+        _begin_category_start(state, source_category)
+        _save_scan_state(paths, state)
 
     command = _command_for_action(action, payload)
     _write_json(paths['command'], command)

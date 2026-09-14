@@ -138,7 +138,7 @@ const ARSENAL_CATALOG_TARGET_TYPE_PARAMETER = Type.Union([
   Type.Literal("back_button"),
   Type.Literal("logout_button"),
 ], {
-  description: "Catalog scan target type. category_start_reset is valid only with scroll_store and moves toward the category start until the central category title is verified. family_next/family_previous are the only navigation allowed while traversing one family detail; page_exit is the visible dynamic upper-left X/back control elsewhere.",
+  description: "Catalog scan target type. category_start_reset is valid only with scroll_store: the backend first checks the current stable frame and skips scrolling when the central category title is already visible; otherwise it moves toward the start until verified. family_next/family_previous are the only navigation allowed while traversing one family detail; page_exit is the visible dynamic upper-left X/back control elsewhere.",
 });
 
 export const FAMILY_NAVIGATION_REQUIRED_FIELDS = [
@@ -192,7 +192,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     description: "Same-frame grid cell id from current_grid_source. For shop_category, choose the visible left-rail category button cell for source_category.",
   })),
   wheel_delta: Type.Optional(Type.Number({
-    description: "Catalog forward scan always executes -1800. With target_type=category_start_reset, the backend executes +1800 toward the category start until its central title is verified.",
+    description: "Catalog forward scan always executes -1800. With target_type=category_start_reset, the backend first checks the current stable frame; it executes +1800 only when the expected central title is absent, otherwise it verifies the start without scrolling.",
   })),
   target_type: Type.Optional(ARSENAL_CATALOG_TARGET_TYPE_PARAMETER),
   source_category: Type.Optional(Type.String({

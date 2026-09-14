@@ -2259,6 +2259,51 @@ def test_catalog_action_blocks_all_categories_until_their_start_title_is_verifie
                 assert category not in runner._load_scan_state(paths).get('completed_categories', [])
 
 
+def test_catalog_category_start_reset_skips_scroll_when_title_is_already_visible() -> None:
+    events: list[dict[str, object]] = []
+    visible_category = {'key': ''}
+
+    def fake_run_windows_store_page_action(paths, command_path):
+        events.append(json.loads(Path(command_path).read_text(encoding='utf-8')))
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    def fake_observe_current_page(paths, enrich_with_ocr=False):
+        category = visible_category['key']
+        return {
+            'page_type': 'shop_page',
+            'shop_category_title': {
+                'category': category,
+                'label': runner.TARGET_CATEGORY_LABEL_BY_KEY[category],
+            },
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', fake_observe_current_page),
+            patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
+        ):
+            for category in runner.TARGET_CATEGORIES:
+                visible_category['key'] = category
+                run_id = f'run-{category}'
+                paths = runner.artifact_paths(run_id)
+                runner._save_scan_state(paths, {'current_category': category})
+
+                reset = runner.run_catalog_action('scroll_store', {
+                    'run_id': run_id,
+                    'source_category': runner.TARGET_CATEGORY_LABEL_BY_KEY[category],
+                    'target_type': 'category_start_reset',
+                })
+
+                state = runner._load_scan_state(paths)
+                assert reset['status'] == 'category_start_verified'
+                assert reset['execution_skipped'] is True
+                assert state['category_start_status'][category]['status'] == 'verified'
+                assert state['category_start_status'][category]['reset_scroll_count'] == 0
+            assert events == []
+
+
 def test_catalog_category_start_reset_scrolls_to_title_then_allows_forward_scan() -> None:
     events: list[dict[str, object]] = []
 
@@ -2267,6 +2312,7 @@ def test_catalog_category_start_reset_scrolls_to_title_then_allows_forward_scan(
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     captures = iter([
+        {'page_type': 'shop_page'},
         {'page_type': 'shop_page', 'shop_category_title': {'category': 'discount', 'label': '优惠'}},
         {'page_type': 'shop_page'},
     ])
