@@ -535,7 +535,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     family = scan_progress.get('family_traversal') if isinstance(scan_progress.get('family_traversal'), dict) else {}
     if family and family.get('family_complete'):
         guidance += (
-            ' family_traversal is closed; call arsenal_catalog_action(action=recording_product) once with the outer family title/price and copy the exact observed_members object list unchanged.'
+            ' family_traversal is closed; call arsenal_catalog_action(action=recording_product) once with the outer family title/price, is_family_product=true, and family_members set to family_traversal.observed_members copied exactly unchanged.'
         )
     elif family:
         guidance += (
@@ -702,7 +702,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         'The prior persistent turn was interrupted while waiting for a tool result. '
         'Do not restart login, do not create a new run, and do not repeat already recorded products. '
         'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
-        'When scan_progress.family_traversal.family_complete is true, call recording_product now with is_family_product=true and the observed_members list copied exactly; do not navigate again. '
+        'When scan_progress.family_traversal.family_complete is true, call recording_product now with is_family_product=true and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument and do not navigate again. '
         'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and page_exit are forbidden: if 上一个/下一个 is visible, call family_next/family_previous with product_title, price_text, labels, contents, remaining_delist_time, source_category, latest grid_json, and grid_cell; otherwise call recording_product now. '
         'Continue with one tool call per turn until final_apply; only after a terminal=true tool result output exactly NO_REPLY.\n'
         f'scan_progress: {json.dumps(progress, ensure_ascii=False, sort_keys=True)}\n\n'
