@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import copy
+import json
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
+
+OPENCLAW_CONFIG_PATH = Path('/home/leon/.openclaw/openclaw.json')
 
 import yaml
 from qq_agent_service.app.napcat_account_runtime import active_napcat_account_id
@@ -12,10 +18,24 @@ PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
 SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
+QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
+_RUNTIME_CONFIG_CACHE_LOCK = threading.RLock()
+_RUNTIME_CONFIG_CACHE_KEY: tuple[str, int, int] | None = None
+_RUNTIME_CONFIG_CACHE_VALUE: dict[str, Any] = {}
+
+
 def load_runtime_config() -> dict[str, Any]:
+    """Load runtime YAML once per file version and isolate caller mutations."""
+    global _RUNTIME_CONFIG_CACHE_KEY, _RUNTIME_CONFIG_CACHE_VALUE
     try:
-        data = yaml.safe_load(RUNTIME_CONFIG_PATH.read_text(encoding='utf-8')) or {}
-        return data if isinstance(data, dict) else {}
+        stat = RUNTIME_CONFIG_PATH.stat()
+        cache_key = (str(RUNTIME_CONFIG_PATH), int(stat.st_mtime_ns), int(stat.st_size))
+        with _RUNTIME_CONFIG_CACHE_LOCK:
+            if cache_key != _RUNTIME_CONFIG_CACHE_KEY:
+                data = yaml.safe_load(RUNTIME_CONFIG_PATH.read_text(encoding='utf-8')) or {}
+                _RUNTIME_CONFIG_CACHE_VALUE = data if isinstance(data, dict) else {}
+                _RUNTIME_CONFIG_CACHE_KEY = cache_key
+            return copy.deepcopy(_RUNTIME_CONFIG_CACHE_VALUE)
     except Exception:
         return {}
 
@@ -62,7 +82,161 @@ def session_key_matches_active_agent(session_key: str) -> bool:
 
 
 def get_active_agent_sessions_path() -> Path:
-    return Path.home() / '.openclaw' / 'agents' / get_active_chat_agent_id() / 'sessions' / 'sessions.json'
+    """Return QQAgent's local session model pin store.
+
+    OpenClaw 2026.9 no longer accepts the legacy per-agent
+    ``sessions/sessions.json`` store at gateway startup. QQAgent still needs a
+    tiny local map for model-pin hints and slash-command status, so keep it in
+    the service state directory instead of recreating the removed legacy file.
+    """
+    return SERVICE_ROOT / 'state' / 'openclaw_session_model_pins.json'
+
+
+def normalize_model_id(model_id: str, provider: str = '') -> str:
+    """Return one canonical ``provider/model`` identifier."""
+    raw = str(model_id or '').strip()
+    if not raw:
+        return ''
+    if '/' in raw:
+        return raw
+    clean_provider = str(provider or '').strip() or 'openai'
+    return f'{clean_provider}/{raw}'
+
+
+def _session_model_entry(session_key: str) -> dict[str, Any]:
+    key = str(session_key or '').strip()
+    if not key:
+        return {}
+    path = get_active_agent_sessions_path()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    except Exception:
+        return {}
+    entry = data.get(key) if isinstance(data, dict) else None
+    return dict(entry) if isinstance(entry, dict) else {}
+
+
+def session_model_override(session_key: str) -> str:
+    """Read the sole QQAgent session-model pin as a canonical model ID."""
+    entry = _session_model_entry(session_key)
+    if not entry:
+        return ''
+    return normalize_model_id(
+        str(entry.get('modelOverride') or entry.get('model') or ''),
+        str(entry.get('providerOverride') or entry.get('modelProvider') or ''),
+    )
+
+
+def _qqma_agent_config() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read OpenClaw config and return the qqmanageragent entry."""
+    try:
+        cfg = json.loads(OPENCLAW_CONFIG_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        return {}, {}
+    agents = cfg.get('agents') if isinstance(cfg.get('agents'), dict) else {}
+    entries = agents.get('entries') if isinstance(agents.get('entries'), dict) else {}
+    qqma = entries.get('qqmanageragent') if isinstance(entries.get('qqmanageragent'), dict) else {}
+    return cfg if isinstance(cfg, dict) else {}, qqma
+
+
+def available_qqma_models() -> list[str]:
+    """Return QQMA's configured model-policy allowlist, in configured order."""
+    _cfg, qqma = _qqma_agent_config()
+    policy = qqma.get('modelPolicy') if isinstance(qqma.get('modelPolicy'), dict) else {}
+    allow = policy.get('allow') if isinstance(policy.get('allow'), list) else []
+    return list(dict.fromkeys(normalize_model_id(str(model).strip()) for model in allow if str(model).strip()))
+
+
+def current_qqma_primary_model() -> str:
+    """Return the OpenClaw QQMA agent primary model."""
+    _cfg, qqma = _qqma_agent_config()
+    model_cfg = qqma.get('model') if isinstance(qqma.get('model'), dict) else {}
+    return normalize_model_id(str(model_cfg.get('primary') or '').strip())
+
+
+def set_qqma_primary_model(model_id: str) -> bool:
+    """Persist QQMA's OpenClaw agent default model when policy allows it."""
+    canonical = normalize_model_id(model_id)
+    if not canonical or canonical not in set(available_qqma_models()):
+        return False
+    try:
+        cfg = json.loads(OPENCLAW_CONFIG_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        return False
+    if not isinstance(cfg, dict):
+        return False
+    agents = cfg.setdefault('agents', {})
+    if not isinstance(agents, dict):
+        return False
+    entries = agents.setdefault('entries', {})
+    if not isinstance(entries, dict):
+        return False
+    qqma = entries.setdefault('qqmanageragent', {})
+    if not isinstance(qqma, dict):
+        return False
+    model_cfg = qqma.setdefault('model', {})
+    if not isinstance(model_cfg, dict):
+        return False
+    model_cfg['primary'] = canonical
+    OPENCLAW_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OPENCLAW_CONFIG_PATH.with_suffix(OPENCLAW_CONFIG_PATH.suffix + '.tmp')
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(OPENCLAW_CONFIG_PATH)
+    return True
+
+
+def user_session_model_override(session_key: str) -> str:
+    """Return a user-selected QQMA model only when it is still policy-allowed."""
+    entry = _session_model_entry(session_key)
+    if not entry:
+        return ''
+    if str(entry.get('modelOverrideSource') or '').strip().lower() != 'user':
+        return ''
+    model = normalize_model_id(
+        str(entry.get('modelOverride') or entry.get('model') or ''),
+        str(entry.get('providerOverride') or entry.get('modelProvider') or ''),
+    )
+    if not model:
+        return ''
+    allowed = set(available_qqma_models())
+    return model if model in allowed else ''
+
+
+def set_session_model_override(session_key: str, model_id: str, *, source: str = 'user') -> bool:
+    """Persist the sole QQAgent session-model pin in normalized split fields."""
+    key = str(session_key or '').strip()
+    canonical = normalize_model_id(model_id)
+    provider, _, model = canonical.partition('/')
+    if not key or not provider or not model:
+        return False
+    path = get_active_agent_sessions_path()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    entry = data.get(key) if isinstance(data.get(key), dict) else {'label': key}
+    entry = dict(entry)
+    entry.update({
+        'label': str(entry.get('label') or key),
+        'model': model,
+        'modelProvider': provider,
+        'modelOverride': canonical,
+        'providerOverride': provider,
+        'modelOverrideSource': str(source or 'system'),
+        'updatedAt': int(time.time() * 1000),
+    })
+    data[key] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
+    tmp.replace(path)
+    return True
+
+
+def get_active_agent_session_artifacts_dir() -> Path:
+    return Path.home() / '.openclaw' / 'agents' / get_active_chat_agent_id() / 'sessions'
 
 
 def get_wotb_config() -> dict[str, Any]:
